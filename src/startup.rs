@@ -230,7 +230,7 @@ impl Memory {
                     || (descriptor == 0x12a79f0 && size != 0x30)
                     || (descriptor == 0x12cacec && ![8, 44].contains(&size))
                     || (descriptor == 0x12cdb7c && size != 8)
-                    || (descriptor == 0x12cde28 && size != 8)
+                    || (descriptor == 0x12cde28 && ![8, 20, 24, 36].contains(&size))
                 {
                     return Err(format!("unexpected game allocation {descriptor:#x}, {size}, {count}"));
                 }
@@ -936,6 +936,7 @@ pub fn run_checkpoints() -> Result<(), String> {
     run_constructor_batch_checkpoint(1155, 0x107b610)?;
     run_constructor_batch_checkpoint(1159, 0x107b950)?;
     run_constructor_batch_checkpoint(1195, 0x107c2c0)?;
+    run_constructor_batch_checkpoint(1196, 0x107c2e0)?;
     run_allocator_checkpoints()?;
     run_locale_checkpoints()?;
     Ok(())

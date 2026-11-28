@@ -1760,8 +1760,11 @@ boundary: constructor 1,196 at `0107C2C0` calls `009AFC10`, which initializes
 several intrusive container sentinels using descriptor `012CDE28` and several
 node sizes before registering `0109CA50` with `atexit`. The constructor itself
 currently reports a Hex-Rays `BADSP` error, while its `009AFC10` callee
-decompiles successfully. This boundary remains unresolved and is not included
-in the verified constructor count.
+decompiles successfully. The lifter translates the complete callee and stops
+only its six allocation-failure arms. Original-x86 parity verifies all six
+successful allocations, node self-links and flags, the `atexit` registration,
+and the resulting guest state. Constructor 1,197 at `0107C2E0`, which calls
+the new helper `00988790`, is the next unresolved boundary.
 
 Startup discovery now defaults to a named 65,536-instruction safeguard instead
 of the nearly exhausted 16,384-instruction default.
@@ -1774,18 +1777,17 @@ Unicorn parity and instruction-coverage comparison. Its Cargo build completed in
 11.23 seconds for checkpoint 1,195. Optimized milestone verification remains in
 `verify-startup.cmd`, including Rust tests and the cache/asset checks.
 
-`verify-startup.cmd "D:\Warframe 2012"` passes 221 original-x86 comparisons,
-including 155 constructor comparisons, and exercises all 20,148 reachable
+`verify-startup.cmd "D:\Warframe 2012"` passes 222 original-x86 comparisons,
+including 156 constructor comparisons, and exercises all 20,283 reachable
 instructions in the bounded group. All 20 Rust tests and five Python tests
 pass. Cache verification remains 44 framed entries, 12 unframed entries, one
 stored frame, and 192 compressed blocks across 25 archives. The headless asset
 check still loads the 43,708-byte SigninReward texture with a 256 x 32 top mip
 and three compressed frames.
 
-Last verified checkpoint: entry of constructor `0107C2C0`, after the first 1,195
-logical constructors have returned. Next: translate and verify the evidence-backed
-container initialization beginning at `009AFC10`, then continue from
-`0107C2C0` using table-derived targets and grouped parity checks,
+Last verified checkpoint: entry of constructor `0107C2E0`, after the first 1,196
+logical constructors have returned. Next: analyze and translate the call to
+`00988790`, then continue from `0107C2E0` using table-derived targets and grouped parity checks,
 then execute the post-`__cinit` path continuously toward WinMain.
 The alternate positive-duration
 path in `0041D1F0` remains recorded at `0041D209`. Continue through

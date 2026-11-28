@@ -22,15 +22,15 @@ is a verification harness, not a working game client.
 | Asset loading | Verified with the original SigninReward texture |
 | Asset preview | Working in a standalone Win32 window |
 | CRT initialization | Initial startup routines verified; constructor execution in progress |
-| Startup constructors | 1,195 / 2,290 verified (52.2%) |
+| Startup constructors | 1,196 / 2,290 verified (52.2%) |
 | Continuous startup and WinMain | Not yet verified |
 | Engine initialization and game rendering | Not yet verified |
 | Title screen, login and UI input | Not yet working |
 | Tutorial, movement and combat | Not yet working |
 
 
-The latest verified bounded startup checkpoint covers 20,148 x86 instructions
-and passes 221 comparisons against original x86, along with 20 Rust tests and
+The latest verified bounded startup checkpoint covers 20,283 x86 instructions
+and passes 222 comparisons against original x86, along with 20 Rust tests and
 five Python tests. The next milestone is to complete the constructor table and
 continue through the post-CRT startup path toward WinMain.
 
