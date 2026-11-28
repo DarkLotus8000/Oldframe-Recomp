@@ -45,8 +45,8 @@ restrictions.
 At the start of each session, inspect `git status`, the recent commits, and
 `INTERNALS.md` for the latest verified checkpoint. The baseline below is a
 reference, not a reason to redo completed work. Preserve existing human or
-agent changes; do not reset, overwrite, or amend them. Use a separate branch
-and worktree if another contributor is actively editing the same checkout.
+agent changes; do not reset, overwrite, or amend them. Do not work in the same checkout while another contributor is actively editing
+it. Coordinate with the user before creating a separate branch or worktree.
 
 Use REA with IDA/Hex-Rays or Ghidra when available. Prefer IDA for targeted
 pseudocode when its adapter supports the requested operation; use Ghidra or
@@ -125,10 +125,12 @@ machine separately from the headless results.
 
 ## Git workflow
 
-Create small, descriptive local commits after verified, meaningful milestones,
-including the corresponding tests and checkpoint documentation. Review the
-staged diff and stage only relevant changes; do not commit unrelated user work,
-original binaries, assets, generated output, analysis databases, or local logs.
-Do not rewrite history, force-push, or push unless explicitly requested.
+Leave changes in the working tree for the user to review, stage, commit, and
+push manually. Do not stage changes, create commits, create branches or
+worktrees, or push unless explicitly requested by the user. Avoid redundant
+Git operations and repeated diff reviews to conserve agent usage, but retain
+necessary verification, regression tests, and checkpoint documentation.
+Never commit unrelated user work, original binaries, assets, generated output,
+analysis databases, or local logs. Do not reset or rewrite existing history.
 If validation fails or the native inputs are unavailable, report the limitation
 and distinguish unverified work from the last verified milestone.
