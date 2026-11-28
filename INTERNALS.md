@@ -1745,6 +1745,24 @@ unresolved call was needed. Detailed Ghidra work was not repeated for these
 already analyzed helpers; the scanner identifies the next changed call or
 control-flow boundary for focused analysis.
 
+Constructors 1,155–1,195 continue with verified fixed-layout, short-string,
+callback, destructor-registration, and allocation-backed paired-string shapes
+through `0107C2C0`. The two new allocation-backed pairs use descriptor
+`012CDE28` with the already verified eight-byte callback-object allocation;
+the deterministic Rust and Unicorn fixtures admit only that exact size and
+count. Untaken allocation-failure and short-string cleanup arms are explicit
+discovery stops rather than silently omitted paths.
+
+The official IDA Pro 9.5 MCP adapter now works in headless `idat` mode after
+license acceptance. A focused query at `0107B540` returned both instruction
+disassembly and Hex-Rays pseudocode. IDA then identified the next changed
+boundary: constructor 1,196 at `0107C2C0` calls `009AFC10`, which initializes
+several intrusive container sentinels using descriptor `012CDE28` and several
+node sizes before registering `0109CA50` with `atexit`. The constructor itself
+currently reports a Hex-Rays `BADSP` error, while its `009AFC10` callee
+decompiles successfully. This boundary remains unresolved and is not included
+in the verified constructor count.
+
 Startup discovery now defaults to a named 65,536-instruction safeguard instead
 of the nearly exhausted 16,384-instruction default.
 `OLDFRAME_STARTUP_DISCOVERY_LIMIT` can override it for controlled analysis, but
@@ -1753,20 +1771,21 @@ only to code generation and does not constrain a future continuous runtime.
 `verify-startup-debug.cmd "D:\Warframe 2012"` regenerates the lift, runs the
 Python generator tests, builds the debug executable, and performs the complete
 Unicorn parity and instruction-coverage comparison. Its Cargo build completed in
-11.86 seconds for checkpoint 1,154. Optimized milestone verification remains in
+11.23 seconds for checkpoint 1,195. Optimized milestone verification remains in
 `verify-startup.cmd`, including Rust tests and the cache/asset checks.
 
-`verify-startup.cmd "D:\Warframe 2012"` passes 218 original-x86 comparisons,
-including 152 constructor comparisons, and exercises all 19,440 reachable
+`verify-startup.cmd "D:\Warframe 2012"` passes 221 original-x86 comparisons,
+including 155 constructor comparisons, and exercises all 20,148 reachable
 instructions in the bounded group. All 20 Rust tests and five Python tests
 pass. Cache verification remains 44 framed entries, 12 unframed entries, one
 stored frame, and 192 compressed blocks across 25 archives. The headless asset
 check still loads the 43,708-byte SigninReward texture with a 256 x 32 top mip
 and three compressed frames.
 
-Last verified checkpoint: entry of constructor `0107B540`, after the first 1,154
-logical constructors have returned. Next: extend the bounded constructor range from
-`0107B540`, continuing to use table-derived targets and grouped parity checks,
+Last verified checkpoint: entry of constructor `0107C2C0`, after the first 1,195
+logical constructors have returned. Next: translate and verify the evidence-backed
+container initialization beginning at `009AFC10`, then continue from
+`0107C2C0` using table-derived targets and grouped parity checks,
 then execute the post-`__cinit` path continuously toward WinMain.
 The alternate positive-duration
 path in `0041D1F0` remains recorded at `0041D209`. Continue through
