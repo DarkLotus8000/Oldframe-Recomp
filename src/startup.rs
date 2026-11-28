@@ -937,6 +937,7 @@ pub fn run_checkpoints() -> Result<(), String> {
     run_constructor_batch_checkpoint(1159, 0x107b950)?;
     run_constructor_batch_checkpoint(1195, 0x107c2c0)?;
     run_constructor_batch_checkpoint(1196, 0x107c2e0)?;
+    run_constructor_batch_checkpoint(1197, 0x107c2f0)?;
     run_allocator_checkpoints()?;
     run_locale_checkpoints()?;
     Ok(())
