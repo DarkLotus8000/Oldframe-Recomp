@@ -223,7 +223,7 @@ impl Memory {
                 let descriptor = self.read32(stack);
                 let size = self.read32(stack + 4);
                 let count = self.read32(stack + 8);
-                if ![0x128f238, 0x129a4c8, 0x12a18a8, 0x1313c98, 0x12a79f0, 0x12cacec, 0x12cdb7c, 0x12cde28].contains(&descriptor) || count != 1 || size == 0
+                if ![0x128f238, 0x129a4c8, 0x12a18a8, 0x1313c98, 0x12a79f0, 0x12cacec, 0x12cdb7c, 0x12cde28, 0x12d0b1c].contains(&descriptor) || count != 1 || size == 0
                     || (descriptor == 0x129a4c8 && size != 8)
                     || (descriptor == 0x12a18a8 && size != 0x30)
                     || (descriptor == 0x1313c98 && size != 0x38)
@@ -231,6 +231,7 @@ impl Memory {
                     || (descriptor == 0x12cacec && ![8, 44].contains(&size))
                     || (descriptor == 0x12cdb7c && size != 8)
                     || (descriptor == 0x12cde28 && ![8, 20, 24, 36].contains(&size))
+                    || (descriptor == 0x12d0b1c && size != 32)
                 {
                     return Err(format!("unexpected game allocation {descriptor:#x}, {size}, {count}"));
                 }
@@ -938,6 +939,13 @@ pub fn run_checkpoints() -> Result<(), String> {
     run_constructor_batch_checkpoint(1195, 0x107c2c0)?;
     run_constructor_batch_checkpoint(1196, 0x107c2e0)?;
     run_constructor_batch_checkpoint(1197, 0x107c2f0)?;
+    run_constructor_batch_checkpoint(1199, 0x107c310)?;
+    run_constructor_batch_checkpoint(1200, 0x107c680)?;
+    run_constructor_batch_checkpoint(1202, 0x107ce90)?;
+    run_constructor_batch_checkpoint(1210, 0x107cf90)?;
+    run_constructor_batch_checkpoint(1213, 0x107cfc0)?;
+    run_constructor_batch_checkpoint(1214, 0x107d660)?;
+    run_constructor_batch_checkpoint(1234, 0x107dab0)?;
     run_allocator_checkpoints()?;
     run_locale_checkpoints()?;
     Ok(())

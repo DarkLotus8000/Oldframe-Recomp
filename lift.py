@@ -174,7 +174,7 @@ def translate(insn):
             return [f"r.xmm0 = m.read64({address(insn, source.mem)}) as _;"]
         if source.type == X86_OP_REG and insn.reg_name(source.reg) == "xmm0" and dest.type == X86_OP_MEM:
             return [f"m.write64({address(insn, dest.mem)}, r.xmm0 as u64);"]
-    if op == "movaps":
+    if op in ("movaps", "movups"):
         dest, source = operands
         if dest.type == X86_OP_REG and insn.reg_name(dest.reg) == "xmm0" and source.type == X86_OP_MEM:
             return [f"r.xmm0 = m.read128({address(insn, source.mem)});"]
