@@ -1,7 +1,8 @@
 """Focused synthetic PE tests for bounded recursive discovery (no game files)."""
 import struct
 import unittest
-from startup_lift import discover
+from capstone import Cs, CS_ARCH_X86, CS_MODE_32
+from startup_lift import discover, translate
 
 
 def pe(code):
@@ -18,6 +19,19 @@ def pe(code):
 
 
 class DiscoveryTests(unittest.TestCase):
+    def test_direction_flag_and_rep_movsd_translation(self):
+        decoder = Cs(CS_ARCH_X86, CS_MODE_32)
+        decoder.detail = True
+        cld, std, movsd = [next(decoder.disasm(code, 0x401000))
+                           for code in (b'\xfc', b'\xfd', b'\xf3\xa5')]
+        self.assertEqual(translate(cld), ['r.direction = false;'])
+        self.assertEqual(translate(std), ['r.direction = true;'])
+        body = '\n'.join(translate(movsd))
+        self.assertIn('if r.direction', body)
+        self.assertIn('wrapping_sub(4)', body)
+        self.assertIn('wrapping_add(4)', body)
+        self.assertTrue(body.endswith('r.ecx = 0;'))
+
     def test_signed_branch_requires_supported_flags(self):
         with self.assertRaisesRegex(ValueError, 'signed flag producer'):
             discover(pe(bytes.fromhex('83c0017c00c3')), 0x401000,

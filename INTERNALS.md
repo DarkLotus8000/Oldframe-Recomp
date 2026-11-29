@@ -1799,3 +1799,118 @@ Focused Ghidra analysis has already identified constructor 34's target
 `00446700` as an 18-instruction, single-basic-block initializer with one
 resolved direct callee and no unresolved calls (Evidence
 `ev_d0a45b89a0dc6be6be43b1babb9c9c7b73ceb36b7f313ee801f600933c828621`).
+
+## Constructors 1,197-1,234 and modified-page verification (2026-11-28)
+
+The bounded startup path now reaches constructor checkpoint `0107DAB0` after
+1,234 logical constructors. Constructor 1,197 executes translated PRNG-state
+initialization helper `00988790`. Constructors 1,200, 1,202, 1,210, and 1,214
+exercise grouped short-string initialization through translated helper
+`0098A660`; constructor 1,202 includes the verified 16-byte inline-to-heap
+transition, using the deterministic allocation fixture only for descriptor
+`012D0B1C`, size 32, count 1. Allocation failures and unused cleanup arms remain
+explicit discovery stops.
+
+Constructor 1,206 adds 128-bit `MOVAPS`/`MOVUPS` transfers and `REP MOVSD` for a
+64-byte stack-to-global copy. The generated register model now carries the x86
+Direction Flag: `CLD` and `STD` update it, and `REP MOVSD` increments or
+decrements ESI and EDI by four as required before clearing ECX. A synthetic
+Capstone/generator regression covers both flag instructions and both copy
+directions. The verified startup entry contract initializes DF clear, matching
+the Windows x86 process-entry condition, without baking forward-only behavior
+into the instruction translation.
+
+Generic constructor verification can now compare all modified memory pages for
+one selected checkpoint. Set `OLDFRAME_VERIFY_DIRTY_CHECKPOINT` to the decimal
+constructor number before invoking the debug verifier; Rust and Unicorn both
+snapshot the 20 MiB guest space after fixture setup, identify every changed
+4 KiB page, and compare the final FNV-1a page hashes. Routine runs leave this
+expensive check disabled. A mismatch reports the first differing page and both
+hashes, while existing fixed state, heap, callback, call, register, and stack
+comparisons remain available for byte-level reports. Constructor 1,234 passes:
+
+```cmd
+set OLDFRAME_VERIFY_DIRTY_CHECKPOINT=1234
+verify-startup-debug.cmd "D:\Warframe 2012"
+```
+
+The optimized milestone command `verify-startup.cmd "D:\Warframe 2012"`
+passes 230 original-x86 comparisons, including 164 constructor comparisons,
+and exercises all 21,814 admitted instructions. All 20 Rust tests and six
+Python tests pass. Cache verification remains 44 framed entries, 12 unframed
+entries, one stored frame, and 192 compressed blocks across 25 archives. The
+asset check still loads the 43,708-byte SigninReward texture with a 256 x 32
+top mip and three compressed frames.
+
+Last verified checkpoint: entry of constructor `0107DAB0`, after the first
+1,234 logical constructors have returned. Next: continue the table-derived,
+grouped scan from constructor 1,235 at `0107DAB0`, focus static analysis on the
+first changed call or control-flow boundary, complete the constructor table,
+and continue through `__cinit`, `__wincmdln` at `00F22689`, and WinMain at
+`00401140`. Continuous engine startup, the title/login screen, and UI input
+remain unverified. SpaceNinjaServer was not started or contacted.
+
+## Constructors 1,235-1,301 verified (2026-11-28)
+
+Automated table scanning grouped constructors 1,235-1,301 by their decoded call
+and branch shapes. The branch-free groups reuse the already verified `00425060`
+object initializer, `00423B10` scalar initializer, and CRT destructor
+registration. Constructors 1,257, 1,263-1,268, 1,277, and 1,278 reuse the
+translated paired-string/event-object path through `00415B30` and `004A1A30`.
+The three allocation-backed constructors at `0107E4D0`, `0107E5A0`, and
+`0107E670` allocate exactly one eight-byte callback record through descriptor
+`012E1930`; both Rust and Unicorn fixtures reject other sizes or counts.
+
+The grouped verifier first exposed discovered but untaken heap-string cleanup
+instructions. Those paths are now recorded explicitly at their original
+addresses, together with the three allocation-failure arms, instead of being
+silently counted as verified. The successful allocation, object fields,
+global pointers, destructor ordering, registers, heap state, and cumulative
+global memory match original x86 through checkpoint `0107F1F0`.
+
+`verify-startup.cmd "D:\Warframe 2012"` passes 235 original-x86
+comparisons, including 169 constructor comparisons, and exercises all 22,980
+admitted instructions. All 20 Rust tests and six Python generator tests pass. The optimized cache and
+asset regression also matches 44 framed entries, 12 unframed entries, one
+stored frame, 192 compressed blocks across 25 archives, and the 43,708-byte
+SigninReward asset.
+The next constructor is 1,302 at `0107F1F0`, the start of another known
+allocation-backed paired-string/event family. Continue grouped verification to
+the first changed helper or control-flow shape, then complete `__cinit` and
+advance toward `__wincmdln` at `00F22689` and WinMain at `00401140`.
+Continuous engine startup, title/login rendering, and UI input remain
+unverified.
+
+## Constructors 1,302-1,526 and template-copy helper verified (2026-11-28)
+
+Automated table scanning and grouped parity now reach checkpoint `01084C90`
+after 1,526 logical constructors. Most constructors reuse the established
+fixed-layout and paired-string/event shapes. The coverage gate identified 116
+untaken allocation-failure and heap-string cleanup entries in this range;
+each is retained as an address-specific discovery boundary rather than being
+counted as executed behavior.
+
+Constructor 1,341 at `01080180` is a tail jump to helper `01012050`. Focused
+IDA Pro 9.5 disassembly defines that helper as 15 instructions: it invokes CRT
+`memcpy` twice to copy the same 1,024-byte template at `012768B8` into the
+object at offsets 0 and `0x400`, then returns the object. Hex-Rays reports
+`BADCALL` at `0101205E`, so the pseudocode is unavailable; the implementation
+uses the complete disassembly plus original-x86 execution as evidence. The
+translated helper and a general byte-copy fixture reproduce both writes. The
+optional all-modified-page comparison also passes at checkpoint 1,373, proving
+the 0x800-byte object state outside the legacy fixed comparison window matches
+Unicorn.
+
+REA could not open its Ghidra provider because the installed Ghidra 12.1.4 is
+below the current adapter's required 12.2 release. This milestone therefore
+used the already analyzed IDA database and direct PE/Capstone scanning instead
+of claiming Ghidra evidence that was unavailable.
+
+`verify-startup-debug.cmd "D:\Warframe 2012"` passes 238 original-x86
+comparisons, including 172 constructor comparisons, and exercises all 27,961
+admitted instructions. All 20 Rust tests and six Python generator tests pass.
+The next constructor is 1,527 at `01084C90`; it uses the already verified
+`0041D560` duration initializer. Automated call-shape scanning finds no new
+direct helper through constructor 1,800. Continue grouped parity to the first
+changed control-flow or helper boundary, then complete `__cinit` and proceed to
+`__wincmdln` at `00F22689` and WinMain at `00401140`.

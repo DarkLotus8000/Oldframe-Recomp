@@ -1,5 +1,6 @@
 """Compare native translated startup with original x86 under identical API fixtures."""
 import argparse
+import os
 from pathlib import Path
 import struct
 import subprocess
@@ -16,10 +17,23 @@ from lift import pe_sections
 # Reversible stand-in used only by the deterministic startup fixture.
 STARTUP_FIXTURE_POINTER_XOR = 0xa5a55a5a
 ORIGINAL_X86_INSTRUCTION_BUDGET = 524288
-BATCHED_CONSTRUCTOR_CHECKPOINTS = {456, 457, 458, 459, 460, 465, 466, 471, 473, 476, 478, 479, 480, 483, 487, 491, 494, 500, 506, 512, 526, 555, 585, 625, 675, 688, 690, 724, 725, 736, 754, 778, 798, 807, 808, 847, 852, 854, 855, 864, 870, 880, 897, 916, 919, 928, 933, 940, 947, 952, 959, 968, 978, 999, 1009, 1021, 1072, 1125, 1126, 1130, 1154, 1155, 1159, 1195, 1196, 1197, 1199, 1200, 1202, 1210, 1213, 1214, 1234}
+BATCHED_CONSTRUCTOR_CHECKPOINTS = {456, 457, 458, 459, 460, 465, 466, 471, 473, 476, 478, 479, 480, 483, 487, 491, 494, 500, 506, 512, 526, 555, 585, 625, 675, 688, 690, 724, 725, 736, 754, 778, 798, 807, 808, 847, 852, 854, 855, 864, 870, 880, 897, 916, 919, 928, 933, 940, 947, 952, 959, 968, 978, 999, 1009, 1021, 1072, 1125, 1126, 1130, 1154, 1155, 1159, 1195, 1196, 1197, 1199, 1200, 1202, 1210, 1213, 1214, 1234, 1256, 1265, 1268, 1278, 1301, 1373, 1395, 1526}
 
 
-def original(image, initial, entropy, stop=CHECKPOINT, variant=0, previous=0xffffffff, runtime_variant=None, allocator_variant=None, locale_case=False, environment_variant=None, argv_case=False, envp_case=False, cinit_case=False, preinitializer_case=False, atexit_case=False, constructor_case=False, constructor_two_case=False, constructor_three_case=False, constructor_four_case=False, constructor_eight_case=False, constructor_nine_case=False, constructor_twelve_case=False, constructor_twenty_two_case=False, constructor_twenty_two_seed=0, constructor_twenty_four_case=False, constructor_twenty_five_case=False, constructor_thirty_two_case=False, constructor_thirty_three_case=False, constructor_thirty_seven_case=False, constructor_forty_one_case=False, constructor_forty_three_case=False, constructor_forty_four_case=False, constructor_forty_five_case=False, constructor_forty_six_case=False, constructor_forty_seven_case=False, constructor_forty_eight_case=False, constructor_forty_nine_case=False, constructor_fifty_case=False, constructor_fifty_one_case=False, constructor_fifty_two_case=False, constructor_fifty_three_case=False, constructor_fifty_five_case=False, constructor_fifty_six_case=False, constructor_fifty_seven_case=False, constructor_fifty_eight_case=False, constructor_fifty_nine_case=False, constructor_sixty_case=False, constructor_sixty_one_case=False, constructor_sixty_two_case=False, constructor_sixty_five_case=False, constructor_seventy_three_case=False, constructor_seventy_four_case=False, constructor_eighty_seven_case=False, constructor_ninety_one_case=False, constructor_ninety_two_case=False, constructor_one_hundred_two_case=False, constructor_one_hundred_ten_case=False, constructor_one_hundred_eleven_case=False, constructor_one_hundred_sixteen_case=False, constructor_one_hundred_seventeen_case=False, constructor_one_hundred_twenty_eight_case=False, constructor_one_hundred_twenty_nine_case=False, constructor_one_hundred_thirty_case=False, constructor_one_hundred_thirty_one_case=False, constructor_one_hundred_thirty_seven_case=False, constructor_one_hundred_forty_three_case=False, constructor_one_hundred_forty_four_case=False, constructor_one_hundred_forty_five_case=False, constructor_one_hundred_forty_six_case=False, constructor_one_hundred_forty_seven_case=False, constructor_one_hundred_forty_eight_case=False, constructor_one_hundred_fifty_case=False, constructor_one_hundred_fifty_four_case=False, constructor_one_hundred_fifty_six_case=False, constructor_one_hundred_sixty_four_case=False, constructor_one_hundred_sixty_eight_case=False, constructor_one_hundred_seventy_eight_case=False, constructor_one_hundred_eighty_five_case=False, constructor_one_hundred_eighty_seven_case=False, constructor_two_hundred_twenty_nine_case=False, constructor_two_hundred_thirty_three_case=False, constructor_two_hundred_sixty_seven_case=False, constructor_two_hundred_sixty_eight_case=False, constructor_two_hundred_eighty_four_case=False, constructor_three_hundred_five_case=False, constructor_three_hundred_twenty_one_case=False, constructor_three_hundred_twenty_six_case=False, constructor_three_hundred_thirty_six_case=False, constructor_three_hundred_forty_case=False, constructor_three_hundred_forty_five_case=False, constructor_three_hundred_fifty_four_case=False, constructor_three_hundred_eighty_eight_case=False, constructor_four_hundred_case=False, constructor_four_hundred_one_case=False, constructor_four_hundred_sixteen_case=False, constructor_four_hundred_fifty_four_case=False, constructor_four_hundred_fifty_five_case=False, constructor_four_hundred_fifty_six_case=False, constructor_four_hundred_fifty_seven_case=False, constructor_four_hundred_fifty_eight_case=False, constructor_four_hundred_fifty_nine_case=False, constructor_four_hundred_sixty_case=False, constructor_four_hundred_sixty_five_case=False, constructor_four_hundred_sixty_six_case=False, constructor_four_hundred_seventy_one_case=False, constructor_batch_case=False):
+def dirty_page_hashes(before, after, page_size=0x1000):
+    pages = []
+    for address in range(0, min(len(before), len(after)), page_size):
+        old, new = before[address:address+page_size], after[address:address+page_size]
+        if old == new:
+            continue
+        value = 0xcbf29ce484222325
+        for byte in new:
+            value = ((value ^ byte) * 0x100000001b3) & 0xffffffffffffffff
+        pages.append(f'{address:08x}:{value:016x}')
+    return ','.join(pages)
+
+
+def original(image, initial, entropy, stop=CHECKPOINT, variant=0, previous=0xffffffff, runtime_variant=None, allocator_variant=None, locale_case=False, environment_variant=None, argv_case=False, envp_case=False, cinit_case=False, preinitializer_case=False, atexit_case=False, constructor_case=False, constructor_two_case=False, constructor_three_case=False, constructor_four_case=False, constructor_eight_case=False, constructor_nine_case=False, constructor_twelve_case=False, constructor_twenty_two_case=False, constructor_twenty_two_seed=0, constructor_twenty_four_case=False, constructor_twenty_five_case=False, constructor_thirty_two_case=False, constructor_thirty_three_case=False, constructor_thirty_seven_case=False, constructor_forty_one_case=False, constructor_forty_three_case=False, constructor_forty_four_case=False, constructor_forty_five_case=False, constructor_forty_six_case=False, constructor_forty_seven_case=False, constructor_forty_eight_case=False, constructor_forty_nine_case=False, constructor_fifty_case=False, constructor_fifty_one_case=False, constructor_fifty_two_case=False, constructor_fifty_three_case=False, constructor_fifty_five_case=False, constructor_fifty_six_case=False, constructor_fifty_seven_case=False, constructor_fifty_eight_case=False, constructor_fifty_nine_case=False, constructor_sixty_case=False, constructor_sixty_one_case=False, constructor_sixty_two_case=False, constructor_sixty_five_case=False, constructor_seventy_three_case=False, constructor_seventy_four_case=False, constructor_eighty_seven_case=False, constructor_ninety_one_case=False, constructor_ninety_two_case=False, constructor_one_hundred_two_case=False, constructor_one_hundred_ten_case=False, constructor_one_hundred_eleven_case=False, constructor_one_hundred_sixteen_case=False, constructor_one_hundred_seventeen_case=False, constructor_one_hundred_twenty_eight_case=False, constructor_one_hundred_twenty_nine_case=False, constructor_one_hundred_thirty_case=False, constructor_one_hundred_thirty_one_case=False, constructor_one_hundred_thirty_seven_case=False, constructor_one_hundred_forty_three_case=False, constructor_one_hundred_forty_four_case=False, constructor_one_hundred_forty_five_case=False, constructor_one_hundred_forty_six_case=False, constructor_one_hundred_forty_seven_case=False, constructor_one_hundred_forty_eight_case=False, constructor_one_hundred_fifty_case=False, constructor_one_hundred_fifty_four_case=False, constructor_one_hundred_fifty_six_case=False, constructor_one_hundred_sixty_four_case=False, constructor_one_hundred_sixty_eight_case=False, constructor_one_hundred_seventy_eight_case=False, constructor_one_hundred_eighty_five_case=False, constructor_one_hundred_eighty_seven_case=False, constructor_two_hundred_twenty_nine_case=False, constructor_two_hundred_thirty_three_case=False, constructor_two_hundred_sixty_seven_case=False, constructor_two_hundred_sixty_eight_case=False, constructor_two_hundred_eighty_four_case=False, constructor_three_hundred_five_case=False, constructor_three_hundred_twenty_one_case=False, constructor_three_hundred_twenty_six_case=False, constructor_three_hundred_thirty_six_case=False, constructor_three_hundred_forty_case=False, constructor_three_hundred_forty_five_case=False, constructor_three_hundred_fifty_four_case=False, constructor_three_hundred_eighty_eight_case=False, constructor_four_hundred_case=False, constructor_four_hundred_one_case=False, constructor_four_hundred_sixteen_case=False, constructor_four_hundred_fifty_four_case=False, constructor_four_hundred_fifty_five_case=False, constructor_four_hundred_fifty_six_case=False, constructor_four_hundred_fifty_seven_case=False, constructor_four_hundred_fifty_eight_case=False, constructor_four_hundred_fifty_nine_case=False, constructor_four_hundred_sixty_case=False, constructor_four_hundred_sixty_five_case=False, constructor_four_hundred_sixty_six_case=False, constructor_four_hundred_seventy_one_case=False, constructor_batch_case=False, dirty_memory=False):
     base, sections = pe_sections(image)
     uc = Uc(UC_ARCH_X86, UC_MODE_32)
     uc.mem_map(0, 0x2000000)
@@ -233,7 +247,7 @@ def original(image, initial, entropy, stop=CHECKPOINT, variant=0, previous=0xfff
                     write(obj, destination); write(obj+8, requested)
                     heap_state['next'] = (destination+requested+1+15)&~15
                 result = obj
-            elif name == 'memmove':
+            elif name in ('memmove', 'memcpy'):
                 destination, source, count = read(sp+4), read(sp+8), read(sp+12)
                 uc.mem_write(destination, bytes(uc.mem_read(source, count)))
                 result = destination
@@ -340,7 +354,7 @@ def original(image, initial, entropy, stop=CHECKPOINT, variant=0, previous=0xfff
                 heap_state['next'] = (result+size+15)&~15
             elif name == 'game_allocate':
                 descriptor, size, count = read(sp+4), read(sp+8), read(sp+12)
-                if descriptor not in (0x128f238, 0x129a4c8, 0x12a18a8, 0x1313c98, 0x12a79f0, 0x12cacec, 0x12cdb7c, 0x12cde28, 0x12d0b1c) or count != 1 or not size or (descriptor == 0x129a4c8 and size != 8) or (descriptor == 0x12a18a8 and size != 0x30) or (descriptor == 0x1313c98 and size != 0x38) or (descriptor == 0x12a79f0 and size != 0x30) or (descriptor == 0x12cacec and size not in (8, 44)) or (descriptor == 0x12cdb7c and size != 8) or (descriptor == 0x12cde28 and size not in (8, 20, 24, 36)) or (descriptor == 0x12d0b1c and size != 32):
+                if descriptor not in (0x128f238, 0x129a4c8, 0x12a18a8, 0x1313c98, 0x12a79f0, 0x12cacec, 0x12cdb7c, 0x12cde28, 0x12d0b1c, 0x12e1930) or count != 1 or not size or (descriptor == 0x129a4c8 and size != 8) or (descriptor == 0x12a18a8 and size != 0x30) or (descriptor == 0x1313c98 and size != 0x38) or (descriptor == 0x12a79f0 and size != 0x30) or (descriptor == 0x12cacec and size not in (8, 44)) or (descriptor == 0x12cdb7c and size != 8) or (descriptor == 0x12cde28 and size not in (8, 20, 24, 36)) or (descriptor == 0x12d0b1c and size != 32) or (descriptor == 0x12e1930 and size != 8):
                     raise RuntimeError(f'unexpected original game allocation {[descriptor, size, count]}')
                 result = 0 if descriptor == 0x129a4c8 and (constructor_one_hundred_thirty_one_case == 2 or constructor_one_hundred_thirty_seven_case == 2 or constructor_one_hundred_forty_three_case == 2 or constructor_one_hundred_forty_four_case == 2 or constructor_one_hundred_fifty_case == 2) else heap_state['next']
                 total = size * count
@@ -450,6 +464,7 @@ def original(image, initial, entropy, stop=CHECKPOINT, variant=0, previous=0xfff
             uc.reg_write(UC_X86_REG_EAX, result)
             uc.reg_write(UC_X86_REG_EIP, read(sp))
             uc.reg_write(UC_X86_REG_ESP, sp+4+(0 if slot in CDECL_IMPORTS else argc*4))
+    dirty_before = bytes(uc.mem_read(0, 0x1400000)) if dirty_memory else None
     uc.hook_add(UC_HOOK_CODE, hook)
     uc.emu_start(start, 0x1ffffff, count=ORIGINAL_X86_INSTRUCTION_BUDGET)
     if uc.reg_read(UC_X86_REG_EIP) != stop:
@@ -477,10 +492,11 @@ def original(image, initial, entropy, stop=CHECKPOINT, variant=0, previous=0xfff
     if constructor_batch_case:
         encoded_begin, encoded_end = read(0x1359da8), read(0x1359da4)
         begin, end = encoded_begin ^ STARTUP_FIXTURE_POINTER_XOR, encoded_end ^ STARTUP_FIXTURE_POINTER_XOR
+        dirty = dirty_page_hashes(dirty_before, bytes(uc.mem_read(0, 0x1400000))) if dirty_memory else '-'
         return ((uc.reg_read(UC_X86_REG_ESP), uc.reg_read(UC_X86_REG_EBP), uc.reg_read(UC_X86_REG_EAX),
                  heap_state['next'], bytes(uc.mem_read(0x1327000, 0x1000)).hex(),
                  bytes(uc.mem_read(0x80000, heap_state['next']-0x80000)).hex(),
-                 bytes(uc.mem_read(begin, end-begin)).hex(), calls), visited)
+                 bytes(uc.mem_read(begin, end-begin)).hex(), dirty, calls), visited)
     if constructor_four_hundred_sixty_five_case:
         encoded_begin, encoded_end = read(0x1359da8), read(0x1359da4)
         begin, end = encoded_begin ^ STARTUP_FIXTURE_POINTER_XOR, encoded_end ^ STARTUP_FIXTURE_POINTER_XOR
@@ -1071,6 +1087,7 @@ def main():
     parser.add_argument('--native', type=Path, default=Path('target/release/warframe-u51-decoder-recomp.exe'))
     args = parser.parse_args()
     image = args.executable.read_bytes()
+    dirty_checkpoint = int(os.environ.get('OLDFRAME_VERIFY_DIRTY_CHECKPOINT', '0'))
     if hashlib.sha256(image).hexdigest() != DIGEST:
         raise RuntimeError('reference executable hash mismatch')
     output = subprocess.check_output([str(args.native.resolve()), '.', '--startup'], text=True)
@@ -1081,14 +1098,23 @@ def main():
                 and int(line.split('_')[2]) in BATCHED_CONSTRUCTOR_CHECKPOINTS):
             number = int(line.split('_')[2])
             fields = dict(item.split('=') for item in line.split()[1:]); stop = int(fields['stop'], 16)
-            expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, constructor_batch_case=True)
-            actual = tuple(int(fields[key],16) for key in ('stack','frame','eax','next')) + (fields['state'], fields['heap'], fields['callbacks'], [int(x,16) for x in fields['calls'].split(',') if x])
+            track_dirty = number == dirty_checkpoint
+            expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, constructor_batch_case=True, dirty_memory=track_dirty)
+            actual = tuple(int(fields[key],16) for key in ('stack','frame','eax','next')) + (fields['state'], fields['heap'], fields['callbacks'], fields['dirty'], [int(x,16) for x in fields['calls'].split(',') if x])
             if actual != expected:
-                names = ('stack', 'frame', 'eax', 'next', 'state@01327000', 'heap@00080000', 'callbacks', 'calls')
+                names = ('stack', 'frame', 'eax', 'next', 'state@01327000', 'heap@00080000', 'callbacks', 'dirty-pages', 'calls')
                 for name, actual_value, expected_value in zip(names, actual, expected):
                     if actual_value == expected_value:
                         continue
                     if isinstance(actual_value, str) and isinstance(expected_value, str):
+                        if name == 'dirty-pages':
+                            actual_pages = actual_value.split(',') if actual_value != '-' else []
+                            expected_pages = expected_value.split(',') if expected_value != '-' else []
+                            limit = min(len(actual_pages), len(expected_pages))
+                            offset = next((i for i in range(limit) if actual_pages[i] != expected_pages[i]), limit)
+                            actual_page = actual_pages[offset] if offset < len(actual_pages) else '<end>'
+                            expected_page = expected_pages[offset] if offset < len(expected_pages) else '<end>'
+                            raise RuntimeError(f'constructor batch {number} first divergence: dirty-pages[{offset}] actual={actual_page} original={expected_page}')
                         limit = min(len(actual_value), len(expected_value)) // 2
                         offset = next((i for i in range(limit) if actual_value[2*i:2*i+2] != expected_value[2*i:2*i+2]), limit)
                         actual_byte = actual_value[2*offset:2*offset+2] if offset < len(actual_value)//2 else '<end>'

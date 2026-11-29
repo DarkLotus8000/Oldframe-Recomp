@@ -223,7 +223,7 @@ impl Memory {
                 let descriptor = self.read32(stack);
                 let size = self.read32(stack + 4);
                 let count = self.read32(stack + 8);
-                if ![0x128f238, 0x129a4c8, 0x12a18a8, 0x1313c98, 0x12a79f0, 0x12cacec, 0x12cdb7c, 0x12cde28, 0x12d0b1c].contains(&descriptor) || count != 1 || size == 0
+                if ![0x128f238, 0x129a4c8, 0x12a18a8, 0x1313c98, 0x12a79f0, 0x12cacec, 0x12cdb7c, 0x12cde28, 0x12d0b1c, 0x12e1930].contains(&descriptor) || count != 1 || size == 0
                     || (descriptor == 0x129a4c8 && size != 8)
                     || (descriptor == 0x12a18a8 && size != 0x30)
                     || (descriptor == 0x1313c98 && size != 0x38)
@@ -232,6 +232,7 @@ impl Memory {
                     || (descriptor == 0x12cdb7c && size != 8)
                     || (descriptor == 0x12cde28 && ![8, 20, 24, 36].contains(&size))
                     || (descriptor == 0x12d0b1c && size != 32)
+                    || (descriptor == 0x12e1930 && size != 8)
                 {
                     return Err(format!("unexpected game allocation {descriptor:#x}, {size}, {count}"));
                 }
@@ -447,7 +448,7 @@ impl Memory {
                 self.heap_next = (end + 15) & !15;
                 Ok(ecx)
             }
-            0xf18440 => {
+            0xf18440 | 0xf17d50 => {
                 let destination = self.read32(stack);
                 let source = self.read32(stack + 4);
                 let count = self.read32(stack + 8) as usize;
@@ -946,6 +947,14 @@ pub fn run_checkpoints() -> Result<(), String> {
     run_constructor_batch_checkpoint(1213, 0x107cfc0)?;
     run_constructor_batch_checkpoint(1214, 0x107d660)?;
     run_constructor_batch_checkpoint(1234, 0x107dab0)?;
+    run_constructor_batch_checkpoint(1256, 0x107e0f0)?;
+    run_constructor_batch_checkpoint(1265, 0x107e4d0)?;
+    run_constructor_batch_checkpoint(1268, 0x107e740)?;
+    run_constructor_batch_checkpoint(1278, 0x107eb20)?;
+    run_constructor_batch_checkpoint(1301, 0x107f1f0)?;
+    run_constructor_batch_checkpoint(1373, 0x10811e0)?;
+    run_constructor_batch_checkpoint(1395, 0x10818e0)?;
+    run_constructor_batch_checkpoint(1526, 0x1084c90)?;
     run_allocator_checkpoints()?;
     run_locale_checkpoints()?;
     Ok(())
@@ -2530,6 +2539,11 @@ fn run_constructor_batch_checkpoint(number: u32, stop: u32) -> Result<(), String
     let mut m = seh_memory(0, 0xffffffff);
     m.write32(0x1317f10, 1);
     m.write32(0x1317f18, 42);
+    let track_dirty = std::env::var("OLDFRAME_VERIFY_DIRTY_CHECKPOINT")
+        .ok()
+        .and_then(|value| value.parse::<u32>().ok())
+        == Some(number);
+    let before = track_dirty.then(|| m.bytes.clone());
     translated::run(&mut m, stop)?;
     let state = m.bytes[0x1327000..0x1328000]
         .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
@@ -2539,10 +2553,23 @@ fn run_constructor_batch_checkpoint(number: u32, stop: u32) -> Result<(), String
     let end = m.read32(0x1359da4) ^ STARTUP_FIXTURE_POINTER_XOR;
     let callbacks = m.bytes[begin as usize..end as usize]
         .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
-    println!("STARTUP_CONSTRUCTOR_{number:03}_READY stop={stop:08x} stack={:08x} frame={:08x} eax={:08x} next={:08x} state={state} heap={heap} callbacks={callbacks} calls={}",
+    let dirty = before.as_ref().map_or_else(|| "-".into(), |before| dirty_page_hashes(before, &m.bytes));
+    println!("STARTUP_CONSTRUCTOR_{number:03}_READY stop={stop:08x} stack={:08x} frame={:08x} eax={:08x} next={:08x} state={state} heap={heap} callbacks={callbacks} dirty={dirty} calls={}",
         m.stack, m.frame, m.eax, m.heap_next,
         m.calls.iter().map(|slot| format!("{slot:08x}")).collect::<Vec<_>>().join(","));
     Ok(())
+}
+
+fn dirty_page_hashes(before: &[u8], after: &[u8]) -> String {
+    const PAGE_SIZE: usize = 0x1000;
+    before.chunks(PAGE_SIZE).zip(after.chunks(PAGE_SIZE)).enumerate()
+        .filter(|(_, (old, new))| old != new)
+        .map(|(page, (_, bytes))| {
+            let hash = bytes.iter().fold(0xcbf29ce484222325u64, |hash, byte|
+                (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3));
+            format!("{:08x}:{hash:016x}", page * PAGE_SIZE)
+        })
+        .collect::<Vec<_>>().join(",")
 }
 
 fn run_seh_checkpoints() -> Result<(), String> {
