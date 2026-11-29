@@ -1914,3 +1914,90 @@ The next constructor is 1,527 at `01084C90`; it uses the already verified
 direct helper through constructor 1,800. Continue grouped parity to the first
 changed control-flow or helper boundary, then complete `__cinit` and proceed to
 `__wincmdln` at `00F22689` and WinMain at `00401140`.
+
+The optimized checkpoint-1,526 milestone subsequently passed
+`verify-startup.cmd "D:\Warframe 2012"`. Its release build completed in 23m09s;
+all 20 Rust tests, six Python generator tests, 238 original-x86 comparisons,
+and all 27,961 admitted instructions passed. Cache and asset regression results
+remain 44 whole entries, 12 unframed entries, one stored frame, 192 compressed
+blocks across 25 archives, and the 43,708-byte 256 x 32 SigninReward texture.
+The optional whole-memory check also passes at checkpoint 1,526.
+
+## Constructors 1,527-1,600 and byte-level dirty-page diagnosis (2026-11-29)
+
+Table-derived grouped verification now reaches checkpoint `010861A0` after
+1,600 logical constructors. This range reuses established initializer shapes.
+Constructor 1,527 invokes the known `0041D560` duration boundary with object
+`01345FB0` and float bits `3D888889`; original x86 stores the integer value 2.
+The deterministic Rust fixture admits that exact object/value pair. A later
+paired-string/event initializer allocates one eight-byte record using descriptor
+`012EA368`; both Rust and Unicorn fixtures reject other sizes or counts.
+The untaken allocation-failure entry at `01084E57` and heap-string cleanup entry
+at `01084E6C` are explicit discovery boundaries.
+
+The all-modified-page comparison initially found a mismatch on page `01345000`
+that the fixed snapshots did not cover. Optional environment variable
+`OLDFRAME_VERIFY_DIRTY_PAGE` now includes one selected page's bytes in the
+otherwise hash-only comparison, allowing the mismatch report to identify the
+first differing guest address and values. It reported
+`memory[01345FB0] actual=03 original=02`; correcting the duration fixture to 2
+made the whole-memory checkpoint pass:
+
+```cmd
+set OLDFRAME_VERIFY_DIRTY_CHECKPOINT=1600
+verify-startup-debug.cmd "D:\Warframe 2012"
+```
+
+The debug verifier passes 239 original-x86 comparisons, including 173 generic
+constructor comparisons, and exercises all 28,967 admitted instructions. The
+last optimized cache/asset milestone remains checkpoint 1,526; a new release
+build was deliberately not repeated after this debug-only grouped extension.
+
+Ghidra 12.2 is installed at `C:\Tools\ghidra_12.2_PUBLIC`, but the connected REA
+server still resolves `GHIDRA_INSTALL_DIR` to the removed 12.1.4 directory and
+reports `provider_unavailable`. REA therefore has not yet recognized the upgrade;
+this run used direct PE/Capstone analysis and existing IDA evidence. Restarting
+the REA MCP host with the updated environment is the remaining provider setup
+step.
+
+Last verified checkpoint: entry of constructor 1,601 at `010861A0`, after 1,600
+logical constructors have returned. Continue grouped verification toward the
+already scanned constructor 1,800 boundary, then finish `__cinit` and advance to
+`__wincmdln` at `00F22689` and WinMain at `00401140`. Continuous engine startup,
+the title/login screen, and UI input remain unverified.
+
+
+## Constructors 1,601-1,650 and Ghidra 12.2 provider (2026-11-29)
+
+Generic grouped verification reaches checkpoint `01087B00`, after 1,650 logical
+constructors. Direct PE/Capstone scanning found only established callees in
+this group. The coverage gate exposed 40 untaken allocation-failure and
+heap-string cleanup entries; their disassembled patterns were checked and their
+addresses retained as explicit discovery stops. No new host substitute was
+introduced.
+
+With `OLDFRAME_VERIFY_DIRTY_CHECKPOINT=1650`, `verify-startup-debug.cmd`
+passes 240 original-x86 comparisons (174 constructor comparisons), including
+whole-memory modified-page equality, and exercises all 30,411 admitted
+instructions. All 20 Rust tests and six Python generator tests pass. Original
+x86 exceeded its former 524,288-instruction harness budget at `010874C3`; the
+bounded verification budget is now 1,048,576. This is a test safeguard, not a
+future continuous-runtime limit. The last optimized cache/asset milestone
+remains checkpoint 1,526.
+
+After the environment update and Codex restart, REA successfully opens the
+reference PE with `provider_id=ghidra`. The running headless process uses
+`C:\Tools\ghidra_12.2_PUBLIC` and Microsoft JDK `25.0.5.103-hotspot`; the
+installation reports Ghidra 12.2 and minimum Java 25. A focused summary request
+for constructor `010861A0` completed initial provider analysis but reported
+`procedure_not_found`: this table entry was not recovered as a Ghidra function.
+A subsequent focused check at known function `004A5C60` succeeded and returned
+4,597 pseudocode code units, confirming decompilation under Ghidra 12.2
+(Evidence `ev_fa8d6e788fd6d576407e236039704c6dfb80fa36310aea2ea012612d075713d0`).
+The provider reports unresolved terminal calls, so the output is evidence only,
+not a replacement for original-x86 parity. Evidence was exported to an ignored
+local log before closing the ephemeral Windows analysis session.
+
+Next: constructor 1,651 at `01087B00`, continuing grouped parity toward the
+already scanned 1,800 boundary, then completion of CRT initialization and
+WinMain. Continuous engine startup and title/login input remain unverified.
