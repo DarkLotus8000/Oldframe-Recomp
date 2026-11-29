@@ -16,16 +16,26 @@ from lift import pe_sections
 
 # Reversible stand-in used only by the deterministic startup fixture.
 STARTUP_FIXTURE_POINTER_XOR = 0xa5a55a5a
-ORIGINAL_X86_INSTRUCTION_BUDGET = 1048576
-BATCHED_CONSTRUCTOR_CHECKPOINTS = {456, 457, 458, 459, 460, 465, 466, 471, 473, 476, 478, 479, 480, 483, 487, 491, 494, 500, 506, 512, 526, 555, 585, 625, 675, 688, 690, 724, 725, 736, 754, 778, 798, 807, 808, 847, 852, 854, 855, 864, 870, 880, 897, 916, 919, 928, 933, 940, 947, 952, 959, 968, 978, 999, 1009, 1021, 1072, 1125, 1126, 1130, 1154, 1155, 1159, 1195, 1196, 1197, 1199, 1200, 1202, 1210, 1213, 1214, 1234, 1256, 1265, 1268, 1278, 1301, 1373, 1395, 1526, 1600, 1650, 1886}
+ORIGINAL_X86_INSTRUCTION_BUDGET = int(
+    os.environ.get('OLDFRAME_ORIGINAL_X86_BUDGET', '1048576'), 0)
+if not 524288 <= ORIGINAL_X86_INSTRUCTION_BUDGET <= 16777216:
+    raise ValueError(
+        'OLDFRAME_ORIGINAL_X86_BUDGET must be between 524288 and 16777216')
+BATCHED_CONSTRUCTOR_CHECKPOINTS = {456, 457, 458, 459, 460, 465, 466, 471, 473, 476, 478, 479, 480, 483, 487, 491, 494, 500, 506, 512, 526, 555, 585, 625, 675, 688, 690, 724, 725, 736, 754, 778, 798, 807, 808, 847, 852, 854, 855, 864, 870, 880, 897, 916, 919, 928, 933, 940, 947, 952, 959, 968, 978, 999, 1009, 1021, 1072, 1125, 1126, 1130, 1154, 1155, 1159, 1195, 1196, 1197, 1199, 1200, 1202, 1210, 1213, 1214, 1234, 1256, 1265, 1268, 1278, 1301, 1373, 1395, 1526, 1600, 1650, 1886, 1887, 1891, 1892, 1986, 1987, 2037, 2144, 2213, 2290}
 
 
-def dirty_page_hashes(before, after, page_size=0x1000):
+def dirty_page_hashes(before, after, live_stack, page_size=0x1000):
     detailed = os.environ.get('OLDFRAME_VERIFY_DIRTY_PAGE')
     detailed_page = int(detailed, 16) if detailed else None
     pages = []
     for address in range(0, min(len(before), len(after)), page_size):
-        old, new = before[address:address+page_size], after[address:address+page_size]
+        old = before[address:address+page_size]
+        new = bytearray(after[address:address+page_size])
+        if address < live_stack and address + len(new) > 0x10000:
+            start = max(0, 0x10000-address)
+            end = min(len(new), live_stack-address)
+            new[start:end] = old[start:end]
+        new = bytes(new)
         if old == new:
             continue
         value = 0xcbf29ce484222325
@@ -357,7 +367,7 @@ def original(image, initial, entropy, stop=CHECKPOINT, variant=0, previous=0xfff
                 heap_state['next'] = (result+size+15)&~15
             elif name == 'game_allocate':
                 descriptor, size, count = read(sp+4), read(sp+8), read(sp+12)
-                if descriptor not in (0x128f238, 0x129a4c8, 0x12a18a8, 0x1313c98, 0x12a79f0, 0x12cacec, 0x12cdb7c, 0x12cde28, 0x12d0b1c, 0x12e1930, 0x12ea368) or count != 1 or not size or (descriptor == 0x129a4c8 and size != 8) or (descriptor == 0x12a18a8 and size != 0x30) or (descriptor == 0x1313c98 and size != 0x38) or (descriptor == 0x12a79f0 and size != 0x30) or (descriptor == 0x12cacec and size not in (8, 44)) or (descriptor == 0x12cdb7c and size != 8) or (descriptor == 0x12cde28 and size not in (8, 20, 24, 36)) or (descriptor == 0x12d0b1c and size != 32) or (descriptor == 0x12e1930 and size != 8) or (descriptor == 0x12ea368 and size != 8):
+                if descriptor not in (0x128f238, 0x129a4c8, 0x12a18a8, 0x1313c98, 0x12a79f0, 0x12cacec, 0x12cdb7c, 0x12cde28, 0x12d0b1c, 0x12e1930, 0x12ea368, 0x130f57c) or count != 1 or not size or (descriptor == 0x129a4c8 and size != 8) or (descriptor == 0x12a18a8 and size != 0x30) or (descriptor == 0x1313c98 and size != 0x38) or (descriptor == 0x12a79f0 and size != 0x30) or (descriptor == 0x12cacec and size not in (8, 44)) or (descriptor == 0x12cdb7c and size != 8) or (descriptor == 0x12cde28 and size not in (8, 20, 24, 36)) or (descriptor == 0x12d0b1c and size != 32) or (descriptor == 0x12e1930 and size != 8) or (descriptor == 0x12ea368 and size != 8) or (descriptor == 0x130f57c and size != 8):
                     raise RuntimeError(f'unexpected original game allocation {[descriptor, size, count]}')
                 result = 0 if descriptor == 0x129a4c8 and (constructor_one_hundred_thirty_one_case == 2 or constructor_one_hundred_thirty_seven_case == 2 or constructor_one_hundred_forty_three_case == 2 or constructor_one_hundred_forty_four_case == 2 or constructor_one_hundred_fifty_case == 2) else heap_state['next']
                 total = size * count
@@ -495,7 +505,8 @@ def original(image, initial, entropy, stop=CHECKPOINT, variant=0, previous=0xfff
     if constructor_batch_case:
         encoded_begin, encoded_end = read(0x1359da8), read(0x1359da4)
         begin, end = encoded_begin ^ STARTUP_FIXTURE_POINTER_XOR, encoded_end ^ STARTUP_FIXTURE_POINTER_XOR
-        dirty = dirty_page_hashes(dirty_before, bytes(uc.mem_read(0, 0x1400000))) if dirty_memory else '-'
+        live_stack = uc.reg_read(UC_X86_REG_ESP)
+        dirty = dirty_page_hashes(dirty_before, bytes(uc.mem_read(0, 0x1400000)), live_stack) if dirty_memory else '-'
         return ((uc.reg_read(UC_X86_REG_ESP), uc.reg_read(UC_X86_REG_EBP), uc.reg_read(UC_X86_REG_EAX),
                  heap_state['next'], bytes(uc.mem_read(0x1327000, 0x1000)).hex(),
                  bytes(uc.mem_read(0x80000, heap_state['next']-0x80000)).hex(),

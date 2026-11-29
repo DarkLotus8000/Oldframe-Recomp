@@ -7,7 +7,11 @@ import lift
 
 ENTRY = 0xF17D46
 CHECKPOINT = 0xF17BD9
-TRANSLATED_STARTUP_EXECUTION_BUDGET = 524288
+TRANSLATED_STARTUP_EXECUTION_BUDGET = int(
+    os.environ.get('OLDFRAME_TRANSLATED_STARTUP_BUDGET', '1048576'), 0)
+if not 524288 <= TRANSLATED_STARTUP_EXECUTION_BUDGET <= 16777216:
+    raise ValueError(
+        'OLDFRAME_TRANSLATED_STARTUP_BUDGET must be between 524288 and 16777216')
 STARTUP_DISCOVERY_INSTRUCTION_LIMIT = int(
     os.environ.get('OLDFRAME_STARTUP_DISCOVERY_LIMIT', '65536'), 0)
 if not 16384 <= STARTUP_DISCOVERY_INSTRUCTION_LIMIT <= 1048576:
@@ -35,6 +39,12 @@ STOPS = {0xF23011, 0xF23016, 0xF17C56, 0xF22EB4, 0xF17C67,
          0xF18265, 0xF182AA,
          0x423B34,
          0x423AD7,
+         # Untaken allocation-failure and heap-string cleanup arms in the
+         # constructor 2145-2213 batch.
+         0x108ECD7, 0x108ECEC, 0x108EDA7, 0x108EDBC,
+         0x108EE59, 0x108EEF9,
+         0x1090057, 0x109006C, 0x1090127, 0x109013C,
+         0x10911DA,
          0x10676F3,
          0x10683E3,
          0x106847C,
@@ -230,6 +240,26 @@ STOPS = {0xF23011, 0xF23016, 0xF17C56, 0xF22EB4, 0xF17C67,
          0x1087467, 0x108747C, 0x1087537, 0x108754C,
          0x1087607, 0x10876D7, 0x10876EC, 0x1087789,
          0x1087829, 0x1087969, 0x1087A09, 0x1087AA9,
+         # Untaken allocation failures and heap-string cleanup, constructors 1651-1886.
+         0x1087B49, 0x1087EC7, 0x1087EDC, 0x1087F97, 0x1087FAC,
+         0x1088067, 0x108807C, 0x1088119, 0x10882C7, 0x10882DC,
+         0x1088397, 0x10883AC, 0x1088449, 0x1088577, 0x108858C,
+         0x10885AD, 0x1088647, 0x108865C, 0x108867D, 0x1088717,
+         0x108872C, 0x108874D, 0x10887E7, 0x10887FC, 0x108881D,
+         0x10888B7, 0x10888CC, 0x1088987, 0x108899C, 0x1088A57,
+         0x1088A6C, 0x1088B27, 0x1088B3C, 0x1088BD9, 0x1088C79,
+         0x1088D19, 0x1088DB9, 0x1088E59, 0x1088EF9, 0x1088F99,
+         0x1089777, 0x108978C, 0x1089847, 0x108985C, 0x108B6DA,
+         0x108B72A, 0x108B77A,
+         # Default ServerStartupArgs destructor: empty vectors, shared defaults,
+         # and inline small string make these cleanup branches untaken.
+         0x915633, 0x91564D, 0x915667, 0x915683,
+         0x91569C, 0x9156B1, 0x9156CA, 0x9156E0, 0x9156E6,
+         # Empty source vectors skip allocation and element copying.
+         0x81D2A8, 0x422F48,
+         # Inline small-string cleanup is untaken in constructors 1893-1986.
+         0x108CF9A, 0x108CFEA,
+         0x108D2BA,
          0x1067529,
          0xF2D4F3, 0xF1A754, 0xF303A5, 0xF303E3, 0xF21D4B, 0xF22AC4,
          0xF21E59, 0xF21F70}
@@ -260,7 +290,13 @@ RANGES = ((ENTRY, ENTRY + 10), (0xF23039, 0xF230D4),
           (0x1067260, 0x106726A), (0x402B40, 0x402B79),
           (0x1067270, 0x10672B7), (0x10672C0, 0x10672CC),
           (0x10672D0, 0x10672DC),
-          (0x10672E0, 0x108B7A0), (0x4172E0, 0x41739C),
+          (0x10672E0, 0x10912D9), (0x4172E0, 0x41739C),
+          (0x102CE00, 0x102CE13),
+          (0x43A170, 0x43A20B),
+          (0x43F080, 0x43F164),
+          (0x9155A0, 0x915615), (0xCAF340, 0xCAF3AF),
+          (0x914420, 0x9144E1), (0x915620, 0x9156F7),
+          (0x81D280, 0x81D2F0), (0x422F20, 0x422F90),
           (0x9AFC10, 0x9AFE10),
           (0x988790, 0x98886D),
           (0x98A660, 0x98A75A),
@@ -408,6 +444,83 @@ def startup_indirect_targets(image, ranges):
 def translate(insn):
     """Startup arithmetic that can report a guest divide fault to its caller."""
     args = insn.operands
+    if insn.mnemonic == 'fld' and len(args) == 1 and args[0].type == lift.X86_OP_MEM and args[0].size == 4:
+        source = lift.address(insn, args[0].mem)
+        return ['r.x87_st1 = r.x87_st0;',
+                f'r.x87_st0 = f64::from(f32::from_bits(m.read32({source})));']
+    if insn.mnemonic == 'fsincos':
+        return ['let (sin, cos) = r.x87_st0.sin_cos();',
+                'r.x87_st0 = cos;', 'r.x87_st1 = sin;']
+    if insn.mnemonic == 'fstp' and len(args) == 1 and args[0].type == lift.X86_OP_MEM and args[0].size == 4:
+        destination = lift.address(insn, args[0].mem)
+        return [f'm.write32({destination}, (r.x87_st0 as f32).to_bits());',
+                'r.x87_st0 = r.x87_st1;', 'r.x87_st1 = 0.0;']
+    if insn.mnemonic == 'movss' and len(args) == 2:
+        destination, source = args
+        if destination.type == lift.X86_OP_REG and insn.reg_name(destination.reg).startswith('xmm') and source.type == lift.X86_OP_MEM:
+            return [f'r.{insn.reg_name(destination.reg)} = u128::from(m.read32({lift.address(insn, source.mem)}));']
+        if destination.type == lift.X86_OP_MEM and source.type == lift.X86_OP_REG and insn.reg_name(source.reg).startswith('xmm'):
+            return [f'm.write32({lift.address(insn, destination.mem)}, r.{insn.reg_name(source.reg)} as u32);']
+    if insn.mnemonic == 'movaps' and len(args) == 2 and all(
+            arg.type == lift.X86_OP_REG and insn.reg_name(arg.reg).startswith('xmm') for arg in args):
+        return [f'r.{insn.reg_name(args[0].reg)} = r.{insn.reg_name(args[1].reg)};']
+    if insn.mnemonic == 'movaps' and len(args) == 2:
+        destination, source = args
+        if destination.type == lift.X86_OP_REG and insn.reg_name(destination.reg).startswith('xmm') and source.type == lift.X86_OP_MEM:
+            return [f'r.{insn.reg_name(destination.reg)} = m.read128({lift.address(insn, source.mem)});']
+        if destination.type == lift.X86_OP_MEM and source.type == lift.X86_OP_REG and insn.reg_name(source.reg).startswith('xmm'):
+            return [f'm.write128({lift.address(insn, destination.mem)}, r.{insn.reg_name(source.reg)});']
+    if insn.mnemonic == 'xorps' and len(args) == 2 and args[0].type == lift.X86_OP_REG:
+        destination = insn.reg_name(args[0].reg)
+        if destination.startswith('xmm') and args[1].type == lift.X86_OP_REG and args[0].reg == args[1].reg:
+            return [f'r.{destination} = 0;']
+        if destination.startswith('xmm') and args[1].type == lift.X86_OP_MEM:
+            return [f'r.{destination} ^= m.read128({lift.address(insn, args[1].mem)});']
+    if insn.mnemonic in ('addss', 'subss', 'divss') and len(args) == 2 and args[0].type == lift.X86_OP_REG:
+        destination = insn.reg_name(args[0].reg)
+        if destination.startswith('xmm'):
+            source = (f'r.{insn.reg_name(args[1].reg)} as u32'
+                      if args[1].type == lift.X86_OP_REG
+                      else f'm.read32({lift.address(insn, args[1].mem)})')
+            operator = {'addss': '+', 'subss': '-', 'divss': '/'}[insn.mnemonic]
+            return [f'let lhs = f32::from_bits(r.{destination} as u32);',
+                    f'let rhs = f32::from_bits({source});',
+                    f'let result = (lhs {operator} rhs).to_bits();',
+                    f'r.{destination} = (r.{destination} & (!0u128 << 32)) | u128::from(result);']
+    if insn.mnemonic == 'unpcklps' and len(args) == 2 and all(
+            arg.type == lift.X86_OP_REG and insn.reg_name(arg.reg).startswith('xmm') for arg in args):
+        destination, source = (insn.reg_name(arg.reg) for arg in args)
+        return [f'let destination = r.{destination};', f'let source = r.{source};',
+                f'r.{destination} = (destination & 0xffffffff) | ((source & 0xffffffff) << 32)'
+                ' | (((destination >> 32) & 0xffffffff) << 64)'
+                ' | (((source >> 32) & 0xffffffff) << 96);']
+    if insn.mnemonic == 'shufps' and len(args) == 3 and all(
+            arg.type == lift.X86_OP_REG and insn.reg_name(arg.reg).startswith('xmm') for arg in args[:2]):
+        destination, source = (insn.reg_name(arg.reg) for arg in args[:2])
+        control = args[2].imm
+        lanes = [(control >> shift) & 3 for shift in (0, 2, 4, 6)]
+        return [f'let destination = r.{destination};', f'let source = r.{source};',
+                f'r.{destination} = ((destination >> {lanes[0] * 32}) & 0xffffffff)'
+                f' | (((destination >> {lanes[1] * 32}) & 0xffffffff) << 32)'
+                f' | (((source >> {lanes[2] * 32}) & 0xffffffff) << 64)'
+                f' | (((source >> {lanes[3] * 32}) & 0xffffffff) << 96);']
+    if insn.mnemonic in ('addps', 'divps') and len(args) == 2 and all(
+            arg.type == lift.X86_OP_REG and insn.reg_name(arg.reg).startswith('xmm') for arg in args):
+        destination, source = (insn.reg_name(arg.reg) for arg in args)
+        operator = {'addps': '+', 'divps': '/'}[insn.mnemonic]
+        return [f'let destination = r.{destination};', f'let source = r.{source};',
+                'let mut result = 0u128;',
+                'for lane in 0..4 {',
+                '    let shift = lane * 32;',
+                '    let lhs = f32::from_bits((destination >> shift) as u32);',
+                '    let rhs = f32::from_bits((source >> shift) as u32);',
+                f'    result |= u128::from((lhs {operator} rhs).to_bits()) << shift;',
+                '}', f'r.{destination} = result;']
+    if insn.mnemonic == 'sqrtss' and len(args) == 2 and all(
+            arg.type == lift.X86_OP_REG and insn.reg_name(arg.reg).startswith('xmm') for arg in args):
+        destination, source = (insn.reg_name(arg.reg) for arg in args)
+        return [f'let result = f32::from_bits(r.{source} as u32).sqrt().to_bits();',
+                f'r.{destination} = (r.{destination} & (!0u128 << 32)) | u128::from(result);']
     if insn.mnemonic == 'cld':
         return ['r.direction = false;']
     if insn.mnemonic == 'std':
@@ -532,7 +645,7 @@ def generate_startup(image):
     used.update(lift.LOW_WORD.get(reg, lift.LOW_BYTE.get(reg, reg)) for reg in list(used))
     lines = ['// Generated locally by lift.py; do not edit.', 'use super::Memory;',
              '#[derive(Default)]',
-             'struct Registers { ' + ', '.join(f'{r}: u32' for r in lift.REGISTERS if r in used) + ', xmm0: u128, carry: bool, zero: bool, sign: bool, overflow: bool, direction: bool }',
+             'struct Registers { ' + ', '.join(f'{r}: u32' for r in lift.REGISTERS if r in used) + ', xmm0: u128, xmm1: u128, xmm2: u128, xmm3: u128, xmm4: u128, xmm5: u128, xmm6: u128, xmm7: u128, x87_st0: f64, x87_st1: f64, carry: bool, zero: bool, sign: bool, overflow: bool, direction: bool }',
              f'pub(super) fn run(m: &mut Memory, stop: u32) -> Result<(), String> {{ run_from(m, {ENTRY:#x}, stop) }}',
              'pub(super) fn run_from(m: &mut Memory, start: u32, stop: u32) -> Result<(), String> {',
              'let mut r = Registers { esp: 0x20000, ..Default::default() };',
@@ -608,6 +721,8 @@ def generate_startup(image):
         lines.append(f'({base+rva:#x}, {len(data)}, {size}),')
         data.extend(image[offset:offset+size])
     lines.append('];')
-    Path(__file__).with_name('src').joinpath('startup_data.bin').write_bytes(data)
+    data_path = Path(__file__).with_name('src').joinpath('startup_data.bin')
+    if not data_path.exists() or data_path.read_bytes() != data:
+        data_path.write_bytes(data)
     print(f'Startup: {len(code)} reachable instructions, PE {ENTRY:#x} -> file table {FILE_TABLE_READY:#x}')
     return '\n'.join(lines)+'\n'

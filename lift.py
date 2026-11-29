@@ -481,6 +481,17 @@ def generate(image):
     yield "}"
 
 
+def write_text_if_changed(path, content):
+    """Preserve mtimes so an unchanged lift remains a no-op for Cargo."""
+    try:
+        if path.read_text(encoding="utf-8") == content:
+            return False
+    except FileNotFoundError:
+        pass
+    path.write_text(content, encoding="utf-8", newline="\n")
+    return True
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable", type=Path)
@@ -491,9 +502,8 @@ def main():
         source = "\n".join(generate(image)) + "\n"
         from startup_lift import generate_startup
         startup = generate_startup(image)
-        target.with_name("startup_lifted.rs").write_text(startup, encoding="utf-8")
-        with target.open("w", encoding="utf-8", newline="\n") as output:
-            output.write(source)
+        write_text_if_changed(target.with_name("startup_lifted.rs"), startup)
+        write_text_if_changed(target, source)
     except (OSError, StructError, ValueError) as error:
         parser.exit(1, f"[Error] {error}\n")
     print("Generated src/lifted.rs from 17 x86 code regions and 32 jump targets.")

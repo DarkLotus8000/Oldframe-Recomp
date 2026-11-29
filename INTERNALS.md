@@ -2001,3 +2001,125 @@ local log before closing the ephemeral Windows analysis session.
 Next: constructor 1,651 at `01087B00`, continuing grouped parity toward the
 already scanned 1,800 boundary, then completion of CRT initialization and
 WinMain. Continuous engine startup and title/login input remain unverified.
+
+## Constructors 1,651-1,887 and executable coverage inventory (2026-11-29)
+
+Generic grouped verification now reaches checkpoint `0108B800`, after 1,887
+logical constructors. Checkpoint 1,886 at `0108B7A0` passes the optional
+whole-memory modified-page comparison. The coverage gate classified 47 newly
+admitted basic blocks as untaken allocation-failure or heap-string cleanup
+paths; they remain address-specific discovery boundaries.
+
+Constructor 1,887 at `0108B7A0` default-constructs a 0x8c-byte
+`ServerStartupArgs` through `009155A0`, copies it into global storage through
+`00CAF340`, destroys the temporary, and registers destructor `010A2A70` with
+`atexit`. IDA 9.5 pseudocode and direct disassembly identified copy helper
+`00914420`, destructor `00915620`, and the empty-vector copy helpers
+`0081D280` and `00422F20`. The original-x86 comparison, including modified
+pages across the whole guest address space, passes at checkpoint 1,887. No new
+host substitute was added.
+
+The translated and Unicorn verification budgets are now independently bounded
+by `OLDFRAME_TRANSLATED_STARTUP_BUDGET` and
+`OLDFRAME_ORIGINAL_X86_BUDGET`. Both default to 1,048,576 instructions and
+accept 524,288 through 16,777,216. These limits detect runaway verification
+paths and do not constrain the eventual continuous runtime.
+
+The reused IDA Pro database recognizes 44,131 functions in the original PE.
+IDA has decoded 4,096,960 unique instruction addresses in executable segments.
+There are 260,095 direct near-call sites targeting 26,352 unique executable
+addresses; 26,270 of those target addresses are recognized function starts.
+These categories are distinct: functions are analysis objects, direct-call
+targets are destinations, and instructions are individual decoded addresses.
+IDA exposes one executable `.text` segment of 13,262,848 bytes; the PE section
+header reports virtual size 13,260,820 bytes and raw size 13,261,312 bytes.
+These are analysis estimates because function recovery and code/data decisions
+are not authoritative. The current bounded startup translation admits 33,794
+instructions, about 0.82% of IDA's decoded executable instruction inventory.
+
+`verify-startup-debug.cmd "D:\Warframe 2012"` passes 242 original-x86
+comparisons, including 176 constructor comparisons, and exercises all 33,794
+admitted instructions. Six Python generator tests pass. The last optimized
+cache/asset milestone remains checkpoint 1,526; no release rebuild was repeated
+for this focused extension.
+
+Last verified checkpoint: entry of constructor 1,888 at `0108B800`. Continue
+automated grouping until the first new behavior, finish the 2,290-entry table,
+return from `__cinit`, and proceed through `__wincmdln` at `00F22689` to
+WinMain at `00401140`. Continuous engine startup and title/login input remain
+unverified.
+
+## Constructors 1,888-2,144 and floating-point matrix initialization (2026-11-29)
+
+Grouped verification now reaches checkpoint `0108EC70`, after 2,144 logical
+constructors. Constructors 1,888-1,891 reuse existing initializer shapes.
+Constructor 1,892 calls `0043A170` with the original single-precision pi
+constant and writes a 4 x 4 rotation matrix. The translated register model now
+implements the required x87 `FLD`, `FSINCOS`, and `FSTP` behavior plus SSE
+scalar moves and 128-bit moves/XOR. Whole-memory comparison confirms the
+resulting matrix matches original x86 exactly.
+
+Constructor 1,987 invokes the branch-free orthographic-matrix helper at
+`0043F080`. Reusable SSE support now covers scalar add/subtract/divide,
+`UNPCKLPS`, lane replication through `SHUFPS`, and XMM0-XMM7. Focused Ghidra
+12.2 analysis reports `0043A170` as one 36-instruction basic block with no
+callees or unresolved calls (Evidence
+`ev_75be8a383fba8b6e0be1a2bdc76b08a05ee932c42e1bf2f8b2a7c8ca38888ad9`),
+and `0043F080` as one 59-instruction basic block with no callees or unresolved
+calls (Evidence
+`ev_42ceaeaf5232d15ee8b433498b0355415f35c8adf67326dd99a5de8ef66c91e8`).
+Decompiler output was supporting evidence; original-x86 execution established
+parity.
+
+Constructors through 2,144 otherwise reuse known shapes, including the newly
+translated six-store initializer at `0102CE00`. Three inline-string cleanup
+blocks were classified as untaken discovery boundaries. With
+`OLDFRAME_VERIFY_DIRTY_CHECKPOINT=2144`, `verify-startup-debug.cmd
+"D:\Warframe 2012"` passes 248 original-x86 comparisons, including 182
+constructor comparisons, and exercises all 36,476 admitted instructions.
+Eight Python generator tests cover both x87 and multi-register SSE semantics.
+
+Last verified checkpoint: entry of constructor 2,145 at `0108EC70`. Analyze
+the two longer constructor bodies at `0108EC70` and `0108ED40`, then finish the
+remaining table entries, return from `__cinit`, and proceed through
+`__wincmdln` at `00F22689` to WinMain at `00401140`. Continuous engine startup
+and title/login input remain unverified.
+
+## Completed CRT constructor table and scalable generation (2026-11-29)
+
+Table-derived discovery now covers all 2,290 non-null constructor entries and
+stops at the constructor-loop exit `00F207F4`. The final grouped checkpoints at
+`0108FFF0` and `00F207F4` admitted the remaining 77 constructor bodies without
+per-constructor Rust or Python cases. Discovery added general `SHUFPS` lane
+selection, packed `ADDPS`/`DIVPS`, and scalar `SQRTSS` semantics when the first
+new vector initializer required them. Focused generator regressions exercise
+those semantics.
+
+The final group uses explicit deterministic duration fixtures for globals
+`01359C30`, `01359C40`, `01359C50`, and `01359C60`; original x86 execution
+establishes their 84, 84, 84, and 12,600 tick results. These remain verification
+substitutes rather than production implementations. Coverage classifies the
+untaken allocation-failure and heap-string cleanup arms at `01090057`,
+`0109006C`, `01090127`, `0109013C`, and `010911DA`.
+
+Modified-page comparison now compares every changed page while restoring dead
+stack scratch below the final live ESP from the pre-run image. This retains live
+stack, heap, callback, and global-memory coverage while ignoring unobservable
+scratch differences left by translated host substitutes versus original helper
+bodies. Whole-memory comparison at checkpoint 2,290 matches the original x86.
+
+Generation writes `src/lifted.rs`, `src/startup_lifted.rs`, and
+`src/startup_data.bin` only when content changes. An unchanged debug verification
+therefore completed Cargo's build phase in 0.02 seconds; a small host-fixture
+edit rebuilt in about five seconds, while a changed 38,465-instruction generated
+translation took about 31 seconds. This preserves incremental compilation now;
+partitioning generated dispatch into stable modules remains useful once code
+growth makes changed-translation builds material.
+
+`OLDFRAME_VERIFY_DIRTY_CHECKPOINT=2290 verify-startup-debug.cmd
+"D:\Warframe 2012"` passes 250 original-x86 comparisons, including 184
+constructor comparisons, plus 20 Rust tests and ten Python generator tests. All
+38,465 admitted instructions are exercised. The next boundary is the return
+from `__cinit` after `00F207F4`, followed by `__wincmdln` at `00F22689` and
+WinMain at `00401140`. Continuous engine startup and title/login input remain
+unverified.

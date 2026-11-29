@@ -62,8 +62,8 @@ v0.10.0 currently passes all 20 unit tests on the user's Windows machine and dis
 the original SigninReward texture in a Win32 window. The preview uses Rust
 for process startup and painting and translated x86 for archive reading and
 decompression. The bounded translated startup path has reached constructor
-checkpoint `01087B00` after 1,650 logical constructors, with 240 original-x86
-comparisons covering all 30,411 admitted instructions. Continuous engine startup,
+constructor-loop exit `00F207F4` after all 2,290 logical constructors, with 250 original-x86
+comparisons covering all 38,465 admitted instructions. Continuous engine startup,
 WinMain, and the title screen remain unverified. Read `README.md` and
 `INTERNALS.md` before extending the lift.
 
@@ -103,10 +103,9 @@ target\release\warframe-u51-decoder-recomp.exe "D:\Warframe 2012" --window
 
 ## Next milestone
 
-Continue the bounded original U5.1 startup path from constructor checkpoint
-`01087B00`. Use table-derived constructor targets and generic grouped parity
-checks while completing required initialization, then transition to a
-continuous post-`__cinit` execution path toward `__wincmdln` at `00F22689`
+Continue the bounded original U5.1 startup path from the completed constructor
+loop at `00F207F4`. Return through `__cinit`, then transition to a continuous
+post-`__cinit` execution path toward `__wincmdln` at `00F22689`
 and WinMain at `00401140`. Keep the cache path as a regression check.
 
 Build a repeatable command that executes the translated startup code and logs

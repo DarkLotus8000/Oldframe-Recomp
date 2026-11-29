@@ -1,7 +1,10 @@
 """Focused synthetic PE tests for bounded recursive discovery (no game files)."""
 import struct
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from capstone import Cs, CS_ARCH_X86, CS_MODE_32
+from lift import write_text_if_changed
 from startup_lift import discover, translate
 
 
@@ -19,6 +22,58 @@ def pe(code):
 
 
 class DiscoveryTests(unittest.TestCase):
+    def test_generated_text_is_not_rewritten_when_unchanged(self):
+        with TemporaryDirectory() as directory:
+            target = Path(directory) / 'generated.rs'
+            self.assertTrue(write_text_if_changed(target, 'first\n'))
+            timestamp = target.stat().st_mtime_ns
+            self.assertFalse(write_text_if_changed(target, 'first\n'))
+            self.assertEqual(target.stat().st_mtime_ns, timestamp)
+            self.assertTrue(write_text_if_changed(target, 'second\n'))
+
+    def test_x87_sincos_and_sse_matrix_translation(self):
+        decoder = Cs(CS_ARCH_X86, CS_MODE_32)
+        decoder.detail = True
+        instructions = [next(decoder.disasm(code, 0x43a170)) for code in (
+            bytes.fromhex('d9442418'), bytes.fromhex('d9fb'), bytes.fromhex('d91a'),
+            bytes.fromhex('f30f100c24'), bytes.fromhex('f30f1109'),
+            bytes.fromhex('0f28da'), bytes.fromhex('0f571db09b0a01'))]
+        bodies = ['\n'.join(translate(insn)) for insn in instructions]
+        self.assertIn('f32::from_bits', bodies[0])
+        self.assertIn('sin_cos', bodies[1])
+        self.assertIn('as f32', bodies[2])
+        self.assertIn('r.xmm1', bodies[3])
+        self.assertIn('r.xmm1 as u32', bodies[4])
+        self.assertEqual(bodies[5], 'r.xmm3 = r.xmm2;')
+        self.assertIn('m.read128', bodies[6])
+
+    def test_sse_lane_arithmetic_and_unpack_translation(self):
+        decoder = Cs(CS_ARCH_X86, CS_MODE_32)
+        decoder.detail = True
+        instructions = [next(decoder.disasm(code, 0x43f080)) for code in (
+            bytes.fromhex('f30f5c5d0c'), bytes.fromhex('f30f5ecb'),
+            bytes.fromhex('0f14f4'), bytes.fromhex('0f2900'), bytes.fromhex('0f281c24'),
+            bytes.fromhex('0fc6c900'))]
+        bodies = ['\n'.join(translate(insn)) for insn in instructions]
+        self.assertIn('lhs - rhs', bodies[0])
+        self.assertIn('lhs / rhs', bodies[1])
+        self.assertIn('<< 96', bodies[2])
+        self.assertIn('m.write128', bodies[3])
+        self.assertIn('m.read128', bodies[4])
+        self.assertIn('r.xmm1 = ((destination >> 0)', bodies[5])
+
+    def test_packed_sse_translation(self):
+        decoder = Cs(CS_ARCH_X86, CS_MODE_32)
+        decoder.detail = True
+        instructions = [next(decoder.disasm(code, 0x108f671)) for code in (
+            bytes.fromhex('0fc6d055'), bytes.fromhex('0f58d0'),
+            bytes.fromhex('f30f51d2'), bytes.fromhex('0f5ec8'))]
+        bodies = ['\n'.join(translate(insn)) for insn in instructions]
+        self.assertIn('destination >> 32', bodies[0])
+        self.assertIn('for lane in 0..4', bodies[1])
+        self.assertIn('.sqrt()', bodies[2])
+        self.assertIn('lhs / rhs', bodies[3])
+
     def test_direction_flag_and_rep_movsd_translation(self):
         decoder = Cs(CS_ARCH_X86, CS_MODE_32)
         decoder.detail = True

@@ -199,6 +199,10 @@ impl Memory {
                     (0x1327590, 0x3f000000) => 21,
                     (0x1332468, 0x3fc00000) => 63,
                     (0x1345fb0, 0x3d888889) => 2,
+                    (0x1359c30, 0x40000000) => 84,
+                    (0x1359c40, 0x40000000) => 84,
+                    (0x1359c50, 0x40000000) => 84,
+                    (0x1359c60, 0x43960000) => 12600,
                     _ => {
                     return Err(format!("unexpected duration initializer {ecx:#x}, {:#x}", self.read32(stack)));
                     }
@@ -224,7 +228,7 @@ impl Memory {
                 let descriptor = self.read32(stack);
                 let size = self.read32(stack + 4);
                 let count = self.read32(stack + 8);
-                if ![0x128f238, 0x129a4c8, 0x12a18a8, 0x1313c98, 0x12a79f0, 0x12cacec, 0x12cdb7c, 0x12cde28, 0x12d0b1c, 0x12e1930, 0x12ea368].contains(&descriptor) || count != 1 || size == 0
+                if ![0x128f238, 0x129a4c8, 0x12a18a8, 0x1313c98, 0x12a79f0, 0x12cacec, 0x12cdb7c, 0x12cde28, 0x12d0b1c, 0x12e1930, 0x12ea368, 0x130f57c].contains(&descriptor) || count != 1 || size == 0
                     || (descriptor == 0x129a4c8 && size != 8)
                     || (descriptor == 0x12a18a8 && size != 0x30)
                     || (descriptor == 0x1313c98 && size != 0x38)
@@ -235,6 +239,7 @@ impl Memory {
                     || (descriptor == 0x12d0b1c && size != 32)
                     || (descriptor == 0x12e1930 && size != 8)
                     || (descriptor == 0x12ea368 && size != 8)
+                    || (descriptor == 0x130f57c && size != 8)
                 {
                     return Err(format!("unexpected game allocation {descriptor:#x}, {size}, {count}"));
                 }
@@ -960,6 +965,15 @@ pub fn run_checkpoints() -> Result<(), String> {
     run_constructor_batch_checkpoint(1600, 0x10861a0)?;
     run_constructor_batch_checkpoint(1650, 0x1087b00)?;
     run_constructor_batch_checkpoint(1886, 0x108b7a0)?;
+    run_constructor_batch_checkpoint(1887, 0x108b800)?;
+    run_constructor_batch_checkpoint(1891, 0x108b890)?;
+    run_constructor_batch_checkpoint(1892, 0x108b8b0)?;
+    run_constructor_batch_checkpoint(1986, 0x108d1c0)?;
+    run_constructor_batch_checkpoint(1987, 0x108d210)?;
+    run_constructor_batch_checkpoint(2037, 0x108d7b0)?;
+    run_constructor_batch_checkpoint(2144, 0x108ec70)?;
+    run_constructor_batch_checkpoint(2213, 0x108fff0)?;
+    run_constructor_batch_checkpoint(2290, 0xf207f4)?;
     run_allocator_checkpoints()?;
     run_locale_checkpoints()?;
     Ok(())
@@ -2558,28 +2572,34 @@ fn run_constructor_batch_checkpoint(number: u32, stop: u32) -> Result<(), String
     let end = m.read32(0x1359da4) ^ STARTUP_FIXTURE_POINTER_XOR;
     let callbacks = m.bytes[begin as usize..end as usize]
         .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
-    let dirty = before.as_ref().map_or_else(|| "-".into(), |before| dirty_page_hashes(before, &m.bytes));
+    let dirty = before.as_ref().map_or_else(|| "-".into(), |before| dirty_page_hashes(before, &m.bytes, m.stack as usize));
     println!("STARTUP_CONSTRUCTOR_{number:03}_READY stop={stop:08x} stack={:08x} frame={:08x} eax={:08x} next={:08x} state={state} heap={heap} callbacks={callbacks} dirty={dirty} calls={}",
         m.stack, m.frame, m.eax, m.heap_next,
         m.calls.iter().map(|slot| format!("{slot:08x}")).collect::<Vec<_>>().join(","));
     Ok(())
 }
 
-fn dirty_page_hashes(before: &[u8], after: &[u8]) -> String {
+fn dirty_page_hashes(before: &[u8], after: &[u8], live_stack: usize) -> String {
     const PAGE_SIZE: usize = 0x1000;
     let detailed_page = std::env::var("OLDFRAME_VERIFY_DIRTY_PAGE")
         .ok().and_then(|value| usize::from_str_radix(value.trim_start_matches("0x"), 16).ok());
     before.chunks(PAGE_SIZE).zip(after.chunks(PAGE_SIZE)).enumerate()
-        .filter(|(_, (old, new))| old != new)
-        .map(|(page, (_, bytes))| {
+        .filter_map(|(page, (old, new))| {
             let address = page * PAGE_SIZE;
+            let mut bytes = new.to_vec();
+            if address < live_stack && address + bytes.len() > 0x10000 {
+                let start = 0x10000usize.saturating_sub(address);
+                let end = live_stack.min(address + bytes.len()) - address;
+                bytes[start..end].copy_from_slice(&old[start..end]);
+            }
+            if old == bytes { return None; }
             let hash = bytes.iter().fold(0xcbf29ce484222325u64, |hash, byte|
                 (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3));
             if detailed_page == Some(address) {
                 let contents = bytes.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
-                format!("{address:08x}:{hash:016x}:{contents}")
+                Some(format!("{address:08x}:{hash:016x}:{contents}"))
             } else {
-                format!("{address:08x}:{hash:016x}")
+                Some(format!("{address:08x}:{hash:016x}"))
             }
         })
         .collect::<Vec<_>>().join(",")
