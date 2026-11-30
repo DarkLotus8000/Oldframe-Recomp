@@ -21,18 +21,20 @@ is a verification harness, not a working game client.
 | Cache reading and decompression | Working for the tested synchronous cache paths |
 | Asset loading | Verified with the original SigninReward texture |
 | Asset preview | Working in a standalone Win32 window |
-| CRT initialization | All constructor entries verified; return from `__cinit` is next |
+| CRT initialization | All constructor entries and the successful return from `__cinit` are verified |
 | Startup constructors | 2,290 / 2,290 verified (100%) |
-| Continuous startup and WinMain | Not yet verified |
+| Continuous startup and WinMain | Entered; module, handler, and timer setup verified |
 | Engine initialization and game rendering | Not yet verified |
 | Title screen, login and UI input | Not yet working |
 | Tutorial, movement and combat | Not yet working |
 
 
-The latest verified bounded startup checkpoint covers 38,465 x86 instructions
-and passes 250 comparisons against original x86, along with 20 Rust tests and
-ten Python tests. The next milestone is to return from `__cinit` and continue
-through the post-CRT startup path toward WinMain.
+The latest verified bounded startup checkpoint covers 38,598 x86 instructions
+and passes 256 comparisons against original x86, along with 20 Rust tests and
+ten Python tests. The successful path now returns from `__cinit`, executes
+`__wincmdln`, and reaches WinMain entry `00401140` with continuous guest state.
+The first three WinMain initialization steps now store the module handle,
+register exception/exit handlers, and establish the multimedia timer period.
 
 The constructor percentage measures only that startup stage, not completion
 of the entire game. See [INTERNALS.md](INTERNALS.md) for the latest verified

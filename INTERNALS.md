@@ -2123,3 +2123,94 @@ constructor comparisons, plus 20 Rust tests and ten Python generator tests. All
 from `__cinit` after `00F207F4`, followed by `__wincmdln` at `00F22689` and
 WinMain at `00401140`. Continuous engine startup and title/login input remain
 unverified.
+
+## Modular startup dispatch and successful `__cinit` return (2026-11-30)
+
+The generated startup dispatcher is partitioned by stable 16 KiB guest address
+buckets into 46 local modules under `src/startup_lifted/`. The root dispatcher
+preserves one register file, guest memory, flags, indirect control flow, and the
+execution budget across module calls. Generated files retain content-aware
+writes and are ignored by Git. The largest module is about 447 KiB instead of
+one roughly 4.6 MiB Rust source file. A complete optimized build and regression
+run compiled the modular translation in 22.88 seconds; the preceding monolithic
+optimized compile remained CPU-active beyond roughly 16 CPU-minutes without
+producing an artifact. The modular release run passed all 20 Rust tests plus the
+cache and asset sample: 44 framed entries, 12 unframed entries, one stored frame,
+192 compressed blocks across 25 archives, and a 43,708-byte decoded asset with a
+256 x 32 top mip and three compressed frames.
+
+The successful fixture now executes continuously beyond constructor-loop exit
+`00F207F4`, returns zero from `__cinit` at `00F2081D`, resumes its caller at
+`00F17CC6`, and reaches `__wincmdln` entry `00F22689`. The nonzero callback arm
+at `00F207FF` remains an explicit missing-runtime-functionality boundary; the
+`__cinit` failure arm at `00F17CCB` is an explicitly untaken error path.
+`OLDFRAME_VERIFY_DIRTY_CHECKPOINT=post-cinit verify-startup-debug.cmd
+"D:\Warframe 2012"` matched original-x86 registers and state, calls, heap,
+callbacks, and every modified memory page. A subsequent coverage run passed 251
+original-x86 comparisons, including 184 constructor comparisons, and exercised
+all 38,476 instructions admitted at that checkpoint.
+
+The generated register state deliberately models only the two x87 stack slots
+and operations required by verified startup code. Discovery must reject deeper
+or otherwise unsupported x87 behavior; this bounded model is not a complete x87
+implementation.
+
+The same continuous path now executes `__wincmdln`, returns its command-line
+pointer at `00F17CD7`, prepares the four WinMain arguments, and reaches WinMain
+entry `00401140`. Whole-memory comparison at both the `wincmdln` and `winmain`
+selectors matched original x86. The coverage run passes 253 comparisons and
+exercises all 38,521 admitted instructions. The alternate ctype-uninitialized,
+missing-command-line, quoted-name, DBCS-lead, and explicit STARTUPINFO show-mode
+paths remain categorized fixture variants rather than silently covered behavior.
+
+The full optimized milestone completed in 22.66 seconds for the release compile
+and passed the 20 Rust tests, ten generator tests, all startup comparisons, and
+the complete cache/asset regression sample. The next boundary is code inside
+WinMain and the first Evolution Engine initialization call. Continuous engine
+startup and title/login input remain unverified.
+
+## Initial WinMain execution (2026-11-30)
+
+Continuous translated execution now proceeds inside WinMain beyond entry
+`00401140`. IDA 9.5 identifies the function as `_WinMain@16`, spanning
+`00401140..0040149D`. Focused Hex-Rays evidence shows that its first calls store
+the process module handle, register crash and exit handlers, establish the
+Windows multimedia timer period, install the engine timing callback, parse
+command-line modes, construct the client or server object, and enter its virtual
+run loop. A focused REA/Ghidra summary request did not return before the client
+deadline, so the implementation used the existing IDA database and direct PE
+decoding rather than repeating the same analysis through another provider.
+
+The first initializer is translated game code throughout: thunk `004189F0`
+calls `00CA5220`, stores `00400000` in global `0134E354`, and returns it. The
+next initializer `00420960` installs exception filter `00420870`, registers
+exit callbacks `0041F830` and `0041F6E0` through translated CRT pointer
+encoding helpers `00F1835F` and `00F1A8D5`, and stores assertion callback
+`00420930`. The deterministic `SetUnhandledExceptionFilter` fixture now admits
+both the earlier CRT filter and this WinMain filter; this remains verification
+behavior rather than a production Windows implementation.
+
+Translated `0041CD90` then calls bounded `timeGetDevCaps` and `timeBeginPeriod`
+fixtures. The fixture supplies a one-millisecond minimum/maximum period and both
+APIs succeed, matching the original-x86 run and writing `1` to global
+`01317F08`. The two API-failure assertion arms at `0041CDAD` and `0041CDD0`
+remain explicit untaken error paths. The verifier compares the affected WinMain
+globals directly because allocating WinMain's 188-byte local frame makes stale,
+unread stack scratch from earlier deterministic host substitutes live before
+those locals are initialized; treating that scratch as production-equivalent
+would overstate fixture parity. Whole-memory modified-page checks remain active
+at the completed post-CRT boundaries.
+
+`verify-startup-debug.cmd "D:\Warframe 2012"` passes the three new named
+checkpoints `STARTUP_WINMAIN_MODULE_READY`, `STARTUP_WINMAIN_HANDLERS_READY`,
+and `STARTUP_WINMAIN_TIMER_READY`. Together the suite now performs 256
+original-x86 comparisons and exercises all 38,598 admitted instructions. The
+next boundary is timing callback installation through `0041C790` and
+`00417170`; that path introduces additional SSE and x87 operations and must
+extend the deliberately bounded floating-point model without approximating
+unsupported behavior.
+
+`verify-startup.cmd "D:\Warframe 2012"` also passes this milestone. The
+optimized modular translation compiled in 21.57 seconds; all 20 Rust tests,
+ten generator tests, 256 startup comparisons, 192 compressed blocks across 25
+archives, and the 43,708-byte SigninReward asset check passed.

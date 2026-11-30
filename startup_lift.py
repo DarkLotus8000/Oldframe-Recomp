@@ -27,7 +27,23 @@ THREAD_ALLOCATED = 0xF22FE1
 THREAD_READY = 0xF17C63
 FILE_TABLE_READY = 0xF21E42
 STOPS = {0xF23011, 0xF23016, 0xF17C56, 0xF22EB4, 0xF17C67,
-         0xF17CC6, 0xF207F4, 0xF2081C,
+         # The nonzero 01359DB0 callback arm remains a runtime boundary; the
+         # verified zero arm returns normally from __cinit.
+         # __cinit failure exits through _amsg_exit; the successful startup
+         # fixture proceeds directly to __wincmdln.
+         0xF207FF, 0xF17CCB, 0x4011C7, 0xF17CF3,
+         0x401556, 0xC3CE70, 0x4014BF,
+         # STARTUPINFO supplied-show-window variant; the fixture uses SW_SHOWDEFAULT.
+         0xF17CDD,
+         # __wincmdln fixture variants not yet admitted: uninitialized ctype,
+         # missing process command line, quoted executable name, and DBCS lead.
+         0xF22697, 0xF226A6, 0xF226BD, 0xF226D4,
+         # Multimedia timer API failure diagnostics use the installed indirect
+         # assertion callback; the deterministic fixture exercises success.
+         0x41CDAD, 0x41CDD0,
+         # First-call timing fixture: initialization is already seeded in
+         # 01317F10; repeated callback replacement is a later runtime variant.
+         0x41D070, 0x4171DF,
          0xF17C80, 0xF17CA6, 0xF17CB7, 0xF209A8, 0xF22026, 0xF22A8A,
          0xF22AA2, 0xF22A11, 0xF22506, 0xF22357, 0xF20706, 0xF26291, 0xF262C9,
          0xF262B1, 0xF262F5,
@@ -265,8 +281,17 @@ STOPS = {0xF23011, 0xF23016, 0xF17C56, 0xF22EB4, 0xF17C67,
          0xF21E59, 0xF21F70}
 COOKIE = 0x1310B30
 # Explicit scope, not a list of individual blocks or call targets.
-RANGES = ((ENTRY, ENTRY + 10), (0xF23039, 0xF230D4),
-          (CHECKPOINT, 0xF17CC6), (0xF20787, 0xF207F4),
+RANGES = ((ENTRY, ENTRY + 10), (0x401140, 0x4011C7),
+          (0x4014A0, 0x4014BF),
+          (0x4189F0, 0x4189F5), (0xCA5220, 0xCA522A),
+          (0x420960, 0x42099C), (0xF1835F, 0xF18386),
+          (0xF1A8D5, 0xF1A8FC),
+          (0x41CD90, 0x41CDE4),
+          (0x41C790, 0x41C79C), (0x417170, 0x4171ED),
+          (0xF19271, 0xF192AB), (0x41D060, 0x41D0F4),
+          (0x41D5E0, 0x41D633),
+          (0xF23039, 0xF230D4),
+          (CHECKPOINT, 0xF17CF3), (0xF20787, 0xF2081E),
           (0xF23CB4, 0xF23CD7), (0xF21D70, 0xF21DB5),
           (0xF22AB0, 0xF22AD6), (0xF21DC9, 0xF21E59), (0xF21F5C, 0xF2200E),
           (0xF2301B, 0xF23039), (0xF22EA0, 0xF2301B), (0xF21BBC, 0xF21C06),
@@ -276,7 +301,7 @@ RANGES = ((ENTRY, ENTRY + 10), (0xF23039, 0xF230D4),
           (0xF2200E, 0xF22053), (0xF26278, 0xF2630C),
           (0xF22A19, 0xF22AB0),
           (0xF2295E, 0xF22A19), (0xF227C4, 0xF2295E),
-          (0xF226E8, 0xF227C4),
+          (0xF22689, 0xF227C4),
           (0xF179F2, 0xF17AA3), (0xF182B1, 0xF182E2),
           (0xF181FB, 0xF182B1), (0xF182E2, 0xF18335),
           (0xF192AB, 0xF192D9), (0xF231D7, 0xF231E7),
@@ -365,7 +390,9 @@ IMPORTS = {0x10A7268: ('GetSystemTimeAsFileTime', 1),
            0xF18111: ('raw_dll_main', 1),
            0x41D560: ('duration_init', 1)}
 IMPORTS.update({0x10A7308: ('IsProcessorFeaturePresent', 1),
-                0x10A7160: ('SetUnhandledExceptionFilter', 1),
+           0x10A7160: ('SetUnhandledExceptionFilter', 1),
+                0x10A7558: ('timeGetDevCaps', 2),
+                0x10A756C: ('timeBeginPeriod', 1),
                 0xF23CFF: ('allocation_size', 1),
                 0xF2209F: ('reallocate', 2),
                 0x4132A0: ('game_allocate', 3),
@@ -390,6 +417,8 @@ IMPORTS.update({0x10A7308: ('IsProcessorFeaturePresent', 1),
                 0x460AC0: ('vector_insert_ptr', 3)})
 IMPORTS[0x421860] = ('assertion_predicate', 1)
 XMM_BOUNDARIES = {0xF187A1}
+U64_DIV_BOUNDARIES = {0xF19E60}
+X87_I64_BOUNDARIES = {0xF18186}
 CDECL_IMPORTS = {0xF25852, 0xF30820, 0xF26890, 0xF28C15, 0xF1F0DC, 0xF18390, 0xF2209F,
                 0xF26500, 0xF18111, 0xF23CFF, 0xF1ABC0, 0x423280}
 CDECL_IMPORTS.update((0x4132A0, 0x4137D0, 0xF18440, 0xF17D50))
@@ -455,6 +484,17 @@ def translate(insn):
         destination = lift.address(insn, args[0].mem)
         return [f'm.write32({destination}, (r.x87_st0 as f32).to_bits());',
                 'r.x87_st0 = r.x87_st1;', 'r.x87_st1 = 0.0;']
+    if insn.mnemonic == 'fild' and len(args) == 1 and args[0].type == lift.X86_OP_MEM and args[0].size == 8:
+        source = lift.address(insn, args[0].mem)
+        return ['r.x87_st1 = r.x87_st0;',
+                f'r.x87_st0 = m.read64({source}) as i64 as f64;']
+    if insn.mnemonic == 'fchs':
+        return ['r.x87_st0 = -r.x87_st0;']
+    if insn.mnemonic == 'faddp' and insn.op_str == 'st(1)':
+        return ['r.x87_st0 = r.x87_st1 + r.x87_st0;', 'r.x87_st1 = 0.0;']
+    if insn.mnemonic == 'fmul' and len(args) == 1 and args[0].type == lift.X86_OP_MEM and args[0].size == 4:
+        source = lift.address(insn, args[0].mem)
+        return [f'r.x87_st0 *= f64::from(f32::from_bits(m.read32({source})));']
     if insn.mnemonic == 'movss' and len(args) == 2:
         destination, source = args
         if destination.type == lift.X86_OP_REG and insn.reg_name(destination.reg).startswith('xmm') and source.type == lift.X86_OP_MEM:
@@ -476,6 +516,36 @@ def translate(insn):
             return [f'r.{destination} = 0;']
         if destination.startswith('xmm') and args[1].type == lift.X86_OP_MEM:
             return [f'r.{destination} ^= m.read128({lift.address(insn, args[1].mem)});']
+    if insn.mnemonic == 'xorpd' and len(args) == 2 and all(
+            arg.type == lift.X86_OP_REG and args[0].reg == args[1].reg for arg in args):
+        destination = insn.reg_name(args[0].reg)
+        if destination.startswith('xmm'):
+            return [f'r.{destination} = 0;']
+    if insn.mnemonic == 'cvtsi2sd' and len(args) == 2 and all(arg.type == lift.X86_OP_REG for arg in args):
+        destination = insn.reg_name(args[0].reg)
+        source = insn.reg_name(args[1].reg)
+        if destination.startswith('xmm'):
+            return [f'let value = f64::from(r.{source} as i32).to_bits();',
+                    f'r.{destination} = (r.{destination} & (!0u128 << 64)) | u128::from(value);']
+    if insn.mnemonic == 'mulsd' and len(args) == 2 and args[0].type == lift.X86_OP_REG and args[1].type == lift.X86_OP_MEM:
+        destination = insn.reg_name(args[0].reg)
+        if destination.startswith('xmm'):
+            source = lift.address(insn, args[1].mem)
+            return [f'let lhs = f64::from_bits(r.{destination} as u64);',
+                    f'let rhs = f64::from_bits(m.read64({source}));',
+                    'let result = (lhs * rhs).to_bits();',
+                    f'r.{destination} = (r.{destination} & (!0u128 << 64)) | u128::from(result);']
+    if insn.mnemonic == 'cvtpd2ps' and len(args) == 2 and all(arg.type == lift.X86_OP_REG for arg in args):
+        destination, source = (insn.reg_name(arg.reg) for arg in args)
+        if destination.startswith('xmm') and source.startswith('xmm'):
+            return [f'let source = r.{source};',
+                    'let low = (f64::from_bits(source as u64) as f32).to_bits();',
+                    'let high = (f64::from_bits((source >> 64) as u64) as f32).to_bits();',
+                    f'r.{destination} = u128::from(low) | (u128::from(high) << 32);']
+    if insn.mnemonic == 'movlpd' and len(args) == 2 and args[0].type == lift.X86_OP_MEM and args[1].type == lift.X86_OP_REG:
+        source = insn.reg_name(args[1].reg)
+        if source.startswith('xmm'):
+            return [f'm.write64({lift.address(insn, args[0].mem)}, r.{source} as u64);']
     if insn.mnemonic in ('addss', 'subss', 'divss') and len(args) == 2 and args[0].type == lift.X86_OP_REG:
         destination = insn.reg_name(args[0].reg)
         if destination.startswith('xmm'):
@@ -608,7 +678,9 @@ def discover(image, entry, ranges, stops, imports, limit=None, indirect_targets=
         if op in ('call', 'jmp') or op in lift.CONDITIONS:
             arg = args[0]
             if arg.type == lift.X86_OP_IMM:
-                if not (op == 'call' and (arg.imm in imports or arg.imm in XMM_BOUNDARIES)):
+                if not (op == 'call' and (arg.imm in imports or arg.imm in XMM_BOUNDARIES
+                                           or arg.imm in U64_DIV_BOUNDARIES
+                                           or arg.imm in X87_I64_BOUNDARIES)):
                     pending.append(arg.imm)
             elif (op == 'call' and arg.type == lift.X86_OP_MEM
                   and not arg.mem.base and not arg.mem.index
@@ -643,67 +715,113 @@ def generate_startup(image):
         reads, writes = insn.regs_access()
         used.update(insn.reg_name(reg) for reg in (*reads, *writes))
     used.update(lift.LOW_WORD.get(reg, lift.LOW_BYTE.get(reg, reg)) for reg in list(used))
-    lines = ['// Generated locally by lift.py; do not edit.', 'use super::Memory;',
+    buckets = {}
+    for pc, insn in sorted(code.items()):
+        buckets.setdefault(pc >> 14, []).append((pc, insn))
+    module_names = {bucket: f'chunk_{bucket:06x}' for bucket in buckets}
+    lines = ['// Generated locally by lift.py; do not edit.', 'use super::Memory;']
+    lines += [f'#[path = "startup_lifted/{name}.rs"] mod {name};' for name in module_names.values()]
+    lines += [
+             '// Bounded startup x87 model: only the verified ST0/ST1 operations are admitted;',
+             '// discovery must reject any instruction requiring a deeper or fuller x87 stack.',
              '#[derive(Default)]',
              'struct Registers { ' + ', '.join(f'{r}: u32' for r in lift.REGISTERS if r in used) + ', xmm0: u128, xmm1: u128, xmm2: u128, xmm3: u128, xmm4: u128, xmm5: u128, xmm6: u128, xmm7: u128, x87_st0: f64, x87_st1: f64, carry: bool, zero: bool, sign: bool, overflow: bool, direction: bool }',
+             'enum Dispatch { Miss, Continue, Complete }',
              f'pub(super) fn run(m: &mut Memory, stop: u32) -> Result<(), String> {{ run_from(m, {ENTRY:#x}, stop) }}',
              'pub(super) fn run_from(m: &mut Memory, start: u32, stop: u32) -> Result<(), String> {',
              'let mut r = Registers { esp: 0x20000, ..Default::default() };',
              'let mut pc = start;',
              f'for _ in 0..{TRANSLATED_STARTUP_EXECUTION_BUDGET} {{',
              'if pc == stop { m.stack = r.esp; m.frame = r.ebp; m.eax = r.eax; return Ok(()); }',
-             'match pc {']
-    for pc, insn in sorted(code.items()):
-        lines.append(f'{pc:#x} => {{ // {insn.mnemonic} {insn.op_str}')
-        op, args, following = insn.mnemonic, insn.operands, pc+insn.size
-        if op == 'call':
-            if args[0].type == lift.X86_OP_IMM:
-                target = args[0].imm
-                if target == 0xF187A1:
-                    lines += ['let input = f64::from_bits(r.xmm0 as u64);',
-                              'let output = input.sin().to_bits();',
-                              'r.xmm0 = (r.xmm0 & (!0u128 << 64)) | u128::from(output);',
-                              f'pc = {following:#x};']
-                elif target in IMPORTS:
-                    argc = IMPORTS[target][1]
-                    cleanup = 1 if target in CDECL_IMPORTS else argc + 1
-                    lines += ['r.esp -= 4;', f'm.write32(r.esp, {following:#x});',
-                              f'r.eax = m.import({target:#x}, r.esp + 4, r.ecx)?;',
-                              f'r.esp += {cleanup*4};', f'pc = {following:#x};']
-                else:
-                    lines += ['r.esp -= 4;', f'm.write32(r.esp, {following:#x});', f'pc = {target:#x};']
-            elif pc in indirect_targets:
-                lines += [f'let target = {lift.value(insn, args[0])};', 'r.esp -= 4;',
-                          f'm.write32(r.esp, {following:#x});', 'match target {']
-                for target in indirect_targets[pc]:
-                    if target in IMPORTS:
+             'let dispatch = match pc >> 14 {']
+    lines += [f'{bucket:#x} => {name}::execute(&mut r, m, &mut pc, stop),' for bucket, name in module_names.items()]
+    lines += ['_ => Ok(Dispatch::Miss),', ' }?;',
+              'match dispatch {',
+              'Dispatch::Continue => {},',
+              'Dispatch::Complete => { m.stack = r.esp; m.frame = r.ebp; m.eax = r.eax; return Ok(()); },',
+              'Dispatch::Miss => return Err(format!("unresolved startup address {pc:#x}")),',
+              '}',
+              '} Err(format!("startup execution budget exceeded at {pc:#x}"))', '}']
+    chunks_dir = Path(__file__).with_name('src').joinpath('startup_lifted')
+    chunks_dir.mkdir(exist_ok=True)
+    expected_chunks = {f'{name}.rs' for name in module_names.values()}
+    for stale in chunks_dir.glob('chunk_*.rs'):
+        if stale.name not in expected_chunks:
+            stale.unlink()
+    for bucket, instructions in buckets.items():
+        body = ['// Generated locally by lift.py; do not edit.',
+                'use super::{Dispatch, Memory, Registers};',
+                '#[allow(unused_variables)]',
+                'pub(super) fn execute(r: &mut Registers, m: &mut Memory, next_pc: &mut u32, stop: u32) -> Result<Dispatch, String> {',
+                'let mut pc = *next_pc;', 'match pc {']
+        for pc, insn in instructions:
+            body.append(f'{pc:#x} => {{ // {insn.mnemonic} {insn.op_str}')
+            op, args, following = insn.mnemonic, insn.operands, pc+insn.size
+            if op == 'call':
+                if args[0].type == lift.X86_OP_IMM:
+                    target = args[0].imm
+                    if target == 0xF187A1:
+                        body += ['let input = f64::from_bits(r.xmm0 as u64);',
+                                 'let output = input.sin().to_bits();',
+                                 'r.xmm0 = (r.xmm0 & (!0u128 << 64)) | u128::from(output);',
+                                 f'pc = {following:#x};']
+                    elif target in U64_DIV_BOUNDARIES:
+                        body += ['let dividend = m.read64(r.esp);',
+                                 'let divisor = m.read64(r.esp + 8);',
+                                 f'if divisor == 0 {{ return Err("x86 divide by zero at {pc:#x}".into()); }}',
+                                 'let quotient = dividend / divisor;',
+                                 'r.eax = quotient as u32;', 'r.edx = (quotient >> 32) as u32;',
+                                 'r.esp += 16;', f'pc = {following:#x};']
+                    elif target in X87_I64_BOUNDARIES:
+                        body += [f'if !r.x87_st0.is_finite() || r.x87_st0 < i64::MIN as f64 || r.x87_st0 >= (i64::MAX as f64 + 1.0) {{ return Err("unsupported _ftol2 input at {pc:#x}".into()); }}',
+                                 'let value = r.x87_st0.trunc() as i64 as u64;',
+                                 'r.eax = value as u32;', 'r.edx = (value >> 32) as u32;',
+                                 'r.x87_st0 = r.x87_st1;', 'r.x87_st1 = 0.0;',
+                                 f'pc = {following:#x};']
+                    elif target in IMPORTS:
                         argc = IMPORTS[target][1]
                         cleanup = 1 if target in CDECL_IMPORTS else argc + 1
-                        lines.append(f'{target:#x} => {{ r.eax = m.import(target, r.esp + 4, r.ecx)?; r.esp += {cleanup*4}; pc = {following:#x}; }},')
+                        body += ['r.esp -= 4;', f'm.write32(r.esp, {following:#x});',
+                                 f'r.eax = m.import({target:#x}, r.esp + 4, r.ecx)?;',
+                                 f'r.esp += {cleanup*4};', f'pc = {following:#x};']
                     else:
-                        lines.append(f'{target:#x} => {{ pc = target; }},')
-                lines += ['_ if target == stop => { m.stack = r.esp; m.frame = r.ebp; m.eax = r.eax; return Ok(()); },',
-                          f'_ => return Err(format!("unresolved indirect call at {pc:#x}: target {{target:#x}}")),', '}']
+                        body += ['r.esp -= 4;', f'm.write32(r.esp, {following:#x});', f'pc = {target:#x};']
+                elif pc in indirect_targets:
+                    body += [f'let target = {lift.value(insn, args[0])};', 'r.esp -= 4;',
+                             f'm.write32(r.esp, {following:#x});', 'match target {']
+                    for target in indirect_targets[pc]:
+                        if target in IMPORTS:
+                            argc = IMPORTS[target][1]
+                            cleanup = 1 if target in CDECL_IMPORTS else argc + 1
+                            body.append(f'{target:#x} => {{ r.eax = m.import(target, r.esp + 4, r.ecx)?; r.esp += {cleanup*4}; pc = {following:#x}; }},')
+                        else:
+                            body.append(f'{target:#x} => {{ pc = target; }},')
+                    body += ['_ if target == stop => return Ok(Dispatch::Complete),',
+                             f'_ => return Err(format!("unresolved indirect call at {pc:#x}: target {{target:#x}}")),', '}']
+                else:
+                    slot = args[0].mem.disp if args[0].type == lift.X86_OP_MEM else INDIRECT_IMPORTS[pc]
+                    argc = IMPORTS[slot][1]
+                    if args[0].type == lift.X86_OP_REG:
+                        body.append(f'if {lift.value(insn, args[0])} != {slot:#x} {{ return Err(format!("unresolved indirect call at {pc:#x}")); }}')
+                    body += ['r.esp -= 4;', f'm.write32(r.esp, {following:#x});',
+                             f'r.eax = m.import({slot:#x}, r.esp + 4, r.ecx)?;',
+                             f'r.esp += {(argc+1)*4};', f'pc = {following:#x};']
+            elif op == 'ret':
+                cleanup = args[0].imm if args else 0
+                body += ['pc = m.read32(r.esp);', f'r.esp += {4+cleanup};']
+            elif op == 'jmp':
+                body += [f'pc = {args[0].imm:#x};']
+            elif op in lift.CONDITIONS:
+                body += [f'pc = if {lift.CONDITIONS[op]} {{ {args[0].imm:#x} }} else {{ {following:#x} }};']
             else:
-                slot = args[0].mem.disp if args[0].type == lift.X86_OP_MEM else INDIRECT_IMPORTS[pc]
-                argc = IMPORTS[slot][1]
-                if args[0].type == lift.X86_OP_REG:
-                    lines.append(f'if {lift.value(insn, args[0])} != {slot:#x} {{ return Err(format!("unresolved indirect call at {pc:#x}")); }}')
-                lines += ['r.esp -= 4;', f'm.write32(r.esp, {following:#x});',
-                          f'r.eax = m.import({slot:#x}, r.esp + 4, r.ecx)?;',
-                          f'r.esp += {(argc+1)*4};', f'pc = {following:#x};']
-        elif op == 'ret':
-            cleanup = args[0].imm if args else 0
-            lines += ['pc = m.read32(r.esp);', f'r.esp += {4+cleanup};']
-        elif op == 'jmp':
-            lines += [f'pc = {args[0].imm:#x};']
-        elif op in lift.CONDITIONS:
-            lines += [f'pc = if {lift.CONDITIONS[op]} {{ {args[0].imm:#x} }} else {{ {following:#x} }};']
-        else:
-            lines += translate(insn) + [f'pc = {following:#x};']
-        lines.append('},')
-    lines += ['_ => return Err(format!("unresolved startup address {pc:#x}")),',
-              '} } Err(format!("startup execution budget exceeded at {pc:#x}"))', '}']
+                body += translate(insn) + [f'pc = {following:#x};']
+            body.append('},')
+        body += ['_ => return Ok(Dispatch::Miss),', '}', '*next_pc = pc;',
+                 'Ok(Dispatch::Continue)', '}']
+        path = chunks_dir / f'{module_names[bucket]}.rs'
+        content = '\n'.join(body) + '\n'
+        if not path.exists() or path.read_text(encoding='utf-8') != content:
+            path.write_text(content, encoding='utf-8', newline='\n')
     header_size = unpack_from('<I', image, pe+24+60)[0]
     lines.append('pub(super) const PE_HEADERS: &[u8] = &[' + ','.join(str(b) for b in image[:header_size]) + '];')
     # Map initialized data as data, without embedding executable x86 sections.

@@ -74,6 +74,25 @@ class DiscoveryTests(unittest.TestCase):
         self.assertIn('.sqrt()', bodies[2])
         self.assertIn('lhs / rhs', bodies[3])
 
+    def test_timing_sse_and_x87_translation(self):
+        decoder = Cs(CS_ARCH_X86, CS_MODE_32)
+        decoder.detail = True
+        instructions = [next(decoder.disasm(code, 0x417170)) for code in (
+            bytes.fromhex('f20f2ac0'), bytes.fromhex('f20f5905d0b50a01'),
+            bytes.fromhex('660f5ac0'), bytes.fromhex('660f57c0'),
+            bytes.fromhex('660f13442404'), bytes.fromhex('df6c2404'),
+            bytes.fromhex('d9e0'), bytes.fromhex('dec1'), bytes.fromhex('d84c2410'))]
+        bodies = ['\n'.join(translate(insn)) for insn in instructions]
+        self.assertIn('as i32', bodies[0])
+        self.assertIn('f64::from_bits', bodies[1])
+        self.assertIn('u128::from(high) << 32', bodies[2])
+        self.assertEqual(bodies[3], 'r.xmm0 = 0;')
+        self.assertIn('m.write64', bodies[4])
+        self.assertIn('as i64 as f64', bodies[5])
+        self.assertEqual(bodies[6], 'r.x87_st0 = -r.x87_st0;')
+        self.assertIn('r.x87_st1 + r.x87_st0', bodies[7])
+        self.assertIn('f32::from_bits', bodies[8])
+
     def test_direction_flag_and_rep_movsd_translation(self):
         decoder = Cs(CS_ARCH_X86, CS_MODE_32)
         decoder.detail = True

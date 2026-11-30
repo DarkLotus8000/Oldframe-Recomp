@@ -192,6 +192,21 @@ impl Memory {
             0xf18111 => Ok(0),
             0x10a7308 => Ok(1),
             0x10a7160 => Ok(0),
+            0x10a7558 => {
+                let caps = self.read32(stack);
+                if self.read32(stack + 4) != 8 {
+                    return Err("unexpected timeGetDevCaps size".into());
+                }
+                self.write32(caps, 1);
+                self.write32(caps + 4, 1);
+                Ok(0)
+            }
+            0x10a756c => {
+                if self.read32(stack) != 1 {
+                    return Err("unexpected timer period".into());
+                }
+                Ok(0)
+            }
             0x41d560 => {
                 let input = self.read32(stack);
                 let value = match (ecx, input) {
@@ -974,6 +989,16 @@ pub fn run_checkpoints() -> Result<(), String> {
     run_constructor_batch_checkpoint(2144, 0x108ec70)?;
     run_constructor_batch_checkpoint(2213, 0x108fff0)?;
     run_constructor_batch_checkpoint(2290, 0xf207f4)?;
+    run_post_cinit_checkpoint()?;
+    run_wincmdln_checkpoint()?;
+    run_winmain_entry_checkpoint()?;
+    run_winmain_module_checkpoint()?;
+    run_winmain_handlers_checkpoint()?;
+    run_winmain_timer_checkpoint()?;
+    run_winmain_clock_checkpoint()?;
+    run_winmain_command_line_checkpoint()?;
+    run_winmain_subsystem_table_checkpoint()?;
+    run_winmain_first_subsystem_checkpoint()?;
     run_allocator_checkpoints()?;
     run_locale_checkpoints()?;
     Ok(())
@@ -2555,13 +2580,60 @@ fn run_constructor_four_hundred_fifty_five_checkpoint() -> Result<(), String> {
 
 
 fn run_constructor_batch_checkpoint(number: u32, stop: u32) -> Result<(), String> {
+    run_batch_state_checkpoint(
+        &format!("STARTUP_CONSTRUCTOR_{number:03}_READY"),
+        &number.to_string(),
+        stop,
+    )
+}
+
+fn run_post_cinit_checkpoint() -> Result<(), String> {
+    run_batch_state_checkpoint("STARTUP_CINIT_RETURNED", "post-cinit", 0xf22689)
+}
+
+fn run_wincmdln_checkpoint() -> Result<(), String> {
+    run_batch_state_checkpoint("STARTUP_WINCMDLN_RETURNED", "wincmdln", 0xf17cd7)
+}
+
+fn run_winmain_entry_checkpoint() -> Result<(), String> {
+    run_batch_state_checkpoint("STARTUP_WINMAIN_ENTERED", "winmain", 0x401140)
+}
+
+fn run_winmain_module_checkpoint() -> Result<(), String> {
+    run_batch_state_checkpoint("STARTUP_WINMAIN_MODULE_READY", "winmain-module", 0x401174)
+}
+
+fn run_winmain_handlers_checkpoint() -> Result<(), String> {
+    run_batch_state_checkpoint("STARTUP_WINMAIN_HANDLERS_READY", "winmain-handlers", 0x401179)
+}
+
+fn run_winmain_timer_checkpoint() -> Result<(), String> {
+    run_batch_state_checkpoint("STARTUP_WINMAIN_TIMER_READY", "winmain-timer", 0x40117e)
+}
+
+fn run_winmain_clock_checkpoint() -> Result<(), String> {
+    run_batch_state_checkpoint("STARTUP_WINMAIN_CLOCK_READY", "winmain-clock", 0x401183)
+}
+
+fn run_winmain_command_line_checkpoint() -> Result<(), String> {
+    run_batch_state_checkpoint("STARTUP_WINMAIN_COMMAND_LINE_READY", "winmain-command-line", 0x40118d)
+}
+
+fn run_winmain_subsystem_table_checkpoint() -> Result<(), String> {
+    run_batch_state_checkpoint("STARTUP_WINMAIN_SUBSYSTEM_TABLE_ENTERED", "winmain-subsystem-table", 0x4014a0)
+}
+
+fn run_winmain_first_subsystem_checkpoint() -> Result<(), String> {
+    run_batch_state_checkpoint("STARTUP_WINMAIN_FIRST_SUBSYSTEM_ENTERED", "winmain-first-subsystem", 0xc3ce70)
+}
+
+fn run_batch_state_checkpoint(label: &str, dirty_selector: &str, stop: u32) -> Result<(), String> {
     let mut m = seh_memory(0, 0xffffffff);
     m.write32(0x1317f10, 1);
     m.write32(0x1317f18, 42);
     let track_dirty = std::env::var("OLDFRAME_VERIFY_DIRTY_CHECKPOINT")
         .ok()
-        .and_then(|value| value.parse::<u32>().ok())
-        == Some(number);
+        .is_some_and(|value| value == dirty_selector);
     let before = track_dirty.then(|| m.bytes.clone());
     translated::run(&mut m, stop)?;
     let state = m.bytes[0x1327000..0x1328000]
@@ -2573,7 +2645,21 @@ fn run_constructor_batch_checkpoint(number: u32, stop: u32) -> Result<(), String
     let callbacks = m.bytes[begin as usize..end as usize]
         .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
     let dirty = before.as_ref().map_or_else(|| "-".into(), |before| dirty_page_hashes(before, &m.bytes, m.stack as usize));
-    println!("STARTUP_CONSTRUCTOR_{number:03}_READY stop={stop:08x} stack={:08x} frame={:08x} eax={:08x} next={:08x} state={state} heap={heap} callbacks={callbacks} dirty={dirty} calls={}",
+    let winmain = [0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048,
+        0x128d438, 0x1317f08, 0x1316960, 0x1316964, 0x1316968, 0x128cb34,
+        0x131632c]
+        .iter().map(|address| format!("{:08x}", m.read32(*address))).collect::<Vec<_>>().join(",");
+    let local54 = m.bytes[m.stack as usize + 0x54..m.stack as usize + 0x74]
+        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let (arg0, arg0bytes) = if stop == 0x4014a0 || stop == 0xc3ce70 {
+        let pointer = m.read32(m.stack + 4);
+        let bytes = m.bytes[pointer as usize..pointer as usize + 0x40]
+            .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+        (pointer, bytes)
+    } else {
+        (0, "-".into())
+    };
+    println!("{label} stop={stop:08x} stack={:08x} frame={:08x} eax={:08x} next={:08x} winmain={winmain} local54={local54} arg0={arg0:08x} arg0bytes={arg0bytes} state={state} heap={heap} callbacks={callbacks} dirty={dirty} calls={}",
         m.stack, m.frame, m.eax, m.heap_next,
         m.calls.iter().map(|slot| format!("{slot:08x}")).collect::<Vec<_>>().join(","));
     Ok(())

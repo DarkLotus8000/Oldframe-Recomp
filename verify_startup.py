@@ -46,7 +46,7 @@ def dirty_page_hashes(before, after, live_stack, page_size=0x1000):
     return ','.join(pages)
 
 
-def original(image, initial, entropy, stop=CHECKPOINT, variant=0, previous=0xffffffff, runtime_variant=None, allocator_variant=None, locale_case=False, environment_variant=None, argv_case=False, envp_case=False, cinit_case=False, preinitializer_case=False, atexit_case=False, constructor_case=False, constructor_two_case=False, constructor_three_case=False, constructor_four_case=False, constructor_eight_case=False, constructor_nine_case=False, constructor_twelve_case=False, constructor_twenty_two_case=False, constructor_twenty_two_seed=0, constructor_twenty_four_case=False, constructor_twenty_five_case=False, constructor_thirty_two_case=False, constructor_thirty_three_case=False, constructor_thirty_seven_case=False, constructor_forty_one_case=False, constructor_forty_three_case=False, constructor_forty_four_case=False, constructor_forty_five_case=False, constructor_forty_six_case=False, constructor_forty_seven_case=False, constructor_forty_eight_case=False, constructor_forty_nine_case=False, constructor_fifty_case=False, constructor_fifty_one_case=False, constructor_fifty_two_case=False, constructor_fifty_three_case=False, constructor_fifty_five_case=False, constructor_fifty_six_case=False, constructor_fifty_seven_case=False, constructor_fifty_eight_case=False, constructor_fifty_nine_case=False, constructor_sixty_case=False, constructor_sixty_one_case=False, constructor_sixty_two_case=False, constructor_sixty_five_case=False, constructor_seventy_three_case=False, constructor_seventy_four_case=False, constructor_eighty_seven_case=False, constructor_ninety_one_case=False, constructor_ninety_two_case=False, constructor_one_hundred_two_case=False, constructor_one_hundred_ten_case=False, constructor_one_hundred_eleven_case=False, constructor_one_hundred_sixteen_case=False, constructor_one_hundred_seventeen_case=False, constructor_one_hundred_twenty_eight_case=False, constructor_one_hundred_twenty_nine_case=False, constructor_one_hundred_thirty_case=False, constructor_one_hundred_thirty_one_case=False, constructor_one_hundred_thirty_seven_case=False, constructor_one_hundred_forty_three_case=False, constructor_one_hundred_forty_four_case=False, constructor_one_hundred_forty_five_case=False, constructor_one_hundred_forty_six_case=False, constructor_one_hundred_forty_seven_case=False, constructor_one_hundred_forty_eight_case=False, constructor_one_hundred_fifty_case=False, constructor_one_hundred_fifty_four_case=False, constructor_one_hundred_fifty_six_case=False, constructor_one_hundred_sixty_four_case=False, constructor_one_hundred_sixty_eight_case=False, constructor_one_hundred_seventy_eight_case=False, constructor_one_hundred_eighty_five_case=False, constructor_one_hundred_eighty_seven_case=False, constructor_two_hundred_twenty_nine_case=False, constructor_two_hundred_thirty_three_case=False, constructor_two_hundred_sixty_seven_case=False, constructor_two_hundred_sixty_eight_case=False, constructor_two_hundred_eighty_four_case=False, constructor_three_hundred_five_case=False, constructor_three_hundred_twenty_one_case=False, constructor_three_hundred_twenty_six_case=False, constructor_three_hundred_thirty_six_case=False, constructor_three_hundred_forty_case=False, constructor_three_hundred_forty_five_case=False, constructor_three_hundred_fifty_four_case=False, constructor_three_hundred_eighty_eight_case=False, constructor_four_hundred_case=False, constructor_four_hundred_one_case=False, constructor_four_hundred_sixteen_case=False, constructor_four_hundred_fifty_four_case=False, constructor_four_hundred_fifty_five_case=False, constructor_four_hundred_fifty_six_case=False, constructor_four_hundred_fifty_seven_case=False, constructor_four_hundred_fifty_eight_case=False, constructor_four_hundred_fifty_nine_case=False, constructor_four_hundred_sixty_case=False, constructor_four_hundred_sixty_five_case=False, constructor_four_hundred_sixty_six_case=False, constructor_four_hundred_seventy_one_case=False, constructor_batch_case=False, dirty_memory=False):
+def original(image, initial, entropy, stop=CHECKPOINT, variant=0, previous=0xffffffff, runtime_variant=None, allocator_variant=None, locale_case=False, environment_variant=None, argv_case=False, envp_case=False, cinit_case=False, preinitializer_case=False, atexit_case=False, constructor_case=False, constructor_two_case=False, constructor_three_case=False, constructor_four_case=False, constructor_eight_case=False, constructor_nine_case=False, constructor_twelve_case=False, constructor_twenty_two_case=False, constructor_twenty_two_seed=0, constructor_twenty_four_case=False, constructor_twenty_five_case=False, constructor_thirty_two_case=False, constructor_thirty_three_case=False, constructor_thirty_seven_case=False, constructor_forty_one_case=False, constructor_forty_three_case=False, constructor_forty_four_case=False, constructor_forty_five_case=False, constructor_forty_six_case=False, constructor_forty_seven_case=False, constructor_forty_eight_case=False, constructor_forty_nine_case=False, constructor_fifty_case=False, constructor_fifty_one_case=False, constructor_fifty_two_case=False, constructor_fifty_three_case=False, constructor_fifty_five_case=False, constructor_fifty_six_case=False, constructor_fifty_seven_case=False, constructor_fifty_eight_case=False, constructor_fifty_nine_case=False, constructor_sixty_case=False, constructor_sixty_one_case=False, constructor_sixty_two_case=False, constructor_sixty_five_case=False, constructor_seventy_three_case=False, constructor_seventy_four_case=False, constructor_eighty_seven_case=False, constructor_ninety_one_case=False, constructor_ninety_two_case=False, constructor_one_hundred_two_case=False, constructor_one_hundred_ten_case=False, constructor_one_hundred_eleven_case=False, constructor_one_hundred_sixteen_case=False, constructor_one_hundred_seventeen_case=False, constructor_one_hundred_twenty_eight_case=False, constructor_one_hundred_twenty_nine_case=False, constructor_one_hundred_thirty_case=False, constructor_one_hundred_thirty_one_case=False, constructor_one_hundred_thirty_seven_case=False, constructor_one_hundred_forty_three_case=False, constructor_one_hundred_forty_four_case=False, constructor_one_hundred_forty_five_case=False, constructor_one_hundred_forty_six_case=False, constructor_one_hundred_forty_seven_case=False, constructor_one_hundred_forty_eight_case=False, constructor_one_hundred_fifty_case=False, constructor_one_hundred_fifty_four_case=False, constructor_one_hundred_fifty_six_case=False, constructor_one_hundred_sixty_four_case=False, constructor_one_hundred_sixty_eight_case=False, constructor_one_hundred_seventy_eight_case=False, constructor_one_hundred_eighty_five_case=False, constructor_one_hundred_eighty_seven_case=False, constructor_two_hundred_twenty_nine_case=False, constructor_two_hundred_thirty_three_case=False, constructor_two_hundred_sixty_seven_case=False, constructor_two_hundred_sixty_eight_case=False, constructor_two_hundred_eighty_four_case=False, constructor_three_hundred_five_case=False, constructor_three_hundred_twenty_one_case=False, constructor_three_hundred_twenty_six_case=False, constructor_three_hundred_thirty_six_case=False, constructor_three_hundred_forty_case=False, constructor_three_hundred_forty_five_case=False, constructor_three_hundred_fifty_four_case=False, constructor_three_hundred_eighty_eight_case=False, constructor_four_hundred_case=False, constructor_four_hundred_one_case=False, constructor_four_hundred_sixteen_case=False, constructor_four_hundred_fifty_four_case=False, constructor_four_hundred_fifty_five_case=False, constructor_four_hundred_fifty_six_case=False, constructor_four_hundred_fifty_seven_case=False, constructor_four_hundred_fifty_eight_case=False, constructor_four_hundred_fifty_nine_case=False, constructor_four_hundred_sixty_case=False, constructor_four_hundred_sixty_five_case=False, constructor_four_hundred_sixty_six_case=False, constructor_four_hundred_seventy_one_case=False, constructor_batch_case=False, dirty_memory=False, checkpoint_globals=(), checkpoint_stack_ranges=(), checkpoint_pointer_ranges=()):
     base, sections = pe_sections(image)
     uc = Uc(UC_ARCH_X86, UC_MODE_32)
     uc.mem_map(0, 0x2000000)
@@ -354,7 +354,16 @@ def original(image, initial, entropy, stop=CHECKPOINT, variant=0, previous=0xfff
                 if read(sp+4) != 10: raise RuntimeError('unexpected processor feature')
                 result = 1
             elif name == 'SetUnhandledExceptionFilter':
-                if read(sp+4) != 0xf222e1: raise RuntimeError('unexpected exception filter')
+                if read(sp+4) not in (0xf222e1, 0x420870):
+                    raise RuntimeError('unexpected exception filter')
+                result = 0
+            elif name == 'timeGetDevCaps':
+                caps, size = read(sp+4), read(sp+8)
+                if size != 8: raise RuntimeError('unexpected timeGetDevCaps size')
+                uc.mem_write(caps, struct.pack('<II', 1, 1))
+                result = 0
+            elif name == 'timeBeginPeriod':
+                if read(sp+4) != 1: raise RuntimeError('unexpected timer period')
                 result = 0
             elif name == 'allocation_size':
                 if not read(sp+4): raise RuntimeError('unexpected null allocation')
@@ -507,10 +516,20 @@ def original(image, initial, entropy, stop=CHECKPOINT, variant=0, previous=0xfff
         begin, end = encoded_begin ^ STARTUP_FIXTURE_POINTER_XOR, encoded_end ^ STARTUP_FIXTURE_POINTER_XOR
         live_stack = uc.reg_read(UC_X86_REG_ESP)
         dirty = dirty_page_hashes(dirty_before, bytes(uc.mem_read(0, 0x1400000)), live_stack) if dirty_memory else '-'
-        return ((uc.reg_read(UC_X86_REG_ESP), uc.reg_read(UC_X86_REG_EBP), uc.reg_read(UC_X86_REG_EAX),
+        result = (uc.reg_read(UC_X86_REG_ESP), uc.reg_read(UC_X86_REG_EBP), uc.reg_read(UC_X86_REG_EAX),
                  heap_state['next'], bytes(uc.mem_read(0x1327000, 0x1000)).hex(),
                  bytes(uc.mem_read(0x80000, heap_state['next']-0x80000)).hex(),
-                 bytes(uc.mem_read(begin, end-begin)).hex(), dirty, calls), visited)
+                 bytes(uc.mem_read(begin, end-begin)).hex(), dirty, calls)
+        if checkpoint_globals:
+            result += ([read(address) for address in checkpoint_globals],)
+        if checkpoint_stack_ranges:
+            result += ([bytes(uc.mem_read(live_stack + offset, size)).hex()
+                        for offset, size in checkpoint_stack_ranges],)
+        if checkpoint_pointer_ranges:
+            result += ([(pointer := read(live_stack + offset),
+                         bytes(uc.mem_read(pointer, size)).hex())
+                        for offset, size in checkpoint_pointer_ranges],)
+        return result, visited
     if constructor_four_hundred_sixty_five_case:
         encoded_begin, encoded_end = read(0x1359da8), read(0x1359da4)
         begin, end = encoded_begin ^ STARTUP_FIXTURE_POINTER_XOR, encoded_end ^ STARTUP_FIXTURE_POINTER_XOR
@@ -1101,13 +1120,130 @@ def main():
     parser.add_argument('--native', type=Path, default=Path('target/release/warframe-u51-decoder-recomp.exe'))
     args = parser.parse_args()
     image = args.executable.read_bytes()
-    dirty_checkpoint = int(os.environ.get('OLDFRAME_VERIFY_DIRTY_CHECKPOINT', '0'))
+    dirty_selector = os.environ.get('OLDFRAME_VERIFY_DIRTY_CHECKPOINT', '0')
+    dirty_checkpoint = int(dirty_selector) if dirty_selector.isdecimal() else 0
     if hashlib.sha256(image).hexdigest() != DIGEST:
         raise RuntimeError('reference executable hash mismatch')
     output = subprocess.check_output([str(args.native.resolve()), '.', '--startup'], text=True)
     cases, frame_cases, runtime_cases, allocator_cases, locale_cases, environment_cases, argv_cases, envp_cases, cinit_cases, preinitializer_cases, atexit_cases, constructor_cases, constructor_two_cases, constructor_three_cases, constructor_four_cases, constructor_eight_cases, constructor_nine_cases, constructor_twelve_cases, constructor_twenty_two_cases, constructor_twenty_four_cases, constructor_twenty_five_cases, constructor_thirty_two_cases, constructor_thirty_three_cases, constructor_thirty_seven_cases, constructor_forty_one_cases, constructor_forty_three_cases, constructor_forty_four_cases, constructor_forty_five_cases, constructor_forty_six_cases, constructor_forty_seven_cases, constructor_forty_eight_cases, constructor_forty_nine_cases, constructor_fifty_cases, constructor_fifty_one_cases, constructor_fifty_two_cases, constructor_fifty_three_cases, constructor_fifty_five_cases, constructor_fifty_six_cases, constructor_fifty_seven_cases, constructor_fifty_eight_cases, constructor_fifty_nine_cases, constructor_sixty_cases, constructor_sixty_one_cases, constructor_sixty_two_cases, constructor_sixty_five_cases, constructor_seventy_three_cases, constructor_seventy_four_cases, constructor_eighty_seven_cases, constructor_ninety_one_cases, constructor_ninety_two_cases, constructor_one_hundred_two_cases, constructor_one_hundred_ten_cases, constructor_one_hundred_eleven_cases, constructor_one_hundred_sixteen_cases, constructor_one_hundred_seventeen_cases, constructor_one_hundred_twenty_eight_cases, constructor_one_hundred_twenty_nine_cases, constructor_one_hundred_thirty_cases, constructor_one_hundred_thirty_one_cases, constructor_one_hundred_thirty_seven_cases, constructor_one_hundred_forty_three_cases, constructor_one_hundred_forty_four_cases, constructor_one_hundred_forty_five_cases, constructor_one_hundred_forty_six_cases, constructor_one_hundred_forty_seven_cases, constructor_one_hundred_forty_eight_cases, constructor_one_hundred_fifty_cases, constructor_one_hundred_fifty_four_cases, constructor_one_hundred_fifty_six_cases, constructor_one_hundred_sixty_four_cases, constructor_one_hundred_sixty_eight_cases, constructor_one_hundred_seventy_eight_cases, constructor_one_hundred_eighty_five_cases, constructor_one_hundred_eighty_seven_cases, constructor_two_hundred_twenty_nine_cases, constructor_two_hundred_thirty_three_cases, constructor_two_hundred_sixty_seven_cases, constructor_two_hundred_sixty_eight_cases, constructor_two_hundred_eighty_four_cases, constructor_three_hundred_five_cases, constructor_three_hundred_twenty_one_cases, constructor_three_hundred_twenty_six_cases, constructor_three_hundred_thirty_six_cases, constructor_three_hundred_forty_cases, constructor_three_hundred_forty_five_cases, constructor_three_hundred_fifty_four_cases, constructor_three_hundred_eighty_eight_cases, constructor_four_hundred_cases, constructor_four_hundred_one_cases, constructor_four_hundred_sixteen_cases, constructor_four_hundred_fifty_four_cases, constructor_four_hundred_fifty_five_cases, constructor_four_hundred_fifty_six_cases, constructor_four_hundred_fifty_seven_cases, constructor_four_hundred_fifty_eight_cases, constructor_four_hundred_fifty_nine_cases, constructor_four_hundred_sixty_cases, constructor_four_hundred_sixty_five_cases, constructor_four_hundred_sixty_six_cases, constructor_four_hundred_seventy_one_cases, visited = 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, set()
     batched_constructor_cases = 0
+    def verify_continuous_checkpoint(line, selector, description):
+        fields = dict(item.split('=') for item in line.split()[1:])
+        stop = int(fields['stop'], 16)
+        expected, trace = original(
+            image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34,
+            constructor_batch_case=True, dirty_memory=dirty_selector == selector)
+        actual = tuple(int(fields[key], 16) for key in ('stack', 'frame', 'eax', 'next')) + (
+            fields['state'], fields['heap'], fields['callbacks'], fields['dirty'],
+            [int(value, 16) for value in fields['calls'].split(',') if value])
+        if actual != expected:
+            names = ('stack', 'frame', 'eax', 'next', 'state@01327000',
+                     'heap@00080000', 'callbacks', 'dirty-pages', 'calls')
+            name, got, wanted = next(
+                (name, got, wanted) for name, got, wanted
+                in zip(names, actual, expected) if got != wanted)
+            raise RuntimeError(
+                f'{description} first differing field: {name} actual={got} original={wanted}')
+        return trace
+
+    def verify_global_checkpoint(line, description, globals_, stack_ranges=(), stack_fields=()):
+        fields = dict(item.split('=') for item in line.split()[1:])
+        stop = int(fields['stop'], 16)
+        expected, trace = original(
+            image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34,
+            constructor_batch_case=True, checkpoint_globals=globals_,
+            checkpoint_stack_ranges=stack_ranges)
+        actual = tuple(int(fields[key], 16) for key in ('stack', 'frame', 'eax', 'next')) + (
+            fields['state'], fields['heap'], fields['callbacks'], fields['dirty'],
+            [int(value, 16) for value in fields['calls'].split(',') if value],
+            [int(value, 16) for value in fields['winmain'].split(',')][:len(globals_)])
+        if stack_fields:
+            actual += ([fields[name] for name in stack_fields],)
+        if actual != expected:
+            raise RuntimeError(f'{description} mismatch: actual={actual}; original={expected}')
+        return trace
+
+    def verify_pointer_checkpoint(line, description, globals_, pointer_ranges):
+        fields = dict(item.split('=') for item in line.split()[1:])
+        stop = int(fields['stop'], 16)
+        expected, trace = original(
+            image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34,
+            constructor_batch_case=True, checkpoint_globals=globals_,
+            checkpoint_pointer_ranges=pointer_ranges)
+        actual = tuple(int(fields[key], 16) for key in ('stack', 'frame', 'eax', 'next')) + (
+            fields['state'], fields['heap'], fields['callbacks'], fields['dirty'],
+            [int(value, 16) for value in fields['calls'].split(',') if value],
+            [int(value, 16) for value in fields['winmain'].split(',')][:len(globals_)],
+            [(int(fields['arg0'], 16), fields['arg0bytes'])])
+        if actual != expected:
+            names = ('stack', 'frame', 'eax', 'next', 'state@01327000',
+                     'heap@00080000', 'callbacks', 'dirty-pages', 'calls',
+                     'globals', 'pointer-ranges')
+            name, got, wanted = next(
+                (name, got, wanted) for name, got, wanted
+                in zip(names, actual, expected) if got != wanted)
+            raise RuntimeError(
+                f'{description} first differing field: {name} '
+                f'actual={got} original={wanted}')
+        return trace
+
     for line in output.splitlines():
+        if line.startswith('STARTUP_WINMAIN_FIRST_SUBSYSTEM_ENTERED '):
+            globals_ = (0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048,
+                        0x128d438, 0x1317f08, 0x1316960, 0x1316964, 0x1316968,
+                        0x128cb34, 0x131632c)
+            visited.update(verify_pointer_checkpoint(
+                line, 'WinMain first-subsystem entry', globals_, ((4, 0x40),)))
+            print('STARTUP_WINMAIN_FIRST_SUBSYSTEM_ENTERED original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_SUBSYSTEM_TABLE_ENTERED '):
+            globals_ = (0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048,
+                        0x128d438, 0x1317f08, 0x1316960, 0x1316964, 0x1316968, 0x128cb34)
+            visited.update(verify_pointer_checkpoint(
+                line, 'WinMain subsystem-table entry', globals_, ((4, 0x40),)))
+            print('STARTUP_WINMAIN_SUBSYSTEM_TABLE_ENTERED original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_COMMAND_LINE_READY '):
+            globals_ = (0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048,
+                        0x128d438, 0x1317f08, 0x1316960, 0x1316964, 0x1316968, 0x128cb34)
+            visited.update(verify_global_checkpoint(
+                line, 'WinMain command-line string initialization', globals_,
+                ((0x54, 0x20),), ('local54',)))
+            print('STARTUP_WINMAIN_COMMAND_LINE_READY original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_CLOCK_READY '):
+            globals_ = (0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048,
+                        0x128d438, 0x1317f08, 0x1316960, 0x1316964, 0x1316968, 0x128cb34)
+            visited.update(verify_global_checkpoint(line, 'WinMain clock initialization', globals_))
+            print('STARTUP_WINMAIN_CLOCK_READY original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_TIMER_READY '):
+            globals_ = (0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048, 0x128d438, 0x1317f08)
+            visited.update(verify_global_checkpoint(line, 'WinMain timer initialization', globals_))
+            print('STARTUP_WINMAIN_TIMER_READY original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_HANDLERS_READY '):
+            globals_ = (0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048, 0x128d438, 0x1317f08)
+            visited.update(verify_global_checkpoint(line, 'WinMain handler initialization', globals_))
+            print('STARTUP_WINMAIN_HANDLERS_READY original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_MODULE_READY '):
+            visited.update(verify_global_checkpoint(
+                line, 'WinMain module-handle initialization', (0x134e354,)))
+            print('STARTUP_WINMAIN_MODULE_READY original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_ENTERED '):
+            visited.update(verify_continuous_checkpoint(line, 'winmain', 'WinMain entry'))
+            print('STARTUP_WINMAIN_ENTERED original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINCMDLN_RETURNED '):
+            visited.update(verify_continuous_checkpoint(line, 'wincmdln', '__wincmdln'))
+            print('STARTUP_WINCMDLN_RETURNED original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_CINIT_RETURNED '):
+            visited.update(verify_continuous_checkpoint(line, 'post-cinit', 'post-__cinit'))
+            print('STARTUP_CINIT_RETURNED original-x86=MATCH')
+            continue
         if (line.startswith('STARTUP_CONSTRUCTOR_') and '_READY ' in line
                 and int(line.split('_')[2]) in BATCHED_CONSTRUCTOR_CHECKPOINTS):
             number = int(line.split('_')[2])
