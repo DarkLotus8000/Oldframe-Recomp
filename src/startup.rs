@@ -33,6 +33,9 @@ struct Memory {
     allocation_fail_at: usize,
     stdio_variant: u32,
     environment_variant: u32,
+    // Some post-WinMain checks compare writes from WinMain entry so stale CRT
+    // stack scratch cannot hide or fabricate initialized-memory differences.
+    dirty_baseline: Option<Vec<u8>>,
 }
 impl Memory {
     fn read8(&self, addr: u32) -> u32 {
@@ -243,7 +246,7 @@ impl Memory {
                 let descriptor = self.read32(stack);
                 let size = self.read32(stack + 4);
                 let count = self.read32(stack + 8);
-                if ![0x128f238, 0x129a4c8, 0x12a18a8, 0x1313c98, 0x12a79f0, 0x12cacec, 0x12cdb7c, 0x12cde28, 0x12d0b1c, 0x12e1930, 0x12ea368, 0x130f57c].contains(&descriptor) || count != 1 || size == 0
+                if ![0x128cd2c, 0x128f238, 0x129a4c8, 0x12a18a8, 0x1313c98, 0x12a79f0, 0x12cacec, 0x12cdb7c, 0x12cde28, 0x12d0b1c, 0x12e1930, 0x12ea368, 0x130f57c].contains(&descriptor) || count != 1 || size == 0
                     || (descriptor == 0x129a4c8 && size != 8)
                     || (descriptor == 0x12a18a8 && size != 0x30)
                     || (descriptor == 0x1313c98 && size != 0x38)
@@ -550,7 +553,7 @@ impl Memory {
                 Ok(destination_object)
             }
             0x4137d0 => {
-                if self.read32(stack) != 0x128cad0 {
+                if ![0x128cad0, 0x128cd2c].contains(&self.read32(stack)) {
                     return Err("unexpected game-free descriptor".into());
                 }
                 Ok(0)
@@ -781,6 +784,7 @@ pub fn checkpoint(initial: u32, entropy: u32) -> Result<(u32, u32, u32, Vec<u32>
         allocation_fail_at: usize::MAX,
         stdio_variant: 0,
         environment_variant: 0,
+        dirty_baseline: None,
     };
     m.write32(COOKIE, initial);
     m.write32(COOKIE + 4, 0xdeadbeef);
@@ -999,6 +1003,16 @@ pub fn run_checkpoints() -> Result<(), String> {
     run_winmain_command_line_checkpoint()?;
     run_winmain_subsystem_table_checkpoint()?;
     run_winmain_first_subsystem_checkpoint()?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_FIRST_REGISTRATION_GROUP_ENTERED", "winmain-first-registration-group", 0x6c5a20)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_FIRST_REGISTRATION_CHILD_ENTERED", "winmain-first-registration-child", 0x5b4520)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_REGISTRY_HELPER_ENTERED", "winmain-registry-helper", 0x420ac0)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_REGISTRY_LIST_ENTERED", "winmain-registry-list", 0x4209a0)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_FIRST_DESCRIPTOR_ENTERED", "winmain-first-descriptor", 0x478590)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_FIRST_DESCRIPTOR_REGISTERED", "winmain-first-descriptor-register", 0x420d40)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_REGISTRY_GROWTH_ENTERED", "winmain-registry-growth", 0x57bec0)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_SECOND_DESCRIPTOR_ENTERED", "winmain-second-descriptor", 0x477620)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_FIRST_DESCRIPTOR_BATCH_READY", "winmain-first-descriptor-batch", 0x5b44a0)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_SECOND_DESCRIPTOR_BATCH_READY", "winmain-second-descriptor-batch", 0x4b8360)?;
     run_allocator_checkpoints()?;
     run_locale_checkpoints()?;
     Ok(())
@@ -1031,6 +1045,7 @@ fn seh_memory(variant: u32, previous: u32) -> Memory {
         allocation_fail_at: usize::MAX,
         stdio_variant: 0,
         environment_variant: 0,
+        dirty_baseline: None,
     };
     m.bytes[0x400000..0x400000 + translated::PE_HEADERS.len()]
         .copy_from_slice(translated::PE_HEADERS);
@@ -2635,6 +2650,7 @@ fn run_batch_state_checkpoint(label: &str, dirty_selector: &str, stop: u32) -> R
         .ok()
         .is_some_and(|value| value == dirty_selector);
     let before = track_dirty.then(|| m.bytes.clone());
+    m.dirty_baseline = track_dirty.then(Vec::new);
     translated::run(&mut m, stop)?;
     let state = m.bytes[0x1327000..0x1328000]
         .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
@@ -2644,14 +2660,17 @@ fn run_batch_state_checkpoint(label: &str, dirty_selector: &str, stop: u32) -> R
     let end = m.read32(0x1359da4) ^ STARTUP_FIXTURE_POINTER_XOR;
     let callbacks = m.bytes[begin as usize..end as usize]
         .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
-    let dirty = before.as_ref().map_or_else(|| "-".into(), |before| dirty_page_hashes(before, &m.bytes, m.stack as usize));
+    let before = m.dirty_baseline.as_ref().filter(|snapshot| !snapshot.is_empty()).or(before.as_ref());
+    let dirty = before.map_or_else(|| "-".into(), |before| dirty_page_hashes(before, &m.bytes, m.stack as usize));
     let winmain = [0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048,
         0x128d438, 0x1317f08, 0x1316960, 0x1316964, 0x1316968, 0x128cb34,
-        0x131632c]
+        0x131632c, 0x134da88, 0x13273a4, 0x132371c, 0x131a908]
         .iter().map(|address| format!("{:08x}", m.read32(*address))).collect::<Vec<_>>().join(",");
     let local54 = m.bytes[m.stack as usize + 0x54..m.stack as usize + 0x74]
         .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
-    let (arg0, arg0bytes) = if stop == 0x4014a0 || stop == 0xc3ce70 {
+    let args = m.bytes[m.stack as usize..m.stack as usize + 0x10]
+        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let (arg0, arg0bytes) = if matches!(stop, 0x4014a0 | 0xc3ce70 | 0x6c5a20 | 0x5b4520 | 0x420ac0 | 0x4b8360) {
         let pointer = m.read32(m.stack + 4);
         let bytes = m.bytes[pointer as usize..pointer as usize + 0x40]
             .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
@@ -2659,7 +2678,7 @@ fn run_batch_state_checkpoint(label: &str, dirty_selector: &str, stop: u32) -> R
     } else {
         (0, "-".into())
     };
-    println!("{label} stop={stop:08x} stack={:08x} frame={:08x} eax={:08x} next={:08x} winmain={winmain} local54={local54} arg0={arg0:08x} arg0bytes={arg0bytes} state={state} heap={heap} callbacks={callbacks} dirty={dirty} calls={}",
+    println!("{label} stop={stop:08x} stack={:08x} frame={:08x} eax={:08x} next={:08x} winmain={winmain} local54={local54} args={args} arg0={arg0:08x} arg0bytes={arg0bytes} state={state} heap={heap} callbacks={callbacks} dirty={dirty} calls={}",
         m.stack, m.frame, m.eax, m.heap_next,
         m.calls.iter().map(|slot| format!("{slot:08x}")).collect::<Vec<_>>().join(","));
     Ok(())
@@ -2679,8 +2698,14 @@ fn dirty_page_hashes(before: &[u8], after: &[u8], live_stack: usize) -> String {
                 bytes[start..end].copy_from_slice(&old[start..end]);
             }
             if old == bytes { return None; }
-            let hash = bytes.iter().fold(0xcbf29ce484222325u64, |hash, byte|
-                (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3));
+            let hash = old.iter().zip(&bytes).fold(
+                0xcbf29ce484222325u64,
+                |hash, (old_byte, new_byte)| {
+                    let changed = old_byte != new_byte;
+                    [u8::from(changed), if changed { *new_byte } else { 0 }]
+                        .into_iter().fold(hash, |hash, byte|
+                            (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3))
+                });
             if detailed_page == Some(address) {
                 let contents = bytes.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
                 Some(format!("{address:08x}:{hash:016x}:{contents}"))

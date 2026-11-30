@@ -62,10 +62,11 @@ v0.10.0 currently passes all 20 unit tests on the user's Windows machine and dis
 the original SigninReward texture in a Win32 window. The preview uses Rust
 for process startup and painting and translated x86 for archive reading and
 decompression. The bounded translated startup path has returned successfully
-from `__cinit`, executed `__wincmdln`, and reached WinMain entry `00401140`
+from `__cinit`, executed `__wincmdln`, and entered WinMain at `00401140`
 after all 2,290 logical constructors. Its module-handle, handler, and multimedia
-timer initialization now match original x86, with 256 comparisons covering all 38,598 admitted
-instructions. Continuous engine startup,
+timer initialization, timing callback, command-line string, and first subsystem
+registration-group entry now match original x86, with 261 comparisons covering
+all 38,717 admitted instructions. Continuous engine startup,
 WinMain, and the title screen remain unverified. Read `README.md` and
 `INTERNALS.md` before extending the lift.
 
@@ -105,10 +106,11 @@ target\release\warframe-u51-decoder-recomp.exe "D:\Warframe 2012" --window
 
 ## Next milestone
 
-Continue the bounded original U5.1 startup path inside WinMain after multimedia
-timer initialization returns at `0040117E`. The next direct call at `0040117E`
-enters `0041C790`, which installs timing callback `0041C580` through helper
-`00417170`. Keep the cache path as a regression check.
+Continue the bounded original U5.1 startup path inside the guarded registration
+group at `006C5A20`. Discover its repeated descriptor-factory and registration
+calls in automated groups, then return through subsystem table `00C3CE70` toward
+the original client-object construction and virtual run loop. Keep the cache
+path as a regression check.
 
 Build a repeatable command that executes the translated startup code and logs
 a named checkpoint. Verify at least one meaningful return value or state

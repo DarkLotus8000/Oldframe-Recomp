@@ -5,7 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from capstone import Cs, CS_ARCH_X86, CS_MODE_32
 from lift import write_text_if_changed
-from startup_lift import discover, translate
+from startup_lift import discover, scan_function_scope, translate
 
 
 def pe(code):
@@ -118,6 +118,33 @@ class DiscoveryTests(unittest.TestCase):
         image = pe(bytes.fromhex('e803000000eb03cc31c0c3'))
         found = discover(image, 0x401000, [(0x401000, 0x40100b)], set(), {})
         self.assertEqual(set(found), {0x401000, 0x401005, 0x401008, 0x40100a})
+
+    def test_automatic_function_scope_keeps_direct_callees_as_boundaries(self):
+        # test eax,eax; jz return; call external; xor eax,eax; return
+        image = pe(bytes.fromhex('85c07407e8f70f000031c0c3'))
+        addresses, boundaries = scan_function_scope(image, 0x401000, 0x100)
+        self.assertEqual(addresses, {0x401000, 0x401002, 0x401004, 0x40100b})
+        self.assertEqual(boundaries, {0x402000})
+        found = discover(image, 0x401000, (), set(), {},
+                         auto_function_roots=(0x401000,))
+        self.assertEqual(set(found), addresses)
+
+    def test_automatic_caller_waits_for_incomplete_child(self):
+        # parent calls child; child calls unresolved external. The parent's
+        # post-call instruction is withheld until the child can return.
+        code = bytearray(b'\x90' * 0x30)
+        code[0:6] = bytes.fromhex('e80b000000c3')       # 401000 -> 401010
+        code[0x10:0x16] = bytes.fromhex('e8eb0f0000c3') # 401010 -> 402000
+        found = discover(pe(code), 0x401000, (), set(), {},
+                         auto_function_roots=(0x401000, 0x401010))
+        self.assertEqual(set(found), {0x401000, 0x401010})
+
+    def test_automatic_tail_jump_to_import_is_resolved(self):
+        image = pe(bytes.fromhex('e9fb0f0000'))
+        found = discover(image, 0x401000, (), set(),
+                         {0x402000: ('free', 1)},
+                         auto_function_roots=(0x401000,))
+        self.assertEqual(set(found), {0x401000})
 
     def test_unresolved_direct_target_and_checkpoint(self):
         image = pe(bytes.fromhex('eb7f'))

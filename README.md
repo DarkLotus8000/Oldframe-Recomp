@@ -23,18 +23,19 @@ is a verification harness, not a working game client.
 | Asset preview | Working in a standalone Win32 window |
 | CRT initialization | All constructor entries and the successful return from `__cinit` are verified |
 | Startup constructors | 2,290 / 2,290 verified (100%) |
-| Continuous startup and WinMain | Entered; module, handler, and timer setup verified |
+| Continuous startup and WinMain | Entered; timing, command line, and first registration-group entry verified |
 | Engine initialization and game rendering | Not yet verified |
 | Title screen, login and UI input | Not yet working |
 | Tutorial, movement and combat | Not yet working |
 
 
-The latest verified bounded startup checkpoint covers 38,598 x86 instructions
-and passes 256 comparisons against original x86, along with 20 Rust tests and
+The latest verified bounded startup checkpoint covers 38,717 x86 instructions
+and passes 261 comparisons against original x86, along with 20 Rust tests and
 ten Python tests. The successful path now returns from `__cinit`, executes
 `__wincmdln`, and reaches WinMain entry `00401140` with continuous guest state.
-The first three WinMain initialization steps now store the module handle,
-register exception/exit handlers, and establish the multimedia timer period.
+WinMain now stores the module handle, installs handlers and timing, constructs
+its command-line string, enters the subsystem table, and reaches the first
+large registration group at `006C5A20`.
 
 The constructor percentage measures only that startup stage, not completion
 of the entire game. See [INTERNALS.md](INTERNALS.md) for the latest verified

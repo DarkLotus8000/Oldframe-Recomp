@@ -2214,3 +2214,40 @@ unsupported behavior.
 optimized modular translation compiled in 21.57 seconds; all 20 Rust tests,
 ten generator tests, 256 startup comparisons, 192 compressed blocks across 25
 archives, and the 43,708-byte SigninReward asset check passed.
+
+## WinMain timing and subsystem registration entry (2026-11-30)
+
+Translated execution now installs timing callback `0041C580` through
+`0041C790` and `00417170`, builds WinMain's small command-line string, enters
+the subsystem table at `004014A0`, and reaches guarded registration routine
+`00C3CE70`. IDA 9.5 shows that routine calls 13 subsystem table-population
+groups followed by two descriptor registrations. The first guarded child at
+`006C5A20` is a 415-instruction registration group containing repeated direct
+descriptor-factory calls paired with common registration helper `00420D70`.
+This repeated shape is suitable for automatic discovery and grouped parity;
+it is not being replaced by per-entry host fixtures.
+
+WinMain checkpoint verification now forwards `OLDFRAME_VERIFY_DIRTY_CHECKPOINT`
+to both the translated and Unicorn executions. Each side snapshots memory at
+WinMain entry, then modified-page hashes encode the address-sensitive change
+mask and resulting byte values. This excludes genuinely unchanged CRT stack
+scratch while retaining writes to active stack locals, call arguments, heap,
+callbacks, and globals. Whole-memory modified-page comparison at
+`STARTUP_WINMAIN_FIRST_SUBSYSTEM_ENTERED` matches original x86. Explicit global
+and pointer-range comparisons remain in addition to page comparison.
+
+`verify-startup-debug.cmd "D:\Warframe 2012"` passes the additional timing,
+command-line, subsystem-table, first-subsystem, and first-registration-group
+checkpoints. The suite now performs 261 original-x86 comparisons and exercises
+all 38,717 admitted instructions; eleven focused generator tests pass. The
+next boundary is code inside registration group `006C5A20`, whose repeated
+descriptor sequence should be admitted and checked in automated batches before
+returning through `00C3CE70` toward client-object construction. Continuous
+engine startup and title/login input remain unverified.
+
+The optimized milestone also passes. The changed modular release translation
+compiled in 34.38 seconds, all 20 Rust tests and eleven generator tests pass,
+and original-x86 parity exercises every admitted instruction. Cache and asset
+regressions still match 192 compressed blocks across 25 archives, 44 whole
+entries, 12 unframed entries, one stored frame, and the 43,708-byte SigninReward
+texture with its 256 x 32 top mip and three compressed frames.

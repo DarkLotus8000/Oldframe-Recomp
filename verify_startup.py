@@ -39,8 +39,10 @@ def dirty_page_hashes(before, after, live_stack, page_size=0x1000):
         if old == new:
             continue
         value = 0xcbf29ce484222325
-        for byte in new:
-            value = ((value ^ byte) * 0x100000001b3) & 0xffffffffffffffff
+        for old_byte, new_byte in zip(old, new):
+            changed = old_byte != new_byte
+            for byte in (int(changed), new_byte if changed else 0):
+                value = ((value ^ byte) * 0x100000001b3) & 0xffffffffffffffff
         suffix = f':{new.hex()}' if address == detailed_page else ''
         pages.append(f'{address:08x}:{value:016x}{suffix}')
     return ','.join(pages)
@@ -148,8 +150,12 @@ def original(image, initial, entropy, stop=CHECKPOINT, variant=0, previous=0xfff
     if constructor_batch_case or constructor_one_hundred_forty_five_case or constructor_one_hundred_forty_six_case or constructor_one_hundred_forty_seven_case or constructor_one_hundred_forty_eight_case or constructor_one_hundred_fifty_case or constructor_one_hundred_fifty_four_case or constructor_one_hundred_fifty_six_case or constructor_one_hundred_sixty_four_case or constructor_one_hundred_sixty_eight_case or constructor_one_hundred_seventy_eight_case or constructor_one_hundred_eighty_five_case or constructor_one_hundred_eighty_seven_case or constructor_two_hundred_twenty_nine_case or constructor_two_hundred_thirty_three_case or constructor_two_hundred_sixty_seven_case or constructor_two_hundred_sixty_eight_case or constructor_two_hundred_eighty_four_case or constructor_three_hundred_five_case or constructor_three_hundred_twenty_one_case or constructor_three_hundred_twenty_six_case or constructor_three_hundred_thirty_six_case or constructor_three_hundred_forty_case or constructor_three_hundred_forty_five_case or constructor_three_hundred_fifty_four_case or constructor_three_hundred_eighty_eight_case or constructor_four_hundred_case or constructor_four_hundred_one_case or constructor_four_hundred_sixteen_case or constructor_four_hundred_fifty_four_case or constructor_four_hundred_fifty_five_case or constructor_four_hundred_fifty_six_case or constructor_four_hundred_fifty_seven_case or constructor_four_hundred_fifty_eight_case or constructor_four_hundred_fifty_nine_case or constructor_four_hundred_sixty_case or constructor_four_hundred_sixty_five_case or constructor_four_hundred_sixty_six_case or constructor_four_hundred_seventy_one_case:
         write(0x1317f10, 1)
         write(0x1317f18, 42)
+    dirty_before = bytes(uc.mem_read(0, 0x1400000)) if dirty_memory else None
     def hook(uc, pc, size, _):
+        nonlocal dirty_before
         visited.add(pc)
+        if dirty_memory and pc == 0x401140 and stop != 0x401140:
+            dirty_before = bytes(uc.mem_read(0, 0x1400000))
         if pc == stop:
             uc.emu_stop()
         elif pc == 0x41d560:
@@ -238,7 +244,7 @@ def original(image, initial, entropy, stop=CHECKPOINT, variant=0, previous=0xfff
                 uc.mem_write(destination, bytes(uc.mem_read(source_ptr, length+1)))
                 result = obj
             elif name == 'game_free':
-                if read(sp+4) != 0x128cad0: raise RuntimeError('unexpected original game-free descriptor')
+                if read(sp+4) not in (0x128cad0, 0x128cd2c): raise RuntimeError('unexpected original game-free descriptor')
                 result = 0
             elif name == 'inline_small_string':
                 obj, source = uc.reg_read(UC_X86_REG_ECX), read(sp+4)
@@ -376,7 +382,7 @@ def original(image, initial, entropy, stop=CHECKPOINT, variant=0, previous=0xfff
                 heap_state['next'] = (result+size+15)&~15
             elif name == 'game_allocate':
                 descriptor, size, count = read(sp+4), read(sp+8), read(sp+12)
-                if descriptor not in (0x128f238, 0x129a4c8, 0x12a18a8, 0x1313c98, 0x12a79f0, 0x12cacec, 0x12cdb7c, 0x12cde28, 0x12d0b1c, 0x12e1930, 0x12ea368, 0x130f57c) or count != 1 or not size or (descriptor == 0x129a4c8 and size != 8) or (descriptor == 0x12a18a8 and size != 0x30) or (descriptor == 0x1313c98 and size != 0x38) or (descriptor == 0x12a79f0 and size != 0x30) or (descriptor == 0x12cacec and size not in (8, 44)) or (descriptor == 0x12cdb7c and size != 8) or (descriptor == 0x12cde28 and size not in (8, 20, 24, 36)) or (descriptor == 0x12d0b1c and size != 32) or (descriptor == 0x12e1930 and size != 8) or (descriptor == 0x12ea368 and size != 8) or (descriptor == 0x130f57c and size != 8):
+                if descriptor not in (0x128cd2c, 0x128f238, 0x129a4c8, 0x12a18a8, 0x1313c98, 0x12a79f0, 0x12cacec, 0x12cdb7c, 0x12cde28, 0x12d0b1c, 0x12e1930, 0x12ea368, 0x130f57c) or count != 1 or not size or (descriptor == 0x129a4c8 and size != 8) or (descriptor == 0x12a18a8 and size != 0x30) or (descriptor == 0x1313c98 and size != 0x38) or (descriptor == 0x12a79f0 and size != 0x30) or (descriptor == 0x12cacec and size not in (8, 44)) or (descriptor == 0x12cdb7c and size != 8) or (descriptor == 0x12cde28 and size not in (8, 20, 24, 36)) or (descriptor == 0x12d0b1c and size != 32) or (descriptor == 0x12e1930 and size != 8) or (descriptor == 0x12ea368 and size != 8) or (descriptor == 0x130f57c and size != 8):
                     raise RuntimeError(f'unexpected original game allocation {[descriptor, size, count]}')
                 result = 0 if descriptor == 0x129a4c8 and (constructor_one_hundred_thirty_one_case == 2 or constructor_one_hundred_thirty_seven_case == 2 or constructor_one_hundred_forty_three_case == 2 or constructor_one_hundred_forty_four_case == 2 or constructor_one_hundred_fifty_case == 2) else heap_state['next']
                 total = size * count
@@ -486,7 +492,6 @@ def original(image, initial, entropy, stop=CHECKPOINT, variant=0, previous=0xfff
             uc.reg_write(UC_X86_REG_EAX, result)
             uc.reg_write(UC_X86_REG_EIP, read(sp))
             uc.reg_write(UC_X86_REG_ESP, sp+4+(0 if slot in CDECL_IMPORTS else argc*4))
-    dirty_before = bytes(uc.mem_read(0, 0x1400000)) if dirty_memory else None
     uc.hook_add(UC_HOOK_CODE, hook)
     uc.emu_start(start, 0x1ffffff, count=ORIGINAL_X86_INSTRUCTION_BUDGET)
     if uc.reg_read(UC_X86_REG_EIP) != stop:
@@ -1146,13 +1151,14 @@ def main():
                 f'{description} first differing field: {name} actual={got} original={wanted}')
         return trace
 
-    def verify_global_checkpoint(line, description, globals_, stack_ranges=(), stack_fields=()):
+    def verify_global_checkpoint(line, selector, description, globals_, stack_ranges=(), stack_fields=()):
         fields = dict(item.split('=') for item in line.split()[1:])
         stop = int(fields['stop'], 16)
         expected, trace = original(
             image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34,
             constructor_batch_case=True, checkpoint_globals=globals_,
-            checkpoint_stack_ranges=stack_ranges)
+            checkpoint_stack_ranges=stack_ranges,
+            dirty_memory=dirty_selector == selector)
         actual = tuple(int(fields[key], 16) for key in ('stack', 'frame', 'eax', 'next')) + (
             fields['state'], fields['heap'], fields['callbacks'], fields['dirty'],
             [int(value, 16) for value in fields['calls'].split(',') if value],
@@ -1163,13 +1169,14 @@ def main():
             raise RuntimeError(f'{description} mismatch: actual={actual}; original={expected}')
         return trace
 
-    def verify_pointer_checkpoint(line, description, globals_, pointer_ranges):
+    def verify_pointer_checkpoint(line, selector, description, globals_, pointer_ranges):
         fields = dict(item.split('=') for item in line.split()[1:])
         stop = int(fields['stop'], 16)
         expected, trace = original(
             image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34,
             constructor_batch_case=True, checkpoint_globals=globals_,
-            checkpoint_pointer_ranges=pointer_ranges)
+            checkpoint_pointer_ranges=pointer_ranges,
+            dirty_memory=dirty_selector == selector)
         actual = tuple(int(fields[key], 16) for key in ('stack', 'frame', 'eax', 'next')) + (
             fields['state'], fields['heap'], fields['callbacks'], fields['dirty'],
             [int(value, 16) for value in fields['calls'].split(',') if value],
@@ -1188,48 +1195,148 @@ def main():
         return trace
 
     for line in output.splitlines():
+        if line.startswith('STARTUP_WINMAIN_SECOND_DESCRIPTOR_BATCH_READY '):
+            globals_ = (0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048,
+                        0x128d438, 0x1317f08, 0x1316960, 0x1316964, 0x1316968,
+                        0x128cb34, 0x131632c, 0x134da88, 0x13273a4, 0x132371c,
+                        0x131a908)
+            visited.update(verify_pointer_checkpoint(
+                line, 'winmain-second-descriptor-batch',
+                'WinMain second descriptor batch', globals_, ((4, 0x40),)))
+            print('STARTUP_WINMAIN_SECOND_DESCRIPTOR_BATCH_READY original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_FIRST_DESCRIPTOR_BATCH_READY '):
+            globals_ = (0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048,
+                        0x128d438, 0x1317f08, 0x1316960, 0x1316964, 0x1316968,
+                        0x128cb34, 0x131632c, 0x134da88, 0x13273a4, 0x132371c,
+                        0x131a908)
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-first-descriptor-batch',
+                'WinMain first descriptor batch', globals_))
+            print('STARTUP_WINMAIN_FIRST_DESCRIPTOR_BATCH_READY original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_SECOND_DESCRIPTOR_ENTERED '):
+            globals_ = (0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048,
+                        0x128d438, 0x1317f08, 0x1316960, 0x1316964, 0x1316968,
+                        0x128cb34, 0x131632c, 0x134da88, 0x13273a4, 0x132371c,
+                        0x131a908)
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-second-descriptor', 'WinMain second descriptor entry', globals_))
+            print('STARTUP_WINMAIN_SECOND_DESCRIPTOR_ENTERED original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_REGISTRY_GROWTH_ENTERED '):
+            globals_ = (0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048,
+                        0x128d438, 0x1317f08, 0x1316960, 0x1316964, 0x1316968,
+                        0x128cb34, 0x131632c, 0x134da88, 0x13273a4, 0x132371c,
+                        0x131a908)
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-registry-growth', 'WinMain registry growth entry',
+                globals_, ((0, 0x10),), ('args',)))
+            print('STARTUP_WINMAIN_REGISTRY_GROWTH_ENTERED original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_FIRST_DESCRIPTOR_REGISTERED '):
+            globals_ = (0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048,
+                        0x128d438, 0x1317f08, 0x1316960, 0x1316964, 0x1316968,
+                        0x128cb34, 0x131632c, 0x134da88, 0x13273a4, 0x132371c,
+                        0x131a908)
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-first-descriptor-register',
+                'WinMain first descriptor registration', globals_,
+                ((0, 0x10),), ('args',)))
+            print('STARTUP_WINMAIN_FIRST_DESCRIPTOR_REGISTERED original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_FIRST_DESCRIPTOR_ENTERED '):
+            globals_ = (0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048,
+                        0x128d438, 0x1317f08, 0x1316960, 0x1316964, 0x1316968,
+                        0x128cb34, 0x131632c, 0x134da88, 0x13273a4, 0x132371c,
+                        0x131a908)
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-first-descriptor', 'WinMain first descriptor entry', globals_))
+            print('STARTUP_WINMAIN_FIRST_DESCRIPTOR_ENTERED original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_REGISTRY_LIST_ENTERED '):
+            globals_ = (0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048,
+                        0x128d438, 0x1317f08, 0x1316960, 0x1316964, 0x1316968,
+                        0x128cb34, 0x131632c, 0x134da88, 0x13273a4, 0x132371c,
+                        0x131a908)
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-registry-list', 'WinMain registry-list entry', globals_))
+            print('STARTUP_WINMAIN_REGISTRY_LIST_ENTERED original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_REGISTRY_HELPER_ENTERED '):
+            globals_ = (0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048,
+                        0x128d438, 0x1317f08, 0x1316960, 0x1316964, 0x1316968,
+                        0x128cb34, 0x131632c, 0x134da88, 0x13273a4, 0x132371c)
+            visited.update(verify_pointer_checkpoint(
+                line, 'winmain-registry-helper', 'WinMain registry-helper entry',
+                globals_, ((4, 0x40),)))
+            print('STARTUP_WINMAIN_REGISTRY_HELPER_ENTERED original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_FIRST_REGISTRATION_CHILD_ENTERED '):
+            globals_ = (0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048,
+                        0x128d438, 0x1317f08, 0x1316960, 0x1316964, 0x1316968,
+                        0x128cb34, 0x131632c, 0x134da88, 0x13273a4)
+            visited.update(verify_pointer_checkpoint(
+                line, 'winmain-first-registration-child',
+                'WinMain first registration-child entry', globals_, ((4, 0x40),)))
+            print('STARTUP_WINMAIN_FIRST_REGISTRATION_CHILD_ENTERED original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_FIRST_REGISTRATION_GROUP_ENTERED '):
+            globals_ = (0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048,
+                        0x128d438, 0x1317f08, 0x1316960, 0x1316964, 0x1316968,
+                        0x128cb34, 0x131632c, 0x134da88)
+            visited.update(verify_pointer_checkpoint(
+                line, 'winmain-first-registration-group',
+                'WinMain first registration-group entry', globals_, ((4, 0x40),)))
+            print('STARTUP_WINMAIN_FIRST_REGISTRATION_GROUP_ENTERED original-x86=MATCH')
+            continue
         if line.startswith('STARTUP_WINMAIN_FIRST_SUBSYSTEM_ENTERED '):
             globals_ = (0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048,
                         0x128d438, 0x1317f08, 0x1316960, 0x1316964, 0x1316968,
                         0x128cb34, 0x131632c)
             visited.update(verify_pointer_checkpoint(
-                line, 'WinMain first-subsystem entry', globals_, ((4, 0x40),)))
+                line, 'winmain-first-subsystem', 'WinMain first-subsystem entry',
+                globals_, ((4, 0x40),)))
             print('STARTUP_WINMAIN_FIRST_SUBSYSTEM_ENTERED original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_SUBSYSTEM_TABLE_ENTERED '):
             globals_ = (0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048,
                         0x128d438, 0x1317f08, 0x1316960, 0x1316964, 0x1316968, 0x128cb34)
             visited.update(verify_pointer_checkpoint(
-                line, 'WinMain subsystem-table entry', globals_, ((4, 0x40),)))
+                line, 'winmain-subsystem-table', 'WinMain subsystem-table entry',
+                globals_, ((4, 0x40),)))
             print('STARTUP_WINMAIN_SUBSYSTEM_TABLE_ENTERED original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_COMMAND_LINE_READY '):
             globals_ = (0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048,
                         0x128d438, 0x1317f08, 0x1316960, 0x1316964, 0x1316968, 0x128cb34)
             visited.update(verify_global_checkpoint(
-                line, 'WinMain command-line string initialization', globals_,
+                line, 'winmain-command-line', 'WinMain command-line string initialization', globals_,
                 ((0x54, 0x20),), ('local54',)))
             print('STARTUP_WINMAIN_COMMAND_LINE_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_CLOCK_READY '):
             globals_ = (0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048,
                         0x128d438, 0x1317f08, 0x1316960, 0x1316964, 0x1316968, 0x128cb34)
-            visited.update(verify_global_checkpoint(line, 'WinMain clock initialization', globals_))
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-clock', 'WinMain clock initialization', globals_))
             print('STARTUP_WINMAIN_CLOCK_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_TIMER_READY '):
             globals_ = (0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048, 0x128d438, 0x1317f08)
-            visited.update(verify_global_checkpoint(line, 'WinMain timer initialization', globals_))
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-timer', 'WinMain timer initialization', globals_))
             print('STARTUP_WINMAIN_TIMER_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_HANDLERS_READY '):
             globals_ = (0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048, 0x128d438, 0x1317f08)
-            visited.update(verify_global_checkpoint(line, 'WinMain handler initialization', globals_))
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-handlers', 'WinMain handler initialization', globals_))
             print('STARTUP_WINMAIN_HANDLERS_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_MODULE_READY '):
             visited.update(verify_global_checkpoint(
-                line, 'WinMain module-handle initialization', (0x134e354,)))
+                line, 'winmain-module', 'WinMain module-handle initialization', (0x134e354,)))
             print('STARTUP_WINMAIN_MODULE_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_ENTERED '):
@@ -2075,9 +2182,10 @@ def main():
     if constructor_four_hundred_fifty_four_cases != 1: raise RuntimeError(f'expected one constructor four-hundred-fifty-four case, got {constructor_four_hundred_fifty_four_cases}')
     if constructor_four_hundred_fifty_five_cases != 1: raise RuntimeError(f'expected one constructor four-hundred-fifty-five case, got {constructor_four_hundred_fifty_five_cases}')
     if batched_constructor_cases != len(BATCHED_CONSTRUCTOR_CHECKPOINTS): raise RuntimeError(f'expected {len(BATCHED_CONSTRUCTOR_CHECKPOINTS)} batched constructor cases, got {batched_constructor_cases}')
-    from startup_lift import discover, RANGES, STOPS
+    from startup_lift import AUTO_FUNCTION_ROOTS, discover, RANGES, STOPS
     code = discover(image, ENTRY, RANGES, STOPS, IMPORTS,
-                    indirect_targets=startup_indirect_targets(image, RANGES))
+                    indirect_targets=startup_indirect_targets(image, RANGES),
+                    auto_function_roots=AUTO_FUNCTION_ROOTS)
     missing = set(code)-visited
     if missing:
         raise RuntimeError(f'unexercised instructions: {sorted(missing)}')

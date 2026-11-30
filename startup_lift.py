@@ -32,7 +32,19 @@ STOPS = {0xF23011, 0xF23016, 0xF17C56, 0xF22EB4, 0xF17C67,
          # __cinit failure exits through _amsg_exit; the successful startup
          # fixture proceeds directly to __wincmdln.
          0xF207FF, 0xF17CCB, 0x4011C7, 0xF17CF3,
-         0x401556, 0xC3CE70, 0x4014BF,
+         0x401556, 0xC3CE8B, 0xC3CEEF, 0x4014BF,
+         # Already-initialized no-op returns for the first registration groups.
+         0x6C5F6C,
+         # First registry insertion starts empty; spare-capacity behavior is
+         # admitted when the next descriptor reaches the same helper.
+         
+         # Untaken vector-insert variants for the first empty-table growth:
+         # existing capacity, 1.5x capacity, old-buffer release, and the
+         # allocator's 16-byte-alignment specialization.
+         0x57BEF0, 0x417F49,
+         # The fixture's linked descriptor append starts with a full vector;
+         # retain the spare-capacity arm as an explicit later variant.
+         0x420AF8,
          # STARTUPINFO supplied-show-window variant; the fixture uses SW_SHOWDEFAULT.
          0xF17CDD,
          # __wincmdln fixture variants not yet admitted: uninitialized ctype,
@@ -280,9 +292,23 @@ STOPS = {0xF23011, 0xF23016, 0xF17C56, 0xF22EB4, 0xF17C67,
          0xF2D4F3, 0xF1A754, 0xF303A5, 0xF303E3, 0xF21D4B, 0xF22AC4,
          0xF21E59, 0xF21F70}
 COOKIE = 0x1310B30
+# Function roots admitted by a conservative control-flow scan. Direct callees
+# remain explicit execution boundaries until they are promoted to this set.
+AUTO_FUNCTION_ROOTS = (
+    0x6C5A20, 0x5B4520, 0x420AC0, 0x4209A0, 0x420D40, 0x57BEC0,
+    0x417F40, 0x417F80,
+    0x478590, 0x477620, 0x4760A0, 0x4745F0, 0x473DC0, 0x473DD0,
+    0x473DB0, 0x473550, 0x4240C0, 0x46FD00, 0x46E9F0, 0x4251D0,
+    0x45CB10, 0x459170, 0x455680, 0x455660, 0x455620, 0x455610,
+    0x455650, 0x455640, 0x455630, 0x455670,
+    0x5B44A0, 0x5C8B00, 0x5C6650, 0x5C65A0, 0x5BF1D0, 0x5BEA90,
+    0x5BCCF0, 0x5BAEA0, 0x5BA250, 0x5B5AA0, 0x5B4550,
+)
+AUTO_FUNCTION_BYTE_LIMIT = 0x4000
 # Explicit scope, not a list of individual blocks or call targets.
 RANGES = ((ENTRY, ENTRY + 10), (0x401140, 0x4011C7),
           (0x4014A0, 0x4014BF),
+          (0xC3CE70, 0xC3CE8B),
           (0x4189F0, 0x4189F5), (0xCA5220, 0xCA522A),
           (0x420960, 0x42099C), (0xF1835F, 0xF18386),
           (0xF1A8D5, 0xF1A8FC),
@@ -639,7 +665,61 @@ def translate(insn):
     return lift.translate(insn)
 
 
-def discover(image, entry, ranges, stops, imports, limit=None, indirect_targets=None):
+def scan_function_scope(image, root, byte_limit=AUTO_FUNCTION_BYTE_LIMIT,
+                        traversable_calls=(), stop_addresses=()):
+    """Return reachable instruction addresses and direct external boundaries."""
+    base, sections = lift.pe_sections(image)
+    decoder = lift.Cs(lift.CS_ARCH_X86, lift.CS_MODE_32)
+    decoder.detail = True
+    pending, addresses, calls = [root], set(), set()
+    while pending:
+        pc = pending.pop()
+        if pc in addresses or pc in stop_addresses:
+            continue
+        if pc < root or pc >= root + byte_limit:
+            raise ValueError(f'automatic function scope escaped {root:#x} at {pc:#x}')
+        section = next((s for s in sections if s[0] <= pc-base < s[0]+s[1]), None)
+        if section is None:
+            raise ValueError(f'automatic function scope reached unmapped address {pc:#x}')
+        rva, size, offset = section
+        file_offset = offset + pc-base-rva
+        body = image[file_offset:file_offset+min(15, rva+size-(pc-base))]
+        insn = next(decoder.disasm(body, pc, count=1), None)
+        if insn is None:
+            raise ValueError(f'incomplete instruction in automatic function {root:#x} at {pc:#x}')
+        addresses.add(pc)
+        op, args = insn.mnemonic, insn.operands
+        following = pc + insn.size
+        if op == 'ret':
+            continue
+        if op in ('call', 'jmp') or op in lift.CONDITIONS:
+            arg = args[0]
+            if arg.type != lift.X86_OP_IMM:
+                raise ValueError(f'unresolved {op} in automatic function {root:#x} at {pc:#x}: {insn.op_str}')
+            target = arg.imm
+            if op == 'call':
+                if target in traversable_calls:
+                    pending.append(following)
+                else:
+                    calls.add(target)
+            elif op == 'jmp' and target in traversable_calls:
+                pass
+            elif root <= target < root + byte_limit:
+                pending.append(target)
+                if op != 'jmp':
+                    pending.append(following)
+            else:
+                if target not in traversable_calls:
+                    calls.add(target)
+                if op != 'jmp':
+                    pending.append(following)
+        else:
+            pending.append(following)
+    return addresses, calls
+
+
+def discover(image, entry, ranges, stops, imports, limit=None, indirect_targets=None,
+             auto_function_roots=()):
     if limit is None:
         limit = STARTUP_DISCOVERY_INSTRUCTION_LIMIT
     base, sections = lift.pe_sections(image)
@@ -647,6 +727,31 @@ def discover(image, entry, ranges, stops, imports, limit=None, indirect_targets=
         indirect_targets = INDIRECT_TARGETS
     decoder = lift.Cs(lift.CS_ARCH_X86, lift.CS_MODE_32)
     decoder.detail = True
+    resolved_calls = (set(imports) | set(XMM_BOUNDARIES) | set(U64_DIV_BOUNDARIES)
+                      | set(X87_I64_BOUNDARIES))
+    # A caller advances past an automatic child only when that child's complete
+    # reachable body has no unresolved direct-call frontier.
+    while True:
+        completed = set()
+        for root in auto_function_roots:
+            _, boundaries = scan_function_scope(
+                image, root, traversable_calls=resolved_calls,
+                stop_addresses=stops)
+            if not boundaries:
+                completed.add(root)
+        new = completed - resolved_calls
+        if not new:
+            break
+        resolved_calls.update(new)
+    auto_addresses, auto_boundaries = set(), set()
+    for root in auto_function_roots:
+        addresses, boundaries = scan_function_scope(
+            image, root, traversable_calls=resolved_calls,
+            stop_addresses=stops)
+        auto_addresses.update(addresses)
+        auto_boundaries.update(boundaries)
+    auto_boundaries.difference_update(auto_addresses)
+    stops = set(stops) | auto_boundaries
     pending, decoded, occupied = [entry], {}, {}
     while pending:
         pc = pending.pop()
@@ -655,6 +760,8 @@ def discover(image, entry, ranges, stops, imports, limit=None, indirect_targets=
         if len(decoded) >= limit:
             raise ValueError(f'discovery budget exceeded at {pc:#x}')
         end = next((hi for lo, hi in ranges if lo <= pc < hi), None)
+        if end is None and pc in auto_addresses:
+            end = pc + 15
         if end is None:
             raise ValueError(f'unresolved control-flow target {pc:#x} outside startup scope')
         section = next((s for s in sections if s[0] <= pc-base < s[0]+s[1]), None)
@@ -677,10 +784,14 @@ def discover(image, entry, ranges, stops, imports, limit=None, indirect_targets=
             continue
         if op in ('call', 'jmp') or op in lift.CONDITIONS:
             arg = args[0]
+            blocked_auto_call = False
             if arg.type == lift.X86_OP_IMM:
-                if not (op == 'call' and (arg.imm in imports or arg.imm in XMM_BOUNDARIES
-                                           or arg.imm in U64_DIV_BOUNDARIES
-                                           or arg.imm in X87_I64_BOUNDARIES)):
+                blocked_auto_call = (op == 'call' and pc in auto_addresses
+                                     and arg.imm not in resolved_calls)
+                if not ((op in ('call', 'jmp') and arg.imm in imports)
+                        or (op == 'call' and (arg.imm in XMM_BOUNDARIES
+                                             or arg.imm in U64_DIV_BOUNDARIES
+                                             or arg.imm in X87_I64_BOUNDARIES))):
                     pending.append(arg.imm)
             elif (op == 'call' and arg.type == lift.X86_OP_MEM
                   and not arg.mem.base and not arg.mem.index
@@ -692,7 +803,7 @@ def discover(image, entry, ranges, stops, imports, limit=None, indirect_targets=
                 pending.extend(target for target in indirect_targets[pc] if target not in imports)
             else:
                 raise ValueError(f'unresolved {op} at {pc:#x}: {insn.op_str}')
-            if op != 'jmp':
+            if op != 'jmp' and not blocked_auto_call:
                 pending.append(following)
         else:
             translate(insn)  # Reject unsupported instructions before writing output.
@@ -709,7 +820,9 @@ def generate_startup(image):
     if base + unpack_from('<I', image, pe+40)[0] != ENTRY:
         raise ValueError('unexpected PE entry point')
     indirect_targets = startup_indirect_targets(image, RANGES)
-    code = discover(image, ENTRY, RANGES, STOPS, IMPORTS, indirect_targets=indirect_targets)
+    code = discover(image, ENTRY, RANGES, STOPS, IMPORTS,
+                    indirect_targets=indirect_targets,
+                    auto_function_roots=AUTO_FUNCTION_ROOTS)
     used = {'esp'}
     for insn in code.values():
         reads, writes = insn.regs_access()
@@ -732,6 +845,7 @@ def generate_startup(image):
              'let mut r = Registers { esp: 0x20000, ..Default::default() };',
              'let mut pc = start;',
              f'for _ in 0..{TRANSLATED_STARTUP_EXECUTION_BUDGET} {{',
+             'if pc == 0x401140 && m.dirty_baseline.as_ref().is_some_and(Vec::is_empty) { m.dirty_baseline = Some(m.bytes.clone()); }',
              'if pc == stop { m.stack = r.esp; m.frame = r.ebp; m.eax = r.eax; return Ok(()); }',
              'let dispatch = match pc >> 14 {']
     lines += [f'{bucket:#x} => {name}::execute(&mut r, m, &mut pc, stop),' for bucket, name in module_names.items()]
@@ -810,7 +924,14 @@ def generate_startup(image):
                 cleanup = args[0].imm if args else 0
                 body += ['pc = m.read32(r.esp);', f'r.esp += {4+cleanup};']
             elif op == 'jmp':
-                body += [f'pc = {args[0].imm:#x};']
+                target = args[0].imm
+                if target in IMPORTS:
+                    argc = IMPORTS[target][1]
+                    cleanup = 1 if target in CDECL_IMPORTS else argc + 1
+                    body += [f'r.eax = m.import({target:#x}, r.esp + 4, r.ecx)?;',
+                             'pc = m.read32(r.esp);', f'r.esp += {cleanup*4};']
+                else:
+                    body += [f'pc = {target:#x};']
             elif op in lift.CONDITIONS:
                 body += [f'pc = if {lift.CONDITIONS[op]} {{ {args[0].imm:#x} }} else {{ {following:#x} }};']
             else:
