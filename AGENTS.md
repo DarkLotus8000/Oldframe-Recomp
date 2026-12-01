@@ -58,15 +58,15 @@ Do not invent missing evidence or claim untested progress.
 
 ## Known working baseline
 
-v0.10.0 currently passes all 20 unit tests on the user's Windows machine and displayed
+v0.10.0 currently passes all 21 unit tests on the user's Windows machine and displayed
 the original SigninReward texture in a Win32 window. The preview uses Rust
 for process startup and painting and translated x86 for archive reading and
 decompression. The bounded translated startup path has returned successfully
 from `__cinit`, executed `__wincmdln`, and entered WinMain at `00401140`
 after all 2,290 logical constructors. Its module-handle, handler, and multimedia
-timer initialization, timing callback, command-line string, and five automated
-registration batches now match original x86, with 274 comparisons covering all
-39,422 admitted instructions. Continuous engine startup,
+timer initialization, timing callback, command-line string, six automated
+registration batches, and the following job-vector setup now match original
+x86, with 278 comparisons covering all 40,291 admitted instructions. Continuous engine startup,
 WinMain, and the title screen remain unverified. Read `README.md` and
 `INTERNALS.md` before extending the lift.
 
@@ -89,17 +89,18 @@ verify-startup-debug.cmd "D:\Warframe 2012"
 To replay only one named checkpoint during a small iteration, use:
 
 ```cmd
-verify-startup-checkpoint.cmd "D:\Warframe 2012" STARTUP_WINMAIN_FIFTH_REGISTRATION_BATCH_READY
+verify-startup-checkpoint.cmd "D:\Warframe 2012" STARTUP_WINMAIN_SIXTH_REGISTRATION_BATCH_READY
 ```
 
-This targeted command retains generation and generator tests but skips the
-historical Unicorn cases and whole-lift coverage assertion. Run the full debug
-or optimized command at meaningful milestones.
+This targeted command retains generation and generator tests; both the native
+runner and Unicorn execute only the selected checkpoint. It skips the historical
+cases and whole-lift coverage assertion. Run the full debug or optimized command
+at meaningful milestones.
 
 Use `verify-startup.cmd "D:\Warframe 2012"` for optimized milestone builds and
 the complete startup, cache, and asset regression suite.
 
-The current v0.10.0 baseline is 20 tests. The known Windows archive sample matched
+The current v0.10.0 baseline is 21 tests. The known Windows archive sample matched
 44 framed entries, 12 unframed entries, one stored frame, and 192 compressed
 blocks across 25 archives. The preview asset is 43,708 decoded bytes, a
 256 × 32 top mip, and three compressed frames. The archive totals describe
@@ -116,9 +117,10 @@ target\release\warframe-u51-decoder-recomp.exe "D:\Warframe 2012" --window
 
 ## Next milestone
 
-Continue the bounded original U5.1 startup path at guarded registration group
-`005EE220`. Discover its direct helpers and repeated registration calls in an
-automated group, then return through subsystem table `00C3CE70` toward
+Continue the bounded original U5.1 startup path from linked-descriptor vector
+growth at `00420CB3` inside registration group `00512C00`. Verify its copy and
+allocation helpers, resume at `00512D0A`, then return through subsystem table
+`00C3CE70` toward
 the original client-object construction and virtual run loop. Keep the cache
 path as a regression check.
 

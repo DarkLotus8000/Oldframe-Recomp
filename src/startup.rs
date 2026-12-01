@@ -246,8 +246,9 @@ impl Memory {
                 let descriptor = self.read32(stack);
                 let size = self.read32(stack + 4);
                 let count = self.read32(stack + 8);
-                if ![0x128cd2c, 0x128f238, 0x129a4c8, 0x12a18a8, 0x1313c98, 0x12a79f0, 0x12cacec, 0x12cdb7c, 0x12cde28, 0x12d0b1c, 0x12e1930, 0x12ea368, 0x130f57c].contains(&descriptor) || count != 1 || size == 0
+                if ![0x128cd2c, 0x128f238, 0x129a4c8, 0x129ea6c, 0x12a18a8, 0x1313c98, 0x12a79f0, 0x12cacec, 0x12cdb7c, 0x12cde28, 0x12d0b1c, 0x12e1930, 0x12ea368, 0x130f57c].contains(&descriptor) || count != 1 || size == 0
                     || (descriptor == 0x129a4c8 && size != 8)
+                    || (descriptor == 0x129ea6c && ![4, 8, 12].contains(&size))
                     || (descriptor == 0x12a18a8 && size != 0x30)
                     || (descriptor == 0x1313c98 && size != 0x38)
                     || (descriptor == 0x12a79f0 && size != 0x30)
@@ -553,7 +554,7 @@ impl Memory {
                 Ok(destination_object)
             }
             0x4137d0 => {
-                if ![0x128cad0, 0x128cd2c].contains(&self.read32(stack)) {
+                if ![0, 0x128cad0, 0x128cd2c].contains(&self.read32(stack)) {
                     return Err("unexpected game-free descriptor".into());
                 }
                 Ok(0)
@@ -796,6 +797,11 @@ pub fn checkpoint(initial: u32, entropy: u32) -> Result<(u32, u32, u32, Vec<u32>
 }
 
 pub fn run_checkpoints() -> Result<(), String> {
+    if let Ok(label) = std::env::var("OLDFRAME_VERIFY_ONLY_CHECKPOINT") {
+        let (dirty_selector, stop) = selected_checkpoint_spec(&label)
+            .ok_or_else(|| format!("unsupported targeted startup checkpoint: {label}"))?;
+        return run_batch_state_checkpoint(&label, dirty_selector, stop);
+    }
     for (initial, entropy) in [
         (0xbb40e64e, 0x12345678),
         (0x87654321, 0x12345678),
@@ -1017,9 +1023,67 @@ pub fn run_checkpoints() -> Result<(), String> {
     run_batch_state_checkpoint("STARTUP_WINMAIN_FOURTH_DESCRIPTOR_BATCH_READY", "winmain-fourth-descriptor-batch", 0x654c00)?;
     run_batch_state_checkpoint("STARTUP_WINMAIN_PAIRED_VECTOR_GROWTH_ENTERED", "winmain-paired-vector-growth", 0x420bc0)?;
     run_batch_state_checkpoint("STARTUP_WINMAIN_FIFTH_REGISTRATION_BATCH_READY", "winmain-fifth-registration-batch", 0x5ee220)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_SIXTH_REGISTRATION_BATCH_READY", "winmain-sixth-registration-batch", 0x512c00)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_JOB_VECTOR_GROWTH_ENTERED", "winmain-job-vector-growth", 0x512a30)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_JOB_VECTORS_READY", "winmain-job-vectors", 0x512cf4)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_LINKED_VECTOR_GROWTH_ENTERED", "winmain-linked-vector-growth", 0x420cb3)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_LINKED_VECTOR_GROWTH_READY", "winmain-linked-vector-growth-ready", 0x512d0a)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_SEVENTH_REGISTRATION_BATCH_READY", "winmain-seventh-registration-batch", 0x512db5)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_EIGHTH_REGISTRATION_GROUP_ENTERED", "winmain-eighth-registration-group", 0x69a800)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_EIGHTH_DESCRIPTOR_BATCH_READY", "winmain-eighth-descriptor-batch", 0x69a897)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_EIGHTH_REGISTRATION_BATCH_READY", "winmain-eighth-registration-batch", 0x69a92d)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_NINTH_REGISTRATION_GROUP_ENTERED", "winmain-ninth-registration-group", 0x5d2c90)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_NINTH_REGISTRATION_BATCH_READY", "winmain-ninth-registration-batch", 0x5d2d2c)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_TENTH_REGISTRATION_GROUP_ENTERED", "winmain-tenth-registration-group", 0x6c4960)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_TENTH_REGISTRATION_BATCH_READY", "winmain-tenth-registration-batch", 0x6c5a10)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_NAMED_REGISTRATION_BATCH_READY", "winmain-named-registration-batch", 0x6c5f03)?;
     run_allocator_checkpoints()?;
     run_locale_checkpoints()?;
     Ok(())
+}
+
+fn selected_checkpoint_spec(label: &str) -> Option<(&'static str, u32)> {
+    Some(match label {
+        "STARTUP_CINIT_RETURNED" => ("post-cinit", 0xf22689),
+        "STARTUP_WINCMDLN_RETURNED" => ("wincmdln", 0xf17cd7),
+        "STARTUP_WINMAIN_ENTERED" => ("winmain", 0x401140),
+        "STARTUP_WINMAIN_MODULE_READY" => ("winmain-module", 0x401174),
+        "STARTUP_WINMAIN_HANDLERS_READY" => ("winmain-handlers", 0x401179),
+        "STARTUP_WINMAIN_TIMER_READY" => ("winmain-timer", 0x40117e),
+        "STARTUP_WINMAIN_CLOCK_READY" => ("winmain-clock", 0x401183),
+        "STARTUP_WINMAIN_COMMAND_LINE_READY" => ("winmain-command-line", 0x40118d),
+        "STARTUP_WINMAIN_SUBSYSTEM_TABLE_ENTERED" => ("winmain-subsystem-table", 0x4014a0),
+        "STARTUP_WINMAIN_FIRST_SUBSYSTEM_ENTERED" => ("winmain-first-subsystem", 0xc3ce70),
+        "STARTUP_WINMAIN_FIRST_REGISTRATION_GROUP_ENTERED" => ("winmain-first-registration-group", 0x6c5a20),
+        "STARTUP_WINMAIN_FIRST_REGISTRATION_CHILD_ENTERED" => ("winmain-first-registration-child", 0x5b4520),
+        "STARTUP_WINMAIN_REGISTRY_HELPER_ENTERED" => ("winmain-registry-helper", 0x420ac0),
+        "STARTUP_WINMAIN_REGISTRY_LIST_ENTERED" => ("winmain-registry-list", 0x4209a0),
+        "STARTUP_WINMAIN_FIRST_DESCRIPTOR_ENTERED" => ("winmain-first-descriptor", 0x478590),
+        "STARTUP_WINMAIN_FIRST_DESCRIPTOR_REGISTERED" => ("winmain-first-descriptor-register", 0x420d40),
+        "STARTUP_WINMAIN_REGISTRY_GROWTH_ENTERED" => ("winmain-registry-growth", 0x57bec0),
+        "STARTUP_WINMAIN_SECOND_DESCRIPTOR_ENTERED" => ("winmain-second-descriptor", 0x477620),
+        "STARTUP_WINMAIN_FIRST_DESCRIPTOR_BATCH_READY" => ("winmain-first-descriptor-batch", 0x5b44a0),
+        "STARTUP_WINMAIN_SECOND_DESCRIPTOR_BATCH_READY" => ("winmain-second-descriptor-batch", 0x4b8360),
+        "STARTUP_WINMAIN_THIRD_DESCRIPTOR_BATCH_READY" => ("winmain-third-descriptor-batch", 0x401560),
+        "STARTUP_WINMAIN_FOURTH_DESCRIPTOR_BATCH_READY" => ("winmain-fourth-descriptor-batch", 0x654c00),
+        "STARTUP_WINMAIN_PAIRED_VECTOR_GROWTH_ENTERED" => ("winmain-paired-vector-growth", 0x420bc0),
+        "STARTUP_WINMAIN_FIFTH_REGISTRATION_BATCH_READY" => ("winmain-fifth-registration-batch", 0x5ee220),
+        "STARTUP_WINMAIN_SIXTH_REGISTRATION_BATCH_READY" => ("winmain-sixth-registration-batch", 0x512c00),
+        "STARTUP_WINMAIN_JOB_VECTOR_GROWTH_ENTERED" => ("winmain-job-vector-growth", 0x512a30),
+        "STARTUP_WINMAIN_JOB_VECTORS_READY" => ("winmain-job-vectors", 0x512cf4),
+        "STARTUP_WINMAIN_LINKED_VECTOR_GROWTH_ENTERED" => ("winmain-linked-vector-growth", 0x420cb3),
+        "STARTUP_WINMAIN_LINKED_VECTOR_GROWTH_READY" => ("winmain-linked-vector-growth-ready", 0x512d0a),
+        "STARTUP_WINMAIN_SEVENTH_REGISTRATION_BATCH_READY" => ("winmain-seventh-registration-batch", 0x512db5),
+        "STARTUP_WINMAIN_EIGHTH_REGISTRATION_GROUP_ENTERED" => ("winmain-eighth-registration-group", 0x69a800),
+        "STARTUP_WINMAIN_EIGHTH_DESCRIPTOR_BATCH_READY" => ("winmain-eighth-descriptor-batch", 0x69a897),
+        "STARTUP_WINMAIN_EIGHTH_REGISTRATION_BATCH_READY" => ("winmain-eighth-registration-batch", 0x69a92d),
+        "STARTUP_WINMAIN_NINTH_REGISTRATION_GROUP_ENTERED" => ("winmain-ninth-registration-group", 0x5d2c90),
+        "STARTUP_WINMAIN_NINTH_REGISTRATION_BATCH_READY" => ("winmain-ninth-registration-batch", 0x5d2d2c),
+        "STARTUP_WINMAIN_TENTH_REGISTRATION_GROUP_ENTERED" => ("winmain-tenth-registration-group", 0x6c4960),
+        "STARTUP_WINMAIN_TENTH_REGISTRATION_BATCH_READY" => ("winmain-tenth-registration-batch", 0x6c5a10),
+        "STARTUP_WINMAIN_NAMED_REGISTRATION_BATCH_READY" => ("winmain-named-registration-batch", 0x6c5f03),
+        _ => return None,
+    })
 }
 
 fn seh_memory(variant: u32, previous: u32) -> Memory {
@@ -2669,13 +2733,14 @@ fn run_batch_state_checkpoint(label: &str, dirty_selector: &str, stop: u32) -> R
     let winmain = [0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048,
         0x128d438, 0x1317f08, 0x1316960, 0x1316964, 0x1316968, 0x128cb34,
         0x131632c, 0x134da88, 0x13273a4, 0x132371c, 0x131a908, 0x131c7c4,
-        0x13260e0]
+        0x13260e0, 0x132470c, 0x131e324, 0x131c7b0, 0x131c7b4, 0x131c7b8,
+        0x1326929, 0x132409c]
         .iter().map(|address| format!("{:08x}", m.read32(*address))).collect::<Vec<_>>().join(",");
     let local54 = m.bytes[m.stack as usize + 0x54..m.stack as usize + 0x74]
         .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
     let args = m.bytes[m.stack as usize..m.stack as usize + 0x10]
         .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
-    let (arg0, arg0bytes) = if matches!(stop, 0x4014a0 | 0xc3ce70 | 0x6c5a20 | 0x5b4520 | 0x420ac0 | 0x4b8360 | 0x401560 | 0x654c00 | 0x5ee220) {
+    let (arg0, arg0bytes) = if matches!(stop, 0x4014a0 | 0xc3ce70 | 0x6c5a20 | 0x5b4520 | 0x420ac0 | 0x4b8360 | 0x401560 | 0x654c00 | 0x5ee220 | 0x512c00 | 0x512db5 | 0x69a800 | 0x69a92d | 0x5d2c90 | 0x5d2d2c) {
         let pointer = m.read32(m.stack + 4);
         let bytes = m.bytes[pointer as usize..pointer as usize + 0x40]
             .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
@@ -2956,5 +3021,14 @@ mod tests {
                 (expected, !expected, INITIAL_STACK, count)
             );
         }
+    }
+
+    #[test]
+    fn targeted_checkpoint_selection_is_exact() {
+        assert_eq!(
+            selected_checkpoint_spec("STARTUP_WINMAIN_FIFTH_REGISTRATION_BATCH_READY"),
+            Some(("winmain-fifth-registration-batch", 0x5ee220)),
+        );
+        assert_eq!(selected_checkpoint_spec("STARTUP_WINMAIN_FIFTH"), None);
     }
 }

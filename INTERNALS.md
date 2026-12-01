@@ -2319,3 +2319,79 @@ virtual run loop. Focused IDA evidence shows `005EE220` is a 33-instruction
 guarded wrapper around known helpers `00420AC0` and `0057BEC0` plus new direct
 child `005EE060`; that child is the next unresolved function scope. Continuous
 engine startup and title/login input remain unverified.
+
+## Native targeted execution and sixth registration batch (2026-12-01)
+
+`OLDFRAME_VERIFY_ONLY_CHECKPOINT` is now handled by the Rust startup runner
+before it creates or executes any historical fixtures. An exact selector maps
+to the shared batch-state runner's stop address and dirty-memory selector;
+unsupported or partial names fail explicitly. Python retains its exact-output
+filter and therefore replays the same single checkpoint in Unicorn. On an
+unchanged debug build, the fifth-batch focused command fell from roughly 19
+seconds before native selection to 6.08 seconds while still regenerating the
+lift and running all 14 generator tests. A Rust regression checks both the
+recognized exact label and rejection of a partial label.
+
+Focused IDA 9.5 analysis identifies `005EE060` as a 150-instruction straight
+descriptor-registration batch. Its 36 direct factory callees are all
+two-instruction leaves that return original descriptor globals, and every
+factory result is appended through translated helper `00420D40`. The enclosing
+33-instruction guard at `005EE220` then processes its original static descriptor
+table with the already translated vector-growth helper `0057BEC0`. No new host
+substitute was introduced.
+
+The following focused command matches registers, globals, descriptor-vector
+contents, heap/callback state, pointer data, and every modified memory page:
+
+```cmd
+set OLDFRAME_VERIFY_DIRTY_CHECKPOINT=winmain-sixth-registration-batch
+verify-startup-checkpoint.cmd "D:\Warframe 2012" STARTUP_WINMAIN_SIXTH_REGISTRATION_BATCH_READY
+```
+
+The complete debug replay passes 275 original-x86 comparisons, including all
+184 constructor comparisons, and exercises all 39,679 admitted instructions.
+All 21 Rust tests and 14 generator tests pass.
+
+Last verified checkpoint: `STARTUP_WINMAIN_SIXTH_REGISTRATION_BATCH_READY` at
+entry `00512C00`. IDA identifies this next guarded group as 133 instructions.
+Its new frontier includes string/registration helpers `004B47E0`, `00512A30`,
+`005126C0`, `00585950`, `005155F0`, `00539870`, and `0053A010`, plus an
+indirect call through `0128D438`; translated registration and vector helpers
+are reused. The assertion traps at `00512C52` and `00512CB3`, capacity variants,
+and indirect target semantics remain incomplete paths. Next, classify the two
+named job registrations and indirect call before admitting this group toward
+the following subsystem entry. Continuous engine startup and title/login input
+remain unverified.
+
+## Automatic factory discovery and job-vector setup (2026-12-01)
+
+The function-scope generator now derives descriptor-factory roots from the
+linear batch at `005126C0`. It accepts only direct calls to exact
+`mov eax, immediate; ret` leaves, ignores the known `00420D40` registration
+helper, and rejects branches, indirect calls, and other callee shapes. The
+current executable yields 71 factories automatically. A synthetic regression
+raises the generator suite to 15 tests without depending on the proprietary
+image.
+
+IDA 9.5 identifies `00512A30` as the original general four-byte vector insert.
+The startup fixture exercises its allocation/growth path twice to insert
+`CalculateTriangleQuadricJob` and `CalculateVertexQuadricJob`. Rust and Unicorn
+retain the same bounded allocator contract for descriptor `0129EA6C`, observed
+sizes 4 and 8, and the original translated helper performs the copies and
+state updates. Both `STARTUP_WINMAIN_JOB_VECTOR_GROWTH_ENTERED` at `00512A30`
+and `STARTUP_WINMAIN_JOB_VECTORS_READY` at `00512CF4` match; the latter also
+passes whole-memory modified-page comparison.
+
+The next registration append reaches the distinct linked-descriptor vector
+growth path at `00420CB3`. Its targeted checkpoint and whole-memory comparison
+match original x86. Untaken assertion, spare-capacity, no-op guard, and general
+vector variants remain explicit boundaries rather than approximated behavior.
+The complete debug replay passes 278 original-x86 comparisons, including all
+184 constructor comparisons, and exercises all 40,291 admitted instructions.
+All 21 Rust tests and 15 generator tests pass.
+
+Last verified checkpoint:
+`STARTUP_WINMAIN_LINKED_VECTOR_GROWTH_ENTERED` at `00420CB3`. Next, translate
+and verify that linked-vector growth and resume the registration batch at
+`00512D0A`; the following parent frontier remains `006C5A64`. Continuous engine
+startup, client construction, and title/login input remain unverified.

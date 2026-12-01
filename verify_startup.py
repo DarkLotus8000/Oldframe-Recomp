@@ -244,7 +244,7 @@ def original(image, initial, entropy, stop=CHECKPOINT, variant=0, previous=0xfff
                 uc.mem_write(destination, bytes(uc.mem_read(source_ptr, length+1)))
                 result = obj
             elif name == 'game_free':
-                if read(sp+4) not in (0x128cad0, 0x128cd2c): raise RuntimeError('unexpected original game-free descriptor')
+                if read(sp+4) not in (0, 0x128cad0, 0x128cd2c): raise RuntimeError('unexpected original game-free descriptor')
                 result = 0
             elif name == 'inline_small_string':
                 obj, source = uc.reg_read(UC_X86_REG_ECX), read(sp+4)
@@ -382,7 +382,7 @@ def original(image, initial, entropy, stop=CHECKPOINT, variant=0, previous=0xfff
                 heap_state['next'] = (result+size+15)&~15
             elif name == 'game_allocate':
                 descriptor, size, count = read(sp+4), read(sp+8), read(sp+12)
-                if descriptor not in (0x128cd2c, 0x128f238, 0x129a4c8, 0x12a18a8, 0x1313c98, 0x12a79f0, 0x12cacec, 0x12cdb7c, 0x12cde28, 0x12d0b1c, 0x12e1930, 0x12ea368, 0x130f57c) or count != 1 or not size or (descriptor == 0x129a4c8 and size != 8) or (descriptor == 0x12a18a8 and size != 0x30) or (descriptor == 0x1313c98 and size != 0x38) or (descriptor == 0x12a79f0 and size != 0x30) or (descriptor == 0x12cacec and size not in (8, 44)) or (descriptor == 0x12cdb7c and size != 8) or (descriptor == 0x12cde28 and size not in (8, 20, 24, 36)) or (descriptor == 0x12d0b1c and size != 32) or (descriptor == 0x12e1930 and size != 8) or (descriptor == 0x12ea368 and size != 8) or (descriptor == 0x130f57c and size != 8):
+                if descriptor not in (0x128cd2c, 0x128f238, 0x129a4c8, 0x129ea6c, 0x12a18a8, 0x1313c98, 0x12a79f0, 0x12cacec, 0x12cdb7c, 0x12cde28, 0x12d0b1c, 0x12e1930, 0x12ea368, 0x130f57c) or count != 1 or not size or (descriptor == 0x129a4c8 and size != 8) or (descriptor == 0x129ea6c and size not in (4, 8, 12)) or (descriptor == 0x12a18a8 and size != 0x30) or (descriptor == 0x1313c98 and size != 0x38) or (descriptor == 0x12a79f0 and size != 0x30) or (descriptor == 0x12cacec and size not in (8, 44)) or (descriptor == 0x12cdb7c and size != 8) or (descriptor == 0x12cde28 and size not in (8, 20, 24, 36)) or (descriptor == 0x12d0b1c and size != 32) or (descriptor == 0x12e1930 and size != 8) or (descriptor == 0x12ea368 and size != 8) or (descriptor == 0x130f57c and size != 8):
                     raise RuntimeError(f'unexpected original game allocation {[descriptor, size, count]}')
                 result = 0 if descriptor == 0x129a4c8 and (constructor_one_hundred_thirty_one_case == 2 or constructor_one_hundred_thirty_seven_case == 2 or constructor_one_hundred_forty_three_case == 2 or constructor_one_hundred_forty_four_case == 2 or constructor_one_hundred_fifty_case == 2) else heap_state['next']
                 total = size * count
@@ -1204,6 +1204,159 @@ def main():
                 f'expected exactly one native checkpoint named {verify_only}, '
                 f'got {len(output_lines)}')
     for line in output_lines:
+        if line.startswith('STARTUP_WINMAIN_NAMED_REGISTRATION_BATCH_READY '):
+            globals_ = (0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048,
+                        0x128d438, 0x1317f08, 0x1316960, 0x1316964, 0x1316968,
+                        0x128cb34, 0x131632c, 0x134da88, 0x13273a4, 0x132371c,
+                        0x131a908, 0x131c7c4, 0x13260e0, 0x132470c, 0x131e324,
+                        0x131c7b0, 0x131c7b4, 0x131c7b8, 0x1326929, 0x132409c)
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-named-registration-batch',
+                'WinMain named registration batch', globals_))
+            print('STARTUP_WINMAIN_NAMED_REGISTRATION_BATCH_READY original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_TENTH_REGISTRATION_BATCH_READY '):
+            globals_ = (0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048,
+                        0x128d438, 0x1317f08, 0x1316960, 0x1316964, 0x1316968,
+                        0x128cb34, 0x131632c, 0x134da88, 0x13273a4, 0x132371c,
+                        0x131a908, 0x131c7c4, 0x13260e0, 0x132470c, 0x131e324,
+                        0x131c7b0, 0x131c7b4, 0x131c7b8, 0x1326929, 0x132409c)
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-tenth-registration-batch',
+                'WinMain tenth registration batch', globals_))
+            print('STARTUP_WINMAIN_TENTH_REGISTRATION_BATCH_READY original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_TENTH_REGISTRATION_GROUP_ENTERED '):
+            globals_ = (0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048,
+                        0x128d438, 0x1317f08, 0x1316960, 0x1316964, 0x1316968,
+                        0x128cb34, 0x131632c, 0x134da88, 0x13273a4, 0x132371c,
+                        0x131a908, 0x131c7c4, 0x13260e0, 0x132470c, 0x131e324,
+                        0x131c7b0, 0x131c7b4, 0x131c7b8, 0x1326929, 0x132409c)
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-tenth-registration-group',
+                'WinMain tenth registration group entry', globals_))
+            print('STARTUP_WINMAIN_TENTH_REGISTRATION_GROUP_ENTERED original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_NINTH_REGISTRATION_BATCH_READY '):
+            globals_ = (0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048,
+                        0x128d438, 0x1317f08, 0x1316960, 0x1316964, 0x1316968,
+                        0x128cb34, 0x131632c, 0x134da88, 0x13273a4, 0x132371c,
+                        0x131a908, 0x131c7c4, 0x13260e0, 0x132470c, 0x131e324,
+                        0x131c7b0, 0x131c7b4, 0x131c7b8, 0x1326929, 0x132409c)
+            visited.update(verify_pointer_checkpoint(
+                line, 'winmain-ninth-registration-batch',
+                'WinMain ninth registration batch', globals_, ((4, 0x40),)))
+            print('STARTUP_WINMAIN_NINTH_REGISTRATION_BATCH_READY original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_NINTH_REGISTRATION_GROUP_ENTERED '):
+            globals_ = (0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048,
+                        0x128d438, 0x1317f08, 0x1316960, 0x1316964, 0x1316968,
+                        0x128cb34, 0x131632c, 0x134da88, 0x13273a4, 0x132371c,
+                        0x131a908, 0x131c7c4, 0x13260e0, 0x132470c, 0x131e324,
+                        0x131c7b0, 0x131c7b4, 0x131c7b8, 0x1326929)
+            visited.update(verify_pointer_checkpoint(
+                line, 'winmain-ninth-registration-group',
+                'WinMain ninth registration group entry', globals_, ((4, 0x40),)))
+            print('STARTUP_WINMAIN_NINTH_REGISTRATION_GROUP_ENTERED original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_EIGHTH_REGISTRATION_BATCH_READY '):
+            globals_ = (0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048,
+                        0x128d438, 0x1317f08, 0x1316960, 0x1316964, 0x1316968,
+                        0x128cb34, 0x131632c, 0x134da88, 0x13273a4, 0x132371c,
+                        0x131a908, 0x131c7c4, 0x13260e0, 0x132470c, 0x131e324,
+                        0x131c7b0, 0x131c7b4, 0x131c7b8, 0x1326929)
+            visited.update(verify_pointer_checkpoint(
+                line, 'winmain-eighth-registration-batch',
+                'WinMain eighth registration batch', globals_, ((4, 0x40),)))
+            print('STARTUP_WINMAIN_EIGHTH_REGISTRATION_BATCH_READY original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_EIGHTH_DESCRIPTOR_BATCH_READY '):
+            globals_ = (0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048,
+                        0x128d438, 0x1317f08, 0x1316960, 0x1316964, 0x1316968,
+                        0x128cb34, 0x131632c, 0x134da88, 0x13273a4, 0x132371c,
+                        0x131a908, 0x131c7c4, 0x13260e0, 0x132470c, 0x131e324,
+                        0x131c7b0, 0x131c7b4, 0x131c7b8, 0x1326929)
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-eighth-descriptor-batch',
+                'WinMain eighth descriptor batch', globals_))
+            print('STARTUP_WINMAIN_EIGHTH_DESCRIPTOR_BATCH_READY original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_EIGHTH_REGISTRATION_GROUP_ENTERED '):
+            globals_ = (0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048,
+                        0x128d438, 0x1317f08, 0x1316960, 0x1316964, 0x1316968,
+                        0x128cb34, 0x131632c, 0x134da88, 0x13273a4, 0x132371c,
+                        0x131a908, 0x131c7c4, 0x13260e0, 0x132470c, 0x131e324,
+                        0x131c7b0, 0x131c7b4, 0x131c7b8)
+            visited.update(verify_pointer_checkpoint(
+                line, 'winmain-eighth-registration-group',
+                'WinMain eighth registration group entry', globals_, ((4, 0x40),)))
+            print('STARTUP_WINMAIN_EIGHTH_REGISTRATION_GROUP_ENTERED original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_SEVENTH_REGISTRATION_BATCH_READY '):
+            globals_ = (0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048,
+                        0x128d438, 0x1317f08, 0x1316960, 0x1316964, 0x1316968,
+                        0x128cb34, 0x131632c, 0x134da88, 0x13273a4, 0x132371c,
+                        0x131a908, 0x131c7c4, 0x13260e0, 0x132470c, 0x131e324,
+                        0x131c7b0, 0x131c7b4, 0x131c7b8)
+            visited.update(verify_pointer_checkpoint(
+                line, 'winmain-seventh-registration-batch',
+                'WinMain seventh registration batch', globals_, ((4, 0x40),)))
+            print('STARTUP_WINMAIN_SEVENTH_REGISTRATION_BATCH_READY original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_LINKED_VECTOR_GROWTH_READY '):
+            globals_ = (0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048,
+                        0x128d438, 0x1317f08, 0x1316960, 0x1316964, 0x1316968,
+                        0x128cb34, 0x131632c, 0x134da88, 0x13273a4, 0x132371c,
+                        0x131a908, 0x131c7c4, 0x13260e0, 0x132470c, 0x131e324,
+                        0x131c7b0, 0x131c7b4, 0x131c7b8)
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-linked-vector-growth-ready',
+                'WinMain linked-vector growth result', globals_))
+            print('STARTUP_WINMAIN_LINKED_VECTOR_GROWTH_READY original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_LINKED_VECTOR_GROWTH_ENTERED '):
+            globals_ = (0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048,
+                        0x128d438, 0x1317f08, 0x1316960, 0x1316964, 0x1316968,
+                        0x128cb34, 0x131632c, 0x134da88, 0x13273a4, 0x132371c,
+                        0x131a908, 0x131c7c4, 0x13260e0, 0x132470c, 0x131e324,
+                        0x131c7b0, 0x131c7b4, 0x131c7b8)
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-linked-vector-growth',
+                'WinMain linked-vector growth entry', globals_))
+            print('STARTUP_WINMAIN_LINKED_VECTOR_GROWTH_ENTERED original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_JOB_VECTORS_READY '):
+            globals_ = (0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048,
+                        0x128d438, 0x1317f08, 0x1316960, 0x1316964, 0x1316968,
+                        0x128cb34, 0x131632c, 0x134da88, 0x13273a4, 0x132371c,
+                        0x131a908, 0x131c7c4, 0x13260e0, 0x132470c, 0x131e324,
+                        0x131c7b0, 0x131c7b4, 0x131c7b8)
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-job-vectors', 'WinMain job vectors', globals_))
+            print('STARTUP_WINMAIN_JOB_VECTORS_READY original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_JOB_VECTOR_GROWTH_ENTERED '):
+            globals_ = (0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048,
+                        0x128d438, 0x1317f08, 0x1316960, 0x1316964, 0x1316968,
+                        0x128cb34, 0x131632c, 0x134da88, 0x13273a4, 0x132371c,
+                        0x131a908, 0x131c7c4, 0x13260e0, 0x132470c, 0x131e324,
+                        0x131c7b0, 0x131c7b4, 0x131c7b8)
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-job-vector-growth',
+                'WinMain job-vector growth entry', globals_,
+                ((0, 0x10),), ('args',)))
+            print('STARTUP_WINMAIN_JOB_VECTOR_GROWTH_ENTERED original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_SIXTH_REGISTRATION_BATCH_READY '):
+            globals_ = (0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048,
+                        0x128d438, 0x1317f08, 0x1316960, 0x1316964, 0x1316968,
+                        0x128cb34, 0x131632c, 0x134da88, 0x13273a4, 0x132371c,
+                        0x131a908, 0x131c7c4, 0x13260e0, 0x132470c)
+            visited.update(verify_pointer_checkpoint(
+                line, 'winmain-sixth-registration-batch',
+                'WinMain sixth registration batch', globals_, ((4, 0x40),)))
+            print('STARTUP_WINMAIN_SIXTH_REGISTRATION_BATCH_READY original-x86=MATCH')
+            continue
         if line.startswith('STARTUP_WINMAIN_FIFTH_REGISTRATION_BATCH_READY '):
             globals_ = (0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048,
                         0x128d438, 0x1317f08, 0x1316960, 0x1316964, 0x1316968,
@@ -2235,10 +2388,10 @@ def main():
     if constructor_four_hundred_fifty_four_cases != 1: raise RuntimeError(f'expected one constructor four-hundred-fifty-four case, got {constructor_four_hundred_fifty_four_cases}')
     if constructor_four_hundred_fifty_five_cases != 1: raise RuntimeError(f'expected one constructor four-hundred-fifty-five case, got {constructor_four_hundred_fifty_five_cases}')
     if batched_constructor_cases != len(BATCHED_CONSTRUCTOR_CHECKPOINTS): raise RuntimeError(f'expected {len(BATCHED_CONSTRUCTOR_CHECKPOINTS)} batched constructor cases, got {batched_constructor_cases}')
-    from startup_lift import AUTO_FUNCTION_ROOTS, discover, RANGES, STOPS
+    from startup_lift import automatic_function_roots, discover, RANGES, STOPS
     code = discover(image, ENTRY, RANGES, STOPS, IMPORTS,
                     indirect_targets=startup_indirect_targets(image, RANGES),
-                    auto_function_roots=AUTO_FUNCTION_ROOTS)
+                    auto_function_roots=automatic_function_roots(image))
     missing = set(code)-visited
     if missing:
         raise RuntimeError(f'unexercised instructions: {sorted(missing)}')

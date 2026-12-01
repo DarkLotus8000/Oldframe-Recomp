@@ -5,7 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from capstone import Cs, CS_ARCH_X86, CS_MODE_32
 from lift import write_text_if_changed
-from startup_lift import discover, scan_function_scope, translate
+from startup_lift import automatic_factory_roots, discover, scan_function_scope, translate
 
 
 def pe(code):
@@ -128,6 +128,15 @@ class DiscoveryTests(unittest.TestCase):
         found = discover(image, 0x401000, (), set(), {},
                          auto_function_roots=(0x401000,))
         self.assertEqual(set(found), addresses)
+
+    def test_automatic_factory_batch_accepts_only_exact_leaf_factories(self):
+        code = bytearray(b'\x90' * 0x40)
+        # 401000: call 401020; call common registration helper; return.
+        code[0:11] = bytes.fromhex('e81b000000e836fd0100c3')
+        # 401020: mov eax, descriptor; return.
+        code[0x20:0x26] = bytes.fromhex('b878563412c3')
+        self.assertEqual(automatic_factory_roots(pe(code), (0x401000,)),
+                         (0x401020,))
 
     def test_automatic_caller_waits_for_incomplete_child(self):
         # parent calls child; child calls unresolved external. The parent's

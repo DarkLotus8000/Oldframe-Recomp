@@ -35,6 +35,19 @@ STOPS = {0xF23011, 0xF23016, 0xF17C56, 0xF22EB4, 0xF17C67,
          0x401556, 0xC3CE8B, 0xC3CEEF, 0x4014BF,
          # Already-initialized no-op returns for the first registration groups.
          0x6C5F6C,
+         # The job-name lookups are expected to miss in the startup fixture.
+         # Keep their indirect assertion handlers as explicit untaken paths.
+         0x512C43, 0x512CA4,
+         # EncodeSampleJob lookup is expected to miss; the assertion callback
+         # and already-initialized guard return remain explicit variants.
+         0x69A83D,
+         # Untaken variants in the general string search and u32-vector
+         # insertion helpers remain separately testable boundaries.
+         0x4B481C, 0x512A60, 0x512C68, 0x512CC9,
+         # Capacity variants not taken by the current registration fixture.
+         0x512D5C, 0x512D9E, 0x5D2D16,
+         0x69A862, 0x69A8CD, 0x69A916,
+         # Guarded no-op return and the next registration-group call.
          # First registry insertion starts empty; spare-capacity behavior is
          # admitted when the next descriptor reaches the same helper.
          
@@ -292,10 +305,10 @@ STOPS = {0xF23011, 0xF23016, 0xF17C56, 0xF22EB4, 0xF17C67,
          # 00420BC0 paired-vector insertion variants not taken by the first
          # observed growth: capacity available and the alternate 1.5x
          # capacity selection.
-         0x420BF0, 0x420CB3,
+         0x420BF0,
          # The paired-record appends in 00420D70 and 00654C00 are full in the
          # verified fixture and take their growth arms.
-         0x420D93, 0x654C63,
+         0x654C63,
          0xF2D4F3, 0xF1A754, 0xF303A5, 0xF303E3, 0xF21D4B, 0xF22AC4,
          0xF21E59, 0xF21F70}
 COOKIE = 0x1310B30
@@ -314,15 +327,87 @@ AUTO_FUNCTION_ROOTS = (
     0x401560, 0x4051B0, 0x403020, 0x402B00, 0x402150, 0x402070,
     0x654C00, 0x654BA0, 0x668EF0, 0x668EE0, 0x654CD0, 0x654CC0,
     0x6741A0, 0x66ED30, 0x65FB90, 0x420D70,
-    0x420BC0, 0xC69170, 0x575130,
+    0x420BC0, 0x420CA9, 0xC69170, 0x575130,
+    0x5EE220, 0x5EE060,
+    0x6280B0, 0x627CA0, 0x627AA0, 0x606290, 0x626DD0, 0x626430,
+    0x6250B0, 0x624EB0, 0x624A60, 0x624A50, 0x621E30, 0x61FA20,
+    0x61CE00, 0x61B140, 0x61AB60, 0x606270, 0x616F20, 0x616EE0,
+    0x5F5E50, 0x5F64A0, 0x5F5630, 0x616C70, 0x616C60, 0x5F5620,
+    0x616B50, 0x611F70, 0x5EF480, 0x5EF440, 0x5EF450, 0x5EF470,
+    0x5EF490, 0x5EF460, 0x610620, 0x60FB70, 0x60FB60, 0x60FB50,
+    0x512C00, 0x4B47E0, 0x512A30, 0x5126C0,
+    0x69A800, 0x69A760, 0x6B7E80, 0x69AB60, 0x5D2C90, 0x6C4960,
 )
 AUTO_FUNCTION_BYTE_LIMIT = 0x4000
+AUTO_FACTORY_BATCH_ROOTS = (0x5126C0, 0x69A760, 0x5D2CB0, 0x6C4960, 0x6C5A78)
+AUTO_FACTORY_BATCH_ENDS = {0x5D2CB0: 0x5D2CEC, 0x6C5A78: 0x6C5F03}
+AUTO_FACTORY_REGISTRARS = {0x6C5A78: (0x420D70,)}
+
+
+def automatic_factory_roots(image, batch_roots=AUTO_FACTORY_BATCH_ROOTS):
+    """Find exact two-instruction descriptor factories called by linear batches."""
+    base, sections = lift.pe_sections(image)
+    decoder = lift.Cs(lift.CS_ARCH_X86, lift.CS_MODE_32)
+    decoder.detail = True
+
+    def decode_one(pc):
+        section = next((s for s in sections if s[0] <= pc-base < s[0]+s[1]), None)
+        if section is None:
+            raise ValueError(f'automatic factory scan reached unmapped address {pc:#x}')
+        rva, size, offset = section
+        file_offset = offset + pc-base-rva
+        body = image[file_offset:file_offset+min(15, rva+size-(pc-base))]
+        insn = next(decoder.disasm(body, pc, count=1), None)
+        if insn is None:
+            raise ValueError(f'incomplete automatic factory instruction at {pc:#x}')
+        return insn
+
+    factories = set()
+    for root in batch_roots:
+        registrars = AUTO_FACTORY_REGISTRARS.get(root, (0x420D40,))
+        pc = root
+        for _ in range(AUTO_FUNCTION_BYTE_LIMIT):
+            if pc == AUTO_FACTORY_BATCH_ENDS.get(root):
+                break
+            insn = decode_one(pc)
+            if insn.mnemonic == 'ret':
+                break
+            if insn.mnemonic in lift.CONDITIONS or insn.mnemonic == 'jmp':
+                raise ValueError(f'nonlinear automatic factory batch at {insn.address:#x}')
+            if insn.mnemonic == 'call':
+                if insn.operands[0].type != lift.X86_OP_IMM:
+                    raise ValueError(f'indirect call in automatic factory batch at {insn.address:#x}')
+                target = insn.operands[0].imm
+                if target not in registrars:
+                    first = decode_one(target)
+                    second = decode_one(target + first.size)
+                    exact_factory = (
+                        first.mnemonic == 'mov' and first.op_str.startswith('eax, ')
+                        and len(first.operands) == 2
+                        and first.operands[0].type == lift.X86_OP_REG
+                        and first.reg_name(first.operands[0].reg) == 'eax'
+                        and first.operands[1].type == lift.X86_OP_IMM
+                        and second.mnemonic == 'ret')
+                    if not exact_factory:
+                        raise ValueError(
+                            f'non-factory call {target:#x} in automatic batch {root:#x}')
+                    factories.add(target)
+            pc += insn.size
+        else:
+            raise ValueError(f'automatic factory batch budget exceeded at {root:#x}')
+    return tuple(sorted(factories))
+
+
+def automatic_function_roots(image):
+    return tuple(dict.fromkeys(AUTO_FUNCTION_ROOTS + automatic_factory_roots(image)))
+
 # Explicit scope, not a list of individual blocks or call targets.
 RANGES = ((ENTRY, ENTRY + 10), (0x401140, 0x4011C7),
           (0x4014A0, 0x4014BF),
           (0xC3CE70, 0xC3CE8B),
           (0x4189F0, 0x4189F5), (0xCA5220, 0xCA522A),
-          (0x420960, 0x42099C), (0xF1835F, 0xF18386),
+          (0x420960, 0x42099C), (0x420CA9, 0x420D40),
+          (0xF1835F, 0xF18386),
           (0xF1A8D5, 0xF1A8FC),
           (0x41CD90, 0x41CDE4),
           (0x41C790, 0x41C79C), (0x417170, 0x4171ED),
@@ -834,7 +919,7 @@ def generate_startup(image):
     indirect_targets = startup_indirect_targets(image, RANGES)
     code = discover(image, ENTRY, RANGES, STOPS, IMPORTS,
                     indirect_targets=indirect_targets,
-                    auto_function_roots=AUTO_FUNCTION_ROOTS)
+                    auto_function_roots=automatic_function_roots(image))
     used = {'esp'}
     for insn in code.values():
         reads, writes = insn.regs_access()
