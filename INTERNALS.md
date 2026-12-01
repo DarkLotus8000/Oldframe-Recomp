@@ -2395,3 +2395,88 @@ Last verified checkpoint:
 and verify that linked-vector growth and resume the registration batch at
 `00512D0A`; the following parent frontier remains `006C5A64`. Continuous engine
 startup, client construction, and title/login input remain unverified.
+
+## First subsystem registration group completed (2026-12-01)
+
+The bounded WinMain path now completes the registration group entered at
+`006C5A20` and reaches its return epilogue at `006C5F6C`. Automatic factory
+discovery admits exact `mov eax, immediate; ret` leaves from four validated
+batch shapes. It supports bounded linear subranges and the two observed common
+registrars, `00420D40` and `00420D70`, while continuing to reject branches,
+indirect calls, and non-leaf factory implementations.
+
+IDA 9.5 and direct Capstone analysis established the larger new groups:
+
+- `0069A800` contains a 12-factory child and completes at `0069A92D`.
+- `005D2C90` contains a bounded five-factory subrange and completes at
+  `005D2D2C`.
+- `006C4960` is a straight 1,425-instruction sequence of 345 exact factories
+  paired with `00420D40`, ending at `006C5A10`.
+- `006C5A78..006C5F03` contains 58 named factory calls paired with
+  `00420D70`. Its final vector/table tail then reaches `006C5F6C`.
+
+The u32-vector fixture now includes the observed 12-byte allocation as its
+capacity grows. The normal final tail takes descriptor-vector growth and the
+static-table spare-capacity arm; their opposite capacity arms remain explicit
+fixture-untaken boundaries at `006C5F13` and `006C5F56`. No production runtime
+behavior is inferred from those deterministic allocator fixtures.
+
+Both new final checkpoints pass whole-memory modified-page comparison:
+
+```cmd
+verify-startup-checkpoint.cmd "D:\Warframe 2012" STARTUP_WINMAIN_NAMED_REGISTRATION_BATCH_READY
+verify-startup-checkpoint.cmd "D:\Warframe 2012" STARTUP_WINMAIN_FIRST_REGISTRATION_GROUP_READY
+```
+
+The native runner honors `OLDFRAME_VERIFY_ONLY_CHECKPOINT` before executing
+historical cases, so targeted Rust and Unicorn runs execute the same single
+checkpoint. Global checkpoint mismatches now report the first differing field
+instead of dumping the complete memory state.
+
+The complete debug replay passes 289 original-x86 comparisons, including all
+184 constructor comparisons, and exercises all 43,052 admitted instructions.
+All 21 Rust tests and 15 generator tests pass. Last verified checkpoint:
+`STARTUP_WINMAIN_FIRST_REGISTRATION_GROUP_READY` at `006C5F6C`. Next, return
+through the caller and `00C3CE70`, then identify the next subsystem registration
+group or the client-construction boundary. Continuous engine startup,
+client construction, the virtual run loop, and title/login input remain
+unverified.
+
+## Second and third subsystem registration groups (2026-12-01)
+
+Continuous translated execution now returns from `006C5A20` through its real
+`pop ecx; ret` epilogue and enters the next caller-selected registration groups
+at `004BF010` and `00B4C1F0`. Both groups match original x86 through the common
+post-return caller boundary `00C3CE9D`, including whole-memory modified-page
+comparison.
+
+The reusable factory scanner admitted these new straight batches without
+manual factory lists:
+
+- `004BEEB0`, 32 exact descriptor factories paired with `00420D40`;
+- `0091FDB0`, 16 exact descriptor factories paired with `00420D40`;
+- `00B4B950`, the large descriptor batch used by `00B4C1F0`, with every
+  factory checked as an exact `mov eax, immediate; ret` leaf.
+
+`00B4C1F0` also reuses guarded group `0091FE80` and the existing translated
+registration/vector helpers. The fixture takes growth in `004BF010`, spare
+capacity in `0091FE80` and `00B4C1F0`, and the initialized guard remains an
+explicit untaken path. Their opposite arms are retained as named static
+boundaries rather than treated as covered.
+
+Reproduction commands:
+
+```cmd
+verify-startup-checkpoint.cmd "D:\Warframe 2012" STARTUP_WINMAIN_SECOND_REGISTRATION_GROUP_READY
+verify-startup-checkpoint.cmd "D:\Warframe 2012" STARTUP_WINMAIN_THIRD_REGISTRATION_GROUP_READY
+```
+
+The complete debug replay passes 293 original-x86 comparisons, including all
+184 constructor comparisons, and exercises all 44,601 admitted instructions.
+The latest verified checkpoint is
+`STARTUP_WINMAIN_THIRD_REGISTRATION_GROUP_READY` at `00C3CE9D`. Direct PE and
+Capstone analysis identifies `009FF2D0` as the next guarded registration group;
+it calls reusable group `0095B0A0`, batch `0095AFC0`, and a larger batch at
+`009FEBB0`. Continue by admitting those exact factory groups, then resume the
+remaining `00C3CE70` call sequence. Client construction, the virtual run loop,
+continuous engine runtime, and title/login input remain unverified.

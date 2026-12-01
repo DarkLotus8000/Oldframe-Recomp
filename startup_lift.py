@@ -32,9 +32,7 @@ STOPS = {0xF23011, 0xF23016, 0xF17C56, 0xF22EB4, 0xF17C67,
          # __cinit failure exits through _amsg_exit; the successful startup
          # fixture proceeds directly to __wincmdln.
          0xF207FF, 0xF17CCB, 0x4011C7, 0xF17CF3,
-         0x401556, 0xC3CE8B, 0xC3CEEF, 0x4014BF,
-         # Already-initialized no-op returns for the first registration groups.
-         0x6C5F6C,
+         0x401556, 0xC3CE9D, 0xC3CEEF, 0x4014BF,
          # The job-name lookups are expected to miss in the startup fixture.
          # Keep their indirect assertion handlers as explicit untaken paths.
          0x512C43, 0x512CA4,
@@ -47,6 +45,12 @@ STOPS = {0xF23011, 0xF23016, 0xF17C56, 0xF22EB4, 0xF17C67,
          # Capacity variants not taken by the current registration fixture.
          0x512D5C, 0x512D9E, 0x5D2D16,
          0x69A862, 0x69A8CD, 0x69A916,
+         # The completed first registration group takes growth for its final
+         # descriptor append and spare capacity for the static-table append.
+         0x6C5F13, 0x6C5F56,
+         # Later registration fixtures take the opposite capacity arms:
+         # 004BF010 grows, while 0091FE80 and 00B4C1F0 have spare capacity.
+         0x4BF0C6, 0x91FEDA, 0xB4C2FE, 0xB4C30A,
          # Guarded no-op return and the next registration-group call.
          # First registry insertion starts empty; spare-capacity behavior is
          # admitted when the next descriptor reaches the same helper.
@@ -335,11 +339,16 @@ AUTO_FUNCTION_ROOTS = (
     0x5F5E50, 0x5F64A0, 0x5F5630, 0x616C70, 0x616C60, 0x5F5620,
     0x616B50, 0x611F70, 0x5EF480, 0x5EF440, 0x5EF450, 0x5EF470,
     0x5EF490, 0x5EF460, 0x610620, 0x60FB70, 0x60FB60, 0x60FB50,
-    0x512C00, 0x4B47E0, 0x512A30, 0x5126C0,
+    0x512C00, 0x4B47E0, 0x512A30, 0x5126C0, 0x4BF010, 0x4BEEB0,
+    0xC3CE8B, 0xC3CE91, 0xB4C1F0, 0xB4B950, 0x91FE80, 0x91FDB0,
     0x69A800, 0x69A760, 0x6B7E80, 0x69AB60, 0x5D2C90, 0x6C4960,
+    0x6C5A78,
 )
 AUTO_FUNCTION_BYTE_LIMIT = 0x4000
-AUTO_FACTORY_BATCH_ROOTS = (0x5126C0, 0x69A760, 0x5D2CB0, 0x6C4960, 0x6C5A78)
+AUTO_FUNCTION_ENDS = {0x6C5A78: 0x6C5F03, 0xC3CE8B: 0xC3CE91,
+                      0xC3CE91: 0xC3CE9D}
+AUTO_FACTORY_BATCH_ROOTS = (0x5126C0, 0x69A760, 0x5D2CB0, 0x6C4960,
+                            0x6C5A78, 0x4BEEB0, 0xB4B950, 0x91FDB0)
 AUTO_FACTORY_BATCH_ENDS = {0x5D2CB0: 0x5D2CEC, 0x6C5A78: 0x6C5F03}
 AUTO_FACTORY_REGISTRARS = {0x6C5A78: (0x420D70,)}
 
@@ -831,9 +840,12 @@ def discover(image, entry, ranges, stops, imports, limit=None, indirect_targets=
     while True:
         completed = set()
         for root in auto_function_roots:
+            function_stops = set(stops)
+            if root in AUTO_FUNCTION_ENDS:
+                function_stops.add(AUTO_FUNCTION_ENDS[root])
             _, boundaries = scan_function_scope(
                 image, root, traversable_calls=resolved_calls,
-                stop_addresses=stops)
+                stop_addresses=function_stops)
             if not boundaries:
                 completed.add(root)
         new = completed - resolved_calls
@@ -842,9 +854,12 @@ def discover(image, entry, ranges, stops, imports, limit=None, indirect_targets=
         resolved_calls.update(new)
     auto_addresses, auto_boundaries = set(), set()
     for root in auto_function_roots:
+        function_stops = set(stops)
+        if root in AUTO_FUNCTION_ENDS:
+            function_stops.add(AUTO_FUNCTION_ENDS[root])
         addresses, boundaries = scan_function_scope(
             image, root, traversable_calls=resolved_calls,
-            stop_addresses=stops)
+            stop_addresses=function_stops)
         auto_addresses.update(addresses)
         auto_boundaries.update(boundaries)
     auto_boundaries.difference_update(auto_addresses)

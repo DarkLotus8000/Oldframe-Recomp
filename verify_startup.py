@@ -1167,7 +1167,15 @@ def main():
         if stack_fields:
             actual += ([fields[name] for name in stack_fields],)
         if actual != expected:
-            raise RuntimeError(f'{description} mismatch: actual={actual}; original={expected}')
+            names = ('stack', 'frame', 'eax', 'next', 'state@01327000',
+                     'heap@00080000', 'callbacks', 'dirty-pages', 'calls',
+                     'globals', 'stack-fields')
+            name, got, wanted = next(
+                (name, got, wanted) for name, got, wanted
+                in zip(names, actual, expected) if got != wanted)
+            raise RuntimeError(
+                f'{description} first differing field: {name} '
+                f'actual={got} original={wanted}')
         return trace
 
     def verify_pointer_checkpoint(line, selector, description, globals_, pointer_ranges):
@@ -1204,6 +1212,64 @@ def main():
                 f'expected exactly one native checkpoint named {verify_only}, '
                 f'got {len(output_lines)}')
     for line in output_lines:
+        if line.startswith('STARTUP_WINMAIN_THIRD_REGISTRATION_GROUP_READY '):
+            globals_ = (0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048,
+                        0x128d438, 0x1317f08, 0x1316960, 0x1316964, 0x1316968,
+                        0x128cb34, 0x131632c, 0x134da88, 0x13273a4, 0x132371c,
+                        0x131a908, 0x131c7c4, 0x13260e0, 0x132470c, 0x131e324,
+                        0x131c7b0, 0x131c7b4, 0x131c7b8, 0x1326929, 0x132409c,
+                        0x131c98c, 0x1346494, 0x133a704)
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-third-registration-group-ready',
+                'WinMain third registration-group return', globals_))
+            print('STARTUP_WINMAIN_THIRD_REGISTRATION_GROUP_READY original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_THIRD_REGISTRATION_GROUP_ENTERED '):
+            globals_ = (0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048,
+                        0x128d438, 0x1317f08, 0x1316960, 0x1316964, 0x1316968,
+                        0x128cb34, 0x131632c, 0x134da88, 0x13273a4, 0x132371c,
+                        0x131a908, 0x131c7c4, 0x13260e0, 0x132470c, 0x131e324,
+                        0x131c7b0, 0x131c7b4, 0x131c7b8, 0x1326929, 0x132409c,
+                        0x131c98c)
+            visited.update(verify_pointer_checkpoint(
+                line, 'winmain-third-registration-group',
+                'WinMain third registration-group entry', globals_, ((4, 0x40),)))
+            print('STARTUP_WINMAIN_THIRD_REGISTRATION_GROUP_ENTERED original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_SECOND_REGISTRATION_GROUP_READY '):
+            globals_ = (0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048,
+                        0x128d438, 0x1317f08, 0x1316960, 0x1316964, 0x1316968,
+                        0x128cb34, 0x131632c, 0x134da88, 0x13273a4, 0x132371c,
+                        0x131a908, 0x131c7c4, 0x13260e0, 0x132470c, 0x131e324,
+                        0x131c7b0, 0x131c7b4, 0x131c7b8, 0x1326929, 0x132409c,
+                        0x131c98c)
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-second-registration-group-ready',
+                'WinMain second registration-group return', globals_))
+            print('STARTUP_WINMAIN_SECOND_REGISTRATION_GROUP_READY original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_SECOND_REGISTRATION_GROUP_ENTERED '):
+            globals_ = (0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048,
+                        0x128d438, 0x1317f08, 0x1316960, 0x1316964, 0x1316968,
+                        0x128cb34, 0x131632c, 0x134da88, 0x13273a4, 0x132371c,
+                        0x131a908, 0x131c7c4, 0x13260e0, 0x132470c, 0x131e324,
+                        0x131c7b0, 0x131c7b4, 0x131c7b8, 0x1326929, 0x132409c)
+            visited.update(verify_pointer_checkpoint(
+                line, 'winmain-second-registration-group',
+                'WinMain second registration-group entry', globals_, ((4, 0x40),)))
+            print('STARTUP_WINMAIN_SECOND_REGISTRATION_GROUP_ENTERED original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_FIRST_REGISTRATION_GROUP_READY '):
+            globals_ = (0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048,
+                        0x128d438, 0x1317f08, 0x1316960, 0x1316964, 0x1316968,
+                        0x128cb34, 0x131632c, 0x134da88, 0x13273a4, 0x132371c,
+                        0x131a908, 0x131c7c4, 0x13260e0, 0x132470c, 0x131e324,
+                        0x131c7b0, 0x131c7b4, 0x131c7b8, 0x1326929, 0x132409c)
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-first-registration-group-ready',
+                'WinMain first registration group return', globals_))
+            print('STARTUP_WINMAIN_FIRST_REGISTRATION_GROUP_READY original-x86=MATCH')
+            continue
         if line.startswith('STARTUP_WINMAIN_NAMED_REGISTRATION_BATCH_READY '):
             globals_ = (0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048,
                         0x128d438, 0x1317f08, 0x1316960, 0x1316964, 0x1316968,

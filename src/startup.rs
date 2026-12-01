@@ -1037,6 +1037,11 @@ pub fn run_checkpoints() -> Result<(), String> {
     run_batch_state_checkpoint("STARTUP_WINMAIN_TENTH_REGISTRATION_GROUP_ENTERED", "winmain-tenth-registration-group", 0x6c4960)?;
     run_batch_state_checkpoint("STARTUP_WINMAIN_TENTH_REGISTRATION_BATCH_READY", "winmain-tenth-registration-batch", 0x6c5a10)?;
     run_batch_state_checkpoint("STARTUP_WINMAIN_NAMED_REGISTRATION_BATCH_READY", "winmain-named-registration-batch", 0x6c5f03)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_FIRST_REGISTRATION_GROUP_READY", "winmain-first-registration-group-ready", 0x6c5f6c)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_SECOND_REGISTRATION_GROUP_ENTERED", "winmain-second-registration-group", 0x4bf010)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_SECOND_REGISTRATION_GROUP_READY", "winmain-second-registration-group-ready", 0x4bf0e2)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_THIRD_REGISTRATION_GROUP_ENTERED", "winmain-third-registration-group", 0xb4c1f0)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_THIRD_REGISTRATION_GROUP_READY", "winmain-third-registration-group-ready", 0xc3ce9d)?;
     run_allocator_checkpoints()?;
     run_locale_checkpoints()?;
     Ok(())
@@ -1082,6 +1087,11 @@ fn selected_checkpoint_spec(label: &str) -> Option<(&'static str, u32)> {
         "STARTUP_WINMAIN_TENTH_REGISTRATION_GROUP_ENTERED" => ("winmain-tenth-registration-group", 0x6c4960),
         "STARTUP_WINMAIN_TENTH_REGISTRATION_BATCH_READY" => ("winmain-tenth-registration-batch", 0x6c5a10),
         "STARTUP_WINMAIN_NAMED_REGISTRATION_BATCH_READY" => ("winmain-named-registration-batch", 0x6c5f03),
+        "STARTUP_WINMAIN_FIRST_REGISTRATION_GROUP_READY" => ("winmain-first-registration-group-ready", 0x6c5f6c),
+        "STARTUP_WINMAIN_SECOND_REGISTRATION_GROUP_ENTERED" => ("winmain-second-registration-group", 0x4bf010),
+        "STARTUP_WINMAIN_SECOND_REGISTRATION_GROUP_READY" => ("winmain-second-registration-group-ready", 0x4bf0e2),
+        "STARTUP_WINMAIN_THIRD_REGISTRATION_GROUP_ENTERED" => ("winmain-third-registration-group", 0xb4c1f0),
+        "STARTUP_WINMAIN_THIRD_REGISTRATION_GROUP_READY" => ("winmain-third-registration-group-ready", 0xc3ce9d),
         _ => return None,
     })
 }
@@ -2734,13 +2744,13 @@ fn run_batch_state_checkpoint(label: &str, dirty_selector: &str, stop: u32) -> R
         0x128d438, 0x1317f08, 0x1316960, 0x1316964, 0x1316968, 0x128cb34,
         0x131632c, 0x134da88, 0x13273a4, 0x132371c, 0x131a908, 0x131c7c4,
         0x13260e0, 0x132470c, 0x131e324, 0x131c7b0, 0x131c7b4, 0x131c7b8,
-        0x1326929, 0x132409c]
+        0x1326929, 0x132409c, 0x131c98c, 0x1346494, 0x133a704]
         .iter().map(|address| format!("{:08x}", m.read32(*address))).collect::<Vec<_>>().join(",");
     let local54 = m.bytes[m.stack as usize + 0x54..m.stack as usize + 0x74]
         .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
     let args = m.bytes[m.stack as usize..m.stack as usize + 0x10]
         .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
-    let (arg0, arg0bytes) = if matches!(stop, 0x4014a0 | 0xc3ce70 | 0x6c5a20 | 0x5b4520 | 0x420ac0 | 0x4b8360 | 0x401560 | 0x654c00 | 0x5ee220 | 0x512c00 | 0x512db5 | 0x69a800 | 0x69a92d | 0x5d2c90 | 0x5d2d2c) {
+    let (arg0, arg0bytes) = if matches!(stop, 0x4014a0 | 0xc3ce70 | 0x6c5a20 | 0x5b4520 | 0x420ac0 | 0x4b8360 | 0x401560 | 0x654c00 | 0x5ee220 | 0x512c00 | 0x512db5 | 0x69a800 | 0x69a92d | 0x5d2c90 | 0x5d2d2c | 0x4bf010 | 0xb4c1f0) {
         let pointer = m.read32(m.stack + 4);
         let bytes = m.bytes[pointer as usize..pointer as usize + 0x40]
             .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
