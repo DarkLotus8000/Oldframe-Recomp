@@ -1127,6 +1127,7 @@ def main():
     image = args.executable.read_bytes()
     dirty_selector = os.environ.get('OLDFRAME_VERIFY_DIRTY_CHECKPOINT', '0')
     dirty_checkpoint = int(dirty_selector) if dirty_selector.isdecimal() else 0
+    verify_only = os.environ.get('OLDFRAME_VERIFY_ONLY_CHECKPOINT')
     if hashlib.sha256(image).hexdigest() != DIGEST:
         raise RuntimeError('reference executable hash mismatch')
     output = subprocess.check_output([str(args.native.resolve()), '.', '--startup'], text=True)
@@ -1194,7 +1195,56 @@ def main():
                 f'actual={got} original={wanted}')
         return trace
 
-    for line in output.splitlines():
+    output_lines = output.splitlines()
+    if verify_only:
+        output_lines = [line for line in output_lines
+                        if line.startswith(verify_only + ' ')]
+        if len(output_lines) != 1:
+            raise RuntimeError(
+                f'expected exactly one native checkpoint named {verify_only}, '
+                f'got {len(output_lines)}')
+    for line in output_lines:
+        if line.startswith('STARTUP_WINMAIN_FIFTH_REGISTRATION_BATCH_READY '):
+            globals_ = (0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048,
+                        0x128d438, 0x1317f08, 0x1316960, 0x1316964, 0x1316968,
+                        0x128cb34, 0x131632c, 0x134da88, 0x13273a4, 0x132371c,
+                        0x131a908, 0x131c7c4, 0x13260e0)
+            visited.update(verify_pointer_checkpoint(
+                line, 'winmain-fifth-registration-batch',
+                'WinMain fifth registration batch', globals_, ((4, 0x40),)))
+            print('STARTUP_WINMAIN_FIFTH_REGISTRATION_BATCH_READY original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_PAIRED_VECTOR_GROWTH_ENTERED '):
+            globals_ = (0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048,
+                        0x128d438, 0x1317f08, 0x1316960, 0x1316964, 0x1316968,
+                        0x128cb34, 0x131632c, 0x134da88, 0x13273a4, 0x132371c,
+                        0x131a908, 0x131c7c4, 0x13260e0)
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-paired-vector-growth',
+                'WinMain paired-vector growth entry', globals_,
+                ((0, 0x10),), ('args',)))
+            print('STARTUP_WINMAIN_PAIRED_VECTOR_GROWTH_ENTERED original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_FOURTH_DESCRIPTOR_BATCH_READY '):
+            globals_ = (0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048,
+                        0x128d438, 0x1317f08, 0x1316960, 0x1316964, 0x1316968,
+                        0x128cb34, 0x131632c, 0x134da88, 0x13273a4, 0x132371c,
+                        0x131a908, 0x131c7c4)
+            visited.update(verify_pointer_checkpoint(
+                line, 'winmain-fourth-descriptor-batch',
+                'WinMain fourth descriptor batch', globals_, ((4, 0x40),)))
+            print('STARTUP_WINMAIN_FOURTH_DESCRIPTOR_BATCH_READY original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_THIRD_DESCRIPTOR_BATCH_READY '):
+            globals_ = (0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048,
+                        0x128d438, 0x1317f08, 0x1316960, 0x1316964, 0x1316968,
+                        0x128cb34, 0x131632c, 0x134da88, 0x13273a4, 0x132371c,
+                        0x131a908, 0x131c7c4)
+            visited.update(verify_pointer_checkpoint(
+                line, 'winmain-third-descriptor-batch',
+                'WinMain third descriptor batch', globals_, ((4, 0x40),)))
+            print('STARTUP_WINMAIN_THIRD_DESCRIPTOR_BATCH_READY original-x86=MATCH')
+            continue
         if line.startswith('STARTUP_WINMAIN_SECOND_DESCRIPTOR_BATCH_READY '):
             globals_ = (0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048,
                         0x128d438, 0x1317f08, 0x1316960, 0x1316964, 0x1316968,
@@ -2087,6 +2137,9 @@ def main():
             raise RuntimeError(f'x86 mismatch: {line}; original={expected}')
         cases += 1
         print(line + ' original-x86=MATCH')
+    if verify_only:
+        print(f'PASS: targeted original-x86 comparison for {verify_only}')
+        return
     if cases != 6:
         raise RuntimeError(f'expected six comparison cases, got {cases}')
     if frame_cases != 12:

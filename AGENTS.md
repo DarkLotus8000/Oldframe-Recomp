@@ -64,9 +64,9 @@ for process startup and painting and translated x86 for archive reading and
 decompression. The bounded translated startup path has returned successfully
 from `__cinit`, executed `__wincmdln`, and entered WinMain at `00401140`
 after all 2,290 logical constructors. Its module-handle, handler, and multimedia
-timer initialization, timing callback, command-line string, and first subsystem
-registration-group entry now match original x86, with 261 comparisons covering
-all 38,717 admitted instructions. Continuous engine startup,
+timer initialization, timing callback, command-line string, and five automated
+registration batches now match original x86, with 274 comparisons covering all
+39,422 admitted instructions. Continuous engine startup,
 WinMain, and the title screen remain unverified. Read `README.md` and
 `INTERNALS.md` before extending the lift.
 
@@ -85,6 +85,16 @@ For focused startup iteration, use the debug executable and Unicorn parity check
 ```cmd
 verify-startup-debug.cmd "D:\Warframe 2012"
 ```
+
+To replay only one named checkpoint during a small iteration, use:
+
+```cmd
+verify-startup-checkpoint.cmd "D:\Warframe 2012" STARTUP_WINMAIN_FIFTH_REGISTRATION_BATCH_READY
+```
+
+This targeted command retains generation and generator tests but skips the
+historical Unicorn cases and whole-lift coverage assertion. Run the full debug
+or optimized command at meaningful milestones.
 
 Use `verify-startup.cmd "D:\Warframe 2012"` for optimized milestone builds and
 the complete startup, cache, and asset regression suite.
@@ -106,9 +116,9 @@ target\release\warframe-u51-decoder-recomp.exe "D:\Warframe 2012" --window
 
 ## Next milestone
 
-Continue the bounded original U5.1 startup path inside the guarded registration
-group at `006C5A20`. Discover its repeated descriptor-factory and registration
-calls in automated groups, then return through subsystem table `00C3CE70` toward
+Continue the bounded original U5.1 startup path at guarded registration group
+`005EE220`. Discover its direct helpers and repeated registration calls in an
+automated group, then return through subsystem table `00C3CE70` toward
 the original client-object construction and virtual run loop. Keep the cache
 path as a regression check.
 

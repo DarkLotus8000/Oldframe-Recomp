@@ -2251,3 +2251,71 @@ and original-x86 parity exercises every admitted instruction. Cache and asset
 regressions still match 192 compressed blocks across 25 archives, 44 whole
 entries, 12 unframed entries, one stored frame, and the 43,708-byte SigninReward
 texture with its 256 x 32 top mip and three compressed frames.
+
+## Automatic descriptor batches inside the first subsystem (2026-12-01)
+
+Startup discovery now accepts bounded function roots rather than requiring a
+manual range for every basic block. The scanner follows intra-function branches
+inside a 16 KiB byte window and promotes a child only after that child's direct
+call frontier is resolved. External calls, indirect control flow, explicit stop
+addresses, the global instruction limit, and the execution budget remain hard
+boundaries. Direct tail jumps to known imports are handled without treating the
+import as translated code. Fourteen generator tests cover the scanner's call
+boundary, incomplete-child, and import-tail behavior along with the existing
+instruction semantics.
+
+Focused IDA 9.5 disassembly identified three repeated registration groups. At
+`004209A0`, 22 two-instruction factories feed common append helper `00420D40`;
+at `005B44A0`, another ten factories use the same helper; and at `004B8360`,
+three more factories return descriptors `0131C8F8`, `0131C860`, and `0131C7C8`.
+The following `00401560` group contributes five more factory descriptors and
+walks the two-entry table at `0128B034`. It genuinely takes the vector-growth
+arm at `004015E6`; the first attempted bound exposed that address at runtime,
+so the arm was admitted through translated growth helper `0057BEC0` and then
+matched original x86. No per-factory Rust host substitute was added.
+
+The deterministic verification allocator now accepts the observed Temp
+descriptor `0128CD2C` and frees both `0128CAD0` and `0128CD2C`, while retaining
+the existing nonzero-size, count, overflow, and heap checks. These are fixture
+allowances and do not claim production allocator equivalence. Whole-memory
+modified-page comparison passes at both the third and fourth descriptor-batch
+checkpoints, including the growth allocation, copied vector contents, old-buffer
+free, active stack, globals, callbacks, and heap state.
+
+Small iterations can now select one exact native checkpoint and one Unicorn
+comparison without replaying the historical cases:
+
+```cmd
+verify-startup-checkpoint.cmd "D:\Warframe 2012" STARTUP_WINMAIN_FIFTH_REGISTRATION_BATCH_READY
+```
+
+The command still regenerates the modular lift and runs all generator tests.
+`verify-startup-debug.cmd "D:\Warframe 2012"` remains the full parity and
+instruction-coverage command. Its latest run passes 274 original-x86
+comparisons, including all 184 constructor comparisons, and exercises every one
+of 39,422 admitted instructions. A targeted run with
+`OLDFRAME_VERIFY_DIRTY_CHECKPOINT=winmain-fifth-registration-batch` also passes
+the whole-memory comparison.
+
+The next pass admitted guarded group `00654C00`, its seven two-instruction
+descriptor factories, paired-record append helper `00420D70`, and the required
+path through the 155-instruction eight-byte vector insertion helper `00420BC0`.
+The observed growth allocates new storage, copies eight-byte records through
+translated helpers `00C69170` and `00575130`, and frees the previous allocation
+through `00417F80`. Two initial assumptions were rejected by execution: the
+vector already owned storage and both paired appends required growth. Explicit
+stops now classify the capacity-available arms at `00420D93` and `00654C63`,
+the other capacity insertion variants below `00420BF0`, and alternate growth
+selection at `00420CB3` as incomplete rather than covered.
+
+Last verified checkpoint: `STARTUP_WINMAIN_FIFTH_REGISTRATION_BATCH_READY` at
+entry `005EE220`. Original x86 and translated execution match registers,
+arguments, globals, descriptor-vector contents, heap/callback state, and all
+modified memory pages after returning from `00654C00`. The full debug suite
+passes 274 comparisons and exercises all 39,422 admitted instructions. The
+next step is to analyze `005EE220` as the next conservative registration group,
+then return through `00C3CE70` and continue toward client construction and the
+virtual run loop. Focused IDA evidence shows `005EE220` is a 33-instruction
+guarded wrapper around known helpers `00420AC0` and `0057BEC0` plus new direct
+child `005EE060`; that child is the next unresolved function scope. Continuous
+engine startup and title/login input remain unverified.

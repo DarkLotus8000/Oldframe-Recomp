@@ -23,19 +23,20 @@ is a verification harness, not a working game client.
 | Asset preview | Working in a standalone Win32 window |
 | CRT initialization | All constructor entries and the successful return from `__cinit` are verified |
 | Startup constructors | 2,290 / 2,290 verified (100%) |
-| Continuous startup and WinMain | Entered; timing, command line, and first registration-group entry verified |
+| Continuous startup and WinMain | Entered; timing, command line, and five registration batches verified |
 | Engine initialization and game rendering | Not yet verified |
 | Title screen, login and UI input | Not yet working |
 | Tutorial, movement and combat | Not yet working |
 
 
-The latest verified bounded startup checkpoint covers 38,717 x86 instructions
-and passes 261 comparisons against original x86, along with 20 Rust tests and
-ten Python tests. The successful path now returns from `__cinit`, executes
+The latest verified bounded startup checkpoint covers 39,422 x86 instructions
+and passes 274 comparisons against original x86, along with 20 Rust tests and
+14 Python tests. The successful path now returns from `__cinit`, executes
 `__wincmdln`, and reaches WinMain entry `00401140` with continuous guest state.
 WinMain now stores the module handle, installs handlers and timing, constructs
 its command-line string, enters the subsystem table, and reaches the first
-large registration group at `006C5A20`.
+large registration group at `006C5A20`, and completes five automatically
+discovered registration batches through `00654C00`.
 
 The constructor percentage measures only that startup stage, not completion
 of the entire game. See [INTERNALS.md](INTERNALS.md) for the latest verified
@@ -103,10 +104,20 @@ verify-startup.cmd "D:\Warframe 2012"
 ```
 
 This generates the translations, runs tests and the release build, compares
-218 startup cases with original x86 in Unicorn, and checks caches and the
+274 startup cases with original x86 in Unicorn, and checks caches and the
 preview asset. Use `verify-startup-debug.cmd "D:\Warframe 2012"` while
 iterating on bounded startup; it builds the debug executable and runs the same
 startup parity and instruction-coverage checks without the release/cache pass.
+For a small iteration, compare one named checkpoint without replaying every
+historical Unicorn case:
+
+```cmd
+verify-startup-checkpoint.cmd "D:\Warframe 2012" STARTUP_WINMAIN_FIFTH_REGISTRATION_BATCH_READY
+```
+
+This focused command still regenerates the lift and runs all generator tests.
+Use the full debug or optimized command for coverage and milestone regression
+checks.
 Run `target\release\warframe-u51-decoder-recomp.exe . --startup`
 for the compiled checkpoint alone. See [INTERNALS.md](INTERNALS.md) for the
 deterministic Windows API fixtures, verified state changes, and next boundary.

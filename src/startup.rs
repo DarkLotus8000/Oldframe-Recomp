@@ -1013,6 +1013,10 @@ pub fn run_checkpoints() -> Result<(), String> {
     run_batch_state_checkpoint("STARTUP_WINMAIN_SECOND_DESCRIPTOR_ENTERED", "winmain-second-descriptor", 0x477620)?;
     run_batch_state_checkpoint("STARTUP_WINMAIN_FIRST_DESCRIPTOR_BATCH_READY", "winmain-first-descriptor-batch", 0x5b44a0)?;
     run_batch_state_checkpoint("STARTUP_WINMAIN_SECOND_DESCRIPTOR_BATCH_READY", "winmain-second-descriptor-batch", 0x4b8360)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_THIRD_DESCRIPTOR_BATCH_READY", "winmain-third-descriptor-batch", 0x401560)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_FOURTH_DESCRIPTOR_BATCH_READY", "winmain-fourth-descriptor-batch", 0x654c00)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_PAIRED_VECTOR_GROWTH_ENTERED", "winmain-paired-vector-growth", 0x420bc0)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_FIFTH_REGISTRATION_BATCH_READY", "winmain-fifth-registration-batch", 0x5ee220)?;
     run_allocator_checkpoints()?;
     run_locale_checkpoints()?;
     Ok(())
@@ -2664,13 +2668,14 @@ fn run_batch_state_checkpoint(label: &str, dirty_selector: &str, stop: u32) -> R
     let dirty = before.map_or_else(|| "-".into(), |before| dirty_page_hashes(before, &m.bytes, m.stack as usize));
     let winmain = [0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048,
         0x128d438, 0x1317f08, 0x1316960, 0x1316964, 0x1316968, 0x128cb34,
-        0x131632c, 0x134da88, 0x13273a4, 0x132371c, 0x131a908]
+        0x131632c, 0x134da88, 0x13273a4, 0x132371c, 0x131a908, 0x131c7c4,
+        0x13260e0]
         .iter().map(|address| format!("{:08x}", m.read32(*address))).collect::<Vec<_>>().join(",");
     let local54 = m.bytes[m.stack as usize + 0x54..m.stack as usize + 0x74]
         .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
     let args = m.bytes[m.stack as usize..m.stack as usize + 0x10]
         .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
-    let (arg0, arg0bytes) = if matches!(stop, 0x4014a0 | 0xc3ce70 | 0x6c5a20 | 0x5b4520 | 0x420ac0 | 0x4b8360) {
+    let (arg0, arg0bytes) = if matches!(stop, 0x4014a0 | 0xc3ce70 | 0x6c5a20 | 0x5b4520 | 0x420ac0 | 0x4b8360 | 0x401560 | 0x654c00 | 0x5ee220) {
         let pointer = m.read32(m.stack + 4);
         let bytes = m.bytes[pointer as usize..pointer as usize + 0x40]
             .iter().map(|byte| format!("{byte:02x}")).collect::<String>();

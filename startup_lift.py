@@ -289,6 +289,13 @@ STOPS = {0xF23011, 0xF23016, 0xF17C56, 0xF22EB4, 0xF17C67,
          0x108CF9A, 0x108CFEA,
          0x108D2BA,
          0x1067529,
+         # 00420BC0 paired-vector insertion variants not taken by the first
+         # observed growth: capacity available and the alternate 1.5x
+         # capacity selection.
+         0x420BF0, 0x420CB3,
+         # The paired-record appends in 00420D70 and 00654C00 are full in the
+         # verified fixture and take their growth arms.
+         0x420D93, 0x654C63,
          0xF2D4F3, 0xF1A754, 0xF303A5, 0xF303E3, 0xF21D4B, 0xF22AC4,
          0xF21E59, 0xF21F70}
 COOKIE = 0x1310B30
@@ -303,6 +310,11 @@ AUTO_FUNCTION_ROOTS = (
     0x455650, 0x455640, 0x455630, 0x455670,
     0x5B44A0, 0x5C8B00, 0x5C6650, 0x5C65A0, 0x5BF1D0, 0x5BEA90,
     0x5BCCF0, 0x5BAEA0, 0x5BA250, 0x5B5AA0, 0x5B4550,
+    0x4B8360, 0x4BD150, 0x4BCB80, 0x4B86A0,
+    0x401560, 0x4051B0, 0x403020, 0x402B00, 0x402150, 0x402070,
+    0x654C00, 0x654BA0, 0x668EF0, 0x668EE0, 0x654CD0, 0x654CC0,
+    0x6741A0, 0x66ED30, 0x65FB90, 0x420D70,
+    0x420BC0, 0xC69170, 0x575130,
 )
 AUTO_FUNCTION_BYTE_LIMIT = 0x4000
 # Explicit scope, not a list of individual blocks or call targets.
