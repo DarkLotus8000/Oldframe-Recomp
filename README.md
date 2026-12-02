@@ -23,14 +23,14 @@ is a verification harness, not a working game client.
 | Asset preview | Working in a standalone Win32 window |
 | CRT initialization | All constructor entries and the successful return from `__cinit` are verified |
 | Startup constructors | 2,290 / 2,290 verified (100%) |
-| Continuous startup and WinMain | Entered; timing, command line, and three subsystem registration groups verified |
+| Continuous startup and WinMain | Entered; timing, command line, eight subsystem groups verified, ninth entered |
 | Engine initialization and game rendering | Not yet verified |
 | Title screen, login and UI input | Not yet working |
 | Tutorial, movement and combat | Not yet working |
 
 
-The latest verified bounded startup checkpoint covers 44,601 x86 instructions
-and passes 293 comparisons against original x86, along with 21 Rust tests and
+The latest verified bounded startup checkpoint covers 47,783 x86 instructions
+and passes 311 comparisons against original x86, along with 21 Rust tests and
 15 Python tests. The successful path now returns from `__cinit`, executes
 `__wincmdln`, and reaches WinMain entry `00401140` with continuous guest state.
 WinMain now stores the module handle, installs handlers and timing, constructs
@@ -38,9 +38,14 @@ its command-line string, enters the subsystem table, and reaches the first
 large registration group at `006C5A20`. Automated function and descriptor
 factory discovery now carries that group through its 345-factory batch at
 `006C4960`, 58 named registrations beginning at `006C5A78`, and the verified
-group-return boundary at `006C5F6C`. It then returns continuously through two
-more registration groups at `004BF010` and `00B4C1F0`, reaching caller boundary
-`00C3CE9D`.
+group-return boundary at `006C5F6C`. It then returns continuously through groups
+at `004BF010`, `00B4C1F0`, and `009FF2D0`. The latter includes its nested
+`0095B0A0` group and 147-factory batch at `009FEBB0`. Execution completes the
+first subsystem registration sequence at `00C3CEEF`. Six more guarded groups
+at `00D7F4C0`, `00C3D340`, `00C6BCD0`, `00F132E0`, `00CB0A70`, and
+`00D5DE90` now return with matching state. The large `00DD8C00` group also
+returns after its automated factory batches, and execution reaches the ninth
+group at `00DCF660`.
 
 The constructor percentage measures only that startup stage, not completion
 of the entire game. See [INTERNALS.md](INTERNALS.md) for the latest verified

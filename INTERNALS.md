@@ -2480,3 +2480,82 @@ it calls reusable group `0095B0A0`, batch `0095AFC0`, and a larger batch at
 `009FEBB0`. Continue by admitting those exact factory groups, then resume the
 remaining `00C3CE70` call sequence. Client construction, the virtual run loop,
 continuous engine runtime, and title/login input remain unverified.
+
+## Fourth registration group and first subsystem return (2026-12-02)
+
+Continuous translated execution now enters `009FF2D0` from caller boundary
+`00C3CE9D` and returns through the first subsystem wrapper at `00C3CEEF`.
+Direct PE and Capstone analysis established reusable factory shapes rather than
+new host substitutes:
+
+- `0095AFC0` is a straight 17-factory batch paired with `00420D40`;
+- `0095B0A0` reuses that batch and adds three named registrations paired with
+  `00420D70`;
+- `009FEBB0` is a 608-instruction linear batch containing 147 exact factories
+  paired with 147 calls to `00420D40`;
+- the named subrange `009FF340..009FF559` contains 28 registrations paired
+  with `00420D70`;
+- the wrapper tail registers exact factories `00C3D280` and `00C3CEF0`.
+
+The automatic scanner validates every admitted factory as an exact
+`mov eax, immediate; ret` leaf and rejects nonlinear or indirect calls. The
+fixture-untaken spare, growth, and initialized-guard variants at `0095B147`,
+`0095B189`, `009FF580`, and `009FF58C` remain explicit boundaries.
+
+Both `STARTUP_WINMAIN_FOURTH_REGISTRATION_GROUP_READY` at `00C3CEA3` and
+`STARTUP_WINMAIN_FIRST_SUBSYSTEM_READY` at `00C3CEEF` match original x86. The
+two checkpoints were also checked with whole-memory modified-page comparison.
+Shared registration-global definitions now cover the latest Python handlers
+instead of repeating their address lists.
+
+The complete debug differential replay passes 296 comparisons, including all
+184 constructor comparisons, and exercises all 45,923 admitted instructions.
+All 21 Rust tests and 15 generator tests pass. The next caller boundary is
+`004014BF`; direct analysis identifies guarded group `00D7F4C0` as its next
+unresolved callee. Client construction, the virtual run loop, continuous engine
+runtime, and title/login input remain unverified.
+
+## Subsystem table through DD8C00 (2026-12-02)
+
+Continuous translated execution now completes six additional guarded subsystem
+groups after `00C3CEEF` and reaches the next entry at `00DD8C00`:
+
+- `00D7F4C0` reuses known groups, registers five exact factories, and processes
+  its original static descriptor table;
+- `00C3D340` and `00D5DE90` use the translated string lookup and shared job
+  vector insertion before registering one exact factory each;
+- `00C6BCD0` performs two original job-vector inserts and registers its factory;
+- `00F132E0` is a small guarded wrapper around known groups and one factory;
+- `00CB0A70` reuses the established groups, calls the 11-factory batch at
+  `00CA5240`, admits the larger straight batch at `00CB0730`, and completes its
+  named and static-table registrations.
+
+The string lookups miss under the deterministic startup fixture, so their
+indirect assertion paths remain explicit boundaries. The verification allocator
+now accepts observed shared-vector growth sizes 16, 24, and 36 bytes on both
+Rust and Unicorn sides. These sizes describe the fixture's translated original
+growth behavior and do not define a production allocator.
+
+Every completed subsystem return through `00401501` matches registers, globals,
+descriptor-vector contents, heap/callback state, and whole-memory modified
+pages. The subsequent known groups return continuously and
+`STARTUP_WINMAIN_EIGHTH_SUBSYSTEM_ENTERED` matches at `00DD8C00`.
+
+The next group at `00DD8C00` is now complete. Automatic discovery admits its
+509-instruction child batch at `00DD8600` and its long named-factory sequence
+paired with `00420D70`. Every factory was checked as an exact leaf. Its named
+descriptor append takes growth while its static table uses spare capacity; the
+opposite arms remain explicit boundaries at `00DD8F0F` and `00DD8F56`.
+`STARTUP_WINMAIN_EIGHTH_SUBSYSTEM_READY` matches with whole-memory modified-page
+comparison, and continuous caller execution reaches ninth subsystem entry
+`00DCF660`.
+
+The complete debug differential replay passes 311 comparisons, including all
+184 constructor comparisons, and exercises all 47,783 admitted instructions.
+All 21 Rust tests and 15 generator tests pass. Direct analysis identifies
+`00DCF660` as a 386-instruction guarded group containing 13 repeated job-name
+lookups and shared-vector insertions. Each lookup has an indirect assertion arm
+that the startup fixture is expected to skip. Continue by admitting that
+repetitive pattern conservatively and comparing its observed capacity growth.
+Client construction, the virtual run loop, continuous engine runtime, and
+title/login input remain unverified.

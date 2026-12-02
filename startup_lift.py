@@ -31,8 +31,11 @@ STOPS = {0xF23011, 0xF23016, 0xF17C56, 0xF22EB4, 0xF17C67,
          # verified zero arm returns normally from __cinit.
          # __cinit failure exits through _amsg_exit; the successful startup
          # fixture proceeds directly to __wincmdln.
-         0xF207FF, 0xF17CCB, 0x4011C7, 0xF17CF3,
-         0x401556, 0xC3CE9D, 0xC3CEEF, 0x4014BF,
+         0xF207FF, 0xF17CCB, 0xCADF10, 0xCA9110, 0xF17CF3,
+         # The verified job-name lookup misses; its indirect assertion path is
+         # retained as an explicit runtime boundary.
+         0xC3D37D, 0xC6BD0D, 0xC6BD6E, 0xCB0AE3, 0xCB0B44,
+         0xD5DECD,
          # The job-name lookups are expected to miss in the startup fixture.
          # Keep their indirect assertion handlers as explicit untaken paths.
          0x512C43, 0x512CA4,
@@ -50,7 +53,31 @@ STOPS = {0xF23011, 0xF23016, 0xF17C56, 0xF22EB4, 0xF17C67,
          0x6C5F13, 0x6C5F56,
          # Later registration fixtures take the opposite capacity arms:
          # 004BF010 grows, while 0091FE80 and 00B4C1F0 have spare capacity.
-         0x4BF0C6, 0x91FEDA, 0xB4C2FE, 0xB4C30A,
+         0x4BF0C6, 0x91FEDA, 0xB4C2FE,
+         # 0095B0A0 grows its descriptor vector and has spare capacity for its
+         # static table. 009FF2D0 has spare capacity; its growth remains a
+         # fixture-untaken variant. A later group now exercises its guard return.
+         0x95B147, 0x95B189, 0x9FF580,
+         # 00C3D340 grows the shared job vector in the fixture; its
+         # spare-capacity return remains a separate variant.
+         0xC3D3A2,
+         # 00C6BCD0 grows the first job-vector insert and has spare capacity
+         # for the second; retain their opposite arms and guard return.
+         0xC6BD32, 0xC6BDBC, 0xC6BDDE,
+         # 00CB0A70 grows the first job-vector insert and uses spare capacity
+         # for the second job, named descriptor, and static-table appends.
+         0xCB0B08, 0xCB0B82, 0xCB0BD0, 0xCB0C06,
+         # 00D5DE90 has spare job-vector capacity in this fixture; retain its
+         # growth arm and initialized guard return as explicit boundaries.
+         0xD5DF1B, 0xD5DF3D,
+         # 00DD8C00 grows its named descriptor append and has spare capacity
+         # while processing the static descriptor table.
+         0xDD8F0F, 0xDD8F56,
+         # 00DCF660 repeats fourteen job-vector insertions. Preserve the
+         # opposite capacity arm for each observed insert and its guard return.
+         0xDCF6C2, 0xDCF73A, 0xDCF799, 0xDCF7F8, 0xDCF83E,
+         0xDCF8B6, 0xDCF915, 0xDCF974, 0xDCF9D3, 0xDCFA32,
+         0xDCFA78, 0xDCFAF0, 0xDCFB4F, 0xDCFBAE, 0xDCFBBF,
          # Guarded no-op return and the next registration-group call.
          # First registry insertion starts empty; spare-capacity behavior is
          # admitted when the next descriptor reaches the same helper.
@@ -340,17 +367,100 @@ AUTO_FUNCTION_ROOTS = (
     0x616B50, 0x611F70, 0x5EF480, 0x5EF440, 0x5EF450, 0x5EF470,
     0x5EF490, 0x5EF460, 0x610620, 0x60FB70, 0x60FB60, 0x60FB50,
     0x512C00, 0x4B47E0, 0x512A30, 0x5126C0, 0x4BF010, 0x4BEEB0,
-    0xC3CE8B, 0xC3CE91, 0xB4C1F0, 0xB4B950, 0x91FE80, 0x91FDB0,
+    0xC3CE8B, 0xC3CE91, 0xC3CE9D, 0xC3CEA3, 0xC3CEEF,
+    0x4014BF, 0x4014C5, 0x4014CB, 0x4014D1, 0x4014D7, 0x4014E3,
+    0x401513,
+    0xD7F4C0, 0xC3D340, 0xC6BCD0, 0xF132E0,
+    0xCB0A70, 0xCB0730, 0xCA52D0, 0xCA5240, 0xD5DE90,
+    0xDD8C00, 0xDD8600, 0xDCF660,
+    0x4011C7, 0xF17780,
+    0xB4C1F0, 0xB4B950, 0x91FE80, 0x91FDB0,
+    0x9FF2D0, 0x9FEBB0, 0x95B0A0, 0x95AFC0,
     0x69A800, 0x69A760, 0x6B7E80, 0x69AB60, 0x5D2C90, 0x6C4960,
     0x6C5A78,
 )
 AUTO_FUNCTION_BYTE_LIMIT = 0x4000
 AUTO_FUNCTION_ENDS = {0x6C5A78: 0x6C5F03, 0xC3CE8B: 0xC3CE91,
-                      0xC3CE91: 0xC3CE9D}
+                      0xC3CE91: 0xC3CE9D, 0xC3CE9D: 0xC3CEA3,
+                      0xC3CEA3: 0xC3CEEF, 0x4014BF: 0x4014C5,
+                      0x4014C5: 0x4014CB, 0x4014CB: 0x4014D1,
+                      0x4014D1: 0x4014D7, 0x4014D7: 0x4014E3,
+                      0x4014E3: 0x401513, 0x401513: 0x401557,
+                      0x4011C7: 0x401320}
 AUTO_FACTORY_BATCH_ROOTS = (0x5126C0, 0x69A760, 0x5D2CB0, 0x6C4960,
-                            0x6C5A78, 0x4BEEB0, 0xB4B950, 0x91FDB0)
-AUTO_FACTORY_BATCH_ENDS = {0x5D2CB0: 0x5D2CEC, 0x6C5A78: 0x6C5F03}
-AUTO_FACTORY_REGISTRARS = {0x6C5A78: (0x420D70,)}
+                            0x6C5A78, 0x4BEEB0, 0xB4B950, 0x91FDB0,
+                            0x95AFC0, 0x95B0F8, 0x9FEBB0, 0x9FF340,
+                            0xC3CED3, 0xD7F4F2, 0xC3D3B9, 0xC6BDAA,
+                            0xF13307, 0xCA5240, 0xCB0730, 0xCB0B99,
+                            0xD5DF09, 0xDD8600, 0xDD8C7C)
+AUTO_FACTORY_BATCH_ENDS = {
+    0x5D2CB0: 0x5D2CEC, 0x6C5A78: 0x6C5F03,
+    0x95B0F8: 0x95B131, 0x9FF340: 0x9FF559,
+    0xC3CED3: 0xC3CEEB, 0xD7F4F2: 0xD7F52E,
+    0xC3D3B9: 0xC3D3C5, 0xC6BDAA: 0xC6BDB6,
+    0xF13307: 0xF13313, 0xCB0B99: 0xCB0BAA,
+    0xD5DF09: 0xD5DF15, 0xDD8C7C: 0xDD8EF9,
+}
+AUTO_FACTORY_REGISTRARS = {
+    0x6C5A78: (0x420D70,), 0x95B0F8: (0x420D70,),
+    0x9FF340: (0x420D70,), 0xCB0B99: (0x420D70,),
+    0xDD8C7C: (0x420D70,),
+}
+AUTO_ASSERTION_FUNCTIONS = (0xDCF660,)
+
+
+def automatic_untaken_assertion_stops(image, roots=AUTO_ASSERTION_FUNCTIONS):
+    """Find validated fixture-untaken indirect assertion arms in repetitive groups."""
+    base, sections = lift.pe_sections(image)
+    decoder = lift.Cs(lift.CS_ARCH_X86, lift.CS_MODE_32)
+    decoder.detail = True
+
+    def decode_one(pc):
+        section = next((s for s in sections if s[0] <= pc-base < s[0]+s[1]), None)
+        if section is None:
+            raise ValueError(f'assertion scan reached unmapped address {pc:#x}')
+        rva, size, offset = section
+        file_offset = offset + pc-base-rva
+        body = image[file_offset:file_offset+min(15, rva+size-(pc-base))]
+        insn = next(decoder.disasm(body, pc, count=1), None)
+        if insn is None:
+            raise ValueError(f'incomplete assertion-scan instruction at {pc:#x}')
+        return insn
+
+    stops = set()
+    for root in roots:
+        pc, instructions = root, []
+        for _ in range(AUTO_FUNCTION_BYTE_LIMIT):
+            insn = decode_one(pc)
+            instructions.append(insn)
+            pc += insn.size
+            if insn.mnemonic == 'ret':
+                break
+        else:
+            raise ValueError(f'assertion scan budget exceeded at {root:#x}')
+        for index, insn in enumerate(instructions):
+            indirect_assert = (
+                insn.mnemonic == 'call' and len(insn.operands) == 1
+                and insn.operands[0].type == lift.X86_OP_MEM
+                and insn.operands[0].mem.disp == 0x128D438)
+            if not indirect_assert:
+                continue
+            if index < 1 or index + 3 >= len(instructions):
+                raise ValueError(f'incomplete indirect assertion pattern at {insn.address:#x}')
+            before, test, branch, trap = (
+                instructions[index-1], instructions[index+1],
+                instructions[index+2], instructions[index+3])
+            valid = (before.mnemonic == 'push' and test.mnemonic == 'test'
+                     and test.op_str == 'eax, eax' and branch.mnemonic in ('je', 'jz')
+                     and trap.mnemonic == 'int3')
+            if not valid:
+                raise ValueError(f'unknown indirect assertion pattern at {insn.address:#x}')
+            stops.add(before.address)
+    return stops
+
+
+def startup_stops(image):
+    return set(STOPS) | automatic_untaken_assertion_stops(image)
 
 
 def automatic_factory_roots(image, batch_roots=AUTO_FACTORY_BATCH_ROOTS):
@@ -932,14 +1042,15 @@ def generate_startup(image):
     if base + unpack_from('<I', image, pe+40)[0] != ENTRY:
         raise ValueError('unexpected PE entry point')
     indirect_targets = startup_indirect_targets(image, RANGES)
-    code = discover(image, ENTRY, RANGES, STOPS, IMPORTS,
+    code = discover(image, ENTRY, RANGES, startup_stops(image), IMPORTS,
                     indirect_targets=indirect_targets,
                     auto_function_roots=automatic_function_roots(image))
     used = {'esp'}
     for insn in code.values():
         reads, writes = insn.regs_access()
         used.update(insn.reg_name(reg) for reg in (*reads, *writes))
-    used.update(lift.LOW_WORD.get(reg, lift.LOW_BYTE.get(reg, reg)) for reg in list(used))
+    used.update(lift.LOW_WORD.get(
+        reg, lift.LOW_BYTE.get(reg, lift.HIGH_BYTE.get(reg, reg))) for reg in list(used))
     buckets = {}
     for pc, insn in sorted(code.items()):
         buckets.setdefault(pc >> 14, []).append((pc, insn))

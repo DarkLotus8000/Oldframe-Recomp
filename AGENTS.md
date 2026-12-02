@@ -64,9 +64,9 @@ for process startup and painting and translated x86 for archive reading and
 decompression. The bounded translated startup path has returned successfully
 from `__cinit`, executed `__wincmdln`, and entered WinMain at `00401140`
 after all 2,290 logical constructors. Its module-handle, handler, and multimedia
-timer initialization, timing callback, command-line string, and the first three
-subsystem registration groups now match original x86, with 293 comparisons
-covering all 44,601 admitted instructions. Continuous engine startup,
+timer initialization, timing callback, command-line string, and the first
+eight subsystem registration groups now match original x86, with 311 comparisons
+covering all 47,783 admitted instructions. Continuous engine startup,
 WinMain, and the title screen remain unverified. Read `README.md` and
 `INTERNALS.md` before extending the lift.
 
@@ -117,11 +117,12 @@ target\release\warframe-u51-decoder-recomp.exe "D:\Warframe 2012" --window
 
 ## Next milestone
 
-Continue the bounded original U5.1 startup path at caller boundary `00C3CE9D`,
-after registration groups `006C5A20`, `004BF010`, and `00B4C1F0` return.
-Automate the next group at `009FF2D0` and its repeated descriptor factories,
-then continue through `00C3CE70` toward original client-object construction and
-the virtual run loop. Keep the cache path as a regression check.
+Continue the bounded original U5.1 startup path at subsystem entry `00DCF660`.
+It is a 386-instruction guarded group with 13 repeated job-name lookups and
+shared-vector insertions. Automate that pattern while retaining each untaken
+indirect assertion path, then resume the caller through the remaining subsystem
+table toward original client-object construction and the virtual run loop. Keep
+the cache path as a regression check.
 
 Build a repeatable command that executes the translated startup code and logs
 a named checkpoint. Verify at least one meaningful return value or state

@@ -22,6 +22,16 @@ if not 524288 <= ORIGINAL_X86_INSTRUCTION_BUDGET <= 16777216:
     raise ValueError(
         'OLDFRAME_ORIGINAL_X86_BUDGET must be between 524288 and 16777216')
 BATCHED_CONSTRUCTOR_CHECKPOINTS = {456, 457, 458, 459, 460, 465, 466, 471, 473, 476, 478, 479, 480, 483, 487, 491, 494, 500, 506, 512, 526, 555, 585, 625, 675, 688, 690, 724, 725, 736, 754, 778, 798, 807, 808, 847, 852, 854, 855, 864, 870, 880, 897, 916, 919, 928, 933, 940, 947, 952, 959, 968, 978, 999, 1009, 1021, 1072, 1125, 1126, 1130, 1154, 1155, 1159, 1195, 1196, 1197, 1199, 1200, 1202, 1210, 1213, 1214, 1234, 1256, 1265, 1268, 1278, 1301, 1373, 1395, 1526, 1600, 1650, 1886, 1887, 1891, 1892, 1986, 1987, 2037, 2144, 2213, 2290}
+WINMAIN_REGISTRATION_GLOBALS = (
+    0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048,
+    0x128d438, 0x1317f08, 0x1316960, 0x1316964, 0x1316968,
+    0x128cb34, 0x131632c, 0x134da88, 0x13273a4, 0x132371c,
+    0x131a908, 0x131c7c4, 0x13260e0, 0x132470c, 0x131e324,
+    0x131c7b0, 0x131c7b4, 0x131c7b8, 0x1326929, 0x132409c,
+    0x131c98c, 0x1346494, 0x133a704, 0x133daf4, 0x133b350,
+    0x1351cf1, 0x134dbbc, 0x134dfc2, 0x1357f80, 0x134eb68,
+    0x134e358, 0x1351920, 0x13524ec, 0x13524ce,
+)
 
 
 def dirty_page_hashes(before, after, live_stack, page_size=0x1000):
@@ -382,7 +392,7 @@ def original(image, initial, entropy, stop=CHECKPOINT, variant=0, previous=0xfff
                 heap_state['next'] = (result+size+15)&~15
             elif name == 'game_allocate':
                 descriptor, size, count = read(sp+4), read(sp+8), read(sp+12)
-                if descriptor not in (0x128cd2c, 0x128f238, 0x129a4c8, 0x129ea6c, 0x12a18a8, 0x1313c98, 0x12a79f0, 0x12cacec, 0x12cdb7c, 0x12cde28, 0x12d0b1c, 0x12e1930, 0x12ea368, 0x130f57c) or count != 1 or not size or (descriptor == 0x129a4c8 and size != 8) or (descriptor == 0x129ea6c and size not in (4, 8, 12)) or (descriptor == 0x12a18a8 and size != 0x30) or (descriptor == 0x1313c98 and size != 0x38) or (descriptor == 0x12a79f0 and size != 0x30) or (descriptor == 0x12cacec and size not in (8, 44)) or (descriptor == 0x12cdb7c and size != 8) or (descriptor == 0x12cde28 and size not in (8, 20, 24, 36)) or (descriptor == 0x12d0b1c and size != 32) or (descriptor == 0x12e1930 and size != 8) or (descriptor == 0x12ea368 and size != 8) or (descriptor == 0x130f57c and size != 8):
+                if descriptor not in (0x128cd2c, 0x128f238, 0x129a4c8, 0x129ea6c, 0x12a18a8, 0x1313c98, 0x12a79f0, 0x12cacec, 0x12cdb7c, 0x12cde28, 0x12d0b1c, 0x12e1930, 0x12ea368, 0x130f57c) or count != 1 or not size or (descriptor == 0x129a4c8 and size != 8) or (descriptor == 0x129ea6c and size not in (4, 8, 12, 16, 24, 36, 52, 76, 112)) or (descriptor == 0x12a18a8 and size != 0x30) or (descriptor == 0x1313c98 and size != 0x38) or (descriptor == 0x12a79f0 and size != 0x30) or (descriptor == 0x12cacec and size not in (8, 44)) or (descriptor == 0x12cdb7c and size != 8) or (descriptor == 0x12cde28 and size not in (8, 20, 24, 36)) or (descriptor == 0x12d0b1c and size != 32) or (descriptor == 0x12e1930 and size != 8) or (descriptor == 0x12ea368 and size != 8) or (descriptor == 0x130f57c and size != 8):
                     raise RuntimeError(f'unexpected original game allocation {[descriptor, size, count]}')
                 result = 0 if descriptor == 0x129a4c8 and (constructor_one_hundred_thirty_one_case == 2 or constructor_one_hundred_thirty_seven_case == 2 or constructor_one_hundred_forty_three_case == 2 or constructor_one_hundred_forty_four_case == 2 or constructor_one_hundred_fifty_case == 2) else heap_state['next']
                 total = size * count
@@ -1212,28 +1222,165 @@ def main():
                 f'expected exactly one native checkpoint named {verify_only}, '
                 f'got {len(output_lines)}')
     for line in output_lines:
+        if line.startswith('STARTUP_WINMAIN_CLIENT_CONSTRUCTION_ENTERED '):
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-client-construction',
+                'WinMain client-construction entry',
+                WINMAIN_REGISTRATION_GLOBALS))
+            print('STARTUP_WINMAIN_CLIENT_CONSTRUCTION_ENTERED original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_SUBSYSTEM_TABLE_READY '):
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-subsystem-table-ready',
+                'WinMain subsystem-table return',
+                WINMAIN_REGISTRATION_GLOBALS))
+            print('STARTUP_WINMAIN_SUBSYSTEM_TABLE_READY original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_NINTH_SUBSYSTEM_READY '):
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-ninth-subsystem-ready',
+                'WinMain ninth subsystem return',
+                WINMAIN_REGISTRATION_GLOBALS))
+            print('STARTUP_WINMAIN_NINTH_SUBSYSTEM_READY original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_NINTH_SUBSYSTEM_ENTERED '):
+            visited.update(verify_pointer_checkpoint(
+                line, 'winmain-ninth-subsystem',
+                'WinMain ninth subsystem entry',
+                WINMAIN_REGISTRATION_GLOBALS[:38], ((4, 0x40),)))
+            print('STARTUP_WINMAIN_NINTH_SUBSYSTEM_ENTERED original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_EIGHTH_SUBSYSTEM_READY '):
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-eighth-subsystem-ready',
+                'WinMain eighth subsystem return',
+                WINMAIN_REGISTRATION_GLOBALS))
+            print('STARTUP_WINMAIN_EIGHTH_SUBSYSTEM_READY original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_EIGHTH_SUBSYSTEM_ENTERED '):
+            visited.update(verify_pointer_checkpoint(
+                line, 'winmain-eighth-subsystem',
+                'WinMain eighth subsystem entry',
+                WINMAIN_REGISTRATION_GLOBALS[:37], ((4, 0x40),)))
+            print('STARTUP_WINMAIN_EIGHTH_SUBSYSTEM_ENTERED original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_SEVENTH_SUBSYSTEM_READY '):
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-seventh-subsystem-ready',
+                'WinMain seventh subsystem return',
+                WINMAIN_REGISTRATION_GLOBALS))
+            print('STARTUP_WINMAIN_SEVENTH_SUBSYSTEM_READY original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_SEVENTH_SUBSYSTEM_ENTERED '):
+            visited.update(verify_pointer_checkpoint(
+                line, 'winmain-seventh-subsystem',
+                'WinMain seventh subsystem entry',
+                WINMAIN_REGISTRATION_GLOBALS[:36], ((4, 0x40),)))
+            print('STARTUP_WINMAIN_SEVENTH_SUBSYSTEM_ENTERED original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_SIXTH_SUBSYSTEM_READY '):
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-sixth-subsystem-ready',
+                'WinMain sixth subsystem return',
+                WINMAIN_REGISTRATION_GLOBALS))
+            print('STARTUP_WINMAIN_SIXTH_SUBSYSTEM_READY original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_SIXTH_SUBSYSTEM_ENTERED '):
+            visited.update(verify_pointer_checkpoint(
+                line, 'winmain-sixth-subsystem',
+                'WinMain sixth subsystem entry',
+                WINMAIN_REGISTRATION_GLOBALS[:34], ((4, 0x40),)))
+            print('STARTUP_WINMAIN_SIXTH_SUBSYSTEM_ENTERED original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_FIFTH_SUBSYSTEM_READY '):
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-fifth-subsystem-ready',
+                'WinMain fifth subsystem return',
+                WINMAIN_REGISTRATION_GLOBALS))
+            print('STARTUP_WINMAIN_FIFTH_SUBSYSTEM_READY original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_FIFTH_SUBSYSTEM_ENTERED '):
+            visited.update(verify_pointer_checkpoint(
+                line, 'winmain-fifth-subsystem',
+                'WinMain fifth subsystem entry',
+                WINMAIN_REGISTRATION_GLOBALS[:33], ((4, 0x40),)))
+            print('STARTUP_WINMAIN_FIFTH_SUBSYSTEM_ENTERED original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_FOURTH_SUBSYSTEM_READY '):
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-fourth-subsystem-ready',
+                'WinMain fourth subsystem return',
+                WINMAIN_REGISTRATION_GLOBALS))
+            print('STARTUP_WINMAIN_FOURTH_SUBSYSTEM_READY original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_FOURTH_SUBSYSTEM_ENTERED '):
+            visited.update(verify_pointer_checkpoint(
+                line, 'winmain-fourth-subsystem',
+                'WinMain fourth subsystem entry',
+                WINMAIN_REGISTRATION_GLOBALS[:32], ((4, 0x40),)))
+            print('STARTUP_WINMAIN_FOURTH_SUBSYSTEM_ENTERED original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_THIRD_SUBSYSTEM_READY '):
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-third-subsystem-ready',
+                'WinMain third subsystem return',
+                WINMAIN_REGISTRATION_GLOBALS))
+            print('STARTUP_WINMAIN_THIRD_SUBSYSTEM_READY original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_THIRD_SUBSYSTEM_ENTERED '):
+            visited.update(verify_pointer_checkpoint(
+                line, 'winmain-third-subsystem',
+                'WinMain third subsystem entry',
+                WINMAIN_REGISTRATION_GLOBALS[:31], ((4, 0x40),)))
+            print('STARTUP_WINMAIN_THIRD_SUBSYSTEM_ENTERED original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_SECOND_SUBSYSTEM_READY '):
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-second-subsystem-ready',
+                'WinMain second subsystem return',
+                WINMAIN_REGISTRATION_GLOBALS))
+            print('STARTUP_WINMAIN_SECOND_SUBSYSTEM_READY original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_SECOND_SUBSYSTEM_ENTERED '):
+            visited.update(verify_pointer_checkpoint(
+                line, 'winmain-second-subsystem',
+                'WinMain second subsystem entry',
+                WINMAIN_REGISTRATION_GLOBALS[:30], ((4, 0x40),)))
+            print('STARTUP_WINMAIN_SECOND_SUBSYSTEM_ENTERED original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_FIRST_SUBSYSTEM_READY '):
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-first-subsystem-ready',
+                'WinMain first subsystem registration return',
+                WINMAIN_REGISTRATION_GLOBALS))
+            print('STARTUP_WINMAIN_FIRST_SUBSYSTEM_READY original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_FOURTH_REGISTRATION_GROUP_READY '):
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-fourth-registration-group-ready',
+                'WinMain fourth registration-group return',
+                WINMAIN_REGISTRATION_GLOBALS))
+            print('STARTUP_WINMAIN_FOURTH_REGISTRATION_GROUP_READY original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_FOURTH_REGISTRATION_GROUP_ENTERED '):
+            visited.update(verify_pointer_checkpoint(
+                line, 'winmain-fourth-registration-group',
+                'WinMain fourth registration-group entry',
+                WINMAIN_REGISTRATION_GLOBALS[:28], ((4, 0x40),)))
+            print('STARTUP_WINMAIN_FOURTH_REGISTRATION_GROUP_ENTERED original-x86=MATCH')
+            continue
         if line.startswith('STARTUP_WINMAIN_THIRD_REGISTRATION_GROUP_READY '):
-            globals_ = (0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048,
-                        0x128d438, 0x1317f08, 0x1316960, 0x1316964, 0x1316968,
-                        0x128cb34, 0x131632c, 0x134da88, 0x13273a4, 0x132371c,
-                        0x131a908, 0x131c7c4, 0x13260e0, 0x132470c, 0x131e324,
-                        0x131c7b0, 0x131c7b4, 0x131c7b8, 0x1326929, 0x132409c,
-                        0x131c98c, 0x1346494, 0x133a704)
             visited.update(verify_global_checkpoint(
                 line, 'winmain-third-registration-group-ready',
-                'WinMain third registration-group return', globals_))
+                'WinMain third registration-group return',
+                WINMAIN_REGISTRATION_GLOBALS[:28]))
             print('STARTUP_WINMAIN_THIRD_REGISTRATION_GROUP_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_THIRD_REGISTRATION_GROUP_ENTERED '):
-            globals_ = (0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048,
-                        0x128d438, 0x1317f08, 0x1316960, 0x1316964, 0x1316968,
-                        0x128cb34, 0x131632c, 0x134da88, 0x13273a4, 0x132371c,
-                        0x131a908, 0x131c7c4, 0x13260e0, 0x132470c, 0x131e324,
-                        0x131c7b0, 0x131c7b4, 0x131c7b8, 0x1326929, 0x132409c,
-                        0x131c98c)
             visited.update(verify_pointer_checkpoint(
                 line, 'winmain-third-registration-group',
-                'WinMain third registration-group entry', globals_, ((4, 0x40),)))
+                'WinMain third registration-group entry',
+                WINMAIN_REGISTRATION_GLOBALS[:26], ((4, 0x40),)))
             print('STARTUP_WINMAIN_THIRD_REGISTRATION_GROUP_ENTERED original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_SECOND_REGISTRATION_GROUP_READY '):
@@ -2454,8 +2601,8 @@ def main():
     if constructor_four_hundred_fifty_four_cases != 1: raise RuntimeError(f'expected one constructor four-hundred-fifty-four case, got {constructor_four_hundred_fifty_four_cases}')
     if constructor_four_hundred_fifty_five_cases != 1: raise RuntimeError(f'expected one constructor four-hundred-fifty-five case, got {constructor_four_hundred_fifty_five_cases}')
     if batched_constructor_cases != len(BATCHED_CONSTRUCTOR_CHECKPOINTS): raise RuntimeError(f'expected {len(BATCHED_CONSTRUCTOR_CHECKPOINTS)} batched constructor cases, got {batched_constructor_cases}')
-    from startup_lift import automatic_function_roots, discover, RANGES, STOPS
-    code = discover(image, ENTRY, RANGES, STOPS, IMPORTS,
+    from startup_lift import automatic_function_roots, discover, RANGES, startup_stops
+    code = discover(image, ENTRY, RANGES, startup_stops(image), IMPORTS,
                     indirect_targets=startup_indirect_targets(image, RANGES),
                     auto_function_roots=automatic_function_roots(image))
     missing = set(code)-visited

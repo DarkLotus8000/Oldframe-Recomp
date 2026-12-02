@@ -57,6 +57,7 @@ RELEASE_SLOT_RVA = 0xCA719C
 
 REGISTERS = ("eax", "ebx", "ecx", "edx", "esi", "edi", "ebp", "esp")
 LOW_BYTE = {"al": "eax", "bl": "ebx", "cl": "ecx", "dl": "edx"}
+HIGH_BYTE = {"ah": "eax", "bh": "ebx", "ch": "ecx", "dh": "edx"}
 LOW_WORD = {name[1:]: name for name in REGISTERS}
 CONDITIONS = {
     "ja": "!r.carry && !r.zero",
@@ -125,6 +126,8 @@ def value(insn, operand):
         reg = insn.reg_name(operand.reg)
         if reg in LOW_BYTE:
             return f"u32::from(r.{LOW_BYTE[reg]} as u8)"
+        if reg in HIGH_BYTE:
+            return f"u32::from((r.{HIGH_BYTE[reg]} >> 8) as u8)"
         if reg in LOW_WORD:
             return f"u32::from(r.{LOW_WORD[reg]} as u16)"
         if reg in REGISTERS:
@@ -142,6 +145,9 @@ def store(insn, operand, expr):
             if expr == "0":
                 return f"{full} &= !0xff;"
             return f"{full} = ({full} & !0xff) | {expr};"
+        if reg in HIGH_BYTE:
+            full = f"r.{HIGH_BYTE[reg]}"
+            return f"{full} = ({full} & !0xff00) | ((({expr}) & 0xff) << 8);"
         if reg in LOW_WORD:
             full = f"r.{LOW_WORD[reg]}"
             return f"{full} = ({full} & !0xffff) | (({expr}) & 0xffff);"

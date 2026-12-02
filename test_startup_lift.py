@@ -5,7 +5,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from capstone import Cs, CS_ARCH_X86, CS_MODE_32
 from lift import write_text_if_changed
-from startup_lift import automatic_factory_roots, discover, scan_function_scope, translate
+from startup_lift import (automatic_factory_roots, automatic_untaken_assertion_stops,
+                          discover, scan_function_scope, translate)
 
 
 def pe(code):
@@ -22,6 +23,18 @@ def pe(code):
 
 
 class DiscoveryTests(unittest.TestCase):
+    def test_discovers_validated_indirect_assertion_boundary(self):
+        body = bytes.fromhex(
+            '6800104000'          # push 0x401000
+            'ff1538d42801'        # call dword ptr [0x128d438]
+            '85c0'                # test eax,eax
+            '7401'                # je normal
+            'cc'                  # int3
+            'c3')                 # normal: ret
+        self.assertEqual(
+            automatic_untaken_assertion_stops(pe(body), (0x401000,)),
+            {0x401000})
+
     def test_generated_text_is_not_rewritten_when_unchanged(self):
         with TemporaryDirectory() as directory:
             target = Path(directory) / 'generated.rs'
@@ -46,6 +59,16 @@ class DiscoveryTests(unittest.TestCase):
         self.assertIn('r.xmm1 as u32', bodies[4])
         self.assertEqual(bodies[5], 'r.xmm3 = r.xmm2;')
         self.assertIn('m.read128', bodies[6])
+
+    def test_high_byte_register_translation(self):
+        decoder = Cs(CS_ARCH_X86, CS_MODE_32)
+        decoder.detail = True
+        load, compare = list(decoder.disasm(bytes.fromhex('8a710184f6'), 0x401000))
+        load_body = '\n'.join(translate(load))
+        compare_body = '\n'.join(translate(compare))
+        self.assertIn('r.edx & !0xff00', load_body)
+        self.assertIn('<< 8', load_body)
+        self.assertIn('(r.edx >> 8) as u8', compare_body)
 
     def test_sse_lane_arithmetic_and_unpack_translation(self):
         decoder = Cs(CS_ARCH_X86, CS_MODE_32)
