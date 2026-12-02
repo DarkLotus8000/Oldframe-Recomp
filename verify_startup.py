@@ -7,7 +7,7 @@ import subprocess
 import hashlib
 from unicorn import Uc, UC_ARCH_X86, UC_MODE_32, UC_HOOK_CODE
 from unicorn.x86_const import (UC_X86_REG_ESP, UC_X86_REG_EIP, UC_X86_REG_EAX,
-                              UC_X86_REG_EBP, UC_X86_REG_ECX, UC_X86_REG_FS, UC_X86_REG_GDTR,
+                              UC_X86_REG_EBP, UC_X86_REG_ECX, UC_X86_REG_ESI, UC_X86_REG_FS, UC_X86_REG_GDTR,
                               UC_X86_REG_CS, UC_X86_REG_DS, UC_X86_REG_SS, UC_X86_REG_ES)
 from startup_lift import (ENTRY, CHECKPOINT, PE_READY, COOKIE, IMPORTS,
                           CDECL_IMPORTS, DIGEST, startup_indirect_targets)
@@ -58,7 +58,7 @@ def dirty_page_hashes(before, after, live_stack, page_size=0x1000):
     return ','.join(pages)
 
 
-def original(image, initial, entropy, stop=CHECKPOINT, variant=0, previous=0xffffffff, runtime_variant=None, allocator_variant=None, locale_case=False, environment_variant=None, argv_case=False, envp_case=False, cinit_case=False, preinitializer_case=False, atexit_case=False, constructor_case=False, constructor_two_case=False, constructor_three_case=False, constructor_four_case=False, constructor_eight_case=False, constructor_nine_case=False, constructor_twelve_case=False, constructor_twenty_two_case=False, constructor_twenty_two_seed=0, constructor_twenty_four_case=False, constructor_twenty_five_case=False, constructor_thirty_two_case=False, constructor_thirty_three_case=False, constructor_thirty_seven_case=False, constructor_forty_one_case=False, constructor_forty_three_case=False, constructor_forty_four_case=False, constructor_forty_five_case=False, constructor_forty_six_case=False, constructor_forty_seven_case=False, constructor_forty_eight_case=False, constructor_forty_nine_case=False, constructor_fifty_case=False, constructor_fifty_one_case=False, constructor_fifty_two_case=False, constructor_fifty_three_case=False, constructor_fifty_five_case=False, constructor_fifty_six_case=False, constructor_fifty_seven_case=False, constructor_fifty_eight_case=False, constructor_fifty_nine_case=False, constructor_sixty_case=False, constructor_sixty_one_case=False, constructor_sixty_two_case=False, constructor_sixty_five_case=False, constructor_seventy_three_case=False, constructor_seventy_four_case=False, constructor_eighty_seven_case=False, constructor_ninety_one_case=False, constructor_ninety_two_case=False, constructor_one_hundred_two_case=False, constructor_one_hundred_ten_case=False, constructor_one_hundred_eleven_case=False, constructor_one_hundred_sixteen_case=False, constructor_one_hundred_seventeen_case=False, constructor_one_hundred_twenty_eight_case=False, constructor_one_hundred_twenty_nine_case=False, constructor_one_hundred_thirty_case=False, constructor_one_hundred_thirty_one_case=False, constructor_one_hundred_thirty_seven_case=False, constructor_one_hundred_forty_three_case=False, constructor_one_hundred_forty_four_case=False, constructor_one_hundred_forty_five_case=False, constructor_one_hundred_forty_six_case=False, constructor_one_hundred_forty_seven_case=False, constructor_one_hundred_forty_eight_case=False, constructor_one_hundred_fifty_case=False, constructor_one_hundred_fifty_four_case=False, constructor_one_hundred_fifty_six_case=False, constructor_one_hundred_sixty_four_case=False, constructor_one_hundred_sixty_eight_case=False, constructor_one_hundred_seventy_eight_case=False, constructor_one_hundred_eighty_five_case=False, constructor_one_hundred_eighty_seven_case=False, constructor_two_hundred_twenty_nine_case=False, constructor_two_hundred_thirty_three_case=False, constructor_two_hundred_sixty_seven_case=False, constructor_two_hundred_sixty_eight_case=False, constructor_two_hundred_eighty_four_case=False, constructor_three_hundred_five_case=False, constructor_three_hundred_twenty_one_case=False, constructor_three_hundred_twenty_six_case=False, constructor_three_hundred_thirty_six_case=False, constructor_three_hundred_forty_case=False, constructor_three_hundred_forty_five_case=False, constructor_three_hundred_fifty_four_case=False, constructor_three_hundred_eighty_eight_case=False, constructor_four_hundred_case=False, constructor_four_hundred_one_case=False, constructor_four_hundred_sixteen_case=False, constructor_four_hundred_fifty_four_case=False, constructor_four_hundred_fifty_five_case=False, constructor_four_hundred_fifty_six_case=False, constructor_four_hundred_fifty_seven_case=False, constructor_four_hundred_fifty_eight_case=False, constructor_four_hundred_fifty_nine_case=False, constructor_four_hundred_sixty_case=False, constructor_four_hundred_sixty_five_case=False, constructor_four_hundred_sixty_six_case=False, constructor_four_hundred_seventy_one_case=False, constructor_batch_case=False, dirty_memory=False, checkpoint_globals=(), checkpoint_stack_ranges=(), checkpoint_pointer_ranges=()):
+def original(image, initial, entropy, stop=CHECKPOINT, variant=0, previous=0xffffffff, runtime_variant=None, allocator_variant=None, locale_case=False, environment_variant=None, argv_case=False, envp_case=False, cinit_case=False, preinitializer_case=False, atexit_case=False, constructor_case=False, constructor_two_case=False, constructor_three_case=False, constructor_four_case=False, constructor_eight_case=False, constructor_nine_case=False, constructor_twelve_case=False, constructor_twenty_two_case=False, constructor_twenty_two_seed=0, constructor_twenty_four_case=False, constructor_twenty_five_case=False, constructor_thirty_two_case=False, constructor_thirty_three_case=False, constructor_thirty_seven_case=False, constructor_forty_one_case=False, constructor_forty_three_case=False, constructor_forty_four_case=False, constructor_forty_five_case=False, constructor_forty_six_case=False, constructor_forty_seven_case=False, constructor_forty_eight_case=False, constructor_forty_nine_case=False, constructor_fifty_case=False, constructor_fifty_one_case=False, constructor_fifty_two_case=False, constructor_fifty_three_case=False, constructor_fifty_five_case=False, constructor_fifty_six_case=False, constructor_fifty_seven_case=False, constructor_fifty_eight_case=False, constructor_fifty_nine_case=False, constructor_sixty_case=False, constructor_sixty_one_case=False, constructor_sixty_two_case=False, constructor_sixty_five_case=False, constructor_seventy_three_case=False, constructor_seventy_four_case=False, constructor_eighty_seven_case=False, constructor_ninety_one_case=False, constructor_ninety_two_case=False, constructor_one_hundred_two_case=False, constructor_one_hundred_ten_case=False, constructor_one_hundred_eleven_case=False, constructor_one_hundred_sixteen_case=False, constructor_one_hundred_seventeen_case=False, constructor_one_hundred_twenty_eight_case=False, constructor_one_hundred_twenty_nine_case=False, constructor_one_hundred_thirty_case=False, constructor_one_hundred_thirty_one_case=False, constructor_one_hundred_thirty_seven_case=False, constructor_one_hundred_forty_three_case=False, constructor_one_hundred_forty_four_case=False, constructor_one_hundred_forty_five_case=False, constructor_one_hundred_forty_six_case=False, constructor_one_hundred_forty_seven_case=False, constructor_one_hundred_forty_eight_case=False, constructor_one_hundred_fifty_case=False, constructor_one_hundred_fifty_four_case=False, constructor_one_hundred_fifty_six_case=False, constructor_one_hundred_sixty_four_case=False, constructor_one_hundred_sixty_eight_case=False, constructor_one_hundred_seventy_eight_case=False, constructor_one_hundred_eighty_five_case=False, constructor_one_hundred_eighty_seven_case=False, constructor_two_hundred_twenty_nine_case=False, constructor_two_hundred_thirty_three_case=False, constructor_two_hundred_sixty_seven_case=False, constructor_two_hundred_sixty_eight_case=False, constructor_two_hundred_eighty_four_case=False, constructor_three_hundred_five_case=False, constructor_three_hundred_twenty_one_case=False, constructor_three_hundred_twenty_six_case=False, constructor_three_hundred_thirty_six_case=False, constructor_three_hundred_forty_case=False, constructor_three_hundred_forty_five_case=False, constructor_three_hundred_fifty_four_case=False, constructor_three_hundred_eighty_eight_case=False, constructor_four_hundred_case=False, constructor_four_hundred_one_case=False, constructor_four_hundred_sixteen_case=False, constructor_four_hundred_fifty_four_case=False, constructor_four_hundred_fifty_five_case=False, constructor_four_hundred_fifty_six_case=False, constructor_four_hundred_fifty_seven_case=False, constructor_four_hundred_fifty_eight_case=False, constructor_four_hundred_fifty_nine_case=False, constructor_four_hundred_sixty_case=False, constructor_four_hundred_sixty_five_case=False, constructor_four_hundred_sixty_six_case=False, constructor_four_hundred_seventy_one_case=False, constructor_batch_case=False, dirty_memory=False, checkpoint_globals=(), checkpoint_stack_ranges=(), checkpoint_pointer_ranges=(), checkpoint_registers=(), checkpoint_eax_size=0):
     base, sections = pe_sections(image)
     uc = Uc(UC_ARCH_X86, UC_MODE_32)
     uc.mem_map(0, 0x2000000)
@@ -183,6 +183,25 @@ def original(image, initial, entropy, stop=CHECKPOINT, variant=0, previous=0xfff
                 result = 0x1234
             elif name == 'GetCurrentThreadId':
                 result = 0x5678
+            elif name == 'GetSystemInfo':
+                ptr = read(sp+4)
+                uc.mem_write(ptr, bytes(36))
+                write(ptr+20, 4)
+                result = 0
+            elif name == 'CreateIoCompletionPort':
+                arguments = [read(sp+4+n*4) for n in range(4)]
+                if arguments != [0xffffffff, 0, 0, 4]:
+                    raise RuntimeError(f'unexpected original CreateIoCompletionPort arguments {arguments}')
+                result = 0x70001
+            elif name == 'CreateSemaphoreW':
+                arguments = [read(sp+4+n*4) for n in range(4)]
+                if arguments != [0, 1, 1, 0x11d4180]:
+                    raise RuntimeError(f'unexpected original CreateSemaphoreW arguments {arguments}')
+                result = 0x70002
+            elif name == 'OleInitialize':
+                if read(sp+4) != 0:
+                    raise RuntimeError('unexpected original OleInitialize argument')
+                result = 0
             elif name == 'GetTickCount':
                 result = entropy ^ 0x11223344 ^ 0x55667788 ^ 0x1234 ^ 0x5678 ^ 0x01020304 ^ 0x05060708
             elif name == 'GetStartupInfoW':
@@ -392,7 +411,7 @@ def original(image, initial, entropy, stop=CHECKPOINT, variant=0, previous=0xfff
                 heap_state['next'] = (result+size+15)&~15
             elif name == 'game_allocate':
                 descriptor, size, count = read(sp+4), read(sp+8), read(sp+12)
-                if descriptor not in (0x128cd2c, 0x128f238, 0x129a4c8, 0x129ea6c, 0x12a18a8, 0x1313c98, 0x12a79f0, 0x12cacec, 0x12cdb7c, 0x12cde28, 0x12d0b1c, 0x12e1930, 0x12ea368, 0x130f57c) or count != 1 or not size or (descriptor == 0x129a4c8 and size != 8) or (descriptor == 0x129ea6c and size not in (4, 8, 12, 16, 24, 36, 52, 76, 112)) or (descriptor == 0x12a18a8 and size != 0x30) or (descriptor == 0x1313c98 and size != 0x38) or (descriptor == 0x12a79f0 and size != 0x30) or (descriptor == 0x12cacec and size not in (8, 44)) or (descriptor == 0x12cdb7c and size != 8) or (descriptor == 0x12cde28 and size not in (8, 20, 24, 36)) or (descriptor == 0x12d0b1c and size != 32) or (descriptor == 0x12e1930 and size != 8) or (descriptor == 0x12ea368 and size != 8) or (descriptor == 0x130f57c and size != 8):
+                if descriptor not in (0x128cd2c, 0x128f238, 0x129a4c8, 0x129ea6c, 0x12a18a8, 0x1313c98, 0x12a79f0, 0x12cacec, 0x12cdb7c, 0x12cde28, 0x12d0b1c, 0x12e1930, 0x12ea368, 0x130f57c, 0x12f2278) or count != 1 or not size or (descriptor == 0x129a4c8 and size != 8) or (descriptor == 0x129ea6c and size not in (4, 8, 12, 16, 24, 36, 52, 76, 112)) or (descriptor == 0x12a18a8 and size != 0x30) or (descriptor == 0x1313c98 and size != 0x38) or (descriptor == 0x12a79f0 and size != 0x30) or (descriptor == 0x12cacec and size not in (8, 44)) or (descriptor == 0x12cdb7c and size != 8) or (descriptor == 0x12cde28 and size not in (8, 20, 24, 36)) or (descriptor == 0x12d0b1c and size != 32) or (descriptor == 0x12e1930 and size != 8) or (descriptor == 0x12ea368 and size != 8) or (descriptor == 0x130f57c and size != 8) or (descriptor == 0x12f2278 and size not in (0x2c, 0x30, 0x48, 0x130)):
                     raise RuntimeError(f'unexpected original game allocation {[descriptor, size, count]}')
                 result = 0 if descriptor == 0x129a4c8 and (constructor_one_hundred_thirty_one_case == 2 or constructor_one_hundred_thirty_seven_case == 2 or constructor_one_hundred_forty_three_case == 2 or constructor_one_hundred_forty_four_case == 2 or constructor_one_hundred_fifty_case == 2) else heap_state['next']
                 total = size * count
@@ -537,6 +556,8 @@ def original(image, initial, entropy, stop=CHECKPOINT, variant=0, previous=0xfff
                  bytes(uc.mem_read(begin, end-begin)).hex(), dirty, calls)
         if checkpoint_globals:
             result += ([read(address) for address in checkpoint_globals],)
+        if checkpoint_eax_size:
+            result += (bytes(uc.mem_read(uc.reg_read(UC_X86_REG_EAX), checkpoint_eax_size)).hex(),)
         if checkpoint_stack_ranges:
             result += ([bytes(uc.mem_read(live_stack + offset, size)).hex()
                         for offset, size in checkpoint_stack_ranges],)
@@ -544,6 +565,10 @@ def original(image, initial, entropy, stop=CHECKPOINT, variant=0, previous=0xfff
             result += ([(pointer := read(live_stack + offset),
                          bytes(uc.mem_read(pointer, size)).hex())
                         for offset, size in checkpoint_pointer_ranges],)
+        if checkpoint_registers:
+            register_ids = {'ecx': UC_X86_REG_ECX, 'esi': UC_X86_REG_ESI}
+            result += ([uc.reg_read(register_ids[name])
+                        for name in checkpoint_registers],)
         return result, visited
     if constructor_four_hundred_sixty_five_case:
         encoded_begin, encoded_end = read(0x1359da8), read(0x1359da4)
@@ -1162,24 +1187,30 @@ def main():
                 f'{description} first differing field: {name} actual={got} original={wanted}')
         return trace
 
-    def verify_global_checkpoint(line, selector, description, globals_, stack_ranges=(), stack_fields=()):
+    def verify_global_checkpoint(line, selector, description, globals_, stack_ranges=(), stack_fields=(), register_fields=(), eax_size=0):
         fields = dict(item.split('=') for item in line.split()[1:])
         stop = int(fields['stop'], 16)
         expected, trace = original(
             image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34,
             constructor_batch_case=True, checkpoint_globals=globals_,
             checkpoint_stack_ranges=stack_ranges,
-            dirty_memory=dirty_selector == selector)
+            dirty_memory=dirty_selector == selector,
+            checkpoint_registers=register_fields,
+            checkpoint_eax_size=eax_size)
         actual = tuple(int(fields[key], 16) for key in ('stack', 'frame', 'eax', 'next')) + (
             fields['state'], fields['heap'], fields['callbacks'], fields['dirty'],
             [int(value, 16) for value in fields['calls'].split(',') if value],
             [int(value, 16) for value in fields['winmain'].split(',')][:len(globals_)])
+        if eax_size:
+            actual += (fields['eaxbytes'],)
         if stack_fields:
             actual += ([fields[name] for name in stack_fields],)
+        if register_fields:
+            actual += ([int(fields[name], 16) for name in register_fields],)
         if actual != expected:
             names = ('stack', 'frame', 'eax', 'next', 'state@01327000',
                      'heap@00080000', 'callbacks', 'dirty-pages', 'calls',
-                     'globals', 'stack-fields')
+                      'globals', 'eax-memory', 'stack-fields', 'registers')
             name, got, wanted = next(
                 (name, got, wanted) for name, got, wanted
                 in zip(names, actual, expected) if got != wanted)
@@ -1222,12 +1253,55 @@ def main():
                 f'expected exactly one native checkpoint named {verify_only}, '
                 f'got {len(output_lines)}')
     for line in output_lines:
-        if line.startswith('STARTUP_WINMAIN_CLIENT_CONSTRUCTION_ENTERED '):
+        if line.startswith('STARTUP_WINMAIN_CA9110_ENTERED '):
             visited.update(verify_global_checkpoint(
-                line, 'winmain-client-construction',
-                'WinMain client-construction entry',
-                WINMAIN_REGISTRATION_GLOBALS))
-            print('STARTUP_WINMAIN_CLIENT_CONSTRUCTION_ENTERED original-x86=MATCH')
+                line, 'winmain-ca9110',
+                'WinMain 00CA9110 entry',
+                WINMAIN_REGISTRATION_GLOBALS,
+                register_fields=('ecx',)))
+            print('STARTUP_WINMAIN_CA9110_ENTERED original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_CA9110_READY '):
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-ca9110-ready',
+                'WinMain 00CA9110 return',
+                WINMAIN_REGISTRATION_GLOBALS,
+                register_fields=('ecx',), eax_size=0x130))
+            print('STARTUP_WINMAIN_CA9110_READY original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_VIRTUAL_SETUP_ENTERED '):
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-virtual-setup',
+                'WinMain virtual setup entry',
+                WINMAIN_REGISTRATION_GLOBALS,
+                stack_ranges=((0, 16),), stack_fields=('args',),
+                register_fields=('ecx',)))
+            print('STARTUP_WINMAIN_VIRTUAL_SETUP_ENTERED original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_VIRTUAL_SETUP_CALL_ENTERED '):
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-virtual-setup-call',
+                'WinMain virtual setup call entry',
+                WINMAIN_REGISTRATION_GLOBALS,
+                stack_ranges=((0, 16),), stack_fields=('args',),
+                register_fields=('ecx',)))
+            print('STARTUP_WINMAIN_VIRTUAL_SETUP_CALL_ENTERED original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_SEMAPHORE_READY '):
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-semaphore-ready',
+                'WinMain setup semaphore ready',
+                WINMAIN_REGISTRATION_GLOBALS,
+                register_fields=('esi',)))
+            print('STARTUP_WINMAIN_SEMAPHORE_READY original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_OLE_READY '):
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-ole-ready',
+                'WinMain OLE initialization return',
+                WINMAIN_REGISTRATION_GLOBALS,
+                register_fields=('esi',)))
+            print('STARTUP_WINMAIN_OLE_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_SUBSYSTEM_TABLE_READY '):
             visited.update(verify_global_checkpoint(

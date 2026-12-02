@@ -31,7 +31,7 @@ STOPS = {0xF23011, 0xF23016, 0xF17C56, 0xF22EB4, 0xF17C67,
          # verified zero arm returns normally from __cinit.
          # __cinit failure exits through _amsg_exit; the successful startup
          # fixture proceeds directly to __wincmdln.
-         0xF207FF, 0xF17CCB, 0xCADF10, 0xCA9110, 0xF17CF3,
+         0xF207FF, 0xF17CCB, 0xCADF10, 0xF17CF3,
          # The verified job-name lookup misses; its indirect assertion path is
          # retained as an explicit runtime boundary.
          0xC3D37D, 0xC6BD0D, 0xC6BD6E, 0xCB0AE3, 0xCB0B44,
@@ -91,6 +91,25 @@ STOPS = {0xF23011, 0xF23016, 0xF17C56, 0xF22EB4, 0xF17C67,
          0x420AF8,
          # STARTUPINFO supplied-show-window variant; the fixture uses SW_SHOWDEFAULT.
          0xF17CDD,
+         # WinMain command-line option alternatives not selected by the
+         # deterministic command line: the first/second/third option matches,
+         # owned temporary-string cleanup, and the alternate factory.
+         0x4011FF, 0x401239, 0x40126A, 0x4012B0, 0x4012F7, 0x401314,
+         # Byte-string search variants not selected by the current command
+         # line: scan continuation, longer match, one-byte/empty needles,
+         # successful multi-byte match, and the one-byte optimized helper.
+         0xF177A7, 0xF177C7, 0xF177ED, 0xF177F9, 0xF17800, 0xF18AD6,
+         # 00CB8FC0 success-path variants: assertion callback after a failed
+         # completion-port creation and three allocation-failure throw paths.
+         0xCB8FF4, 0xCB916A, 0xCB917F, 0xCB9194,
+         # Entry to the constructed object's first virtual setup wrapper.
+         0xCB1C60,
+         # 00CB8BC0 assertion branches and the first successful API boundary.
+         0xCB8BD0, 0xCB8BFB, 0xCB8C14, 0xCB8C2C,
+         0x401333,
+         # The factory allocation-failure return and continuation after the
+         # first virtual setup call are not taken by the current bounded path.
+         0xCA912F, 0x6C4839,
          # __wincmdln fixture variants not yet admitted: uninitialized ctype,
          # missing process command line, quoted executable name, and DBCS lead.
          0xF22697, 0xF226A6, 0xF226BD, 0xF226D4,
@@ -373,7 +392,8 @@ AUTO_FUNCTION_ROOTS = (
     0xD7F4C0, 0xC3D340, 0xC6BCD0, 0xF132E0,
     0xCB0A70, 0xCB0730, 0xCA52D0, 0xCA5240, 0xD5DE90,
     0xDD8C00, 0xDD8600, 0xDCF660,
-    0x4011C7, 0xF17780,
+    0x4011C7, 0xF17780, 0xCA9110, 0xCB8FC0, 0xD489D0, 0xCAD1A0,
+    0x6C4800, 0x6C4820, 0x41D100, 0x445C60, 0x418A00, 0xCB8BC0,
     0xB4C1F0, 0xB4B950, 0x91FE80, 0x91FDB0,
     0x9FF2D0, 0x9FEBB0, 0x95B0A0, 0x95AFC0,
     0x69A800, 0x69A760, 0x6B7E80, 0x69AB60, 0x5D2C90, 0x6C4960,
@@ -386,7 +406,8 @@ AUTO_FUNCTION_ENDS = {0x6C5A78: 0x6C5F03, 0xC3CE8B: 0xC3CE91,
                       0x4014C5: 0x4014CB, 0x4014CB: 0x4014D1,
                       0x4014D1: 0x4014D7, 0x4014D7: 0x4014E3,
                       0x4014E3: 0x401513, 0x401513: 0x401557,
-                      0x4011C7: 0x401320}
+                      0x4011C7: 0x401333, 0xCA9110: 0xCA9132,
+                      0xCB8FC0: 0xCB916A}
 AUTO_FACTORY_BATCH_ROOTS = (0x5126C0, 0x69A760, 0x5D2CB0, 0x6C4960,
                             0x6C5A78, 0x4BEEB0, 0xB4B950, 0x91FDB0,
                             0x95AFC0, 0x95B0F8, 0x9FEBB0, 0x9FF340,
@@ -635,6 +656,10 @@ IMPORTS.update({0x10A7308: ('IsProcessorFeaturePresent', 1),
            0x10A7160: ('SetUnhandledExceptionFilter', 1),
                 0x10A7558: ('timeGetDevCaps', 2),
                 0x10A756C: ('timeBeginPeriod', 1),
+                0x10A711C: ('CreateIoCompletionPort', 4),
+                0x10A70D0: ('GetSystemInfo', 1),
+                0x10A71A0: ('CreateSemaphoreW', 4),
+                0x10A75F8: ('OleInitialize', 1),
                 0xF23CFF: ('allocation_size', 1),
                 0xF2209F: ('reallocate', 2),
                 0x4132A0: ('game_allocate', 3),
@@ -672,6 +697,10 @@ INDIRECT_IMPORTS.update({0xF22F5C: 0x10A72F0})
 INDIRECT_IMPORTS.update({pc: 0x10A7284 for pc in (0xF22F77, 0xF22F84, 0xF22F91, 0xF22F9E)})
 INDIRECT_IMPORTS[0xF22FBF] = 0x10A7288
 INDIRECT_IMPORTS[0xF22FEE] = 0x10A7288
+INDIRECT_IMPORTS[0x418A25] = 0x10A70D0
+INDIRECT_IMPORTS[0xCB8FE4] = 0x10A711C
+INDIRECT_IMPORTS[0xCB8BEB] = 0x10A71A0
+INDIRECT_IMPORTS[0xCB8C26] = 0x10A75F8
 INDIRECT_IMPORTS[0xF22A61] = 0x10A72C4
 INDIRECT_IMPORTS[0xF22A84] = 0x10A72C4
 INDIRECT_IMPORTS.update({pc: 0x10A7288 for pc in (0xF18210, 0xF1821D)})
@@ -685,6 +714,8 @@ INDIRECT_TARGETS[0xF2077A] = (0xF179F2, 0xF182B1, 0xF192AB, 0xF231D7,
                               0xF25852, 0xF2615A, 0xF22323)
 CONSTRUCTOR_TABLE = (0x10A761C, 0x10A99EC)
 INDIRECT_TARGETS[0x4A5274] = (0x421860,)
+INDIRECT_TARGETS[0x6C4837] = (0xCB8BC0,)
+INDIRECT_TARGETS[0x6C4847] = (0xCB1C60,)
 DIGEST = '614c08f25b531d590c5aa6d9cf35b1e406e83d35fbd50e61188f19247fb176ae'
 
 def constructor_targets(image, ranges):
@@ -911,6 +942,16 @@ def scan_function_scope(image, root, byte_limit=AUTO_FUNCTION_BYTE_LIMIT,
         if op in ('call', 'jmp') or op in lift.CONDITIONS:
             arg = args[0]
             if arg.type != lift.X86_OP_IMM:
+                if op == 'call' and pc in INDIRECT_IMPORTS:
+                    pending.append(following)
+                    continue
+                if op == 'call' and pc in INDIRECT_TARGETS:
+                    targets = set(INDIRECT_TARGETS[pc])
+                    unresolved = targets - set(traversable_calls)
+                    calls.update(unresolved)
+                    if not unresolved:
+                        pending.append(following)
+                    continue
                 raise ValueError(f'unresolved {op} in automatic function {root:#x} at {pc:#x}: {insn.op_str}')
             target = arg.imm
             if op == 'call':
@@ -943,8 +984,8 @@ def discover(image, entry, ranges, stops, imports, limit=None, indirect_targets=
         indirect_targets = INDIRECT_TARGETS
     decoder = lift.Cs(lift.CS_ARCH_X86, lift.CS_MODE_32)
     decoder.detail = True
-    resolved_calls = (set(imports) | set(XMM_BOUNDARIES) | set(U64_DIV_BOUNDARIES)
-                      | set(X87_I64_BOUNDARIES))
+    resolved_calls = (set(imports) | set(stops) | set(XMM_BOUNDARIES)
+                      | set(U64_DIV_BOUNDARIES) | set(X87_I64_BOUNDARIES))
     # A caller advances past an automatic child only when that child's complete
     # reachable body has no unresolved direct-call frontier.
     while True:
@@ -1069,13 +1110,13 @@ def generate_startup(image):
              'let mut pc = start;',
              f'for _ in 0..{TRANSLATED_STARTUP_EXECUTION_BUDGET} {{',
              'if pc == 0x401140 && m.dirty_baseline.as_ref().is_some_and(Vec::is_empty) { m.dirty_baseline = Some(m.bytes.clone()); }',
-             'if pc == stop { m.stack = r.esp; m.frame = r.ebp; m.eax = r.eax; return Ok(()); }',
+             'if pc == stop { m.stack = r.esp; m.frame = r.ebp; m.eax = r.eax; m.ecx = r.ecx; m.esi = r.esi; return Ok(()); }',
              'let dispatch = match pc >> 14 {']
     lines += [f'{bucket:#x} => {name}::execute(&mut r, m, &mut pc, stop),' for bucket, name in module_names.items()]
     lines += ['_ => Ok(Dispatch::Miss),', ' }?;',
               'match dispatch {',
               'Dispatch::Continue => {},',
-              'Dispatch::Complete => { m.stack = r.esp; m.frame = r.ebp; m.eax = r.eax; return Ok(()); },',
+              'Dispatch::Complete => { m.stack = r.esp; m.frame = r.ebp; m.eax = r.eax; m.ecx = r.ecx; m.esi = r.esi; return Ok(()); },',
               'Dispatch::Miss => return Err(format!("unresolved startup address {pc:#x}")),',
               '}',
               '} Err(format!("startup execution budget exceeded at {pc:#x}"))', '}']

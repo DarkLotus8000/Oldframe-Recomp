@@ -15,6 +15,8 @@ struct Memory {
     frame: u32,
     fs_base: u32,
     eax: u32,
+    ecx: u32,
+    esi: u32,
     heap_result: u32,
     fls_mask: u32,
     module_present: bool,
@@ -124,6 +126,32 @@ impl Memory {
                     return Err("unexpected HeapCreate arguments".into());
                 }
                 Ok(self.heap_result)
+            }
+            0x10a70d0 => {
+                let info = self.read32(stack);
+                self.bytes[info as usize..info as usize + 36].fill(0);
+                self.write32(info + 20, 4);
+                Ok(0)
+            }
+            0x10a711c => {
+                let args = (0..4).map(|n| self.read32(stack + n * 4)).collect::<Vec<_>>();
+                if args != [0xffff_ffff, 0, 0, 4] {
+                    return Err(format!("unexpected CreateIoCompletionPort arguments {args:?}"));
+                }
+                Ok(0x70001)
+            }
+            0x10a71a0 => {
+                let args = (0..4).map(|n| self.read32(stack + n * 4)).collect::<Vec<_>>();
+                if args != [0, 1, 1, 0x11d4180] {
+                    return Err(format!("unexpected CreateSemaphoreW arguments {args:?}"));
+                }
+                Ok(0x70002)
+            }
+            0x10a75f8 => {
+                if self.read32(stack) != 0 {
+                    return Err("unexpected OleInitialize argument".into());
+                }
+                Ok(0)
             }
             0x10a70a4 => {
                 let ptr = self.read32(stack);
@@ -246,7 +274,7 @@ impl Memory {
                 let descriptor = self.read32(stack);
                 let size = self.read32(stack + 4);
                 let count = self.read32(stack + 8);
-                if ![0x128cd2c, 0x128f238, 0x129a4c8, 0x129ea6c, 0x12a18a8, 0x1313c98, 0x12a79f0, 0x12cacec, 0x12cdb7c, 0x12cde28, 0x12d0b1c, 0x12e1930, 0x12ea368, 0x130f57c].contains(&descriptor) || count != 1 || size == 0
+                if ![0x128cd2c, 0x128f238, 0x129a4c8, 0x129ea6c, 0x12a18a8, 0x1313c98, 0x12a79f0, 0x12cacec, 0x12cdb7c, 0x12cde28, 0x12d0b1c, 0x12e1930, 0x12ea368, 0x130f57c, 0x12f2278].contains(&descriptor) || count != 1 || size == 0
                     || (descriptor == 0x129a4c8 && size != 8)
                     || (descriptor == 0x129ea6c && ![4, 8, 12, 16, 24, 36, 52, 76, 112].contains(&size))
                     || (descriptor == 0x12a18a8 && size != 0x30)
@@ -259,6 +287,7 @@ impl Memory {
                     || (descriptor == 0x12e1930 && size != 8)
                     || (descriptor == 0x12ea368 && size != 8)
                     || (descriptor == 0x130f57c && size != 8)
+                    || (descriptor == 0x12f2278 && ![0x2c, 0x30, 0x48, 0x130].contains(&size))
                 {
                     return Err(format!("unexpected game allocation {descriptor:#x}, {size}, {count}"));
                 }
@@ -767,6 +796,8 @@ pub fn checkpoint(initial: u32, entropy: u32) -> Result<(u32, u32, u32, Vec<u32>
         frame: 0,
         fs_base: 0x10000,
         eax: 0,
+        ecx: 0,
+        esi: 0,
         heap_result: 0x60000,
         fls_mask: 15,
         module_present: true,
@@ -1062,7 +1093,12 @@ pub fn run_checkpoints() -> Result<(), String> {
     run_batch_state_checkpoint("STARTUP_WINMAIN_NINTH_SUBSYSTEM_ENTERED", "winmain-ninth-subsystem", 0xdcf660)?;
     run_batch_state_checkpoint("STARTUP_WINMAIN_NINTH_SUBSYSTEM_READY", "winmain-ninth-subsystem-ready", 0x401534)?;
     run_batch_state_checkpoint("STARTUP_WINMAIN_SUBSYSTEM_TABLE_READY", "winmain-subsystem-table-ready", 0x4011c7)?;
-    run_batch_state_checkpoint("STARTUP_WINMAIN_CLIENT_CONSTRUCTION_ENTERED", "winmain-client-construction", 0xca9110)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_CA9110_ENTERED", "winmain-ca9110", 0xca9110)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_CA9110_READY", "winmain-ca9110-ready", 0x401320)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_VIRTUAL_SETUP_ENTERED", "winmain-virtual-setup", 0x6c4820)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_VIRTUAL_SETUP_CALL_ENTERED", "winmain-virtual-setup-call", 0xcb8bc0)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_SEMAPHORE_READY", "winmain-semaphore-ready", 0xcb8c0b)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_OLE_READY", "winmain-ole-ready", 0xcb8c2c)?;
     run_allocator_checkpoints()?;
     run_locale_checkpoints()?;
     Ok(())
@@ -1133,7 +1169,12 @@ fn selected_checkpoint_spec(label: &str) -> Option<(&'static str, u32)> {
         "STARTUP_WINMAIN_NINTH_SUBSYSTEM_ENTERED" => ("winmain-ninth-subsystem", 0xdcf660),
         "STARTUP_WINMAIN_NINTH_SUBSYSTEM_READY" => ("winmain-ninth-subsystem-ready", 0x401534),
         "STARTUP_WINMAIN_SUBSYSTEM_TABLE_READY" => ("winmain-subsystem-table-ready", 0x4011c7),
-        "STARTUP_WINMAIN_CLIENT_CONSTRUCTION_ENTERED" => ("winmain-client-construction", 0xca9110),
+        "STARTUP_WINMAIN_CA9110_ENTERED" => ("winmain-ca9110", 0xca9110),
+        "STARTUP_WINMAIN_CA9110_READY" => ("winmain-ca9110-ready", 0x401320),
+        "STARTUP_WINMAIN_VIRTUAL_SETUP_ENTERED" => ("winmain-virtual-setup", 0x6c4820),
+        "STARTUP_WINMAIN_VIRTUAL_SETUP_CALL_ENTERED" => ("winmain-virtual-setup-call", 0xcb8bc0),
+        "STARTUP_WINMAIN_SEMAPHORE_READY" => ("winmain-semaphore-ready", 0xcb8c0b),
+        "STARTUP_WINMAIN_OLE_READY" => ("winmain-ole-ready", 0xcb8c2c),
         _ => return None,
     })
 }
@@ -1147,6 +1188,8 @@ fn seh_memory(variant: u32, previous: u32) -> Memory {
         frame: 0,
         fs_base: 0x10000,
         eax: 0,
+        ecx: 0,
+        esi: 0,
         heap_result: 0x60000,
         fls_mask: 15,
         module_present: true,
@@ -2803,8 +2846,12 @@ fn run_batch_state_checkpoint(label: &str, dirty_selector: &str, stop: u32) -> R
     } else {
         (0, "-".into())
     };
-    println!("{label} stop={stop:08x} stack={:08x} frame={:08x} eax={:08x} next={:08x} winmain={winmain} local54={local54} args={args} arg0={arg0:08x} arg0bytes={arg0bytes} state={state} heap={heap} callbacks={callbacks} dirty={dirty} calls={}",
-        m.stack, m.frame, m.eax, m.heap_next,
+    let eaxbytes = if stop == 0x401320 {
+        m.bytes[m.eax as usize..m.eax as usize + 0x130]
+            .iter().map(|byte| format!("{byte:02x}")).collect::<String>()
+    } else { "-".into() };
+    println!("{label} stop={stop:08x} stack={:08x} frame={:08x} eax={:08x} ecx={:08x} esi={:08x} next={:08x} winmain={winmain} local54={local54} args={args} arg0={arg0:08x} arg0bytes={arg0bytes} eaxbytes={eaxbytes} state={state} heap={heap} callbacks={callbacks} dirty={dirty} calls={}",
+        m.stack, m.frame, m.eax, m.ecx, m.esi, m.heap_next,
         m.calls.iter().map(|slot| format!("{slot:08x}")).collect::<Vec<_>>().join(","));
     Ok(())
 }

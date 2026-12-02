@@ -129,6 +129,15 @@ class DiscoveryTests(unittest.TestCase):
         self.assertIn('wrapping_add(4)', body)
         self.assertTrue(body.endswith('r.ecx = 0;'))
 
+    def test_aligned_integer_xmm_copy_translation(self):
+        decoder = Cs(CS_ARCH_X86, CS_MODE_32)
+        decoder.detail = True
+        load, store = [next(decoder.disasm(code, 0x401000)) for code in
+                       (bytes.fromhex('660f6f442410'),
+                        bytes.fromhex('660f7f442410'))]
+        self.assertIn('m.read128', '\n'.join(translate(load)))
+        self.assertIn('m.write128', '\n'.join(translate(store)))
+
     def test_signed_branch_requires_supported_flags(self):
         with self.assertRaisesRegex(ValueError, 'signed flag producer'):
             discover(pe(bytes.fromhex('83c0017c00c3')), 0x401000,

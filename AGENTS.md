@@ -64,9 +64,11 @@ for process startup and painting and translated x86 for archive reading and
 decompression. The bounded translated startup path has returned successfully
 from `__cinit`, executed `__wincmdln`, and entered WinMain at `00401140`
 after all 2,290 logical constructors. Its module-handle, handler, and multimedia
-timer initialization, timing callback, command-line string, and the first
-eight subsystem registration groups now match original x86, with 311 comparisons
-covering all 47,783 admitted instructions. Continuous engine startup,
+ timer initialization, timing callback, command-line string, all nine subsystem
+ registration groups, the subsystem-table return, and entry to `00CA9110` now
+ match original x86 through object construction and the first indirect virtual
+ target at `00CB8BC0`, with 317 comparisons covering all 48,331 admitted
+ instructions. Continuous engine startup,
 WinMain, and the title screen remain unverified. Read `README.md` and
 `INTERNALS.md` before extending the lift.
 
@@ -117,12 +119,18 @@ target\release\warframe-u51-decoder-recomp.exe "D:\Warframe 2012" --window
 
 ## Next milestone
 
-Continue the bounded original U5.1 startup path at subsystem entry `00DCF660`.
-It is a 386-instruction guarded group with 13 repeated job-name lookups and
-shared-vector insertions. Automate that pattern while retaining each untaken
-indirect assertion path, then resume the caller through the remaining subsystem
-table toward original client-object construction and the virtual run loop. Keep
-the cache path as a regression check.
+Continue the bounded original U5.1 startup path inside the first virtual target
+at `00CB8BC0`. Its caller dispatches through vtable offset `94h` with the
+constructed object in ECX and two verified arguments. Admit its successful
+initialization path, including the semaphore, library load, and `00D473E0`
+child, while retaining assertion and API-failure variants. Then return through
+`006C4820`, verify offset `98h`, and continue toward virtual slots `8` and `4`
+and the run loop. Keep the cache path as a regression check.
+
+Keep production launch behavior separate from deterministic verification. A
+production game mode must preserve the process command line and the original
+defaults: do not inject a server, language, display mode, or other arguments.
+Launching with no manually supplied arguments must remain a supported path.
 
 Build a repeatable command that executes the translated startup code and logs
 a named checkpoint. Verify at least one meaningful return value or state

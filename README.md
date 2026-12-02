@@ -23,15 +23,15 @@ is a verification harness, not a working game client.
 | Asset preview | Working in a standalone Win32 window |
 | CRT initialization | All constructor entries and the successful return from `__cinit` are verified |
 | Startup constructors | 2,290 / 2,290 verified (100%) |
-| Continuous startup and WinMain | Entered; timing, command line, eight subsystem groups verified, ninth entered |
+| Continuous startup and WinMain | Entered; timing, command line, all nine subsystem groups and table return verified |
 | Engine initialization and game rendering | Not yet verified |
 | Title screen, login and UI input | Not yet working |
 | Tutorial, movement and combat | Not yet working |
 
 
-The latest verified bounded startup checkpoint covers 47,783 x86 instructions
-and passes 311 comparisons against original x86, along with 21 Rust tests and
-15 Python tests. The successful path now returns from `__cinit`, executes
+The latest verified bounded startup checkpoint covers 48,331 x86 instructions
+and passes 317 comparisons against original x86, along with 21 Rust tests and
+18 Python tests. The successful path now returns from `__cinit`, executes
 `__wincmdln`, and reaches WinMain entry `00401140` with continuous guest state.
 WinMain now stores the module handle, installs handlers and timing, constructs
 its command-line string, enters the subsystem table, and reaches the first
@@ -44,8 +44,14 @@ at `004BF010`, `00B4C1F0`, and `009FF2D0`. The latter includes its nested
 first subsystem registration sequence at `00C3CEEF`. Six more guarded groups
 at `00D7F4C0`, `00C3D340`, `00C6BCD0`, `00F132E0`, `00CB0A70`, and
 `00D5DE90` now return with matching state. The large `00DD8C00` group also
-returns after its automated factory batches, and execution reaches the ninth
-group at `00DCF660`.
+returns after its automated factory batches. The ninth group at `00DCF660`
+performs fourteen translated job-name lookups and vector insertions, returns to
+WinMain, and completes the subsystem table. Continuous execution then parses
+the original command line and reaches the no-argument allocating factory at
+`00CA9110`. The factory's class-level purpose is intentionally unnamed until
+stronger reverse-engineering evidence is available. Its `0x130`-byte object and
+base classes are constructed with matching memory, and execution reaches the
+first indirect virtual target at `00CB8BC0` with matching ECX and arguments.
 
 The constructor percentage measures only that startup stage, not completion
 of the entire game. See [INTERNALS.md](INTERNALS.md) for the latest verified

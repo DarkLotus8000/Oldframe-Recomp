@@ -2559,3 +2559,82 @@ that the startup fixture is expected to skip. Continue by admitting that
 repetitive pattern conservatively and comparing its observed capacity growth.
 Client construction, the virtual run loop, continuous engine runtime, and
 title/login input remain unverified.
+
+## Subsystem-table return and CA9110 entry (2026-12-02)
+
+The ninth guarded subsystem group at `00DCF660` is now admitted as translated
+original code. It performs fourteen repeated job-name lookups and shared-vector
+insertions. Its deterministic startup path, all capacity decisions, and the
+return checkpoint at `00401534` match original x86 with whole-memory
+modified-page comparison. Continuous execution then returns from the subsystem
+table at `004011C7`, runs the original command-line option searches, and reaches
+`00CA9110` through the call at `0040131B`.
+
+`STARTUP_WINMAIN_SUBSYSTEM_TABLE_READY` and the deliberately neutral
+`STARTUP_WINMAIN_CA9110_ENTERED` checkpoint both match original x86. The latter
+also compares ECX explicitly, in addition to ESP, EBP, EAX, heap and callback
+state, registered globals, host-call sequence, and modified pages. The complete
+debug replay passes 314 original-x86 comparisons and exercises every one of the
+48,115 admitted instructions. All 21 Rust tests and 17 generator tests pass.
+
+Focused instruction analysis establishes only the following semantics so far:
+
+- `00CA9110` takes no stack arguments. It calls `004132A0` with allocation tag
+  `012F2278`, size `0x130`, and count/flag `1`; it returns zero on failure.
+- On success it moves the allocation to ECX and tail-jumps to `00CB8FC0`, which
+  is therefore a `thiscall` constructor for a `0x130`-byte object.
+- `00CB8FC0` calls base constructor `00D489D0`, installs vtable `011D4248`, and
+  initializes derived fields from offset `0xC0` through `0x12C`, including
+  three allocated intrusive-list headers at offsets `0xC8`, `0xEC`, and `0xFC`.
+- Back in WinMain, `006C4820` invokes virtual slots `0x94` and `0x98` with two
+  stack-object arguments. The subsequent control path invokes slots `8` and
+  `4`; cleanup invokes slot `0` with argument `1`. These calls are structural
+  evidence and do not yet establish class or method names.
+
+The official IDA 9.5 MCP endpoint was reachable, but its headless worker again
+failed to open the executable with `Database is empty` and status 4. A focused
+Ghidra 12.2 summary/decompilation request also failed to return within the
+client window. The facts above therefore come from exact PE/Capstone decoding
+and original-x86 differential execution, not decompiler naming. Keep the
+`00CA9110` checkpoint neutral until a reusable IDA database or equivalent
+evidence establishes the object's actual engine role.
+
+The original command-line fixture remains confined to verification. Production
+game launch must use the process command line and original defaults unchanged,
+support no-argument launch, and must not inject a server address, language, or
+display mode. The production allocator, Windows integrations, and continuous
+runtime remain separate upcoming work; none is represented by the deterministic
+fixture allocator or host API substitutes.
+
+## Allocating factory and first virtual dispatch (2026-12-02)
+
+Continuous translated execution now runs through `00CA9110`, allocates and
+constructs the complete `0x130`-byte object, returns at `00401320`, and enters
+the setup wrapper at `006C4820`. `STARTUP_WINMAIN_CA9110_READY` compares the
+object bytes addressed by EAX as well as the existing heap, globals, callbacks,
+host calls, registers, and modified pages. The constructed object has vtable
+`011D4248`, and its base-constructor chain through `00D489D0`, `00CAD1A0`,
+`006C4800`, `0041D100`, and `00445C60` executes as translated original code.
+
+The constructor's host-facing operations are identified exactly from the PE
+import table. `00418A00` calls `GetSystemInfo` and uses
+`dwNumberOfProcessors`; `00CB8FC0` uses that value as the concurrency argument
+to `CreateIoCompletionPort(INVALID_HANDLE_VALUE, NULL, 0, count)`. The
+deterministic verifier supplies four processors and handle `0x70001` on both
+Rust and Unicorn sides. These are fixture values only and are not production
+Windows implementations.
+
+The automatic function scanner now understands explicitly mapped indirect
+imports and indirect call targets. This lets `006C4820` preserve its original
+vtable dispatch. `STARTUP_WINMAIN_VIRTUAL_SETUP_ENTERED` verifies the wrapper's
+ECX and raw stack arguments. `STARTUP_WINMAIN_VIRTUAL_SETUP_CALL_ENTERED` then
+proves that vtable offset `0x94` resolves to `00CB8BC0` and verifies the object
+in ECX and both arguments at the indirect target.
+
+Aligned integer `MOVDQA` load/store translation was added with a focused
+generator regression test. The complete debug replay passes 317 original-x86
+comparisons and exercises all 48,331 admitted instructions. All 21 Rust tests
+and 18 generator tests pass. The successful body of `00CB8BC0` is the next
+bounded slice. Its assertion paths, API-failure paths, the factory allocation
+failure at `00CA912F`, and continuation after the still-bounded virtual call at
+`006C4839` remain explicit unresolved variants.
