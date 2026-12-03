@@ -105,11 +105,33 @@ STOPS = {0xF23011, 0xF23016, 0xF17C56, 0xF22EB4, 0xF17C67,
          # Entry to the constructed object's first virtual setup wrapper.
          0xCB1C60,
          # 00CB8BC0 assertion branches and the first successful API boundary.
-         0xCB8BD0, 0xCB8BFB, 0xCB8C14, 0xCB8C5B, 0xCB8C5F,
+         0xCB8BD0, 0xCB8BFB, 0xCB8C14, 0xCB8C5F, 0xCB8CC5,
+         # Continue only after the engine-core child itself has returned.
+         0xD473F4,
+         # Rich-edit load failure diagnostics remain an explicit variant.
+         0xCB8C83,
+         # Existing-instance assertion path in the engine-core initializer.
+         0xCAD481,
+         # Engine-path assertion traps remain explicit failure variants.
+         0x41B2B7, 0x41B392, 0x41818C, 0x4181D0, 0x415BE0,
+         0x4405E9, 0x440619, 0x4403B5,
+         # Untaken engine-path assertion, API-failure, capacity, and return
+         # variants remain bounded until their own fixtures are admitted.
+         0x41817D, 0x4181C1, 0x418279, 0x41829D, 0x41853E,
+         0x41B3E1, 0x43FD9B, 0x440394, 0x4405DA, 0x440605,
+         0x440627, 0xCAD471,
          0x417FD7, 0x41800F, 0x418055, 0x41805D,
+         # Resolver fallback and activation failure arms are not taken by the
+         # deterministic successful startup fixture.
+         0x418033, 0x418DA8, 0xCB2873,
          0x418AF1, 0x418B51, 0x418C12, 0x418D12,
          0x418B21,
-         0x418D6B, 0x418D7E, 0x418DDB, 0xCA60D2, 0xCB2898, 0xCB28A4, 0xCB28AD,
+         0x418D6B, 0x418D7E, 0x418DDB,
+         # Activation-context cleanup error preservation is admitted as a
+         # separate variant; the successful startup path skips these calls.
+         0xCA610B, 0xCA6149, 0xCB28E8, 0xCB2922,
+         # Cached DeactivateActCtx avoids these repeated resolver arms.
+         0xCA6123, 0xCB28FC,
          0x401333,
          # The factory allocation-failure return and continuation after the
          # first virtual setup call are not taken by the current bounded path.
@@ -399,7 +421,9 @@ AUTO_FUNCTION_ROOTS = (
     0x4011C7, 0xF17780, 0xCA9110, 0xCB8FC0, 0xD489D0, 0xCAD1A0,
     0x6C4800, 0x6C4820, 0x41D100, 0x445C60, 0x418A00, 0xCB8BC0,
     0xCB2820, 0x418D60, 0x418B60, 0x417FC0, 0x418AD0, 0x418B30,
-    0x418D53, 0x418B00, 0xCA6060,
+    0x418D53, 0x418B00, 0xCA6060, 0xCA60FA, 0xCB28D2, 0xD473E0,
+    0xCAD420, 0x41B3F0, 0x41B200, 0x418530, 0x418160, 0xCA5230,
+    0x43FD90, 0x4405D0, 0x440350,
     0xB4C1F0, 0xB4B950, 0x91FE80, 0x91FDB0,
     0x9FF2D0, 0x9FEBB0, 0x95B0A0, 0x95AFC0,
     0x69A800, 0x69A760, 0x6B7E80, 0x69AB60, 0x5D2C90, 0x6C4960,
@@ -413,12 +437,18 @@ AUTO_FUNCTION_ENDS = {0x6C5A78: 0x6C5F03, 0xC3CE8B: 0xC3CE91,
                       0x4014D1: 0x4014D7, 0x4014D7: 0x4014E3,
                       0x4014E3: 0x401513, 0x401513: 0x401557,
                       0x4011C7: 0x401333, 0xCA9110: 0xCA9132,
-                      0xCB8FC0: 0xCB916A, 0xCB8BC0: 0xCB8C5B,
-                      0xCB2820: 0xCB2898, 0x418D60: 0x418DDB,
+                      0xCB8FC0: 0xCB916A, 0xCB8BC0: 0xCB8CC5,
+                      0xCB2820: 0xCB292A, 0x418D60: 0x418DDB,
                       0x418B60: 0x418D53, 0x417FC0: 0x41805B,
                       0x418AD0: 0x418AFB, 0x418B30: 0x418B5B,
                       0x418D53: 0x418D5F, 0x418B00: 0x418B2B,
-                      0xCA6060: 0xCA60D2}
+                      0xCA6060: 0xCA6151, 0xCA60FA: 0xCA6151,
+                      0xCB28D2: 0xCB292A, 0xD473E0: 0xD4744F,
+                      0xCAD420: 0xCADF03, 0x41B3F0: 0x41B404,
+                      0x41B200: 0x41B3F0, 0x418530: 0x418544,
+                      0x418160: 0x41852A, 0xCA5230: 0xCA5236,
+                      0x43FD90: 0x43FDDC, 0x4405D0: 0x44063B,
+                      0x440350: 0x4403BA}
 AUTO_FACTORY_BATCH_ROOTS = (0x5126C0, 0x69A760, 0x5D2CB0, 0x6C4960,
                             0x6C5A78, 0x4BEEB0, 0xB4B950, 0x91FDB0,
                             0x95AFC0, 0x95B0F8, 0x9FEBB0, 0x9FF340,
@@ -633,8 +663,12 @@ IMPORTS = {0x10A7268: ('GetSystemTimeAsFileTime', 1),
            0x10A727C: ('HeapSetInformation', 4),
            0x10A7300: ('HeapCreate', 3),
            0x10A70A4: ('GetModuleHandleW', 1),
+           0x10A70D8: ('LoadLibraryW', 1),
            0x10A70A8: ('GetProcAddress', 2),
            0x10A70B0: ('GetVersion', 0),
+           0x10A70B4: ('GetLongPathNameW', 3),
+           0x10A70B8: ('GetFullPathNameW', 4),
+           0x10A70BC: ('GetModuleFileNameW', 3),
            0x10A7088: ('TlsAlloc', 0),
            0x10A72F0: ('TlsSetValue', 2),
            0x10A7284: ('EncodePointer', 1),
@@ -727,7 +761,22 @@ INDIRECT_IMPORTS[0x418AF9] = 0x50060
 INDIRECT_IMPORTS[0x418B59] = 0x50070
 INDIRECT_IMPORTS[0x418B29] = 0x50080
 INDIRECT_IMPORTS[0x418DCB] = 0x50060
+INDIRECT_IMPORTS[0xCB28A8] = 0x50090
+INDIRECT_IMPORTS[0xCA6143] = 0x50080
+INDIRECT_IMPORTS[0xCB291C] = 0x50080
+INDIRECT_IMPORTS[0x4181B7] = 0x10A70BC
+INDIRECT_IMPORTS[0x418205] = 0x10A70B8
+INDIRECT_IMPORTS[0x41825B] = 0x10A70B4
 INDIRECT_IMPORT_TARGETS = {0x418041: 0x417FB0}
+# The isolation-aware resolver at 00417FC0 accepts a caller-supplied loader
+# thunk. Keep the original thunk identity explicit instead of treating every
+# loader as GetModuleHandleW.
+INDIRECT_IMPORT_VARIANTS = {
+    0x418041: {
+        0x417FB0: 0x10A70A4,  # GetModuleHandleW
+        0x447250: 0x10A70D8,  # LoadLibraryW
+    },
+}
 INDIRECT_IMPORTS[0xF22A61] = 0x10A72C4
 INDIRECT_IMPORTS[0xF22A84] = 0x10A72C4
 INDIRECT_IMPORTS.update({pc: 0x10A7288 for pc in (0xF18210, 0xF1821D)})
@@ -743,6 +792,21 @@ CONSTRUCTOR_TABLE = (0x10A761C, 0x10A99EC)
 INDIRECT_TARGETS[0x4A5274] = (0x421860,)
 INDIRECT_TARGETS[0x6C4837] = (0xCB8BC0,)
 INDIRECT_TARGETS[0x6C4847] = (0xCB1C60,)
+INDIRECT_TARGETS[0x41B2AD] = (0x421860,)
+INDIRECT_TARGETS[0x41B388] = (0x421860,)
+INDIRECT_TARGETS[0x418182] = (0x421860,)
+INDIRECT_TARGETS[0x4181C6] = (0x421860,)
+INDIRECT_TARGETS[0x4405DF] = (0x421860,)
+INDIRECT_TARGETS[0x44060F] = (0x421860,)
+INDIRECT_TARGETS[0x4403AB] = (0x421860,)
+
+
+def tail_import_lines(target):
+    """Emit a tail-import jump with the callee's x86 stack convention."""
+    argc = IMPORTS[target][1]
+    cleanup = 1 if target in CDECL_IMPORTS else argc + 1
+    return [f'r.eax = m.import({target:#x}, r.esp + 4, r.ecx)?;',
+            'pc = m.read32(r.esp);', f'r.esp += {cleanup*4};']
 DIGEST = '614c08f25b531d590c5aa6d9cf35b1e406e83d35fbd50e61188f19247fb176ae'
 
 def constructor_targets(image, ranges):
@@ -1206,13 +1270,24 @@ def generate_startup(image):
                              f'_ => return Err(format!("unresolved indirect call at {pc:#x}: target {{target:#x}}")),', '}']
                 else:
                     slot = args[0].mem.disp if args[0].type == lift.X86_OP_MEM else INDIRECT_IMPORTS[pc]
-                    argc = IMPORTS[slot][1]
-                    if args[0].type == lift.X86_OP_REG:
-                        expected = INDIRECT_IMPORT_TARGETS.get(pc, slot)
-                        body.append(f'if {lift.value(insn, args[0])} != {expected:#x} {{ return Err(format!("unresolved indirect call at {pc:#x}")); }}')
-                    body += ['r.esp -= 4;', f'm.write32(r.esp, {following:#x});',
-                             f'r.eax = m.import({slot:#x}, r.esp + 4, r.ecx)?;',
-                             f'r.esp += {(argc+1)*4};', f'pc = {following:#x};']
+                    variants = INDIRECT_IMPORT_VARIANTS.get(pc) if args[0].type == lift.X86_OP_REG else None
+                    if variants:
+                        target_expr = lift.value(insn, args[0])
+                        body += [f'let target = {target_expr};', 'r.esp -= 4;',
+                                 f'm.write32(r.esp, {following:#x});', 'match target {']
+                        for expected, variant_slot in variants.items():
+                            argc = IMPORTS[variant_slot][1]
+                            cleanup = 1 if variant_slot in CDECL_IMPORTS else argc + 1
+                            body.append(f'{expected:#x} => {{ r.eax = m.import({variant_slot:#x}, r.esp + 4, r.ecx)?; r.esp += {cleanup*4}; pc = {following:#x}; }},')
+                        body += [f'_ => return Err(format!("unresolved indirect call at {pc:#x}: target {{target:#x}}")),', '}']
+                    else:
+                        argc = IMPORTS[slot][1]
+                        if args[0].type == lift.X86_OP_REG:
+                            expected = INDIRECT_IMPORT_TARGETS.get(pc, slot)
+                            body.append(f'if {lift.value(insn, args[0])} != {expected:#x} {{ return Err(format!("unresolved indirect call at {pc:#x}")); }}')
+                        body += ['r.esp -= 4;', f'm.write32(r.esp, {following:#x});',
+                                 f'r.eax = m.import({slot:#x}, r.esp + 4, r.ecx)?;',
+                                 f'r.esp += {(argc+1)*4};', f'pc = {following:#x};']
             elif op == 'ret':
                 cleanup = args[0].imm if args else 0
                 body += ['pc = m.read32(r.esp);', f'r.esp += {4+cleanup};']
@@ -1224,10 +1299,7 @@ def generate_startup(image):
                     expected = INDIRECT_IMPORT_TARGETS.get(pc, target)
                     body.append(f'if {lift.value(insn, args[0])} != {expected:#x} {{ return Err(format!("unresolved indirect jump at {pc:#x}")); }}')
                 if target in IMPORTS:
-                    argc = IMPORTS[target][1]
-                    cleanup = 1 if target in CDECL_IMPORTS else argc + 1
-                    body += [f'r.eax = m.import({target:#x}, r.esp + 4, r.ecx)?;',
-                             'pc = m.read32(r.esp);', f'r.esp += {cleanup*4};']
+                    body += tail_import_lines(target)
                 else:
                     body += [f'pc = {target:#x};']
             elif op in lift.CONDITIONS:

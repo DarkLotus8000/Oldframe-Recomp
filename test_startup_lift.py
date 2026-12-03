@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 from capstone import Cs, CS_ARCH_X86, CS_MODE_32
 from lift import write_text_if_changed
 from startup_lift import (automatic_factory_roots, automatic_untaken_assertion_stops,
-                          discover, scan_function_scope, translate)
+                          discover, scan_function_scope, tail_import_lines, translate)
 
 
 def pe(code):
@@ -190,6 +190,12 @@ class DiscoveryTests(unittest.TestCase):
                          {0x402000: ('free', 1)},
                          auto_function_roots=(0x401000,))
         self.assertEqual(set(found), {0x401000})
+
+    def test_tail_import_jump_uses_callee_stack_convention(self):
+        stdcall = tail_import_lines(0x50080)  # DeactivateActCtx(flags, cookie)
+        cdecl = tail_import_lines(0xF1F0DC)   # free(pointer)
+        self.assertEqual(stdcall[-2:], ['pc = m.read32(r.esp);', 'r.esp += 12;'])
+        self.assertEqual(cdecl[-2:], ['pc = m.read32(r.esp);', 'r.esp += 4;'])
 
     def test_unresolved_direct_target_and_checkpoint(self):
         image = pe(bytes.fromhex('eb7f'))

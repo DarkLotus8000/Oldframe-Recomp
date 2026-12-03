@@ -95,6 +95,40 @@ impl Memory {
             0x10a7138 => Ok(0x1234),
             0x10a7154 => Ok(0x5678),
             0x10a70b0 => Ok(0x0006_0001),
+            0x10a70bc => {
+                let module = self.read32(stack);
+                let output = self.read32(stack + 4);
+                let capacity = self.read32(stack + 8) as usize;
+                if module != 0x400000 || capacity != 260 {
+                    return Err(format!("unexpected GetModuleFileNameW arguments [{module:#x}, {output:#x}, {capacity}]"));
+                }
+                let path: Vec<u16> = "D:\\Warframe 2012\\Warframe.exe".encode_utf16().collect();
+                for (index, ch) in path.iter().copied().chain(std::iter::once(0)).enumerate() {
+                    self.write16(output + index as u32 * 2, ch as u32);
+                }
+                Ok(path.len() as u32)
+            }
+            0x10a70b8 | 0x10a70b4 => {
+                let input = self.read32(stack);
+                let (capacity, output, extra) = if slot == 0x10a70b8 {
+                    (self.read32(stack + 4) as usize, self.read32(stack + 8), self.read32(stack + 12))
+                } else {
+                    (self.read32(stack + 8) as usize, self.read32(stack + 4), 0)
+                };
+                if capacity != 260 || extra != 0 {
+                    return Err("unexpected path-normalization arguments".into());
+                }
+                let mut path = Vec::new();
+                for index in 0..capacity {
+                    let ch = self.read16(input + index as u32 * 2) as u16;
+                    if ch == 0 { break; }
+                    path.push(ch);
+                }
+                for (index, ch) in path.iter().copied().chain(std::iter::once(0)).enumerate() {
+                    self.write16(output + index as u32 * 2, ch as u32);
+                }
+                Ok(path.len() as u32)
+            }
             0x10a7304 => Ok(self.entropy ^ ENTROPY_XOR),
             0x10a7280 => {
                 let ptr = self.read32(stack);
@@ -164,6 +198,16 @@ impl Memory {
                 }
                 Ok(if self.module_present { 0x70000000 } else { 0 })
             }
+            0x10a70d8 => {
+                let ptr = self.read32(stack);
+                let name = (0..13)
+                    .map(|n| self.read16(ptr + 2 * n) as u16)
+                    .collect::<Vec<_>>();
+                if !String::from_utf16_lossy(&name).eq_ignore_ascii_case("COMCTL32.DLL\0") {
+                    return Err("unexpected library name".into());
+                }
+                Ok(0x70010000)
+            }
             0x10a70a8 => {
                 let module = self.read32(stack);
                 let ptr = self.read32(stack + 4) as usize;
@@ -187,8 +231,12 @@ impl Memory {
                 .iter()
                 .position(|candidate| *candidate == name)
                 .ok_or("unexpected dynamic API name")?;
-                if (index == 4 && module != 0x90000)
-                    || (index != 4 && module != 0x70000000)
+                let expected_module = match index {
+                    4 => 0x90000,
+                    9 => 0x70010000,
+                    _ => 0x70000000,
+                };
+                if module != expected_module
                 {
                     return Err("unexpected module token".into());
                 }
@@ -310,8 +358,18 @@ impl Memory {
                 Ok(ptr)
             }
             0x418e10 => {
-                if self.read32(stack) != 0x10abd8c {
-                    return Err("unexpected library name".into());
+                let ptr = self.read32(stack);
+                let mut name = Vec::new();
+                for n in 0..260 {
+                    let ch = self.read16(ptr + n * 2) as u16;
+                    if ch == 0 { break; }
+                    name.push(ch);
+                }
+                let name = String::from_utf16_lossy(&name);
+                if !name.eq_ignore_ascii_case("KERNEL32.DLL")
+                    && !name.eq_ignore_ascii_case("Riched20.dll")
+                {
+                    return Err(format!("unexpected library name {name}"));
                 }
                 Ok(0x90000)
             }
@@ -656,7 +714,14 @@ impl Memory {
                 }
                 Ok(1)
             }
-            0x50090 => Err("InitCommonControlsEx execution is not admitted yet".into()),
+            0x50090 => {
+                let controls = self.read32(stack);
+                let args = [self.read32(controls), self.read32(controls + 4)];
+                if args != [8, 0x6ff] {
+                    return Err(format!("unexpected InitCommonControlsEx arguments {args:?}"));
+                }
+                Ok(1)
+            }
             0x421860 => {
                 if self.read32(stack) != 0x12940b4 {
                     return Err("unexpected registry assertion descriptor".into());
@@ -1162,6 +1227,19 @@ pub fn run_checkpoints() -> Result<(), String> {
     run_batch_state_checkpoint("STARTUP_WINMAIN_ACTCTX_WRAPPER_READY", "winmain-actctx-wrapper-ready", 0xcb2887)?;
     run_batch_state_checkpoint("STARTUP_WINMAIN_COMMON_CONTROLS_RESOLVE_ENTERED", "winmain-common-controls-resolve", 0xca6060)?;
     run_batch_state_checkpoint("STARTUP_WINMAIN_COMMON_CONTROLS_RESOLVED", "winmain-common-controls-resolved", 0xca60cd)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_COMMON_CONTROLS_INITIALIZED", "winmain-common-controls-initialized", 0xcb28aa)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_COMMON_CONTROLS_READY", "winmain-common-controls-ready", 0xcb8c5b)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_RICHEDIT_READY", "winmain-richedit-ready", 0xcb8cb4)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_ENGINE_SETUP_ENTERED", "winmain-engine-setup", 0xd473e0)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_ENGINE_CORE_ENTERED", "winmain-engine-core", 0xcad420)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_ENGINE_PATH_ENTERED", "winmain-engine-path", 0x41b3f0)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_ENGINE_PATH_BOOTSTRAP_ENTERED", "winmain-engine-path-bootstrap", 0x41b200)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_CONCRT_PATH_ENTERED", "winmain-concrt-path", 0x418160)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_MODULE_FILENAME_READY", "winmain-module-filename", 0x4181bd)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_FULL_PATH_READY", "winmain-full-path", 0x41820b)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_LONG_PATH_READY", "winmain-long-path", 0x418261)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_EXECUTABLE_DIRECTORY_READY", "winmain-executable-directory", 0x41828b)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_PATH_STRING_ENTERED", "winmain-path-string", 0x415be0)?;
     run_allocator_checkpoints()?;
     run_locale_checkpoints()?;
     Ok(())
@@ -1259,6 +1337,19 @@ fn selected_checkpoint_spec(label: &str) -> Option<(&'static str, u32)> {
         "STARTUP_WINMAIN_ACTCTX_WRAPPER_READY" => ("winmain-actctx-wrapper-ready", 0xcb2887),
         "STARTUP_WINMAIN_COMMON_CONTROLS_RESOLVE_ENTERED" => ("winmain-common-controls-resolve", 0xca6060),
         "STARTUP_WINMAIN_COMMON_CONTROLS_RESOLVED" => ("winmain-common-controls-resolved", 0xca60cd),
+        "STARTUP_WINMAIN_COMMON_CONTROLS_INITIALIZED" => ("winmain-common-controls-initialized", 0xcb28aa),
+        "STARTUP_WINMAIN_COMMON_CONTROLS_READY" => ("winmain-common-controls-ready", 0xcb8c5b),
+        "STARTUP_WINMAIN_RICHEDIT_READY" => ("winmain-richedit-ready", 0xcb8cb4),
+        "STARTUP_WINMAIN_ENGINE_SETUP_ENTERED" => ("winmain-engine-setup", 0xd473e0),
+        "STARTUP_WINMAIN_ENGINE_CORE_ENTERED" => ("winmain-engine-core", 0xcad420),
+        "STARTUP_WINMAIN_ENGINE_PATH_ENTERED" => ("winmain-engine-path", 0x41b3f0),
+        "STARTUP_WINMAIN_ENGINE_PATH_BOOTSTRAP_ENTERED" => ("winmain-engine-path-bootstrap", 0x41b200),
+        "STARTUP_WINMAIN_CONCRT_PATH_ENTERED" => ("winmain-concrt-path", 0x418160),
+        "STARTUP_WINMAIN_MODULE_FILENAME_READY" => ("winmain-module-filename", 0x4181bd),
+        "STARTUP_WINMAIN_FULL_PATH_READY" => ("winmain-full-path", 0x41820b),
+        "STARTUP_WINMAIN_LONG_PATH_READY" => ("winmain-long-path", 0x418261),
+        "STARTUP_WINMAIN_EXECUTABLE_DIRECTORY_READY" => ("winmain-executable-directory", 0x41828b),
+        "STARTUP_WINMAIN_PATH_STRING_ENTERED" => ("winmain-path-string", 0x415be0),
         _ => return None,
     })
 }

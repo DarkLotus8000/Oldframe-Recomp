@@ -185,6 +185,28 @@ def original(image, initial, entropy, stop=CHECKPOINT, variant=0, previous=0xfff
                 result = 0x5678
             elif name == 'GetVersion':
                 result = 0x00060001
+            elif name == 'GetModuleFileNameW':
+                module, output, capacity = [read(sp+4+n*4) for n in range(3)]
+                if module != 0x400000 or capacity != 260:
+                    raise RuntimeError(f'unexpected original GetModuleFileNameW arguments {[module, output, capacity]}')
+                path = 'D:\\Warframe 2012\\Warframe.exe'.encode('utf-16le')
+                uc.mem_write(output, path + b'\0\0')
+                result = len(path) // 2
+            elif name in ('GetFullPathNameW', 'GetLongPathNameW'):
+                source = read(sp+4)
+                if name == 'GetFullPathNameW':
+                    capacity, output = read(sp+8), read(sp+12)
+                else:
+                    output, capacity = read(sp+8), read(sp+12)
+                if capacity != 260 or (name == 'GetFullPathNameW' and read(sp+16) != 0):
+                    raise RuntimeError(f'unexpected original {name} arguments')
+                data = bytearray()
+                for offset in range(0, capacity*2, 2):
+                    unit = bytes(uc.mem_read(source+offset, 2))
+                    if unit == b'\0\0': break
+                    data.extend(unit)
+                uc.mem_write(output, bytes(data) + b'\0\0')
+                result = len(data) // 2
             elif name == 'QueryActCtxW':
                 arguments = [read(sp+4+n*4) for n in range(7)]
                 if (arguments[:4] != [0x80000010, 0x128b000, 0, 1]
@@ -248,16 +270,27 @@ def original(image, initial, entropy, stop=CHECKPOINT, variant=0, previous=0xfff
                 if bytes(uc.mem_read(read(sp+4), 26)).decode('utf-16le').casefold() != 'kernel32.dll\0':
                     raise RuntimeError('unexpected module name')
                 result = 0 if runtime_variant == 1 else 0x70000000
+            elif name == 'LoadLibraryW':
+                if bytes(uc.mem_read(read(sp+4), 26)).decode('utf-16le').casefold() != 'comctl32.dll\0':
+                    raise RuntimeError('unexpected library name')
+                result = 0x70010000
             elif name == 'GetProcAddress':
                 module = read(sp+4)
                 ptr = read(sp+8)
                 name_bytes = bytes(uc.mem_read(ptr, 32)).split(b'\0')[0]
                 index = [b'FlsAlloc', b'FlsGetValue', b'FlsSetValue', b'FlsFree', b'GetFinalPathNameByHandleW', b'QueryActCtxW', b'ActivateActCtx', b'FindActCtxSectionStringW', b'DeactivateActCtx', b'InitCommonControlsEx'].index(name_bytes)
-                if (index == 4 and module != 0x90000) or (index != 4 and module != 0x70000000):
+                expected_module = 0x90000 if index == 4 else 0x70010000 if index == 9 else 0x70000000
+                if module != expected_module:
                     raise RuntimeError('unexpected module handle')
                 mask = ((0 if runtime_variant in (9,16,18,22,27) else 15) if runtime_variant >= 8 else
                         15 if runtime_variant < 3 else 0 if runtime_variant == 3 else 15 ^ (1 << (runtime_variant-4)))
                 result = 0x50000 + index*16 if index >= 4 or mask & (1 << index) else 0
+            elif name == 'InitCommonControlsEx':
+                controls = read(sp+4)
+                arguments = [read(controls), read(controls+4)]
+                if arguments != [8, 0x6ff]:
+                    raise RuntimeError(f'unexpected original InitCommonControlsEx arguments {arguments}')
+                result = 1
             elif name == 'TlsAlloc':
                 result = (0xffffffff if runtime_variant == 10 else 7) if not tls_allocations else (0xffffffff if runtime_variant == 18 else 8)
                 tls_allocations.append(result)
@@ -445,7 +478,15 @@ def original(image, initial, entropy, stop=CHECKPOINT, variant=0, previous=0xfff
                     uc.mem_write(result, bytes(total))
                     heap_state['next'] = (result+total+15)&~15
             elif name == 'load_library_w':
-                if read(sp+4) != 0x10abd8c: raise RuntimeError('unexpected original library name')
+                ptr = read(sp+4)
+                units = []
+                for offset in range(0, 520, 2):
+                    unit = struct.unpack('<H', bytes(uc.mem_read(ptr+offset, 2)))[0]
+                    if not unit: break
+                    units.append(unit)
+                library_name = b''.join(struct.pack('<H', unit) for unit in units).decode('utf-16le')
+                if library_name.casefold() not in ('kernel32.dll', 'riched20.dll'):
+                    raise RuntimeError(f'unexpected original library name {library_name!r}')
                 result = 0x90000
             elif name == 'copy_bounded':
                 destination, capacity, source = [read(sp+4+n*4) for n in range(3)]
@@ -1523,6 +1564,116 @@ def main():
                 stack_ranges=((0, 16),), stack_fields=('args',),
                 register_fields=('esi',)))
             print('STARTUP_WINMAIN_COMMON_CONTROLS_RESOLVED original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_COMMON_CONTROLS_INITIALIZED '):
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-common-controls-initialized',
+                'WinMain InitCommonControlsEx return',
+                WINMAIN_REGISTRATION_GLOBALS,
+                stack_ranges=((0, 16),), stack_fields=('args',),
+                register_fields=('esi',)))
+            print('STARTUP_WINMAIN_COMMON_CONTROLS_INITIALIZED original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_COMMON_CONTROLS_READY '):
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-common-controls-ready',
+                'WinMain common-controls helper return',
+                WINMAIN_REGISTRATION_GLOBALS,
+                stack_ranges=((0, 16),), stack_fields=('args',),
+                register_fields=('esi',)))
+            print('STARTUP_WINMAIN_COMMON_CONTROLS_READY original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_RICHEDIT_READY '):
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-richedit-ready',
+                'WinMain RichEdit library ready',
+                WINMAIN_REGISTRATION_GLOBALS,
+                stack_ranges=((0, 16),), stack_fields=('args',),
+                register_fields=('esi',)))
+            print('STARTUP_WINMAIN_RICHEDIT_READY original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_ENGINE_SETUP_ENTERED '):
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-engine-setup',
+                'WinMain engine setup entry',
+                WINMAIN_REGISTRATION_GLOBALS,
+                stack_ranges=((0, 16),), stack_fields=('args',),
+                register_fields=('ecx',)))
+            print('STARTUP_WINMAIN_ENGINE_SETUP_ENTERED original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_ENGINE_CORE_ENTERED '):
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-engine-core',
+                'WinMain engine core initialization entry',
+                WINMAIN_REGISTRATION_GLOBALS,
+                stack_ranges=((0, 16),), stack_fields=('args',),
+                register_fields=('ecx',)))
+            print('STARTUP_WINMAIN_ENGINE_CORE_ENTERED original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_ENGINE_PATH_ENTERED '):
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-engine-path',
+                'WinMain engine path initialization entry',
+                WINMAIN_REGISTRATION_GLOBALS,
+                stack_ranges=((0, 16),), stack_fields=('args',)))
+            print('STARTUP_WINMAIN_ENGINE_PATH_ENTERED original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_ENGINE_PATH_BOOTSTRAP_ENTERED '):
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-engine-path-bootstrap',
+                'WinMain engine path bootstrap entry',
+                WINMAIN_REGISTRATION_GLOBALS,
+                stack_ranges=((0, 16),), stack_fields=('args',)))
+            print('STARTUP_WINMAIN_ENGINE_PATH_BOOTSTRAP_ENTERED original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_CONCRT_PATH_ENTERED '):
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-concrt-path',
+                'WinMain ConCRT path initialization entry',
+                WINMAIN_REGISTRATION_GLOBALS,
+                stack_ranges=((0, 16),), stack_fields=('args',)))
+            print('STARTUP_WINMAIN_CONCRT_PATH_ENTERED original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_MODULE_FILENAME_READY '):
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-module-filename',
+                'WinMain module filename query return',
+                WINMAIN_REGISTRATION_GLOBALS,
+                stack_ranges=((0, 16),), stack_fields=('args',)))
+            print('STARTUP_WINMAIN_MODULE_FILENAME_READY original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_FULL_PATH_READY '):
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-full-path',
+                'WinMain full path query return',
+                WINMAIN_REGISTRATION_GLOBALS,
+                stack_ranges=((0, 16),), stack_fields=('args',)))
+            print('STARTUP_WINMAIN_FULL_PATH_READY original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_LONG_PATH_READY '):
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-long-path',
+                'WinMain long path query return',
+                WINMAIN_REGISTRATION_GLOBALS,
+                stack_ranges=((0, 16),), stack_fields=('args',)))
+            print('STARTUP_WINMAIN_LONG_PATH_READY original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_EXECUTABLE_DIRECTORY_READY '):
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-executable-directory',
+                'WinMain executable directory extraction return',
+                WINMAIN_REGISTRATION_GLOBALS,
+                stack_ranges=((0, 16),), stack_fields=('args',)))
+            print('STARTUP_WINMAIN_EXECUTABLE_DIRECTORY_READY original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_PATH_STRING_ENTERED '):
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-path-string',
+                'WinMain executable path string conversion entry',
+                WINMAIN_REGISTRATION_GLOBALS,
+                stack_ranges=((0, 16),), stack_fields=('args',),
+                register_fields=('ecx',)))
+            print('STARTUP_WINMAIN_PATH_STRING_ENTERED original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_SUBSYSTEM_TABLE_READY '):
             visited.update(verify_global_checkpoint(

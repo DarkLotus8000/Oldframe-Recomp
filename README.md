@@ -24,14 +24,14 @@ is a verification harness, not a working game client.
 | CRT initialization | All constructor entries and the successful return from `__cinit` are verified |
 | Startup constructors | 2,290 / 2,290 verified (100%) |
 | Continuous startup and WinMain | Entered; timing, command line, all nine subsystem groups and table return verified |
-| Engine initialization and game rendering | Not yet verified |
+| Engine initialization and game rendering | Entered at `00CAD420`; continuous initialization and rendering remain unverified |
 | Title screen, login and UI input | Not yet working |
 | Tutorial, movement and combat | Not yet working |
 
 
-The latest verified bounded startup checkpoint covers 48,359 x86 instructions
-and passes 320 comparisons against original x86, along with 21 Rust tests and
-18 Python tests. The successful path now returns from `__cinit`, executes
+The latest verified bounded startup checkpoint covers 48,705 x86 instructions
+and passes 345 comparisons against original x86, along with 21 Rust tests and
+19 Python tests. The successful path now returns from `__cinit`, executes
 `__wincmdln`, and reaches WinMain entry `00401140` with continuous guest state.
 WinMain now stores the module handle, installs handlers and timing, constructs
 its command-line string, enters the subsystem table, and reaches the first
@@ -55,6 +55,9 @@ first indirect virtual target at `00CB8BC0` with matching ECX and arguments.
 Inside that method, translated execution creates the named semaphore, calls
 `OleInitialize`, records the OLE result in the object, and reaches the original
 common-controls initialization helper with matching state and modified memory.
+It completes activation-context cleanup, resolves and calls
+`InitCommonControlsEx`, loads `Riched20.dll`, enters `00D473E0`, and reaches
+the first large engine-core initialization boundary at `00CAD420`.
 
 The constructor percentage measures only that startup stage, not completion
 of the entire game. See [INTERNALS.md](INTERNALS.md) for the latest verified

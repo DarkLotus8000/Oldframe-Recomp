@@ -2639,7 +2639,7 @@ bounded slice. Its assertion paths, API-failure paths, the factory allocation
 failure at `00CA912F`, and continuation after the still-bounded virtual call at
 `006C4839` remain explicit unresolved variants.
 
-## Semaphore, OLE, and common-controls entry (2026-12-03)
+## Activation context, common controls, and engine-core entry (2026-12-03)
 
 The successful path inside the vtable `+94h` target `00CB8BC0` now executes as
 translated original code through entry to `00CB2820`. The PE import table and
@@ -2651,15 +2651,20 @@ the fresh persistent IDA Pro 9.5 database establish the calls precisely:
   offset `0x108`;
 - the method constructs an `INITCOMMONCONTROLSEX` value with size `8` and
   class mask `0x6FF`, then passes it to `00CB2820`;
-- `00CB2820` performs activation-context handling and resolves and calls
-  `InitCommonControlsEx`. Its return, cleanup paths, and subsequent
-  `Riched20.dll` load remain the next bounded slice.
+- `00CB2820` performs activation-context handling, dynamically resolves and
+  calls `InitCommonControlsEx`, runs its cleanup helper, and returns to
+  `00CB8BC0`;
+- `00CB8BC0` loads `Riched20.dll`, stores the deterministic guest handle at
+  object offset `0x10C`, enters `00D473E0`, and reaches its first engine-core
+  child at `00CAD420`.
 
 The Rust and Unicorn fixtures both validate the exact semaphore and OLE call
 arguments and supply deterministic results. Those substitutes are verification
 fixtures and do not implement production synchronization or COM lifetimes.
-`STARTUP_WINMAIN_SEMAPHORE_READY`, `STARTUP_WINMAIN_OLE_READY`, and
-`STARTUP_WINMAIN_COMMON_CONTROLS_ENTERED` all match original x86. The latest
+`STARTUP_WINMAIN_SEMAPHORE_READY`, `STARTUP_WINMAIN_OLE_READY`, the activation
+and common-controls checkpoints, `STARTUP_WINMAIN_RICHEDIT_READY`,
+`STARTUP_WINMAIN_ENGINE_SETUP_ENTERED`, and `STARTUP_WINMAIN_ENGINE_CORE_ENTERED`
+all match original x86. The latest
 checkpoint also compares the 16-byte call-frame slice, ESI object register,
 globals, heap, callbacks, host calls, and all modified memory pages.
 
@@ -2673,10 +2678,20 @@ Focused IDA evidence confirms that `006C4820` calls vtable slots `+94h` and
 `00D48A80`. These structural facts do not yet justify speculative class or
 method names.
 
-The complete debug differential replay passes 320 original-x86 comparisons
-and exercises every one of the 48,359 admitted instructions. All 18 generator
+The complete debug differential replay passes 345 original-x86 comparisons
+and exercises every one of the 48,705 admitted instructions. All 19 generator
 tests pass; the separate Rust suite remains 21 tests. Mismatch field names are
 now assembled from the comparisons actually enabled, so optional EAX-memory,
 stack-field, and register failures are labeled correctly. Continue by
-translating the successful `00CB2820` path, then the rich-edit load and
-`00D473E0`, before returning to vtable offset `+98h`.
+translating the successful `00CAD420` initialization sequence and then returning
+through `00D473E0` before vtable offset `+98h`. IDA shows `00CAD420` as an
+approximately `0xAE3`-byte routine containing mutex creation, command-line and
+build logging, subsystem initialization, and content-handler setup. These are
+structural observations; production synchronization, loader handles, COM/OLE,
+and resource lifetimes remain unimplemented. The deterministic loader accepts
+only the evidenced Kernel32 and RichEdit names and does not establish production
+`LoadLibraryW` equivalence.
+
+`verify-startup.cmd "D:\Warframe 2012"` also passes the optimized milestone:
+the same complete differential replay, all Rust and generator tests, 192
+compressed blocks across 25 archives, and the 43,708-byte SigninReward asset.
