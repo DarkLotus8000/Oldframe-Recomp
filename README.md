@@ -29,8 +29,8 @@ is a verification harness, not a working game client.
 | Tutorial, movement and combat | Not yet working |
 
 
-The latest verified bounded startup checkpoint covers 48,331 x86 instructions
-and passes 317 comparisons against original x86, along with 21 Rust tests and
+The latest verified bounded startup checkpoint covers 48,359 x86 instructions
+and passes 320 comparisons against original x86, along with 21 Rust tests and
 18 Python tests. The successful path now returns from `__cinit`, executes
 `__wincmdln`, and reaches WinMain entry `00401140` with continuous guest state.
 WinMain now stores the module handle, installs handlers and timing, constructs
@@ -52,6 +52,9 @@ the original command line and reaches the no-argument allocating factory at
 stronger reverse-engineering evidence is available. Its `0x130`-byte object and
 base classes are constructed with matching memory, and execution reaches the
 first indirect virtual target at `00CB8BC0` with matching ECX and arguments.
+Inside that method, translated execution creates the named semaphore, calls
+`OleInitialize`, records the OLE result in the object, and reaches the original
+common-controls initialization helper with matching state and modified memory.
 
 The constructor percentage measures only that startup stage, not completion
 of the entire game. See [INTERNALS.md](INTERNALS.md) for the latest verified

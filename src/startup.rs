@@ -94,6 +94,7 @@ impl Memory {
             }
             0x10a7138 => Ok(0x1234),
             0x10a7154 => Ok(0x5678),
+            0x10a70b0 => Ok(0x0006_0001),
             0x10a7304 => Ok(self.entropy ^ ENTROPY_XOR),
             0x10a7280 => {
                 let ptr = self.read32(stack);
@@ -158,7 +159,7 @@ impl Memory {
                 let name = (0..13)
                     .map(|n| self.read16(ptr + 2 * n) as u16)
                     .collect::<Vec<_>>();
-                if String::from_utf16_lossy(&name) != "KERNEL32.DLL\0" {
+                if !String::from_utf16_lossy(&name).eq_ignore_ascii_case("KERNEL32.DLL\0") {
                     return Err("unexpected module name".into());
                 }
                 Ok(if self.module_present { 0x70000000 } else { 0 })
@@ -177,6 +178,11 @@ impl Memory {
                     b"FlsSetValue",
                     b"FlsFree",
                     b"GetFinalPathNameByHandleW",
+                    b"QueryActCtxW",
+                    b"ActivateActCtx",
+                    b"FindActCtxSectionStringW",
+                    b"DeactivateActCtx",
+                    b"InitCommonControlsEx",
                 ]
                 .iter()
                 .position(|candidate| *candidate == name)
@@ -186,7 +192,7 @@ impl Memory {
                 {
                     return Err("unexpected module token".into());
                 }
-                Ok(if index == 4 || self.fls_mask & (1 << index) != 0 {
+                Ok(if index >= 4 || self.fls_mask & (1 << index) != 0 {
                     0x50000 + index as u32 * 16
                 } else {
                     0
@@ -615,6 +621,42 @@ impl Memory {
                 }
                 Ok(u32::from(self.thread_set_success))
             }
+            0x50050 => {
+                let args = (0..7).map(|n| self.read32(stack + n * 4)).collect::<Vec<_>>();
+                if args[0..4] != [0x8000_0010, 0x128b000, 0, 1]
+                    || args[5..7] != [8, 0]
+                {
+                    return Err(format!("unexpected QueryActCtxW arguments {args:?}"));
+                }
+                self.write32(args[4], 0x70003);
+                self.write32(args[4] + 4, 0);
+                Ok(1)
+            }
+            0x50060 => {
+                let handle = self.read32(stack);
+                let cookie = self.read32(stack + 4);
+                if handle != 0x70003 {
+                    return Err(format!("unexpected activation-context handle {handle:#x}"));
+                }
+                self.write32(cookie, 0x70004);
+                Ok(1)
+            }
+            0x50070 => {
+                let args = (0..5).map(|n| self.read32(stack + n * 4)).collect::<Vec<_>>();
+                if args[0..4] != [0, 0, 2, 0x10abcc4] {
+                    return Err(format!("unexpected FindActCtxSectionStringW arguments {args:?}"));
+                }
+                Ok(0)
+            }
+            0x50080 => {
+                let flags = self.read32(stack);
+                let cookie = self.read32(stack + 4);
+                if flags != 0 || cookie != 0x70004 {
+                    return Err(format!("unexpected DeactivateActCtx arguments [{flags:#x}, {cookie:#x}]"));
+                }
+                Ok(1)
+            }
+            0x50090 => Err("InitCommonControlsEx execution is not admitted yet".into()),
             0x421860 => {
                 if self.read32(stack) != 0x12940b4 {
                     return Err("unexpected registry assertion descriptor".into());
@@ -1099,6 +1141,27 @@ pub fn run_checkpoints() -> Result<(), String> {
     run_batch_state_checkpoint("STARTUP_WINMAIN_VIRTUAL_SETUP_CALL_ENTERED", "winmain-virtual-setup-call", 0xcb8bc0)?;
     run_batch_state_checkpoint("STARTUP_WINMAIN_SEMAPHORE_READY", "winmain-semaphore-ready", 0xcb8c0b)?;
     run_batch_state_checkpoint("STARTUP_WINMAIN_OLE_READY", "winmain-ole-ready", 0xcb8c2c)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_COMMON_CONTROLS_ENTERED", "winmain-common-controls", 0xcb2820)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_ACTIVATION_CONTEXT_ENTERED", "winmain-activation-context", 0x418d60)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_ACTIVATION_CREATE_ENTERED", "winmain-activation-create", 0x418b60)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_ACTIVATION_RESOLVE_ENTERED", "winmain-activation-resolve", 0x417fc0)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_KERNEL32_READY", "winmain-kernel32-ready", 0x418043)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_QUERY_ACTCTX_RESOLVED", "winmain-query-actctx-resolved", 0x418bdc)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_QUERY_ACTCTX_READY", "winmain-query-actctx-ready", 0x418bff)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_ACTCTX_ADDREF_ENTERED", "winmain-actctx-addref", 0x418ad0)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_ACTCTX_ACTIVATE_ENTERED", "winmain-actctx-activate", 0x418af9)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_ACTCTX_ACTIVATED", "winmain-actctx-activated", 0x418cee)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_ACTCTX_DLL_PATH_ENTERED", "winmain-actctx-dll-path", 0x418b30)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_ACTCTX_FIND_ENTERED", "winmain-actctx-find", 0x418b59)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_ACTCTX_FIND_READY", "winmain-actctx-find-ready", 0x418d0e)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_ACTCTX_CLEANUP_ENTERED", "winmain-actctx-cleanup", 0x418d53)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_ACTCTX_DEACTIVATE_ENTERED", "winmain-actctx-deactivate", 0x418b00)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_ACTCTX_DEACTIVATE_CALL_ENTERED", "winmain-actctx-deactivate-call", 0x418b29)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_ACTCTX_DEACTIVATED", "winmain-actctx-deactivated", 0x418d5e)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_ACTCTX_INITIALIZED", "winmain-actctx-initialized", 0x418d99)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_ACTCTX_WRAPPER_READY", "winmain-actctx-wrapper-ready", 0xcb2887)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_COMMON_CONTROLS_RESOLVE_ENTERED", "winmain-common-controls-resolve", 0xca6060)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_COMMON_CONTROLS_RESOLVED", "winmain-common-controls-resolved", 0xca60cd)?;
     run_allocator_checkpoints()?;
     run_locale_checkpoints()?;
     Ok(())
@@ -1175,6 +1238,27 @@ fn selected_checkpoint_spec(label: &str) -> Option<(&'static str, u32)> {
         "STARTUP_WINMAIN_VIRTUAL_SETUP_CALL_ENTERED" => ("winmain-virtual-setup-call", 0xcb8bc0),
         "STARTUP_WINMAIN_SEMAPHORE_READY" => ("winmain-semaphore-ready", 0xcb8c0b),
         "STARTUP_WINMAIN_OLE_READY" => ("winmain-ole-ready", 0xcb8c2c),
+        "STARTUP_WINMAIN_COMMON_CONTROLS_ENTERED" => ("winmain-common-controls", 0xcb2820),
+        "STARTUP_WINMAIN_ACTIVATION_CONTEXT_ENTERED" => ("winmain-activation-context", 0x418d60),
+        "STARTUP_WINMAIN_ACTIVATION_CREATE_ENTERED" => ("winmain-activation-create", 0x418b60),
+        "STARTUP_WINMAIN_ACTIVATION_RESOLVE_ENTERED" => ("winmain-activation-resolve", 0x417fc0),
+        "STARTUP_WINMAIN_KERNEL32_READY" => ("winmain-kernel32-ready", 0x418043),
+        "STARTUP_WINMAIN_QUERY_ACTCTX_RESOLVED" => ("winmain-query-actctx-resolved", 0x418bdc),
+        "STARTUP_WINMAIN_QUERY_ACTCTX_READY" => ("winmain-query-actctx-ready", 0x418bff),
+        "STARTUP_WINMAIN_ACTCTX_ADDREF_ENTERED" => ("winmain-actctx-addref", 0x418ad0),
+        "STARTUP_WINMAIN_ACTCTX_ACTIVATE_ENTERED" => ("winmain-actctx-activate", 0x418af9),
+        "STARTUP_WINMAIN_ACTCTX_ACTIVATED" => ("winmain-actctx-activated", 0x418cee),
+        "STARTUP_WINMAIN_ACTCTX_DLL_PATH_ENTERED" => ("winmain-actctx-dll-path", 0x418b30),
+        "STARTUP_WINMAIN_ACTCTX_FIND_ENTERED" => ("winmain-actctx-find", 0x418b59),
+        "STARTUP_WINMAIN_ACTCTX_FIND_READY" => ("winmain-actctx-find-ready", 0x418d0e),
+        "STARTUP_WINMAIN_ACTCTX_CLEANUP_ENTERED" => ("winmain-actctx-cleanup", 0x418d53),
+        "STARTUP_WINMAIN_ACTCTX_DEACTIVATE_ENTERED" => ("winmain-actctx-deactivate", 0x418b00),
+        "STARTUP_WINMAIN_ACTCTX_DEACTIVATE_CALL_ENTERED" => ("winmain-actctx-deactivate-call", 0x418b29),
+        "STARTUP_WINMAIN_ACTCTX_DEACTIVATED" => ("winmain-actctx-deactivated", 0x418d5e),
+        "STARTUP_WINMAIN_ACTCTX_INITIALIZED" => ("winmain-actctx-initialized", 0x418d99),
+        "STARTUP_WINMAIN_ACTCTX_WRAPPER_READY" => ("winmain-actctx-wrapper-ready", 0xcb2887),
+        "STARTUP_WINMAIN_COMMON_CONTROLS_RESOLVE_ENTERED" => ("winmain-common-controls-resolve", 0xca6060),
+        "STARTUP_WINMAIN_COMMON_CONTROLS_RESOLVED" => ("winmain-common-controls-resolved", 0xca60cd),
         _ => return None,
     })
 }

@@ -105,7 +105,11 @@ STOPS = {0xF23011, 0xF23016, 0xF17C56, 0xF22EB4, 0xF17C67,
          # Entry to the constructed object's first virtual setup wrapper.
          0xCB1C60,
          # 00CB8BC0 assertion branches and the first successful API boundary.
-         0xCB8BD0, 0xCB8BFB, 0xCB8C14, 0xCB8C2C,
+         0xCB8BD0, 0xCB8BFB, 0xCB8C14, 0xCB8C5B, 0xCB8C5F,
+         0x417FD7, 0x41800F, 0x418055, 0x41805D,
+         0x418AF1, 0x418B51, 0x418C12, 0x418D12,
+         0x418B21,
+         0x418D6B, 0x418D7E, 0x418DDB, 0xCA60D2, 0xCB2898, 0xCB28A4, 0xCB28AD,
          0x401333,
          # The factory allocation-failure return and continuation after the
          # first virtual setup call are not taken by the current bounded path.
@@ -394,6 +398,8 @@ AUTO_FUNCTION_ROOTS = (
     0xDD8C00, 0xDD8600, 0xDCF660,
     0x4011C7, 0xF17780, 0xCA9110, 0xCB8FC0, 0xD489D0, 0xCAD1A0,
     0x6C4800, 0x6C4820, 0x41D100, 0x445C60, 0x418A00, 0xCB8BC0,
+    0xCB2820, 0x418D60, 0x418B60, 0x417FC0, 0x418AD0, 0x418B30,
+    0x418D53, 0x418B00, 0xCA6060,
     0xB4C1F0, 0xB4B950, 0x91FE80, 0x91FDB0,
     0x9FF2D0, 0x9FEBB0, 0x95B0A0, 0x95AFC0,
     0x69A800, 0x69A760, 0x6B7E80, 0x69AB60, 0x5D2C90, 0x6C4960,
@@ -407,7 +413,12 @@ AUTO_FUNCTION_ENDS = {0x6C5A78: 0x6C5F03, 0xC3CE8B: 0xC3CE91,
                       0x4014D1: 0x4014D7, 0x4014D7: 0x4014E3,
                       0x4014E3: 0x401513, 0x401513: 0x401557,
                       0x4011C7: 0x401333, 0xCA9110: 0xCA9132,
-                      0xCB8FC0: 0xCB916A}
+                      0xCB8FC0: 0xCB916A, 0xCB8BC0: 0xCB8C5B,
+                      0xCB2820: 0xCB2898, 0x418D60: 0x418DDB,
+                      0x418B60: 0x418D53, 0x417FC0: 0x41805B,
+                      0x418AD0: 0x418AFB, 0x418B30: 0x418B5B,
+                      0x418D53: 0x418D5F, 0x418B00: 0x418B2B,
+                      0xCA6060: 0xCA60D2}
 AUTO_FACTORY_BATCH_ROOTS = (0x5126C0, 0x69A760, 0x5D2CB0, 0x6C4960,
                             0x6C5A78, 0x4BEEB0, 0xB4B950, 0x91FDB0,
                             0x95AFC0, 0x95B0F8, 0x9FEBB0, 0x9FF340,
@@ -623,12 +634,18 @@ IMPORTS = {0x10A7268: ('GetSystemTimeAsFileTime', 1),
            0x10A7300: ('HeapCreate', 3),
            0x10A70A4: ('GetModuleHandleW', 1),
            0x10A70A8: ('GetProcAddress', 2),
+           0x10A70B0: ('GetVersion', 0),
            0x10A7088: ('TlsAlloc', 0),
            0x10A72F0: ('TlsSetValue', 2),
            0x10A7284: ('EncodePointer', 1),
            0x10A71A4: ('InitializeCriticalSectionAndSpinCount', 2),
            0x10A7288: ('DecodePointer', 1),
            0x50000: ('FlsAlloc', 1),
+           0x50050: ('QueryActCtxW', 7),
+           0x50060: ('ActivateActCtx', 2),
+           0x50070: ('FindActCtxSectionStringW', 5),
+           0x50080: ('DeactivateActCtx', 2),
+           0x50090: ('InitCommonControlsEx', 1),
            0x10A7328: ('HeapAlloc', 3),
            0x10A71D8: ('Sleep', 1),
            0x50020: ('FlsSetValue', 2),
@@ -701,6 +718,16 @@ INDIRECT_IMPORTS[0x418A25] = 0x10A70D0
 INDIRECT_IMPORTS[0xCB8FE4] = 0x10A711C
 INDIRECT_IMPORTS[0xCB8BEB] = 0x10A71A0
 INDIRECT_IMPORTS[0xCB8C26] = 0x10A75F8
+INDIRECT_IMPORTS[0x417FCD] = 0x10A70B0
+INDIRECT_IMPORTS[0x418025] = 0x10A70B0
+INDIRECT_IMPORTS[0x418041] = 0x10A70A4
+INDIRECT_IMPORTS[0x41804C] = 0x10A70A8
+INDIRECT_IMPORTS[0x418BFD] = 0x50050
+INDIRECT_IMPORTS[0x418AF9] = 0x50060
+INDIRECT_IMPORTS[0x418B59] = 0x50070
+INDIRECT_IMPORTS[0x418B29] = 0x50080
+INDIRECT_IMPORTS[0x418DCB] = 0x50060
+INDIRECT_IMPORT_TARGETS = {0x418041: 0x417FB0}
 INDIRECT_IMPORTS[0xF22A61] = 0x10A72C4
 INDIRECT_IMPORTS[0xF22A84] = 0x10A72C4
 INDIRECT_IMPORTS.update({pc: 0x10A7288 for pc in (0xF18210, 0xF1821D)})
@@ -942,8 +969,9 @@ def scan_function_scope(image, root, byte_limit=AUTO_FUNCTION_BYTE_LIMIT,
         if op in ('call', 'jmp') or op in lift.CONDITIONS:
             arg = args[0]
             if arg.type != lift.X86_OP_IMM:
-                if op == 'call' and pc in INDIRECT_IMPORTS:
-                    pending.append(following)
+                if op in ('call', 'jmp') and pc in INDIRECT_IMPORTS:
+                    if op == 'call':
+                        pending.append(following)
                     continue
                 if op == 'call' and pc in INDIRECT_TARGETS:
                     targets = set(INDIRECT_TARGETS[pc])
@@ -1060,7 +1088,7 @@ def discover(image, entry, ranges, stops, imports, limit=None, indirect_targets=
                   and not arg.mem.base and not arg.mem.index
                   and not arg.mem.segment and arg.mem.disp in imports):
                 pass
-            elif op == 'call' and arg.type == lift.X86_OP_REG and pc in INDIRECT_IMPORTS:
+            elif op in ('call', 'jmp') and arg.type == lift.X86_OP_REG and pc in INDIRECT_IMPORTS:
                 pass
             elif op == 'call' and pc in indirect_targets:
                 pending.extend(target for target in indirect_targets[pc] if target not in imports)
@@ -1180,7 +1208,8 @@ def generate_startup(image):
                     slot = args[0].mem.disp if args[0].type == lift.X86_OP_MEM else INDIRECT_IMPORTS[pc]
                     argc = IMPORTS[slot][1]
                     if args[0].type == lift.X86_OP_REG:
-                        body.append(f'if {lift.value(insn, args[0])} != {slot:#x} {{ return Err(format!("unresolved indirect call at {pc:#x}")); }}')
+                        expected = INDIRECT_IMPORT_TARGETS.get(pc, slot)
+                        body.append(f'if {lift.value(insn, args[0])} != {expected:#x} {{ return Err(format!("unresolved indirect call at {pc:#x}")); }}')
                     body += ['r.esp -= 4;', f'm.write32(r.esp, {following:#x});',
                              f'r.eax = m.import({slot:#x}, r.esp + 4, r.ecx)?;',
                              f'r.esp += {(argc+1)*4};', f'pc = {following:#x};']
@@ -1188,7 +1217,12 @@ def generate_startup(image):
                 cleanup = args[0].imm if args else 0
                 body += ['pc = m.read32(r.esp);', f'r.esp += {4+cleanup};']
             elif op == 'jmp':
-                target = args[0].imm
+                if args[0].type == lift.X86_OP_IMM:
+                    target = args[0].imm
+                else:
+                    target = INDIRECT_IMPORTS[pc]
+                    expected = INDIRECT_IMPORT_TARGETS.get(pc, target)
+                    body.append(f'if {lift.value(insn, args[0])} != {expected:#x} {{ return Err(format!("unresolved indirect jump at {pc:#x}")); }}')
                 if target in IMPORTS:
                     argc = IMPORTS[target][1]
                     cleanup = 1 if target in CDECL_IMPORTS else argc + 1

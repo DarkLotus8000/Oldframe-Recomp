@@ -183,6 +183,32 @@ def original(image, initial, entropy, stop=CHECKPOINT, variant=0, previous=0xfff
                 result = 0x1234
             elif name == 'GetCurrentThreadId':
                 result = 0x5678
+            elif name == 'GetVersion':
+                result = 0x00060001
+            elif name == 'QueryActCtxW':
+                arguments = [read(sp+4+n*4) for n in range(7)]
+                if (arguments[:4] != [0x80000010, 0x128b000, 0, 1]
+                        or arguments[5:] != [8, 0]):
+                    raise RuntimeError(f'unexpected original QueryActCtxW arguments {arguments}')
+                write(arguments[4], 0x70003)
+                write(arguments[4]+4, 0)
+                result = 1
+            elif name == 'ActivateActCtx':
+                handle, cookie = read(sp+4), read(sp+8)
+                if handle != 0x70003:
+                    raise RuntimeError(f'unexpected original activation-context handle {handle:#x}')
+                write(cookie, 0x70004)
+                result = 1
+            elif name == 'FindActCtxSectionStringW':
+                arguments = [read(sp+4+n*4) for n in range(5)]
+                if arguments[:4] != [0, 0, 2, 0x10abcc4]:
+                    raise RuntimeError(f'unexpected original FindActCtxSectionStringW arguments {arguments}')
+                result = 0
+            elif name == 'DeactivateActCtx':
+                flags, cookie = read(sp+4), read(sp+8)
+                if flags != 0 or cookie != 0x70004:
+                    raise RuntimeError(f'unexpected original DeactivateActCtx arguments [{flags:#x}, {cookie:#x}]')
+                result = 1
             elif name == 'GetSystemInfo':
                 ptr = read(sp+4)
                 uc.mem_write(ptr, bytes(36))
@@ -219,19 +245,19 @@ def original(image, initial, entropy, stop=CHECKPOINT, variant=0, previous=0xfff
                     raise RuntimeError('unexpected original HeapCreate arguments')
                 result = 0 if runtime_variant == 0 else 0x60000
             elif name == 'GetModuleHandleW':
-                if bytes(uc.mem_read(read(sp+4), 26)).decode('utf-16le') != 'KERNEL32.DLL\0':
+                if bytes(uc.mem_read(read(sp+4), 26)).decode('utf-16le').casefold() != 'kernel32.dll\0':
                     raise RuntimeError('unexpected module name')
                 result = 0 if runtime_variant == 1 else 0x70000000
             elif name == 'GetProcAddress':
                 module = read(sp+4)
                 ptr = read(sp+8)
                 name_bytes = bytes(uc.mem_read(ptr, 32)).split(b'\0')[0]
-                index = [b'FlsAlloc', b'FlsGetValue', b'FlsSetValue', b'FlsFree', b'GetFinalPathNameByHandleW'].index(name_bytes)
+                index = [b'FlsAlloc', b'FlsGetValue', b'FlsSetValue', b'FlsFree', b'GetFinalPathNameByHandleW', b'QueryActCtxW', b'ActivateActCtx', b'FindActCtxSectionStringW', b'DeactivateActCtx', b'InitCommonControlsEx'].index(name_bytes)
                 if (index == 4 and module != 0x90000) or (index != 4 and module != 0x70000000):
                     raise RuntimeError('unexpected module handle')
                 mask = ((0 if runtime_variant in (9,16,18,22,27) else 15) if runtime_variant >= 8 else
                         15 if runtime_variant < 3 else 0 if runtime_variant == 3 else 15 ^ (1 << (runtime_variant-4)))
-                result = 0x50000 + index*16 if index == 4 or mask & (1 << index) else 0
+                result = 0x50000 + index*16 if index >= 4 or mask & (1 << index) else 0
             elif name == 'TlsAlloc':
                 result = (0xffffffff if runtime_variant == 10 else 7) if not tls_allocations else (0xffffffff if runtime_variant == 18 else 8)
                 tls_allocations.append(result)
@@ -1208,9 +1234,15 @@ def main():
         if register_fields:
             actual += ([int(fields[name], 16) for name in register_fields],)
         if actual != expected:
-            names = ('stack', 'frame', 'eax', 'next', 'state@01327000',
+            names = ['stack', 'frame', 'eax', 'next', 'state@01327000',
                      'heap@00080000', 'callbacks', 'dirty-pages', 'calls',
-                      'globals', 'eax-memory', 'stack-fields', 'registers')
+                     'globals']
+            if eax_size:
+                names.append('eax-memory')
+            if stack_fields:
+                names.append('stack-fields')
+            if register_fields:
+                names.append('registers')
             name, got, wanted = next(
                 (name, got, wanted) for name, got, wanted
                 in zip(names, actual, expected) if got != wanted)
@@ -1302,6 +1334,195 @@ def main():
                 WINMAIN_REGISTRATION_GLOBALS,
                 register_fields=('esi',)))
             print('STARTUP_WINMAIN_OLE_READY original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_COMMON_CONTROLS_ENTERED '):
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-common-controls',
+                'WinMain common-controls initialization entry',
+                WINMAIN_REGISTRATION_GLOBALS,
+                stack_ranges=((0, 16),), stack_fields=('args',),
+                register_fields=('esi',)))
+            print('STARTUP_WINMAIN_COMMON_CONTROLS_ENTERED original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_ACTIVATION_CONTEXT_ENTERED '):
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-activation-context',
+                'WinMain activation-context helper entry',
+                WINMAIN_REGISTRATION_GLOBALS,
+                stack_ranges=((0, 16),), stack_fields=('args',),
+                register_fields=('esi',)))
+            print('STARTUP_WINMAIN_ACTIVATION_CONTEXT_ENTERED original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_ACTIVATION_CREATE_ENTERED '):
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-activation-create',
+                'WinMain activation-context creation entry',
+                WINMAIN_REGISTRATION_GLOBALS,
+                stack_ranges=((0, 16),), stack_fields=('args',),
+                register_fields=('esi',)))
+            print('STARTUP_WINMAIN_ACTIVATION_CREATE_ENTERED original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_ACTIVATION_RESOLVE_ENTERED '):
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-activation-resolve',
+                'WinMain QueryActCtxW resolver entry',
+                WINMAIN_REGISTRATION_GLOBALS,
+                stack_ranges=((0, 16),), stack_fields=('args',),
+                register_fields=('esi',)))
+            print('STARTUP_WINMAIN_ACTIVATION_RESOLVE_ENTERED original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_KERNEL32_READY '):
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-kernel32-ready',
+                'WinMain Kernel32 loader return',
+                WINMAIN_REGISTRATION_GLOBALS,
+                stack_ranges=((0, 16),), stack_fields=('args',),
+                register_fields=('esi',)))
+            print('STARTUP_WINMAIN_KERNEL32_READY original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_QUERY_ACTCTX_RESOLVED '):
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-query-actctx-resolved',
+                'WinMain QueryActCtxW resolver return',
+                WINMAIN_REGISTRATION_GLOBALS,
+                stack_ranges=((0, 16),), stack_fields=('args',),
+                register_fields=('esi',)))
+            print('STARTUP_WINMAIN_QUERY_ACTCTX_RESOLVED original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_QUERY_ACTCTX_READY '):
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-query-actctx-ready',
+                'WinMain QueryActCtxW return',
+                WINMAIN_REGISTRATION_GLOBALS,
+                stack_ranges=((0, 16),), stack_fields=('args',),
+                register_fields=('esi',)))
+            print('STARTUP_WINMAIN_QUERY_ACTCTX_READY original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_ACTCTX_ADDREF_ENTERED '):
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-actctx-addref',
+                'WinMain activation-context add-reference entry',
+                WINMAIN_REGISTRATION_GLOBALS,
+                stack_ranges=((0, 16),), stack_fields=('args',),
+                register_fields=('esi',)))
+            print('STARTUP_WINMAIN_ACTCTX_ADDREF_ENTERED original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_ACTCTX_ACTIVATE_ENTERED '):
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-actctx-activate',
+                'WinMain ActivateActCtx thunk entry',
+                WINMAIN_REGISTRATION_GLOBALS,
+                stack_ranges=((0, 16),), stack_fields=('args',),
+                register_fields=('esi',)))
+            print('STARTUP_WINMAIN_ACTCTX_ACTIVATE_ENTERED original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_ACTCTX_ACTIVATED '):
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-actctx-activated',
+                'WinMain activation-context activation return',
+                WINMAIN_REGISTRATION_GLOBALS,
+                stack_ranges=((0, 16),), stack_fields=('args',),
+                register_fields=('esi',)))
+            print('STARTUP_WINMAIN_ACTCTX_ACTIVATED original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_ACTCTX_DLL_PATH_ENTERED '):
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-actctx-dll-path',
+                'WinMain activation-context DLL path helper entry',
+                WINMAIN_REGISTRATION_GLOBALS,
+                stack_ranges=((0, 16),), stack_fields=('args',),
+                register_fields=('esi',)))
+            print('STARTUP_WINMAIN_ACTCTX_DLL_PATH_ENTERED original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_ACTCTX_FIND_ENTERED '):
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-actctx-find',
+                'WinMain FindActCtxSectionStringW thunk entry',
+                WINMAIN_REGISTRATION_GLOBALS,
+                stack_ranges=((0, 16),), stack_fields=('args',),
+                register_fields=('esi',)))
+            print('STARTUP_WINMAIN_ACTCTX_FIND_ENTERED original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_ACTCTX_FIND_READY '):
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-actctx-find-ready',
+                'WinMain FindActCtxSectionStringW return',
+                WINMAIN_REGISTRATION_GLOBALS,
+                stack_ranges=((0, 16),), stack_fields=('args',),
+                register_fields=('esi',)))
+            print('STARTUP_WINMAIN_ACTCTX_FIND_READY original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_ACTCTX_CLEANUP_ENTERED '):
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-actctx-cleanup',
+                'WinMain activation-context cleanup entry',
+                WINMAIN_REGISTRATION_GLOBALS,
+                stack_ranges=((0, 16),), stack_fields=('args',),
+                register_fields=('esi',)))
+            print('STARTUP_WINMAIN_ACTCTX_CLEANUP_ENTERED original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_ACTCTX_DEACTIVATE_ENTERED '):
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-actctx-deactivate',
+                'WinMain DeactivateActCtx thunk entry',
+                WINMAIN_REGISTRATION_GLOBALS,
+                stack_ranges=((0, 16),), stack_fields=('args',),
+                register_fields=('esi',)))
+            print('STARTUP_WINMAIN_ACTCTX_DEACTIVATE_ENTERED original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_ACTCTX_DEACTIVATE_CALL_ENTERED '):
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-actctx-deactivate-call',
+                'WinMain DeactivateActCtx call entry',
+                WINMAIN_REGISTRATION_GLOBALS,
+                stack_ranges=((0, 16),), stack_fields=('args',),
+                register_fields=('esi',)))
+            print('STARTUP_WINMAIN_ACTCTX_DEACTIVATE_CALL_ENTERED original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_ACTCTX_DEACTIVATED '):
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-actctx-deactivated',
+                'WinMain activation-context deactivation return',
+                WINMAIN_REGISTRATION_GLOBALS,
+                stack_ranges=((0, 16),), stack_fields=('args',),
+                register_fields=('esi',)))
+            print('STARTUP_WINMAIN_ACTCTX_DEACTIVATED original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_ACTCTX_INITIALIZED '):
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-actctx-initialized',
+                'WinMain activation-context initialization return',
+                WINMAIN_REGISTRATION_GLOBALS,
+                stack_ranges=((0, 16),), stack_fields=('args',),
+                register_fields=('esi',)))
+            print('STARTUP_WINMAIN_ACTCTX_INITIALIZED original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_ACTCTX_WRAPPER_READY '):
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-actctx-wrapper-ready',
+                'WinMain activation-context wrapper return',
+                WINMAIN_REGISTRATION_GLOBALS,
+                stack_ranges=((0, 16),), stack_fields=('args',),
+                register_fields=('esi',)))
+            print('STARTUP_WINMAIN_ACTCTX_WRAPPER_READY original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_COMMON_CONTROLS_RESOLVE_ENTERED '):
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-common-controls-resolve',
+                'WinMain InitCommonControlsEx resolver entry',
+                WINMAIN_REGISTRATION_GLOBALS,
+                stack_ranges=((0, 16),), stack_fields=('args',),
+                register_fields=('esi',)))
+            print('STARTUP_WINMAIN_COMMON_CONTROLS_RESOLVE_ENTERED original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_COMMON_CONTROLS_RESOLVED '):
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-common-controls-resolved',
+                'WinMain InitCommonControlsEx resolver return',
+                WINMAIN_REGISTRATION_GLOBALS,
+                stack_ranges=((0, 16),), stack_fields=('args',),
+                register_fields=('esi',)))
+            print('STARTUP_WINMAIN_COMMON_CONTROLS_RESOLVED original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_SUBSYSTEM_TABLE_READY '):
             visited.update(verify_global_checkpoint(

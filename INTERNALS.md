@@ -2638,3 +2638,45 @@ and 18 generator tests pass. The successful body of `00CB8BC0` is the next
 bounded slice. Its assertion paths, API-failure paths, the factory allocation
 failure at `00CA912F`, and continuation after the still-bounded virtual call at
 `006C4839` remain explicit unresolved variants.
+
+## Semaphore, OLE, and common-controls entry (2026-12-03)
+
+The successful path inside the vtable `+94h` target `00CB8BC0` now executes as
+translated original code through entry to `00CB2820`. The PE import table and
+the fresh persistent IDA Pro 9.5 database establish the calls precisely:
+
+- `CreateSemaphoreW(NULL, 1, 1, L"Evolution_Refresh")` stores its handle at
+  object offset `0x110`;
+- `OleInitialize(NULL)` stores whether the result equals `S_OK` at object
+  offset `0x108`;
+- the method constructs an `INITCOMMONCONTROLSEX` value with size `8` and
+  class mask `0x6FF`, then passes it to `00CB2820`;
+- `00CB2820` performs activation-context handling and resolves and calls
+  `InitCommonControlsEx`. Its return, cleanup paths, and subsequent
+  `Riched20.dll` load remain the next bounded slice.
+
+The Rust and Unicorn fixtures both validate the exact semaphore and OLE call
+arguments and supply deterministic results. Those substitutes are verification
+fixtures and do not implement production synchronization or COM lifetimes.
+`STARTUP_WINMAIN_SEMAPHORE_READY`, `STARTUP_WINMAIN_OLE_READY`, and
+`STARTUP_WINMAIN_COMMON_CONTROLS_ENTERED` all match original x86. The latest
+checkpoint also compares the 16-byte call-frame slice, ESI object register,
+globals, heap, callbacks, host calls, and all modified memory pages.
+
+The reusable IDA database is
+`C:\Tools\IDA-Databases\Warframe-U5.1.i64`. Headless MCP disassembly and
+Hex-Rays decompilation succeeded for `00CB8BC0`, `00CB2820`, `00D473E0`,
+`00CB1C60`, and wrapper `006C4820`; the database lease was then closed cleanly.
+Focused IDA evidence confirms that `006C4820` calls vtable slots `+94h` and
+`+98h` in sequence. Slot `+98h` resolves to `00CB1C60`, which invokes slot
+`+C4h`, conditionally calls `ShowWindow`, invokes `+C4h` again, and then calls
+`00D48A80`. These structural facts do not yet justify speculative class or
+method names.
+
+The complete debug differential replay passes 320 original-x86 comparisons
+and exercises every one of the 48,359 admitted instructions. All 18 generator
+tests pass; the separate Rust suite remains 21 tests. Mismatch field names are
+now assembled from the comparisons actually enabled, so optional EAX-memory,
+stack-field, and register failures are labeled correctly. Continue by
+translating the successful `00CB2820` path, then the rich-edit load and
+`00D473E0`, before returning to vtable offset `+98h`.

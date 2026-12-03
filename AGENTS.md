@@ -31,6 +31,10 @@ restrictions.
 - Original executable `D:\Warframe 2012\Warframe.exe`. The verified PE32
   build label is `2012.12.31.16.20`. See `INTERNALS.md` for the reference
   hash, addresses, and host interfaces.
+- Persistent IDA Pro 9.5 database
+  `C:\Tools\IDA-Databases\Warframe-U5.1.i64`. Reuse this fully analyzed
+  database for headless disassembly and Hex-Rays work; do not recreate it or
+  repeat initial autoanalysis, and close MCP database leases when finished.
 - Installation root `D:\Warframe 2012`. The archive files and their
   `.toc` indexes are under `D:\Warframe 2012\Cache.Windows`.
 - Use the native Windows environment for game-file access and Win32
@@ -67,8 +71,9 @@ after all 2,290 logical constructors. Its module-handle, handler, and multimedia
  timer initialization, timing callback, command-line string, all nine subsystem
  registration groups, the subsystem-table return, and entry to `00CA9110` now
  match original x86 through object construction and the first indirect virtual
- target at `00CB8BC0`, with 317 comparisons covering all 48,331 admitted
- instructions. Continuous engine startup,
+ target at `00CB8BC0`. Its named semaphore and OLE initialization now match
+ through entry to the original common-controls helper at `00CB2820`, with 320
+ comparisons covering all 48,359 admitted instructions. Continuous engine startup,
 WinMain, and the title screen remain unverified. Read `README.md` and
 `INTERNALS.md` before extending the lift.
 
@@ -119,11 +124,11 @@ target\release\warframe-u51-decoder-recomp.exe "D:\Warframe 2012" --window
 
 ## Next milestone
 
-Continue the bounded original U5.1 startup path inside the first virtual target
-at `00CB8BC0`. Its caller dispatches through vtable offset `94h` with the
-constructed object in ECX and two verified arguments. Admit its successful
-initialization path, including the semaphore, library load, and `00D473E0`
-child, while retaining assertion and API-failure variants. Then return through
+Continue the bounded original U5.1 startup path inside common-controls helper
+`00CB2820`, called by the first virtual target at `00CB8BC0`. Admit its
+activation-context and `InitCommonControlsEx` success path, then continue
+through the `Riched20.dll` load and `00D473E0` child while retaining assertion
+and API-failure variants. Then return through
 `006C4820`, verify offset `98h`, and continue toward virtual slots `8` and `4`
 and the run loop. Keep the cache path as a regression check.
 

@@ -316,6 +316,8 @@ def validate_signed_branches(instructions):
     for insn in instructions:
         if insn.mnemonic in ('jge', 'jl', 'jns'):
             previous = by_end.get(insn.address)
+            while previous is not None and previous.mnemonic in ('mov', 'lea'):
+                previous = by_end.get(previous.address)
             producers = ('cmp',) if insn.mnemonic in ('jge', 'jl') else ('test', 'inc', 'dec')
             if previous is None or previous.mnemonic not in producers or insn.address in direct_targets:
                 raise ValueError(f'unsupported signed flag producer at {insn.address:#x}')

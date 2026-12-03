@@ -145,6 +145,10 @@ class DiscoveryTests(unittest.TestCase):
         code = bytes.fromhex('83f8247c00c3')
         self.assertEqual(len(discover(pe(code), 0x401000,
                                      [(0x401000, 0x401006)], set(), {})), 3)
+        # MOV and LEA preserve the producer's flags.
+        code = bytes.fromhex('85c08b4424048d4c24087900c3')
+        self.assertEqual(len(discover(pe(code), 0x401000,
+                                     [(0x401000, 0x40100d)], set(), {})), 5)
     def test_calls_branches_and_unreachable_bytes(self):
         # call +3; jmp +3; unreachable int3; xor eax,eax; ret
         image = pe(bytes.fromhex('e803000000eb03cc31c0c3'))
