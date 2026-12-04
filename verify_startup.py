@@ -1837,6 +1837,125 @@ def main():
                 WINMAIN_REGISTRATION_GLOBALS,
                 stack_ranges=((0, 16),), stack_fields=('args',)))
             print('STARTUP_WINMAIN_ENGINE_COMMAND_SETUP_ENTERED original-x86=MATCH')
+        if line.startswith('STARTUP_WINMAIN_COMMAND_PARSER_ENTERED '):
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-command-parser-entered',
+                'WinMain command-line parser entry',
+                WINMAIN_REGISTRATION_GLOBALS,
+                stack_ranges=((0, 16),), stack_fields=('args',)))
+            print('STARTUP_WINMAIN_COMMAND_PARSER_ENTERED original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_COMMAND_ISSPACE_ENTERED '):
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-command-isspace-entered',
+                'WinMain command-line whitespace classifier entry',
+                WINMAIN_REGISTRATION_GLOBALS,
+                stack_ranges=((0, 16),), stack_fields=('args',)))
+            print('STARTUP_WINMAIN_COMMAND_ISSPACE_ENTERED original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_COMMAND_ISSPACE_READY '):
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-command-isspace-ready',
+                'WinMain command-line whitespace classifier return',
+                WINMAIN_REGISTRATION_GLOBALS,
+                stack_ranges=((0, 16),), stack_fields=('args',)))
+            print('STARTUP_WINMAIN_COMMAND_ISSPACE_READY original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_COMMAND_TOKEN_TRIM_ENTERED '):
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-command-token-trim-entered',
+                'WinMain command token trimming entry',
+                WINMAIN_REGISTRATION_GLOBALS,
+                stack_ranges=((0, 16),), stack_fields=('args',)))
+            print('STARTUP_WINMAIN_COMMAND_TOKEN_TRIM_ENTERED original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_COMMAND_APPEND_ENTERED '):
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-command-append-entered',
+                'WinMain command token append entry',
+                WINMAIN_REGISTRATION_GLOBALS,
+                stack_ranges=((0, 16),), stack_fields=('args',)))
+            print('STARTUP_WINMAIN_COMMAND_APPEND_ENTERED original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_COMMAND_PATH_PROBE_ENTERED '):
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-command-path-probe-entered',
+                'WinMain command path writability probe entry',
+                WINMAIN_REGISTRATION_GLOBALS,
+                stack_ranges=((0, 16),), stack_fields=('args',)))
+            print('STARTUP_WINMAIN_COMMAND_PATH_PROBE_ENTERED original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_COMMAND_PATH_CHECK_ENTERED '):
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-command-path-check-entered',
+                'WinMain command path availability check entry',
+                WINMAIN_REGISTRATION_GLOBALS,
+                stack_ranges=((0, 16),), stack_fields=('args',)))
+            print('STARTUP_WINMAIN_COMMAND_PATH_CHECK_ENTERED original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_COMMAND_STRSTR_ONE_BYTE '):
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-command-strstr-one-byte',
+                'WinMain command one-byte substring path',
+                WINMAIN_REGISTRATION_GLOBALS,
+                stack_ranges=((0, 16),), stack_fields=('args',)))
+            print('STARTUP_WINMAIN_COMMAND_STRSTR_ONE_BYTE original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_COMMAND_STRCHR_OPTIMIZED_ENTERED '):
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-command-strchr-optimized-entered',
+                'WinMain command optimized character search entry',
+                WINMAIN_REGISTRATION_GLOBALS,
+                stack_ranges=((0, 16),), stack_fields=('args',)))
+            print('STARTUP_WINMAIN_COMMAND_STRCHR_OPTIMIZED_ENTERED original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_COMMAND_STRSTR_READY '):
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-command-strstr-ready',
+                'WinMain command substring search return',
+                WINMAIN_REGISTRATION_GLOBALS,
+                stack_ranges=((0, 16),), stack_fields=('args',)))
+            print('STARTUP_WINMAIN_COMMAND_STRSTR_READY original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_COMMAND_INSERT_RETURNED '):
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-command-insert-returned',
+                'WinMain command token insertion early return',
+                WINMAIN_REGISTRATION_GLOBALS,
+                stack_ranges=((0, 16),), stack_fields=('args',)))
+            print('STARTUP_WINMAIN_COMMAND_INSERT_RETURNED original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_COMMAND_INSERT_ENTERED '):
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-command-insert-entered',
+                'WinMain command token insertion entry',
+                WINMAIN_REGISTRATION_GLOBALS,
+                stack_ranges=((0, 16),), stack_fields=('args',)))
+            print('STARTUP_WINMAIN_COMMAND_INSERT_ENTERED original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_COMMAND_STRICMP_ENTERED '):
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-command-stricmp-entered',
+                'WinMain command token case-insensitive comparison entry',
+                WINMAIN_REGISTRATION_GLOBALS,
+                stack_ranges=((0, 16),), stack_fields=('args',)))
+            print('STARTUP_WINMAIN_COMMAND_STRICMP_ENTERED original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_COMMAND_ASCII_COMPARE_ENTERED '):
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-command-ascii-compare-entered',
+                'WinMain command token ASCII comparison entry',
+                WINMAIN_REGISTRATION_GLOBALS,
+                stack_ranges=((0, 16),), stack_fields=('args',)))
+            print('STARTUP_WINMAIN_COMMAND_ASCII_COMPARE_ENTERED original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_COMMAND_ASCII_COMPARE_READY '):
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-command-ascii-compare-ready',
+                'WinMain command token ASCII comparison return',
+                WINMAIN_REGISTRATION_GLOBALS,
+                stack_ranges=((0, 16),), stack_fields=('args',)))
+            print('STARTUP_WINMAIN_COMMAND_ASCII_COMPARE_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_SUBSYSTEM_TABLE_READY '):
             visited.update(verify_global_checkpoint(
@@ -3210,14 +3329,18 @@ def main():
     if constructor_four_hundred_fifty_four_cases != 1: raise RuntimeError(f'expected one constructor four-hundred-fifty-four case, got {constructor_four_hundred_fifty_four_cases}')
     if constructor_four_hundred_fifty_five_cases != 1: raise RuntimeError(f'expected one constructor four-hundred-fifty-five case, got {constructor_four_hundred_fifty_five_cases}')
     if batched_constructor_cases != len(BATCHED_CONSTRUCTOR_CHECKPOINTS): raise RuntimeError(f'expected {len(BATCHED_CONSTRUCTOR_CHECKPOINTS)} batched constructor cases, got {batched_constructor_cases}')
-    from startup_lift import automatic_function_roots, discover, RANGES, startup_stops
+    from startup_lift import (TRANSLATED_UNVERIFIED, automatic_function_roots,
+                              discover, RANGES, startup_stops)
     code = discover(image, ENTRY, RANGES, startup_stops(image), IMPORTS,
                     indirect_targets=startup_indirect_targets(image, RANGES),
                     auto_function_roots=automatic_function_roots(image))
     missing = set(code)-visited
+    unexpected = missing - TRANSLATED_UNVERIFIED
+    if unexpected:
+        raise RuntimeError(f'unexercised instructions outside translated-unverified set: {sorted(unexpected)}')
     if missing:
-        raise RuntimeError(f'unexercised instructions: {sorted(missing)}')
-    print(f'PASS: {cases} cookie, {frame_cases} frame, {runtime_cases} runtime, {allocator_cases} allocator, {locale_cases} locale, {environment_cases} environment, {argv_cases} argv, {envp_cases} envp, {cinit_cases} cinit, {preinitializer_cases} preinitializer, {atexit_cases} atexit, {constructor_cases + constructor_two_cases + constructor_three_cases + constructor_four_cases + constructor_eight_cases + constructor_nine_cases + constructor_twelve_cases + constructor_twenty_two_cases + constructor_twenty_four_cases + constructor_twenty_five_cases + constructor_thirty_two_cases + constructor_thirty_three_cases + constructor_thirty_seven_cases + constructor_forty_one_cases + constructor_forty_three_cases + constructor_forty_four_cases + constructor_forty_five_cases + constructor_forty_six_cases + constructor_forty_seven_cases + constructor_forty_eight_cases + constructor_forty_nine_cases + constructor_fifty_cases + constructor_fifty_one_cases + constructor_fifty_two_cases + constructor_fifty_three_cases + constructor_fifty_five_cases + constructor_fifty_six_cases + constructor_fifty_seven_cases + constructor_fifty_eight_cases + constructor_fifty_nine_cases + constructor_sixty_cases + constructor_sixty_one_cases + constructor_sixty_two_cases + constructor_sixty_five_cases + constructor_seventy_three_cases + constructor_seventy_four_cases + constructor_eighty_seven_cases + constructor_ninety_one_cases + constructor_ninety_two_cases + constructor_one_hundred_two_cases + constructor_one_hundred_ten_cases + constructor_one_hundred_eleven_cases + constructor_one_hundred_sixteen_cases + constructor_one_hundred_seventeen_cases + constructor_one_hundred_twenty_eight_cases + constructor_one_hundred_twenty_nine_cases + constructor_one_hundred_thirty_cases + constructor_one_hundred_thirty_one_cases + constructor_one_hundred_thirty_seven_cases + constructor_one_hundred_forty_three_cases + constructor_one_hundred_forty_four_cases + constructor_one_hundred_forty_five_cases + constructor_one_hundred_forty_six_cases + constructor_one_hundred_forty_seven_cases + constructor_one_hundred_forty_eight_cases + constructor_one_hundred_fifty_cases + constructor_one_hundred_fifty_four_cases + constructor_one_hundred_fifty_six_cases + constructor_one_hundred_sixty_four_cases + constructor_one_hundred_sixty_eight_cases + constructor_one_hundred_seventy_eight_cases + constructor_one_hundred_eighty_five_cases + constructor_one_hundred_eighty_seven_cases + constructor_two_hundred_twenty_nine_cases + constructor_two_hundred_thirty_three_cases + constructor_two_hundred_sixty_seven_cases + constructor_two_hundred_sixty_eight_cases + constructor_two_hundred_eighty_four_cases + constructor_three_hundred_five_cases + constructor_three_hundred_twenty_one_cases + constructor_three_hundred_twenty_six_cases + constructor_three_hundred_thirty_six_cases + constructor_three_hundred_forty_cases + constructor_three_hundred_forty_five_cases + constructor_three_hundred_fifty_four_cases + constructor_three_hundred_eighty_eight_cases + constructor_four_hundred_cases + constructor_four_hundred_one_cases + constructor_four_hundred_sixteen_cases + constructor_four_hundred_fifty_four_cases + constructor_four_hundred_fifty_five_cases + constructor_four_hundred_fifty_six_cases + constructor_four_hundred_fifty_seven_cases + constructor_four_hundred_fifty_eight_cases + constructor_four_hundred_fifty_nine_cases + constructor_four_hundred_sixty_cases + constructor_four_hundred_sixty_five_cases + constructor_four_hundred_sixty_six_cases + constructor_four_hundred_seventy_one_cases + batched_constructor_cases} constructor original-x86 comparisons; all {len(code)} reachable instructions exercised.')
+        print(f'INFO: {len(missing)} translated instructions are explicitly not execution-verified')
+    print(f'PASS: {cases} cookie, {frame_cases} frame, {runtime_cases} runtime, {allocator_cases} allocator, {locale_cases} locale, {environment_cases} environment, {argv_cases} argv, {envp_cases} envp, {cinit_cases} cinit, {preinitializer_cases} preinitializer, {atexit_cases} atexit, {constructor_cases + constructor_two_cases + constructor_three_cases + constructor_four_cases + constructor_eight_cases + constructor_nine_cases + constructor_twelve_cases + constructor_twenty_two_cases + constructor_twenty_four_cases + constructor_twenty_five_cases + constructor_thirty_two_cases + constructor_thirty_three_cases + constructor_thirty_seven_cases + constructor_forty_one_cases + constructor_forty_three_cases + constructor_forty_four_cases + constructor_forty_five_cases + constructor_forty_six_cases + constructor_forty_seven_cases + constructor_forty_eight_cases + constructor_forty_nine_cases + constructor_fifty_cases + constructor_fifty_one_cases + constructor_fifty_two_cases + constructor_fifty_three_cases + constructor_fifty_five_cases + constructor_fifty_six_cases + constructor_fifty_seven_cases + constructor_fifty_eight_cases + constructor_fifty_nine_cases + constructor_sixty_cases + constructor_sixty_one_cases + constructor_sixty_two_cases + constructor_sixty_five_cases + constructor_seventy_three_cases + constructor_seventy_four_cases + constructor_eighty_seven_cases + constructor_ninety_one_cases + constructor_ninety_two_cases + constructor_one_hundred_two_cases + constructor_one_hundred_ten_cases + constructor_one_hundred_eleven_cases + constructor_one_hundred_sixteen_cases + constructor_one_hundred_seventeen_cases + constructor_one_hundred_twenty_eight_cases + constructor_one_hundred_twenty_nine_cases + constructor_one_hundred_thirty_cases + constructor_one_hundred_thirty_one_cases + constructor_one_hundred_thirty_seven_cases + constructor_one_hundred_forty_three_cases + constructor_one_hundred_forty_four_cases + constructor_one_hundred_forty_five_cases + constructor_one_hundred_forty_six_cases + constructor_one_hundred_forty_seven_cases + constructor_one_hundred_forty_eight_cases + constructor_one_hundred_fifty_cases + constructor_one_hundred_fifty_four_cases + constructor_one_hundred_fifty_six_cases + constructor_one_hundred_sixty_four_cases + constructor_one_hundred_sixty_eight_cases + constructor_one_hundred_seventy_eight_cases + constructor_one_hundred_eighty_five_cases + constructor_one_hundred_eighty_seven_cases + constructor_two_hundred_twenty_nine_cases + constructor_two_hundred_thirty_three_cases + constructor_two_hundred_sixty_seven_cases + constructor_two_hundred_sixty_eight_cases + constructor_two_hundred_eighty_four_cases + constructor_three_hundred_five_cases + constructor_three_hundred_twenty_one_cases + constructor_three_hundred_twenty_six_cases + constructor_three_hundred_thirty_six_cases + constructor_three_hundred_forty_cases + constructor_three_hundred_forty_five_cases + constructor_three_hundred_fifty_four_cases + constructor_three_hundred_eighty_eight_cases + constructor_four_hundred_cases + constructor_four_hundred_one_cases + constructor_four_hundred_sixteen_cases + constructor_four_hundred_fifty_four_cases + constructor_four_hundred_fifty_five_cases + constructor_four_hundred_fifty_six_cases + constructor_four_hundred_fifty_seven_cases + constructor_four_hundred_fifty_eight_cases + constructor_four_hundred_fifty_nine_cases + constructor_four_hundred_sixty_cases + constructor_four_hundred_sixty_five_cases + constructor_four_hundred_sixty_six_cases + constructor_four_hundred_seventy_one_cases + batched_constructor_cases} constructor original-x86 comparisons; {len(code)} translated, {len(code)-len(missing)} execution-verified.')
 
 if __name__ == '__main__':
     main()

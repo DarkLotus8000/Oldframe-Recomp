@@ -516,6 +516,12 @@ def main():
     parser.add_argument("executable", type=Path)
     parser.add_argument("--startup-report", type=Path,
                         help="write startup discovery metrics and unresolved targets as JSON")
+    parser.add_argument("--analysis-index", type=Path,
+                        help="cached executable-wide IDA dependency index")
+    parser.add_argument("--analysis-expand", type=int, default=0,
+                        help="admit at most this many indexed dependency functions")
+    parser.add_argument("--analysis-cache", type=Path,
+                        help="persistent dependency-worklist cache")
     args = parser.parse_args()
     target = Path(__file__).resolve().parent / "src" / "lifted.rs"
     try:
@@ -523,7 +529,8 @@ def main():
         source = "\n".join(generate(image)) + "\n"
         from startup_lift import generate_startup
         startup_report = {}
-        startup = generate_startup(image, startup_report)
+        startup = generate_startup(image, startup_report, args.analysis_index,
+                                   args.analysis_expand, args.analysis_cache)
         write_text_if_changed(target.with_name("startup_lifted.rs"), startup)
         write_text_if_changed(target, source)
         if args.startup_report:

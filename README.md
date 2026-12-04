@@ -157,6 +157,10 @@ output, add `--startup-report target\startup-discovery.json` to `lift.py`.
 call index exported from the persistent IDA database. Coverage reports keep
 discovered, translated, and original-x86 execution-verified instruction counts
 separate.
+The same index can drive translation with `--analysis-index`; use
+`--analysis-cache` for its persistent cycle-safe worklist and
+`--analysis-expand N` for bounded automatic admission. Unsupported forms are
+ranked by the recognized instruction coverage they block.
 Run `target\release\warframe-u51-decoder-recomp.exe . --startup`
 for the compiled checkpoint alone. See [INTERNALS.md](INTERNALS.md) for the
 deterministic Windows API fixtures, verified state changes, and next boundary.

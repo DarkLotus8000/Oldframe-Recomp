@@ -203,6 +203,15 @@ class DiscoveryTests(unittest.TestCase):
                          auto_function_roots=(0x401000, 0x401010))
         self.assertEqual(set(found), {0x401000, 0x401010})
 
+    def test_verified_returning_call_site_admits_only_its_continuation(self):
+        code = bytearray(b'\x90' * 0x30)
+        code[0:6] = bytes.fromhex('e80b000000c3')
+        code[0x10:0x16] = bytes.fromhex('e8eb0f0000c3')
+        addresses, boundaries = scan_function_scope(
+            pe(code), 0x401000, 0x100, returning_call_sites=(0x401000,))
+        self.assertIn(0x401005, addresses)
+        self.assertEqual(boundaries, {0x401010})
+
     def test_discovery_report_separates_translation_from_execution_verification(self):
         report = {}
         found = discover(pe(bytes.fromhex('31c0c3')), 0x401000,

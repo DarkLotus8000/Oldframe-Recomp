@@ -73,10 +73,11 @@ after all 2,290 logical constructors. Its module-handle, handler, and multimedia
  match original x86 through object construction and the first indirect virtual
  target at `00CB8BC0`. Its named semaphore, OLE, activation-context,
  common-controls, and RichEdit initialization now match through entry to
- `00D473E0` and its engine-core child `00CAD420`, with 363 comparisons covering
- all 49,328 admitted instructions. The bounded path completes executable-path
- normalization, path assembly/reallocation, and returns to `00CAD420` at
- `00CAD492`. Continuous engine startup,
+ `00D473E0` and its engine-core child `00CAD420`, with 368 comparisons. The bounded path completes executable-path
+ normalization, path assembly/reallocation, creates the engine mutex, initializes
+ TLS, names the thread, and enters command setup at `00CAD0A0`. It contains
+ 49,450 translated instructions: 49,430 are execution-verified and 20 are
+ explicitly translated-but-unverified. Continuous engine startup,
 WinMain, and the title screen remain unverified. Read `README.md` and
 `INTERNALS.md` before extending the lift.
 
@@ -161,6 +162,24 @@ Use bulk IDA exports, PE metadata, and legitimate matching PDB or FLIRT evidence
 when they reduce repeated analysis. Symbols and signatures identify candidates;
 they do not replace behavioral verification. Keep production runtime imports
 and memory management separate from deterministic verification fixtures.
+
+The local REA server is `rea-agents` 6.10.1. `REA_ANALYSIS_PROVIDER=ida` and
+`REA_IDA_MCP_CONFIG=C:\Users\Arch\rea\ida-mcp.json`; the adapter runs
+`idalib-mcp --stdio --max-workers 1` headlessly. REA `binary_session` with
+`refresh_candidates=true` is the lightweight provider check: both `ida` and
+`ghidra` must report available. Ghidra uses
+`GHIDRA_INSTALL_DIR=C:\Tools\ghidra_12.2_PUBLIC` and JDK 25 from `JAVA_HOME`.
+
+For indexed discovery, export `target\ida-analysis.json` with
+`tools\export_ida_analysis.py` from the persistent database, then run:
+
+```cmd
+py lift.py --analysis-index target\ida-analysis.json --analysis-cache target\analysis-worklist-cache.json --startup-report target\startup-discovery.json "D:\Warframe 2012\Warframe.exe"
+```
+
+`--analysis-expand N` schedules at most N indexed dependencies for conservative
+automatic admission. Review its unsupported and translated-but-unverified
+reports before raising the bound. The cache is disposable and identity-keyed.
 
 Keep production launch behavior separate from deterministic verification. A
 production game mode must preserve the process command line and the original

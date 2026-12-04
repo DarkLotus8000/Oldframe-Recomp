@@ -2790,3 +2790,51 @@ tests and 22 Rust tests pass. The last verified checkpoint is
 `STARTUP_WINMAIN_ENGINE_PATH_COMPLETE` at `00CAD492`; continue inside
 `00CAD420` from that address. The 29 explicitly bounded alternate path blocks,
 indirect control flow, and production host implementations remain unverified.
+
+## Engine mutex, command setup, and indexed dependency planning (2026-12-04)
+
+Continuous translated execution now creates the original named mutex, checks
+the existing-instance result, initializes the TLS error state, and names the
+thread before entering the original command-line/log setup at `00CAD0A0`.
+`STARTUP_WINMAIN_ENGINE_COMMAND_SETUP_ENTERED` matches original x86 with the
+existing register, stack, global, heap, pointer, callback, and whole-memory
+modified-page comparisons. Rust and Unicorn provide matching deterministic
+fixtures for `CreateMutexW`, `GetLastError`, `CloseHandle`, and the thread-name
+exception helper. These are verifier fixtures, not production WinAPI behavior.
+The next substantial translated child is `0041A2B0`, which parses and owns the
+original command line; it must remain original code rather than a success stub.
+
+`analysis_index.py` now consumes the executable-wide IDA export as a direct
+dependency source. Its breadth-first worklist handles recursive strongly
+connected components, records missing targets, caches plans by executable and
+index identity, and ranks unsupported forms by recognized instruction coverage
+blocked. From `00CAD0A0`, the existing index yields 165 recognized functions,
+two dependency cycles, and 25 unresolved targets. A bounded eight-function
+admission trial remained at 49,450 translated instructions and reported the
+unresolved indirect call through `0128D438` in the 116-instruction function
+`00417630` as the largest blocker. This is an actionable boundary, not accepted
+semantics. Cold and cached generation remain about 6.2-6.4 seconds because
+decoding and code generation now dominate the small dependency traversal.
+
+IDA export format 2 adds executable identity and per-site indirect target
+records so subsequent exports can feed resolved switch, vtable, and call-table
+edges into discovery. The existing format-1 cache remains readable. Alternative
+empty-input and multibyte branches in `0043FEB0` account for 17 generated
+instructions not reached by the current ASCII startup fixture. They are
+explicitly translated-but-unverified rather than weakening the verified
+baseline or blocking unrelated translation.
+
+REA 6.10.1 was rechecked with `binary_session(refresh_candidates=true)`.
+Headless IDA and Ghidra both report available. IDA uses
+`C:\Users\Arch\rea\ida-mcp.json` (`idalib-mcp --stdio --max-workers 1`), while
+Ghidra uses `C:\Tools\ghidra_12.2_PUBLIC` with JDK 25. The persistent IDA
+database remains `C:\Tools\IDA-Databases\Warframe-U5.1.i64`; close leases after
+focused queries.
+
+
+The complete debug differential replay passes 368 named original-x86 matches.
+It reports 49,450 translated instructions, 49,430 execution-verified instructions,
+and 20 explicitly translated-but-unverified instructions. All 25 Python generator
+and analysis-index tests pass. The last verified checkpoint is
+`STARTUP_WINMAIN_ENGINE_COMMAND_SETUP_ENTERED` at `00CAD0A0`; next admit the
+original `0041A2B0` command-line parser and its dependency closure.

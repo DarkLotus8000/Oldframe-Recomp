@@ -1328,6 +1328,21 @@ pub fn run_checkpoints() -> Result<(), String> {
     run_batch_state_checkpoint("STARTUP_WINMAIN_ENGINE_TLS_READY", "winmain-engine-tls-ready", 0xcad565)?;
     run_batch_state_checkpoint("STARTUP_WINMAIN_ENGINE_THREAD_NAMED", "winmain-engine-thread-named", 0xcad56f)?;
     run_batch_state_checkpoint("STARTUP_WINMAIN_ENGINE_COMMAND_SETUP_ENTERED", "winmain-engine-command-setup-entered", 0xcad0a0)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_COMMAND_PARSER_ENTERED", "winmain-command-parser-entered", 0x41a2b0)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_COMMAND_ISSPACE_ENTERED", "winmain-command-isspace-entered", 0xf19a0c)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_COMMAND_ISSPACE_READY", "winmain-command-isspace-ready", 0x41a3d5)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_COMMAND_TOKEN_TRIM_ENTERED", "winmain-command-token-trim-entered", 0x415de0)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_COMMAND_APPEND_ENTERED", "winmain-command-append-entered", 0x416f10)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_COMMAND_PATH_PROBE_ENTERED", "winmain-command-path-probe-entered", 0x419fa0)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_COMMAND_PATH_CHECK_ENTERED", "winmain-command-path-check-entered", 0x444750)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_COMMAND_STRSTR_ONE_BYTE", "winmain-command-strstr-one-byte", 0xf177ed)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_COMMAND_STRCHR_OPTIMIZED_ENTERED", "winmain-command-strchr-optimized-entered", 0xf18ad6)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_COMMAND_STRSTR_READY", "winmain-command-strstr-ready", 0x41adaf)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_COMMAND_INSERT_RETURNED", "winmain-command-insert-returned", 0x41a6a5)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_COMMAND_INSERT_ENTERED", "winmain-command-insert-entered", 0x41a180)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_COMMAND_STRICMP_ENTERED", "winmain-command-stricmp-entered", 0xf1922a)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_COMMAND_ASCII_COMPARE_ENTERED", "winmain-command-ascii-compare-entered", 0xf19131)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_COMMAND_ASCII_COMPARE_READY", "winmain-command-ascii-compare-ready", 0x41a1b2)?;
     run_allocator_checkpoints()?;
     run_locale_checkpoints()?;
     Ok(())
@@ -1453,6 +1468,21 @@ fn selected_checkpoint_spec(label: &str) -> Option<(&'static str, u32)> {
         "STARTUP_WINMAIN_ENGINE_TLS_READY" => ("winmain-engine-tls-ready", 0xcad565),
         "STARTUP_WINMAIN_ENGINE_THREAD_NAMED" => ("winmain-engine-thread-named", 0xcad56f),
         "STARTUP_WINMAIN_ENGINE_COMMAND_SETUP_ENTERED" => ("winmain-engine-command-setup-entered", 0xcad0a0),
+        "STARTUP_WINMAIN_COMMAND_PARSER_ENTERED" => ("winmain-command-parser-entered", 0x41a2b0),
+        "STARTUP_WINMAIN_COMMAND_ISSPACE_ENTERED" => ("winmain-command-isspace-entered", 0xf19a0c),
+        "STARTUP_WINMAIN_COMMAND_ISSPACE_READY" => ("winmain-command-isspace-ready", 0x41a3d5),
+        "STARTUP_WINMAIN_COMMAND_TOKEN_TRIM_ENTERED" => ("winmain-command-token-trim-entered", 0x415de0),
+        "STARTUP_WINMAIN_COMMAND_APPEND_ENTERED" => ("winmain-command-append-entered", 0x416f10),
+        "STARTUP_WINMAIN_COMMAND_PATH_PROBE_ENTERED" => ("winmain-command-path-probe-entered", 0x419fa0),
+        "STARTUP_WINMAIN_COMMAND_PATH_CHECK_ENTERED" => ("winmain-command-path-check-entered", 0x444750),
+        "STARTUP_WINMAIN_COMMAND_STRSTR_ONE_BYTE" => ("winmain-command-strstr-one-byte", 0xf177ed),
+        "STARTUP_WINMAIN_COMMAND_STRCHR_OPTIMIZED_ENTERED" => ("winmain-command-strchr-optimized-entered", 0xf18ad6),
+        "STARTUP_WINMAIN_COMMAND_STRSTR_READY" => ("winmain-command-strstr-ready", 0x41adaf),
+        "STARTUP_WINMAIN_COMMAND_INSERT_RETURNED" => ("winmain-command-insert-returned", 0x41a6a5),
+        "STARTUP_WINMAIN_COMMAND_INSERT_ENTERED" => ("winmain-command-insert-entered", 0x41a180),
+        "STARTUP_WINMAIN_COMMAND_STRICMP_ENTERED" => ("winmain-command-stricmp-entered", 0xf1922a),
+        "STARTUP_WINMAIN_COMMAND_ASCII_COMPARE_ENTERED" => ("winmain-command-ascii-compare-entered", 0xf19131),
+        "STARTUP_WINMAIN_COMMAND_ASCII_COMPARE_READY" => ("winmain-command-ascii-compare-ready", 0x41a1b2),
         _ => return None,
     })
 }

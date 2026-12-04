@@ -98,7 +98,7 @@ STOPS = {0xF23011, 0xF23016, 0xF17C56, 0xF22EB4, 0xF17C67,
          # Byte-string search variants not selected by the current command
          # line: scan continuation, longer match, one-byte/empty needles,
          # successful multi-byte match, and the one-byte optimized helper.
-         0xF177A7, 0xF177C7, 0xF177ED, 0xF177F9, 0xF17800, 0xF18AD6,
+         0xF177A7, 0xF177C7, 0xF177F9, 0xF17800,
          # 00CB8FC0 success-path variants: assertion callback after a failed
          # completion-port creation and three allocation-failure throw paths.
          0xCB8FF4, 0xCB916A, 0xCB917F, 0xCB9194,
@@ -140,9 +140,18 @@ STOPS = {0xF23011, 0xF23016, 0xF17C56, 0xF22EB4, 0xF17C67,
          0x4184AC, 0x4184C3, 0x418500,
          0x41B247, 0x41B291, 0x41B2A8, 0x41B2F0,
          0x41B36D, 0x41B383, 0x41B3CB,
-         # Original command-line/log bootstrap child; translate its recursive
-         # dependency group before resuming the engine initializer.
-         0xCAD0A0,
+         # Locale-dependent slow path of CRT isspace; the initialized startup
+         # fixture takes the translated ctype-table fast path.
+         0xF199BB,
+         # Append helper reached while formatting the first parsed token.
+         0x416F10,
+         # Engine-path availability check reached by the writability probe.
+         0x444750,
+         # First-token insertion helper reached before that append path.
+         # Its first dependency is the reusable CRT case-insensitive compare.
+         # Locale and invalid-parameter alternatives remain explicit; startup
+         # reaches the ASCII comparison child.
+         0xF1A754, 0xF1916A, 0xF1A94E,
          # Existing mutex / GetLastError failure cleanup and its assertion.
          0xCAD4E9,
          # TLS setup failure assertion callback.
@@ -452,13 +461,35 @@ AUTO_FUNCTION_ROOTS = (
     0xCAD420, 0x41B3F0, 0x41B200, 0x418530, 0x418160, 0xCA5230,
     0x43FD90, 0x4405D0, 0x440350, 0x415BE0, 0x415400,
     0x443BB0, 0x416680, 0x416770, 0x4154A0, 0x416470, 0x4162A0,
-    0x43FEB0, 0x421880,
+    0x43FEB0, 0x421880, 0xCAD0A0, 0x41A2B0, 0xF19A0C, 0x415DE0,
+    0x41A180,
+    0xF1922A,
+    0xF19131,
+    0xF18AD6,
+    0x419FA0,
     0xB4C1F0, 0xB4B950, 0x91FE80, 0x91FDB0,
     0x9FF2D0, 0x9FEBB0, 0x95B0A0, 0x95AFC0,
     0x69A800, 0x69A760, 0x6B7E80, 0x69AB60, 0x5D2C90, 0x6C4960,
     0x6C5A78,
 )
 AUTO_FUNCTION_BYTE_LIMIT = 0x4000
+TRANSLATED_UNVERIFIED = {
+    # Empty-input and multibyte alternatives in the translated UTF-8 helper.
+    # Current startup fixtures execute its ASCII path only.
+    0x43FEC3, 0x43FEC5, 0x43FEC7, 0x43FECB, 0x43FECD, 0x43FED0,
+    0x43FED2, 0x43FED5, 0x43FF1B, 0x43FF1D, 0x43FF20, 0x43FF23,
+    0x43FF25, 0x43FF28, 0x43FF29, 0x43FF2A, 0x43FF2C,
+    # Caller continuation is generated, but the latest checkpoint stops at the
+    # command-setup child entry before that child can return.
+    0xCAD575, 0xCAD578, 0xCAD57D,
+}
+VERIFIED_RETURNING_CALL_SITES = {
+    # These parser call sites have verified returns even though uncommon
+    # logging/allocation branches in their shared callee remain unresolved.
+    0x41A6A0, 0x41A6C4, 0x41A6E8, 0x41A708, 0x41A728,
+    0x41A7FE, 0x41A881, 0x41A8A8, 0x41A8CF, 0x41AA26,
+    0x41AA4D, 0x41AAD0, 0x41AAF7, 0x41AB1E, 0x41ABCF,
+}
 AUTO_FUNCTION_ENDS = {0x6C5A78: 0x6C5F03, 0xC3CE8B: 0xC3CE91,
                       0xC3CE91: 0xC3CE9D, 0xC3CE9D: 0xC3CEA3,
                       0xC3CEA3: 0xC3CEEF, 0x4014BF: 0x4014C5,
@@ -482,7 +513,11 @@ AUTO_FUNCTION_ENDS = {0x6C5A78: 0x6C5F03, 0xC3CE8B: 0xC3CE91,
                       0x416680: 0x4166F9, 0x416770: 0x4167D4,
                       0x4154A0: 0x41557C, 0x416470: 0x4164BA,
                       0x4162A0: 0x416373, 0x43FEB0: 0x43FF5F,
-                      0x421880: 0x4218AC}
+                      0x421880: 0x4218AC, 0xCAD0A0: 0xCAD19C,
+                      0x41A2B0: 0x41B04B, 0xF19A0C: 0xF19A3A,
+                      0x415DE0: 0x415DFC, 0x41A180: 0x41A2B0,
+                      0xF1922A: 0xF19271, 0xF19131: 0xF1916A,
+                      0xF18AD6: 0xF18B8E, 0x419FA0: 0x41A155}
 AUTO_FACTORY_BATCH_ROOTS = (0x5126C0, 0x69A760, 0x5D2CB0, 0x6C4960,
                             0x6C5A78, 0x4BEEB0, 0xB4B950, 0x91FDB0,
                             0x95AFC0, 0x95B0F8, 0x9FEBB0, 0x9FF340,
@@ -776,6 +811,9 @@ IMPORTS.update({0x10A7308: ('IsProcessorFeaturePresent', 1),
                 0x460AC0: ('vector_insert_ptr', 3)})
 IMPORTS[0x4482B0] = ('name_thread', 1)
 IMPORTS[0x421860] = ('assertion_predicate', 1)
+IMPORTS.update({0x10A7104: ('GetCurrentProcess', 0),
+                0x10A7118: ('GetProcessId', 1),
+                0x10A7114: ('CreateFileW', 7)})
 XMM_BOUNDARIES = {0xF187A1}
 U64_DIV_BOUNDARIES = {0xF19E60}
 X87_I64_BOUNDARIES = {0xF18186}
@@ -814,6 +852,8 @@ INDIRECT_IMPORTS[0x41825B] = 0x10A70B4
 INDIRECT_IMPORTS[0xCAD4CF] = 0x10A7248
 INDIRECT_IMPORTS[0xCAD4DC] = 0x10A70DC
 INDIRECT_IMPORTS[0xCAD4F1] = 0x10A70D4
+INDIRECT_IMPORTS.update({0x41A065: 0x10A7104, 0x41A06C: 0x10A7118,
+                         0x41A0E8: 0x10A7114, 0x41A0FD: 0x10A70D4})
 INDIRECT_IMPORT_TARGETS = {0x418041: 0x417FB0}
 # The isolation-aware resolver at 00417FC0 accepts a caller-supplied loader
 # thunk. Keep the original thunk identity explicit instead of treating every
@@ -838,6 +878,7 @@ INDIRECT_TARGETS[0xF2077A] = (0xF179F2, 0xF182B1, 0xF192AB, 0xF231D7,
 CONSTRUCTOR_TABLE = (0x10A761C, 0x10A99EC)
 INDIRECT_TARGETS[0x4A5274] = (0x421860,)
 INDIRECT_TARGETS[0x6C4837] = (0xCB8BC0,)
+INDIRECT_TARGETS[0x41A10C] = (0x421860,)
 INDIRECT_TARGETS[0x6C4847] = (0xCB1C60,)
 INDIRECT_TARGETS[0x41B2AD] = (0x421860,)
 INDIRECT_TARGETS[0x41B388] = (0x421860,)
@@ -1059,7 +1100,8 @@ def translate(insn):
 
 
 def scan_function_scope(image, root, byte_limit=AUTO_FUNCTION_BYTE_LIMIT,
-                        traversable_calls=(), stop_addresses=()):
+                        traversable_calls=(), stop_addresses=(),
+                        returning_call_sites=()):
     """Return reachable instruction addresses and direct external boundaries."""
     base, sections = lift.pe_sections(image)
     decoder = lift.Cs(lift.CS_ARCH_X86, lift.CS_MODE_32)
@@ -1106,6 +1148,8 @@ def scan_function_scope(image, root, byte_limit=AUTO_FUNCTION_BYTE_LIMIT,
                     pending.append(following)
                 else:
                     calls.add(target)
+                    if pc in returning_call_sites:
+                        pending.append(following)
             elif op == 'jmp' and target in traversable_calls:
                 pass
             elif root <= target < root + byte_limit:
@@ -1150,7 +1194,8 @@ def discover(image, entry, ranges, stops, imports, limit=None, indirect_targets=
             try:
                 _, boundaries = scan_function_scope(
                     image, root, traversable_calls=resolved_calls,
-                    stop_addresses=function_stops)
+                    stop_addresses=function_stops,
+                    returning_call_sites=VERIFIED_RETURNING_CALL_SITES)
             except ValueError as error:
                 failed_auto[root] = str(error)
                 continue
@@ -1173,7 +1218,8 @@ def discover(image, entry, ranges, stops, imports, limit=None, indirect_targets=
         try:
             addresses, boundaries = scan_function_scope(
                 image, root, traversable_calls=resolved_calls,
-                stop_addresses=function_stops)
+                stop_addresses=function_stops,
+                returning_call_sites=VERIFIED_RETURNING_CALL_SITES)
         except ValueError as error:
             failed_auto[root] = str(error)
             continue
@@ -1218,7 +1264,8 @@ def discover(image, entry, ranges, stops, imports, limit=None, indirect_targets=
             blocked_auto_call = False
             if arg.type == lift.X86_OP_IMM:
                 blocked_auto_call = (op == 'call' and pc in auto_addresses
-                                     and arg.imm not in resolved_calls)
+                                     and arg.imm not in resolved_calls
+                                     and pc not in VERIFIED_RETURNING_CALL_SITES)
                 if not ((op in ('call', 'jmp') and arg.imm in imports)
                         or (op == 'call' and (arg.imm in XMM_BOUNDARIES
                                              or arg.imm in U64_DIV_BOUNDARIES
@@ -1261,7 +1308,8 @@ def discover(image, entry, ranges, stops, imports, limit=None, indirect_targets=
     return decoded
 
 
-def generate_startup(image, report=None):
+def generate_startup(image, report=None, analysis_index_path=None, analysis_expand=0,
+                     analysis_cache_path=None):
     if hashlib.sha256(image).hexdigest() != DIGEST:
         raise ValueError('startup requires the verified U5.1 executable SHA-256')
     pe = unpack_from('<I', image, 60)[0]
@@ -1269,9 +1317,42 @@ def generate_startup(image, report=None):
     if base + unpack_from('<I', image, pe+40)[0] != ENTRY:
         raise ValueError('unexpected PE entry point')
     indirect_targets = startup_indirect_targets(image, RANGES)
+    auto_roots = automatic_function_roots(image)
+    if analysis_index_path:
+        from analysis_index import cached_worklist, dependency_worklist, load_index, rank_unsupported
+        index = load_index(analysis_index_path, hashlib.sha256(image).hexdigest())
+        seeds = [0xCAD0A0]
+        excluded = (set(IMPORTS) | set(startup_stops(image))) - set(seeds)
+        if analysis_cache_path:
+            work, cycles, missing, cache_hit = cached_worklist(
+                analysis_cache_path, index, hashlib.sha256(image).hexdigest(),
+                seeds, excluded, analysis_expand or None)
+        else:
+            work, cycles, missing = dependency_worklist(
+                index, seeds, excluded=excluded, limit=analysis_expand or None)
+            cache_hit = False
+        for function in index['functions']:
+            for site in function.get('indirect_sites', ()):
+                if isinstance(site, dict) and site.get('resolved_targets'):
+                    indirect_targets.setdefault(site['address'], tuple(site['resolved_targets']))
+        if analysis_expand:
+            auto_roots = tuple(dict.fromkeys((*auto_roots, *work)))
+        if report is not None:
+            report['analysis_index'] = {
+                'format_version': index['format_version'],
+                'worklist_functions': len(work),
+                'dependency_cycles': [[f'{address:#010x}' for address in part]
+                                      for part in cycles],
+                'missing_index_targets': [f'{address:#010x}' for address in missing],
+                'admitted_index_functions': min(len(work), analysis_expand),
+                'dependency_cache_hit': cache_hit,
+            }
     code = discover(image, ENTRY, RANGES, startup_stops(image), IMPORTS,
                     indirect_targets=indirect_targets,
-                    auto_function_roots=automatic_function_roots(image), report=report)
+                    auto_function_roots=auto_roots, report=report)
+    if analysis_index_path and report is not None:
+        report['analysis_index']['unsupported_ranking'] = rank_unsupported(
+            report.get('automatic_scan_errors', ()), index['functions'])
     used = {'esp'}
     for insn in code.values():
         reads, writes = insn.regs_access()
