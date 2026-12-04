@@ -1,6 +1,7 @@
 """Generate Rust from the U5.1 x86 cache block and stream routines."""
 
 import argparse
+import json
 import hashlib
 from pathlib import Path
 from struct import error as StructError
@@ -513,15 +514,22 @@ def write_text_if_changed(path, content):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable", type=Path)
+    parser.add_argument("--startup-report", type=Path,
+                        help="write startup discovery metrics and unresolved targets as JSON")
     args = parser.parse_args()
     target = Path(__file__).resolve().parent / "src" / "lifted.rs"
     try:
         image = args.executable.read_bytes()
         source = "\n".join(generate(image)) + "\n"
         from startup_lift import generate_startup
-        startup = generate_startup(image)
+        startup_report = {}
+        startup = generate_startup(image, startup_report)
         write_text_if_changed(target.with_name("startup_lifted.rs"), startup)
         write_text_if_changed(target, source)
+        if args.startup_report:
+            args.startup_report.parent.mkdir(parents=True, exist_ok=True)
+            write_text_if_changed(args.startup_report,
+                                  json.dumps(startup_report, indent=2) + "\n")
     except (OSError, StructError, ValueError) as error:
         parser.exit(1, f"[Error] {error}\n")
     print("Generated src/lifted.rs from 17 x86 code regions and 32 jump targets.")

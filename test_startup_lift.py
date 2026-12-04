@@ -199,9 +199,32 @@ class DiscoveryTests(unittest.TestCase):
         code = bytearray(b'\x90' * 0x30)
         code[0:6] = bytes.fromhex('e80b000000c3')       # 401000 -> 401010
         code[0x10:0x16] = bytes.fromhex('e8eb0f0000c3') # 401010 -> 402000
-        found = discover(pe(code), 0x401000, (), set(), {},
+        found = discover(pe(code), 0x401000, ((0x401000, 0x40100a),), set(), {},
                          auto_function_roots=(0x401000, 0x401010))
         self.assertEqual(set(found), {0x401000, 0x401010})
+
+    def test_discovery_report_separates_translation_from_execution_verification(self):
+        report = {}
+        found = discover(pe(bytes.fromhex('31c0c3')), 0x401000,
+                         [(0x401000, 0x401003)], set(), {}, report=report)
+        self.assertEqual(report['discovered_instructions'], len(found))
+        self.assertEqual(report['translated_instructions'], len(found))
+        self.assertIsNone(report['execution_verified_instructions'])
+        self.assertEqual(report['unresolved_direct_targets'], [])
+
+    def test_unsupported_automatic_function_is_reported_without_blocking_others(self):
+        code = bytearray(b'\x90' * 0x30)
+        code[0:10] = bytes.fromhex('85c0741ce807000000c3')
+        code[0x10:0x13] = bytes.fromhex('0fa2c3')  # unsupported CPUID child
+        code[0x20:0x23] = bytes.fromhex('31c0c3')  # independent supported root
+        report = {}
+        found = discover(pe(code), 0x401000, ((0x401000, 0x40100a),), set(), {},
+                         auto_function_roots=(0x401010, 0x401020), report=report)
+        self.assertIn(0x401020, found)
+        self.assertNotIn(0x401010, found)
+        self.assertEqual(report['automatic_scan_errors'][0]['root'], '0x00401010')
+        self.assertIn('unsupported instruction cpuid',
+                      report['automatic_scan_errors'][0]['error'])
 
     def test_automatic_tail_jump_to_import_is_resolved(self):
         image = pe(bytes.fromhex('e9fb0f0000'))

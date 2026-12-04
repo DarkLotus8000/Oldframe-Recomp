@@ -66,7 +66,7 @@ impl LaunchContext {
 pub fn run() -> Result<(), String> {
     let context = LaunchContext::from_current_process()?;
     Err(format!(
-        "production runtime initialized from {} (installation root {}); continuous engine execution after 0x00CAD420 is not implemented",
+        "production runtime initialized from {} (installation root {}); translated production execution is not connected (bounded verification reaches 0x00CAD492)",
         context.executable().display(),
         context.installation_root().display()
     ))

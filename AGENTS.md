@@ -73,9 +73,10 @@ after all 2,290 logical constructors. Its module-handle, handler, and multimedia
  match original x86 through object construction and the first indirect virtual
  target at `00CB8BC0`. Its named semaphore, OLE, activation-context,
  common-controls, and RichEdit initialization now match through entry to
- `00D473E0` and its engine-core child `00CAD420`, with 353 comparisons covering
- all 48,903 admitted instructions. The bounded path continues through executable
- path normalization and entry to the original path-string converter. Continuous engine startup,
+ `00D473E0` and its engine-core child `00CAD420`, with 363 comparisons covering
+ all 49,328 admitted instructions. The bounded path completes executable-path
+ normalization, path assembly/reallocation, and returns to `00CAD420` at
+ `00CAD492`. Continuous engine startup,
 WinMain, and the title screen remain unverified. Read `README.md` and
 `INTERNALS.md` before extending the lift.
 
@@ -132,6 +133,34 @@ sequence in evidence-based groups while retaining assertion and API-failure
 variants. Then return through `00D473E0` and
 `006C4820`, verify offset `98h`, and continue toward virtual slots `8` and `4`
 and the run loop. Keep the cache path as a regression check.
+
+## Translation coverage and automation
+
+Bootability and playability are intermediate milestones. The long-term target
+is translation of every actual executable instruction, including uncommon and
+failure paths. Do not count section padding, embedded tables, or other data as
+instructions without control-flow or analysis evidence. Report three distinct
+coverage numbers: instructions discovered as code, instructions accepted by
+the translator, and instructions exercised by original-x86 differential
+verification.
+
+Prefer recursive dependency discovery and reusable instruction semantics over
+manual root lists. Generate `target/startup-discovery.json` with
+`py lift.py --startup-report target/startup-discovery.json <exe>` when changing
+the frontier. Use `tools/export_ida_analysis.py` from the existing persistent
+IDA session to refresh the compact function/call index only when the IDB has
+changed, then join it with `tools/discovery_frontier.py`. Keep unresolved direct
+calls, indirect control flow, unsupported instructions, explicit failure
+boundaries, and missing production imports visible as separate actionable
+categories. Continue translating independent supported paths when one frontier
+is blocked.
+
+Preserve write-only-if-changed modular generation and measure discovery time,
+translated throughput, and remaining manual boundaries at meaningful changes.
+Use bulk IDA exports, PE metadata, and legitimate matching PDB or FLIRT evidence
+when they reduce repeated analysis. Symbols and signatures identify candidates;
+they do not replace behavioral verification. Keep production runtime imports
+and memory management separate from deterministic verification fixtures.
 
 Keep production launch behavior separate from deterministic verification. A
 production game mode must preserve the process command line and the original

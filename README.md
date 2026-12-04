@@ -29,9 +29,9 @@ is a verification harness, not a working game client.
 | Tutorial, movement and combat | Not yet working |
 
 
-The latest verified bounded startup checkpoint covers 48,903 x86 instructions
-and passes 353 comparisons against original x86, along with 22 Rust tests and
-19 Python tests. The successful path now returns from `__cinit`, executes
+The latest verified bounded startup checkpoint covers 49,328 x86 instructions
+and passes 363 comparisons against original x86, along with 22 Rust tests and
+23 Python tests. The successful path now returns from `__cinit`, executes
 `__wincmdln`, and reaches WinMain entry `00401140` with continuous guest state.
 WinMain now stores the module handle, installs handlers and timing, constructs
 its command-line string, enters the subsystem table, and reaches the first
@@ -150,6 +150,13 @@ The native runner executes only the selected checkpoint before Python performs
 the corresponding Unicorn comparison.
 Use the full debug or optimized command for coverage and milestone regression
 checks.
+
+To emit a machine-readable translation frontier without changing generated
+output, add `--startup-report target\startup-discovery.json` to `lift.py`.
+`tools\discovery_frontier.py` can join that report to the compact function and
+call index exported from the persistent IDA database. Coverage reports keep
+discovered, translated, and original-x86 execution-verified instruction counts
+separate.
 Run `target\release\warframe-u51-decoder-recomp.exe . --startup`
 for the compiled checkpoint alone. See [INTERNALS.md](INTERNALS.md) for the
 deterministic Windows API fixtures, verified state changes, and next boundary.

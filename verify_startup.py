@@ -246,6 +246,23 @@ def original(image, initial, entropy, stop=CHECKPOINT, variant=0, previous=0xfff
                 if arguments != [0, 1, 1, 0x11d4180]:
                     raise RuntimeError(f'unexpected original CreateSemaphoreW arguments {arguments}')
                 result = 0x70002
+            elif name == 'CreateMutexW':
+                arguments = [read(sp+4+n*4) for n in range(3)]
+                if arguments[0] != 0 or arguments[1] != 1 or arguments[2] == 0:
+                    raise RuntimeError(f'unexpected original CreateMutexW arguments {arguments}')
+                mutex_name = bytes(uc.mem_read(arguments[2], 0x20a)).decode('utf-16le').split('\0')[0]
+                if mutex_name != 'D:_Warframe 2012_':
+                    raise RuntimeError(f'unexpected original mutex name {mutex_name!r}')
+                result = 0x70005
+            elif name == 'GetLastError':
+                result = 0
+            elif name == 'CloseHandle':
+                result = 1
+            elif name == 'name_thread':
+                thread_name = bytes(uc.mem_read(read(sp+4), 64)).split(b'\0')[0]
+                if thread_name != b'ServerFramework':
+                    raise RuntimeError(f'unexpected original thread name {thread_name!r}')
+                result = 0
             elif name == 'OleInitialize':
                 if read(sp+4) != 0:
                     raise RuntimeError('unexpected original OleInitialize argument')
@@ -1772,6 +1789,54 @@ def main():
                 WINMAIN_REGISTRATION_GLOBALS,
                 stack_ranges=((0, 16),), stack_fields=('args',)))
             print('STARTUP_WINMAIN_ENGINE_PATH_READY original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_ENGINE_PATH_COMPLETE '):
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-engine-path-complete',
+                'WinMain engine code path return to engine initializer',
+                WINMAIN_REGISTRATION_GLOBALS,
+                stack_ranges=((0, 16),), stack_fields=('args',)))
+            print('STARTUP_WINMAIN_ENGINE_PATH_COMPLETE original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_ENGINE_MUTEX_CREATED '):
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-engine-mutex-created',
+                'WinMain engine instance mutex creation',
+                WINMAIN_REGISTRATION_GLOBALS,
+                stack_ranges=((0, 16),), stack_fields=('args',)))
+            print('STARTUP_WINMAIN_ENGINE_MUTEX_CREATED original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_ENGINE_MUTEX_READY '):
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-engine-mutex-ready',
+                'WinMain engine instance mutex decision',
+                WINMAIN_REGISTRATION_GLOBALS,
+                stack_ranges=((0, 16),), stack_fields=('args',)))
+            print('STARTUP_WINMAIN_ENGINE_MUTEX_READY original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_ENGINE_TLS_READY '):
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-engine-tls-ready',
+                'WinMain engine TLS error-state setup',
+                WINMAIN_REGISTRATION_GLOBALS,
+                stack_ranges=((0, 16),), stack_fields=('args',)))
+            print('STARTUP_WINMAIN_ENGINE_TLS_READY original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_ENGINE_THREAD_NAMED '):
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-engine-thread-named',
+                'WinMain engine main-thread naming',
+                WINMAIN_REGISTRATION_GLOBALS,
+                stack_ranges=((0, 16),), stack_fields=('args',)))
+            print('STARTUP_WINMAIN_ENGINE_THREAD_NAMED original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_ENGINE_COMMAND_SETUP_ENTERED '):
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-engine-command-setup-entered',
+                'WinMain engine command-line setup entry',
+                WINMAIN_REGISTRATION_GLOBALS,
+                stack_ranges=((0, 16),), stack_fields=('args',)))
+            print('STARTUP_WINMAIN_ENGINE_COMMAND_SETUP_ENTERED original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_SUBSYSTEM_TABLE_READY '):
             visited.update(verify_global_checkpoint(

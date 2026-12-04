@@ -1834,22 +1834,6 @@ set OLDFRAME_VERIFY_DIRTY_CHECKPOINT=1234
 verify-startup-debug.cmd "D:\Warframe 2012"
 ```
 
-The optimized milestone command `verify-startup.cmd "D:\Warframe 2012"`
-passes 230 original-x86 comparisons, including 164 constructor comparisons,
-and exercises all 21,814 admitted instructions. All 20 Rust tests and six
-Python tests pass. Cache verification remains 44 framed entries, 12 unframed
-entries, one stored frame, and 192 compressed blocks across 25 archives. The
-asset check still loads the 43,708-byte SigninReward texture with a 256 x 32
-top mip and three compressed frames.
-
-Last verified checkpoint: entry of constructor `0107DAB0`, after the first
-1,234 logical constructors have returned. Next: continue the table-derived,
-grouped scan from constructor 1,235 at `0107DAB0`, focus static analysis on the
-first changed call or control-flow boundary, complete the constructor table,
-and continue through `__cinit`, `__wincmdln` at `00F22689`, and WinMain at
-`00401140`. Continuous engine startup, the title/login screen, and UI input
-remain unverified. SpaceNinjaServer was not started or contacted.
-
 ## Constructors 1,235-1,301 verified (2026-11-28)
 
 Automated table scanning grouped constructors 1,235-1,301 by their decoded call
@@ -2728,3 +2712,81 @@ Reproduce the verified coverage milestone with:
 ```cmd
 verify-startup-debug.cmd "D:\Warframe 2012"
 ```
+
+The optimized milestone command `verify-startup.cmd "D:\Warframe 2012"`
+passes 230 original-x86 comparisons, including 164 constructor comparisons,
+and exercises all 21,814 admitted instructions. All 20 Rust tests and six
+Python tests pass. Cache verification remains 44 framed entries, 12 unframed
+entries, one stored frame, and 192 compressed blocks across 25 archives. The
+asset check still loads the 43,708-byte SigninReward texture with a 256 x 32
+top mip and three compressed frames.
+
+Last verified checkpoint: entry of constructor `0107DAB0`, after the first
+1,234 logical constructors have returned. Next: continue the table-derived,
+grouped scan from constructor 1,235 at `0107DAB0`, focus static analysis on the
+first changed call or control-flow boundary, complete the constructor table,
+and continue through `__cinit`, `__wincmdln` at `00F22689`, and WinMain at
+`00401140`. Continuous engine startup, the title/login screen, and UI input
+remain unverified. SpaceNinjaServer was not started or contacted.
+
+## Engine path completion and cached discovery index (2026-12-04)
+
+The original path conversion and assembly path now returns continuously through
+`00415BE0`, `0041B200`, and `0041B3F0` to the engine-core initializer at
+`00CAD492`. `00415310` is modeled by the deterministic verifier as the original
+game allocator's reallocation interface: it preserves the old bytes, records
+the new allocation size, and zero-fills the remainder. This metadata repair is
+fixture infrastructure required because the verifier does not reproduce the
+original allocator headers; it is not the production allocator. Both
+`STARTUP_WINMAIN_ENGINE_PATH_READY` at `0041B3FE` and
+`STARTUP_WINMAIN_ENGINE_PATH_COMPLETE` at `00CAD492` match original x86 with
+whole-memory modified-page comparison.
+
+`lift.py --startup-report <path>` now emits a machine-readable discovery report.
+It distinguishes discovered and translated instructions from execution-verified
+instructions, which remain unset until the differential harness completes. The
+automatic dependency fixed point no longer rescans functions already proven
+complete. On the current 1,217-root graph, 13 dependency passes require 2,841
+scope scans instead of the naive 17,038, avoiding 14,197 repeated scans (83.3%).
+Generation of the bounded startup slice took approximately 6 seconds in the
+measured run. A compact bulk export from the existing persistent IDA database took
+106.33 seconds and recorded 44,130 recognized functions, 3,956,350 instructions
+inside those functions, 26,069 unique direct call targets, and 84,932 indirect
+control transfers. These are IDA analysis estimates, not verified executable
+coverage. `tools/discovery_frontier.py` joins that cache to the translator's
+unresolved direct-call report. A trial frontier identified `00418070`, a 35-instruction
+string assignment helper; exact IDA control-flow evidence shows calls only to
+already supported `00415400` and fixture game-free import `004137D0`. A trial
+admission correctly failed the whole-lift coverage check because its uncommon
+assignment and string-growth paths need dedicated execution variants. It
+therefore remains an explicit actionable frontier rather than being mislabeled
+as verified. Twenty-nine entry blocks covering empty/shared-string,
+spare-capacity, cleanup, and alternate normalization behavior are now explicit
+fixture boundaries. The admitted slice therefore contains only instructions
+exercised by the complete differential suite; those boundaries remain visible
+work for focused variants rather than disappearing from the long-term coverage
+target. Indirect paths and production runtime gaps remain separate work.
+
+The PE debug directory contains one RSDS record dated by timestamp `50E202C5`
+and names `S:\Evolution\Code\EE.Retail.pdb`. No matching PDB was found in the
+read-only installation or persistent IDA database directory. `llvm-pdbutil` is
+installed and can use DIA for a legitimately obtained matching PDB, but neither
+it nor AnalyzeInline can recover symbols without that file. AnalyzeInline is a
+small DIA-based inlining-cost reporter, so it does not help this stripped input.
+IDA FLIRT remains useful for recognizing compiler/runtime library functions,
+while bulk IDAPython dependency exports provide the more direct input to this
+project's recursive discovery. Names from either source remain hints until the
+translated behavior passes differential verification.
+
+No Procmon boot capture was taken for this milestone. `oldframe-game.exe` still
+reports the known continuous-runtime boundary before it attempts engine file or
+DLL access, so tracing that scaffold would not distinguish installation-layout
+failures from missing translation. Use a bounded, filtered capture once the
+production host reaches real loader or filesystem operations.
+
+The complete debug differential replay passes 363 named original-x86 matches
+and exercises every one of the 49,328 admitted instructions. All 23 generator
+tests and 22 Rust tests pass. The last verified checkpoint is
+`STARTUP_WINMAIN_ENGINE_PATH_COMPLETE` at `00CAD492`; continue inside
+`00CAD420` from that address. The 29 explicitly bounded alternate path blocks,
+indirect control flow, and production host implementations remain unverified.

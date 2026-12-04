@@ -183,6 +183,26 @@ impl Memory {
                 }
                 Ok(0x70002)
             }
+            0x10a7248 => {
+                let args = (0..3).map(|n| self.read32(stack + n * 4)).collect::<Vec<_>>();
+                if args[0] != 0 || args[1] != 1 || args[2] == 0 {
+                    return Err(format!("unexpected CreateMutexW arguments {args:?}"));
+                }
+                let mut length = 0u32;
+                while self.read16(args[2] + length * 2) != 0 {
+                    length += 1;
+                    if length > 0x104 { return Err("unterminated mutex name".into()); }
+                }
+                let name = (0..length)
+                    .map(|index| self.read16(args[2] + index * 2) as u16)
+                    .collect::<Vec<_>>();
+                if String::from_utf16_lossy(&name) != "D:_Warframe 2012_" {
+                    return Err(format!("unexpected mutex name {:?}", String::from_utf16_lossy(&name)));
+                }
+                Ok(0x70005)
+            }
+            0x10a70dc => Ok(0),
+            0x10a70d4 => Ok(1),
             0x10a75f8 => {
                 if self.read32(stack) != 0 {
                     return Err("unexpected OleInitialize argument".into());
@@ -899,6 +919,15 @@ impl Memory {
                 let value = self.read32(stack) as u8;
                 Ok(u32::from(value.to_ascii_lowercase()))
             }
+            0x4482b0 => {
+                let ptr = self.read32(stack);
+                let length = self.bytes[ptr as usize..].iter().position(|byte| *byte == 0)
+                    .ok_or("unterminated thread name")?;
+                if &self.bytes[ptr as usize..ptr as usize + length] != b"ServerFramework" {
+                    return Err("unexpected thread name".into());
+                }
+                Ok(0)
+            }
             0xf28c15 => {
                 let destination = self.read32(stack);
                 let size = self.read32(stack + 4);
@@ -1293,6 +1322,12 @@ pub fn run_checkpoints() -> Result<(), String> {
     run_batch_state_checkpoint("STARTUP_WINMAIN_ENGINE_PATH_COPY_READY", "winmain-engine-path-copy-ready", 0x41b2b8)?;
     run_batch_state_checkpoint("STARTUP_WINMAIN_ENGINE_PATH_ASSEMBLED", "winmain-engine-path-assembled", 0x41b3e1)?;
     run_batch_state_checkpoint("STARTUP_WINMAIN_ENGINE_PATH_READY", "winmain-engine-path-ready", 0x41b3fe)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_ENGINE_PATH_COMPLETE", "winmain-engine-path-complete", 0xcad492)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_ENGINE_MUTEX_CREATED", "winmain-engine-mutex-created", 0xcad4d5)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_ENGINE_MUTEX_READY", "winmain-engine-mutex-ready", 0xcad54c)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_ENGINE_TLS_READY", "winmain-engine-tls-ready", 0xcad565)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_ENGINE_THREAD_NAMED", "winmain-engine-thread-named", 0xcad56f)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_ENGINE_COMMAND_SETUP_ENTERED", "winmain-engine-command-setup-entered", 0xcad0a0)?;
     run_allocator_checkpoints()?;
     run_locale_checkpoints()?;
     Ok(())
@@ -1412,6 +1447,12 @@ fn selected_checkpoint_spec(label: &str) -> Option<(&'static str, u32)> {
         "STARTUP_WINMAIN_ENGINE_PATH_COPY_READY" => ("winmain-engine-path-copy-ready", 0x41b2b8),
         "STARTUP_WINMAIN_ENGINE_PATH_ASSEMBLED" => ("winmain-engine-path-assembled", 0x41b3e1),
         "STARTUP_WINMAIN_ENGINE_PATH_READY" => ("winmain-engine-path-ready", 0x41b3fe),
+        "STARTUP_WINMAIN_ENGINE_PATH_COMPLETE" => ("winmain-engine-path-complete", 0xcad492),
+        "STARTUP_WINMAIN_ENGINE_MUTEX_CREATED" => ("winmain-engine-mutex-created", 0xcad4d5),
+        "STARTUP_WINMAIN_ENGINE_MUTEX_READY" => ("winmain-engine-mutex-ready", 0xcad54c),
+        "STARTUP_WINMAIN_ENGINE_TLS_READY" => ("winmain-engine-tls-ready", 0xcad565),
+        "STARTUP_WINMAIN_ENGINE_THREAD_NAMED" => ("winmain-engine-thread-named", 0xcad56f),
+        "STARTUP_WINMAIN_ENGINE_COMMAND_SETUP_ENTERED" => ("winmain-engine-command-setup-entered", 0xcad0a0),
         _ => return None,
     })
 }

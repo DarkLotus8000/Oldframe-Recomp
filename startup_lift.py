@@ -121,7 +121,6 @@ STOPS = {0xF23011, 0xF23016, 0xF17C56, 0xF22EB4, 0xF17C67,
          # These continuations require their translated child to return. The
          # current checkpoints intentionally stop inside that child, so do not
          # claim coverage of the caller tails yet.
-         0x41B3FE,
          0x43FD9B, 0x440394, 0x4403A6, 0x4405DA, 0x440605,
          0x440627, 0xCAD471,
          # UTF-8 conversion grows once from inline storage in the verified
@@ -130,8 +129,24 @@ STOPS = {0xF23011, 0xF23016, 0xF17C56, 0xF22EB4, 0xF17C67,
          # The verified global path owns ordinary capacity; lazy materializing
          # of shared (-1 capacity) strings remains an alternative boundary.
          0x415640,
-         # 00CAD420 cannot resume until the bounded engine-path child returns.
-         0xCAD492,
+         # Engine-path helpers have verified growth/copy behavior for the
+         # startup fixture. Keep their empty/shared-string, spare-capacity,
+         # cleanup, and alternate normalization blocks explicit until focused
+         # variants exercise them; do not count decoded-but-untaken blocks.
+         0x41540A, 0x4154A7, 0x4154E6, 0x4154F4, 0x41552E, 0x41553C,
+         0x415C1F, 0x415CB6, 0x415CEB,
+         0x4162AD, 0x416324, 0x416695, 0x41677A,
+         0x4182C0, 0x41834D, 0x41836A, 0x418382, 0x4183E4,
+         0x4184AC, 0x4184C3, 0x418500,
+         0x41B247, 0x41B291, 0x41B2A8, 0x41B2F0,
+         0x41B36D, 0x41B383, 0x41B3CB,
+         # Original command-line/log bootstrap child; translate its recursive
+         # dependency group before resuming the engine initializer.
+         0xCAD0A0,
+         # Existing mutex / GetLastError failure cleanup and its assertion.
+         0xCAD4E9,
+         # TLS setup failure assertion callback.
+         0xCAD555,
          0x417FD7, 0x41800F, 0x418055, 0x41805D,
          # Resolver fallback and activation failure arms are not taken by the
          # deterministic successful startup fixture.
@@ -437,6 +452,7 @@ AUTO_FUNCTION_ROOTS = (
     0xCAD420, 0x41B3F0, 0x41B200, 0x418530, 0x418160, 0xCA5230,
     0x43FD90, 0x4405D0, 0x440350, 0x415BE0, 0x415400,
     0x443BB0, 0x416680, 0x416770, 0x4154A0, 0x416470, 0x4162A0,
+    0x43FEB0, 0x421880,
     0xB4C1F0, 0xB4B950, 0x91FE80, 0x91FDB0,
     0x9FF2D0, 0x9FEBB0, 0x95B0A0, 0x95AFC0,
     0x69A800, 0x69A760, 0x6B7E80, 0x69AB60, 0x5D2C90, 0x6C4960,
@@ -465,7 +481,8 @@ AUTO_FUNCTION_ENDS = {0x6C5A78: 0x6C5F03, 0xC3CE8B: 0xC3CE91,
                       0x415400: 0x415452, 0x443BB0: 0x443BBE,
                       0x416680: 0x4166F9, 0x416770: 0x4167D4,
                       0x4154A0: 0x41557C, 0x416470: 0x4164BA,
-                      0x4162A0: 0x416373}
+                      0x4162A0: 0x416373, 0x43FEB0: 0x43FF5F,
+                      0x421880: 0x4218AC}
 AUTO_FACTORY_BATCH_ROOTS = (0x5126C0, 0x69A760, 0x5D2CB0, 0x6C4960,
                             0x6C5A78, 0x4BEEB0, 0xB4B950, 0x91FDB0,
                             0x95AFC0, 0x95B0F8, 0x9FEBB0, 0x9FF340,
@@ -727,6 +744,9 @@ IMPORTS.update({0x10A7308: ('IsProcessorFeaturePresent', 1),
                 0x10A711C: ('CreateIoCompletionPort', 4),
                 0x10A70D0: ('GetSystemInfo', 1),
                 0x10A71A0: ('CreateSemaphoreW', 4),
+                0x10A7248: ('CreateMutexW', 3),
+                0x10A70DC: ('GetLastError', 0),
+                0x10A70D4: ('CloseHandle', 1),
                 0x10A75F8: ('OleInitialize', 1),
                 0xF23CFF: ('allocation_size', 1),
                 0xF2209F: ('reallocate', 2),
@@ -754,6 +774,7 @@ IMPORTS.update({0x10A7308: ('IsProcessorFeaturePresent', 1),
                 0x43FD40: ('copy_bounded', 3),
                 0x4A4EC0: ('lower_bound_empty', 6),
                 0x460AC0: ('vector_insert_ptr', 3)})
+IMPORTS[0x4482B0] = ('name_thread', 1)
 IMPORTS[0x421860] = ('assertion_predicate', 1)
 XMM_BOUNDARIES = {0xF187A1}
 U64_DIV_BOUNDARIES = {0xF19E60}
@@ -765,6 +786,7 @@ CDECL_IMPORTS.update((0x4132A0, 0x415310, 0x4137D0, 0xF18440, 0xF17D50,
 CDECL_IMPORTS.add(0x415E80)
 CDECL_IMPORTS.add(0x415E10)
 CDECL_IMPORTS.update((0x43FD40, 0x4A4EC0))
+CDECL_IMPORTS.add(0x4482B0)
 INDIRECT_IMPORTS = {pc: 0x10A70A8 for pc in (0xF22ECA, 0xF22ED7, 0xF22EE4, 0xF22EF1)}
 INDIRECT_IMPORTS.update({0xF22F5C: 0x10A72F0})
 INDIRECT_IMPORTS.update({pc: 0x10A7284 for pc in (0xF22F77, 0xF22F84, 0xF22F91, 0xF22F9E)})
@@ -789,6 +811,9 @@ INDIRECT_IMPORTS[0xCB291C] = 0x50080
 INDIRECT_IMPORTS[0x4181B7] = 0x10A70BC
 INDIRECT_IMPORTS[0x418205] = 0x10A70B8
 INDIRECT_IMPORTS[0x41825B] = 0x10A70B4
+INDIRECT_IMPORTS[0xCAD4CF] = 0x10A7248
+INDIRECT_IMPORTS[0xCAD4DC] = 0x10A70DC
+INDIRECT_IMPORTS[0xCAD4F1] = 0x10A70D4
 INDIRECT_IMPORT_TARGETS = {0x418041: 0x417FB0}
 # The isolation-aware resolver at 00417FC0 accepts a caller-supplied loader
 # thunk. Keep the original thunk identity explicit instead of treating every
@@ -1093,12 +1118,13 @@ def scan_function_scope(image, root, byte_limit=AUTO_FUNCTION_BYTE_LIMIT,
                 if op != 'jmp':
                     pending.append(following)
         else:
+            translate(insn)
             pending.append(following)
     return addresses, calls
 
 
 def discover(image, entry, ranges, stops, imports, limit=None, indirect_targets=None,
-             auto_function_roots=()):
+             auto_function_roots=(), report=None):
     if limit is None:
         limit = STARTUP_DISCOVERY_INSTRUCTION_LIMIT
     base, sections = lift.pe_sections(image)
@@ -1110,31 +1136,51 @@ def discover(image, entry, ranges, stops, imports, limit=None, indirect_targets=
                       | set(U64_DIV_BOUNDARIES) | set(X87_I64_BOUNDARIES))
     # A caller advances past an automatic child only when that child's complete
     # reachable body has no unresolved direct-call frontier.
+    incomplete = set(auto_function_roots)
+    failed_auto = {}
+    scan_count = 0
+    dependency_passes = 0
     while True:
+        dependency_passes += 1
         completed = set()
-        for root in auto_function_roots:
+        for root in incomplete:
             function_stops = set(stops)
             if root in AUTO_FUNCTION_ENDS:
                 function_stops.add(AUTO_FUNCTION_ENDS[root])
-            _, boundaries = scan_function_scope(
-                image, root, traversable_calls=resolved_calls,
-                stop_addresses=function_stops)
+            try:
+                _, boundaries = scan_function_scope(
+                    image, root, traversable_calls=resolved_calls,
+                    stop_addresses=function_stops)
+            except ValueError as error:
+                failed_auto[root] = str(error)
+                continue
+            scan_count += 1
             if not boundaries:
                 completed.add(root)
         new = completed - resolved_calls
         if not new:
             break
         resolved_calls.update(new)
+        incomplete.difference_update(new)
+        incomplete.difference_update(failed_auto)
     auto_addresses, auto_boundaries = set(), set()
     for root in auto_function_roots:
+        if root in failed_auto:
+            continue
         function_stops = set(stops)
         if root in AUTO_FUNCTION_ENDS:
             function_stops.add(AUTO_FUNCTION_ENDS[root])
-        addresses, boundaries = scan_function_scope(
-            image, root, traversable_calls=resolved_calls,
-            stop_addresses=function_stops)
+        try:
+            addresses, boundaries = scan_function_scope(
+                image, root, traversable_calls=resolved_calls,
+                stop_addresses=function_stops)
+        except ValueError as error:
+            failed_auto[root] = str(error)
+            continue
+        scan_count += 1
         auto_addresses.update(addresses)
         auto_boundaries.update(boundaries)
+    auto_boundaries.update(failed_auto)
     auto_boundaries.difference_update(auto_addresses)
     stops = set(stops) | auto_boundaries
     pending, decoded, occupied = [entry], {}, {}
@@ -1194,10 +1240,28 @@ def discover(image, entry, ranges, stops, imports, limit=None, indirect_targets=
             translate(insn)  # Reject unsupported instructions before writing output.
             pending.append(following)
     lift.validate_signed_branches(decoded.values())
+    if report is not None:
+        report.update({
+            'discovered_instructions': len(decoded),
+            'translated_instructions': len(decoded),
+            'execution_verified_instructions': None,
+            'automatic_function_roots': len(auto_function_roots),
+            'completed_automatic_functions': len(set(auto_function_roots) & resolved_calls),
+            'automatic_scope_scans': scan_count,
+            'automatic_dependency_passes': dependency_passes,
+            'naive_scope_scans': len(auto_function_roots) * (dependency_passes + 1),
+            'avoided_scope_scans': len(auto_function_roots) * (dependency_passes + 1) - scan_count,
+            'unresolved_direct_targets': [f'{address:#010x}' for address in sorted(auto_boundaries)],
+            'automatic_scan_errors': [
+                {'root': f'{root:#010x}', 'error': failed_auto[root]}
+                for root in sorted(failed_auto)
+            ],
+            'explicit_stop_addresses': [f'{address:#010x}' for address in sorted(set(stops) - auto_boundaries)],
+        })
     return decoded
 
 
-def generate_startup(image):
+def generate_startup(image, report=None):
     if hashlib.sha256(image).hexdigest() != DIGEST:
         raise ValueError('startup requires the verified U5.1 executable SHA-256')
     pe = unpack_from('<I', image, 60)[0]
@@ -1207,7 +1271,7 @@ def generate_startup(image):
     indirect_targets = startup_indirect_targets(image, RANGES)
     code = discover(image, ENTRY, RANGES, startup_stops(image), IMPORTS,
                     indirect_targets=indirect_targets,
-                    auto_function_roots=automatic_function_roots(image))
+                    auto_function_roots=automatic_function_roots(image), report=report)
     used = {'esp'}
     for insn in code.values():
         reads, writes = insn.regs_access()
