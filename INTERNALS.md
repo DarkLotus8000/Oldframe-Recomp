@@ -2695,3 +2695,36 @@ only the evidenced Kernel32 and RichEdit names and does not establish production
 `verify-startup.cmd "D:\Warframe 2012"` also passes the optimized milestone:
 the same complete differential replay, all Rust and generator tests, 192
 compressed blocks across 25 archives, and the 43,708-byte SigninReward asset.
+
+## Executable-path initialization and production boundary (2026-12-04)
+
+The bounded engine-core path now executes from `00CAD420` through `0041B3F0`,
+`0041B200`, `00418530`, and `00418160`. The translated code obtains the module
+filename, normalizes it with `GetFullPathNameW` and `GetLongPathNameW`, extracts
+the executable directory through `0043FD90`, `00440350`, and `004405D0`, and
+enters the original path-string converter at `00415BE0`. Eight new named
+checkpoints compare registers, calls, selected state, and whole-memory modified
+pages against original x86.
+
+The complete debug replay passes 353 original-x86 comparisons and exercises all
+48,903 admitted instructions. All 19 generator tests and 22 Rust tests pass.
+Caller continuations at `0041B222`, `0041B3FE`, and `00CAD492` remain explicit
+boundaries because their translated children currently stop before returning.
+The overlong-path assertion arm at `004403A6` is likewise retained as an
+unexercised failure boundary rather than counted as covered.
+
+`src/runtime.rs` and the separate `oldframe-game` binary establish the first
+production-runtime boundary. They derive the executable, installation root,
+arguments, and raw Windows command line from the running process. They do not
+reuse the deterministic startup fixture or its hardcoded U5.1 installation
+path. Until continuous guest state and production imports are connected, the
+binary fails explicitly after reporting the verified `00CAD420` boundary; it
+does not fabricate a successful boot. Copying the binary to an installation
+directory changes the derived root without recompilation, and launching it with
+no additional arguments preserves the original no-argument case.
+
+Reproduce the verified coverage milestone with:
+
+```cmd
+verify-startup-debug.cmd "D:\Warframe 2012"
+```

@@ -294,6 +294,16 @@ def translate(insn):
         return [f"r.carry = ({carry} & 1) != 0;",
                 f"let result = {result};", "r.zero = result == 0;",
                 store(insn, operands[0], "result")]
+    if op in ("shl", "shr", "sar") and operands[0].size == 4 and operands[1].type == X86_OP_REG:
+        lhs = value(insn, operands[0])
+        count_source = value(insn, operands[1])
+        result = (f"(({lhs} as i32) >> count) as u32" if op == "sar"
+                  else f"{lhs}.wrapping_{'shl' if op == 'shl' else 'shr'}(count)")
+        carry = (f"({lhs} >> (32 - count))" if op == "shl"
+                 else f"({lhs} >> (count - 1))")
+        return [f"let count = {count_source} & 31;", "if count != 0 {",
+                f"r.carry = ({carry} & 1) != 0;", f"let result = {result};",
+                "r.zero = result == 0;", store(insn, operands[0], "result"), "}"]
     if op in ("nop", "prefetcht0"):
         return []
     raise ValueError(f"unsupported instruction {op} at {insn.address:#x}")

@@ -30,6 +30,7 @@ struct Memory {
     allocation_failures: usize,
     allocation_calls: usize,
     heap_next: u32,
+    game_allocations: Vec<(u32, u32)>,
     thread_value: u32,
     thread_set_success: bool,
     allocation_fail_at: usize,
@@ -328,7 +329,8 @@ impl Memory {
                 let descriptor = self.read32(stack);
                 let size = self.read32(stack + 4);
                 let count = self.read32(stack + 8);
-                if ![0x128cd2c, 0x128f238, 0x129a4c8, 0x129ea6c, 0x12a18a8, 0x1313c98, 0x12a79f0, 0x12cacec, 0x12cdb7c, 0x12cde28, 0x12d0b1c, 0x12e1930, 0x12ea368, 0x130f57c, 0x12f2278].contains(&descriptor) || count != 1 || size == 0
+                if ![0x128cad0, 0x128cd2c, 0x128f238, 0x129a4c8, 0x129ea6c, 0x12a18a8, 0x1313c98, 0x12a79f0, 0x12cacec, 0x12cdb7c, 0x12cde28, 0x12d0b1c, 0x12e1930, 0x12ea368, 0x130f57c, 0x12f2278].contains(&descriptor) || count != 1 || size == 0
+                    || (descriptor == 0x128cad0 && size != 28)
                     || (descriptor == 0x129a4c8 && size != 8)
                     || (descriptor == 0x129ea6c && ![4, 8, 12, 16, 24, 36, 52, 76, 112].contains(&size))
                     || (descriptor == 0x12a18a8 && size != 0x30)
@@ -355,6 +357,28 @@ impl Memory {
                 if end > 0x100000 { return Err("guest heap arena exhausted".into()); }
                 self.bytes[ptr as usize..end as usize].fill(0);
                 self.heap_next = (end + 15) & !15;
+                self.game_allocations.push((ptr, total));
+                Ok(ptr)
+            }
+            0x415310 => {
+                let descriptor = self.read32(stack);
+                let old = self.read32(stack + 4);
+                let size = self.read32(stack + 8);
+                let count = self.read32(stack + 12);
+                if descriptor != 0x128cad0 || count != 1 || size == 0 {
+                    return Err(format!("unexpected game reallocation {descriptor:#x}, {old:#x}, {size}, {count}"));
+                }
+                let index = self.game_allocations.iter().position(|&(ptr, _)| ptr == old)
+                    .ok_or_else(|| format!("unknown game allocation {old:#x}"))?;
+                let old_size = self.game_allocations[index].1;
+                let ptr = self.heap_next;
+                let end = ptr.checked_add(size).ok_or("game reallocation overflow")?;
+                if end > 0x100000 { return Err("guest heap arena exhausted".into()); }
+                let copied = old_size.min(size);
+                self.bytes.copy_within(old as usize..(old + copied) as usize, ptr as usize);
+                self.bytes[(ptr + copied) as usize..end as usize].fill(0);
+                self.heap_next = (end + 15) & !15;
+                self.game_allocations[index] = (ptr, size);
                 Ok(ptr)
             }
             0x418e10 => {
@@ -565,6 +589,7 @@ impl Memory {
                 self.write32(ecx, ptr);
                 self.write32(ecx + 8, requested);
                 self.heap_next = (end + 15) & !15;
+                self.game_allocations.push((ptr, requested + 1));
                 Ok(ecx)
             }
             0xf18440 | 0xf17d50 => {
@@ -856,6 +881,24 @@ impl Memory {
                     .ok_or("unterminated strlen input")?;
                 Ok(length as u32)
             }
+            0xf18ad0 => {
+                let mut ptr = self.read32(stack);
+                let needle = self.read32(stack + 4) as u8;
+                loop {
+                    let byte = self.read8(ptr) as u8;
+                    if byte == needle { return Ok(ptr); }
+                    if byte == 0 { return Ok(0); }
+                    ptr = ptr.wrapping_add(1);
+                }
+            }
+            0xf18dd7 => {
+                let value = self.read32(stack) as u8;
+                Ok(u32::from(value.to_ascii_uppercase()))
+            }
+            0xf18f18 => {
+                let value = self.read32(stack) as u8;
+                Ok(u32::from(value.to_ascii_lowercase()))
+            }
             0xf28c15 => {
                 let destination = self.read32(stack);
                 let size = self.read32(stack + 4);
@@ -918,6 +961,7 @@ pub fn checkpoint(initial: u32, entropy: u32) -> Result<(u32, u32, u32, Vec<u32>
         allocation_failures: 0,
         allocation_calls: 0,
         heap_next: 0x80000,
+        game_allocations: Vec::new(),
         thread_value: 0,
         thread_set_success: true,
         allocation_fail_at: usize::MAX,
@@ -1240,6 +1284,15 @@ pub fn run_checkpoints() -> Result<(), String> {
     run_batch_state_checkpoint("STARTUP_WINMAIN_LONG_PATH_READY", "winmain-long-path", 0x418261)?;
     run_batch_state_checkpoint("STARTUP_WINMAIN_EXECUTABLE_DIRECTORY_READY", "winmain-executable-directory", 0x41828b)?;
     run_batch_state_checkpoint("STARTUP_WINMAIN_PATH_STRING_ENTERED", "winmain-path-string", 0x415be0)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_PATH_STRING_READY", "winmain-path-string-ready", 0x41829d)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_PATH_GLOBAL_READY", "winmain-path-global-ready", 0x443bb0)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_PATH_NORMALIZED", "winmain-path-normalized", 0x4183a8)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_PATH_TOOLS_REMOVED", "winmain-path-tools-removed", 0x41849a)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_PATH_INITIALIZED", "winmain-path-initialized", 0x41853e)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_ENGINE_PATH_SOURCE_READY", "winmain-engine-path-source-ready", 0x41b222)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_ENGINE_PATH_COPY_READY", "winmain-engine-path-copy-ready", 0x41b2b8)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_ENGINE_PATH_ASSEMBLED", "winmain-engine-path-assembled", 0x41b3e1)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_ENGINE_PATH_READY", "winmain-engine-path-ready", 0x41b3fe)?;
     run_allocator_checkpoints()?;
     run_locale_checkpoints()?;
     Ok(())
@@ -1350,6 +1403,15 @@ fn selected_checkpoint_spec(label: &str) -> Option<(&'static str, u32)> {
         "STARTUP_WINMAIN_LONG_PATH_READY" => ("winmain-long-path", 0x418261),
         "STARTUP_WINMAIN_EXECUTABLE_DIRECTORY_READY" => ("winmain-executable-directory", 0x41828b),
         "STARTUP_WINMAIN_PATH_STRING_ENTERED" => ("winmain-path-string", 0x415be0),
+        "STARTUP_WINMAIN_PATH_STRING_READY" => ("winmain-path-string-ready", 0x41829d),
+        "STARTUP_WINMAIN_PATH_GLOBAL_READY" => ("winmain-path-global-ready", 0x443bb0),
+        "STARTUP_WINMAIN_PATH_NORMALIZED" => ("winmain-path-normalized", 0x4183a8),
+        "STARTUP_WINMAIN_PATH_TOOLS_REMOVED" => ("winmain-path-tools-removed", 0x41849a),
+        "STARTUP_WINMAIN_PATH_INITIALIZED" => ("winmain-path-initialized", 0x41853e),
+        "STARTUP_WINMAIN_ENGINE_PATH_SOURCE_READY" => ("winmain-engine-path-source-ready", 0x41b222),
+        "STARTUP_WINMAIN_ENGINE_PATH_COPY_READY" => ("winmain-engine-path-copy-ready", 0x41b2b8),
+        "STARTUP_WINMAIN_ENGINE_PATH_ASSEMBLED" => ("winmain-engine-path-assembled", 0x41b3e1),
+        "STARTUP_WINMAIN_ENGINE_PATH_READY" => ("winmain-engine-path-ready", 0x41b3fe),
         _ => return None,
     })
 }
@@ -1378,6 +1440,7 @@ fn seh_memory(variant: u32, previous: u32) -> Memory {
         allocation_failures: 0,
         allocation_calls: 0,
         heap_next: 0x80000,
+        game_allocations: Vec::new(),
         thread_value: 0,
         thread_set_success: true,
         allocation_fail_at: usize::MAX,

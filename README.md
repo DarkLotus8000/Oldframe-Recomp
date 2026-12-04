@@ -29,8 +29,8 @@ is a verification harness, not a working game client.
 | Tutorial, movement and combat | Not yet working |
 
 
-The latest verified bounded startup checkpoint covers 48,705 x86 instructions
-and passes 345 comparisons against original x86, along with 21 Rust tests and
+The latest verified bounded startup checkpoint covers 48,903 x86 instructions
+and passes 353 comparisons against original x86, along with 22 Rust tests and
 19 Python tests. The successful path now returns from `__cinit`, executes
 `__wincmdln`, and reaches WinMain entry `00401140` with continuous guest state.
 WinMain now stores the module handle, installs handlers and timing, constructs
@@ -58,6 +58,15 @@ common-controls initialization helper with matching state and modified memory.
 It completes activation-context cleanup, resolves and calls
 `InitCommonControlsEx`, loads `Riched20.dll`, enters `00D473E0`, and reaches
 the first large engine-core initialization boundary at `00CAD420`.
+The engine initializer now also follows its executable-path setup through
+`GetModuleFileNameW`, `GetFullPathNameW`, and `GetLongPathNameW`, verifies the
+derived executable directory, and enters the original path-string converter.
+
+A separate `oldframe-game.exe` target now owns the first production-runtime
+boundary. It obtains its executable path, installation root, arguments, and raw
+Windows command line from the running process, with no fixture path or injected
+game arguments. It currently reports the unimplemented continuous-execution
+boundary after `00CAD420`; it is not yet a bootable client.
 
 The constructor percentage measures only that startup stage, not completion
 of the entire game. See [INTERNALS.md](INTERNALS.md) for the latest verified

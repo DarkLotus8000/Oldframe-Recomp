@@ -73,8 +73,9 @@ after all 2,290 logical constructors. Its module-handle, handler, and multimedia
  match original x86 through object construction and the first indirect virtual
  target at `00CB8BC0`. Its named semaphore, OLE, activation-context,
  common-controls, and RichEdit initialization now match through entry to
- `00D473E0` and its engine-core child `00CAD420`, with 345 comparisons covering
- all 48,705 admitted instructions. Continuous engine startup,
+ `00D473E0` and its engine-core child `00CAD420`, with 353 comparisons covering
+ all 48,903 admitted instructions. The bounded path continues through executable
+ path normalization and entry to the original path-string converter. Continuous engine startup,
 WinMain, and the title screen remain unverified. Read `README.md` and
 `INTERNALS.md` before extending the lift.
 
@@ -108,7 +109,7 @@ at meaningful milestones.
 Use `verify-startup.cmd "D:\Warframe 2012"` for optimized milestone builds and
 the complete startup, cache, and asset regression suite.
 
-The current v0.10.0 baseline is 21 tests. The known Windows archive sample matched
+The current working baseline is 22 tests. The known Windows archive sample matched
 44 framed entries, 12 unframed entries, one stored frame, and 192 compressed
 blocks across 25 archives. The preview asset is 43,708 decoded bytes, a
 256 × 32 top mip, and three compressed frames. The archive totals describe
@@ -136,6 +137,9 @@ Keep production launch behavior separate from deterministic verification. A
 production game mode must preserve the process command line and the original
 defaults: do not inject a server, language, display mode, or other arguments.
 Launching with no manually supplied arguments must remain a supported path.
+The separate `oldframe-game` binary is the production-runtime entry point. Its
+launch context is derived from the running process; keep fixture-only paths and
+deterministic API values out of that module.
 
 Build a repeatable command that executes the translated startup code and logs
 a named checkpoint. Verify at least one meaningful return value or state

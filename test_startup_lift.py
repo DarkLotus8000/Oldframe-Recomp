@@ -129,6 +129,25 @@ class DiscoveryTests(unittest.TestCase):
         self.assertIn('wrapping_add(4)', body)
         self.assertTrue(body.endswith('r.ecx = 0;'))
 
+    def test_bit_scan_reverse_translation_preserves_zero_destination(self):
+        decoder = Cs(CS_ARCH_X86, CS_MODE_32)
+        decoder.detail = True
+        insn = next(decoder.disasm(bytes.fromhex('0fbdca'), 0x401000))
+        body = '\n'.join(translate(insn))
+        self.assertIn('r.zero = value == 0', body)
+        self.assertIn('31 - value.leading_zeros()', body)
+        self.assertIn('if value != 0', body)
+
+    def test_register_count_shift_masks_cl_and_preserves_zero_count(self):
+        decoder = Cs(CS_ARCH_X86, CS_MODE_32)
+        decoder.detail = True
+        insn = next(decoder.disasm(bytes.fromhex('d3e5'), 0x401000))
+        body = '\n'.join(translate(insn))
+        self.assertIn('u32::from(r.ecx as u8)', body)
+        self.assertIn('& 31', body)
+        self.assertIn('if count != 0', body)
+        self.assertIn('wrapping_shl(count)', body)
+
     def test_aligned_integer_xmm_copy_translation(self):
         decoder = Cs(CS_ARCH_X86, CS_MODE_32)
         decoder.detail = True

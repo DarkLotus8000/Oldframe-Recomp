@@ -140,7 +140,7 @@ def original(image, initial, entropy, stop=CHECKPOINT, variant=0, previous=0xfff
     tls = {}
     locks = []
     tls_allocations = []
-    heap_state = {'next': 0x80000, 'attempts': 0}
+    heap_state = {'next': 0x80000, 'attempts': 0, 'game_allocations': {}}
     if constructor_twenty_two_seed:
         # Match the native fixture and force the two-byte-at-a-time name
         # comparison to continue past its first pair.
@@ -353,6 +353,7 @@ def original(image, initial, entropy, stop=CHECKPOINT, variant=0, previous=0xfff
                     uc.mem_write(destination, bytes(uc.mem_read(current, length+1)))
                     write(obj, destination); write(obj+8, requested)
                     heap_state['next'] = (destination+requested+1+15)&~15
+                    heap_state['game_allocations'][destination] = requested + 1
                 result = obj
             elif name in ('memmove', 'memcpy'):
                 destination, source, count = read(sp+4), read(sp+8), read(sp+12)
@@ -431,6 +432,18 @@ def original(image, initial, entropy, stop=CHECKPOINT, variant=0, previous=0xfff
             elif name == 'strlen':
                 ptr = read(sp+4)
                 result = bytes(uc.mem_read(ptr, 0x1000)).index(0)
+            elif name == 'strchr':
+                ptr, needle = read(sp+4), read(sp+8) & 0xff
+                data = bytes(uc.mem_read(ptr, 0x1000))
+                end = data.index(0)
+                offset = data[:end+1].find(bytes((needle,)))
+                result = ptr + offset if offset >= 0 else 0
+            elif name == 'toupper':
+                value = read(sp+4) & 0xff
+                result = ord(chr(value).upper()) if value < 0x80 else value
+            elif name == 'tolower':
+                value = read(sp+4) & 0xff
+                result = ord(chr(value).lower()) if value < 0x80 else value
             elif name == 'copy_s':
                 destination, size, source = [read(sp+4+n*4) for n in range(3)]
                 source_bytes = bytes(uc.mem_read(source, size))
@@ -470,13 +483,24 @@ def original(image, initial, entropy, stop=CHECKPOINT, variant=0, previous=0xfff
                 heap_state['next'] = (result+size+15)&~15
             elif name == 'game_allocate':
                 descriptor, size, count = read(sp+4), read(sp+8), read(sp+12)
-                if descriptor not in (0x128cd2c, 0x128f238, 0x129a4c8, 0x129ea6c, 0x12a18a8, 0x1313c98, 0x12a79f0, 0x12cacec, 0x12cdb7c, 0x12cde28, 0x12d0b1c, 0x12e1930, 0x12ea368, 0x130f57c, 0x12f2278) or count != 1 or not size or (descriptor == 0x129a4c8 and size != 8) or (descriptor == 0x129ea6c and size not in (4, 8, 12, 16, 24, 36, 52, 76, 112)) or (descriptor == 0x12a18a8 and size != 0x30) or (descriptor == 0x1313c98 and size != 0x38) or (descriptor == 0x12a79f0 and size != 0x30) or (descriptor == 0x12cacec and size not in (8, 44)) or (descriptor == 0x12cdb7c and size != 8) or (descriptor == 0x12cde28 and size not in (8, 20, 24, 36)) or (descriptor == 0x12d0b1c and size != 32) or (descriptor == 0x12e1930 and size != 8) or (descriptor == 0x12ea368 and size != 8) or (descriptor == 0x130f57c and size != 8) or (descriptor == 0x12f2278 and size not in (0x2c, 0x30, 0x48, 0x130)):
+                if descriptor not in (0x128cad0, 0x128cd2c, 0x128f238, 0x129a4c8, 0x129ea6c, 0x12a18a8, 0x1313c98, 0x12a79f0, 0x12cacec, 0x12cdb7c, 0x12cde28, 0x12d0b1c, 0x12e1930, 0x12ea368, 0x130f57c, 0x12f2278) or count != 1 or not size or (descriptor == 0x128cad0 and size != 28) or (descriptor == 0x129a4c8 and size != 8) or (descriptor == 0x129ea6c and size not in (4, 8, 12, 16, 24, 36, 52, 76, 112)) or (descriptor == 0x12a18a8 and size != 0x30) or (descriptor == 0x1313c98 and size != 0x38) or (descriptor == 0x12a79f0 and size != 0x30) or (descriptor == 0x12cacec and size not in (8, 44)) or (descriptor == 0x12cdb7c and size != 8) or (descriptor == 0x12cde28 and size not in (8, 20, 24, 36)) or (descriptor == 0x12d0b1c and size != 32) or (descriptor == 0x12e1930 and size != 8) or (descriptor == 0x12ea368 and size != 8) or (descriptor == 0x130f57c and size != 8) or (descriptor == 0x12f2278 and size not in (0x2c, 0x30, 0x48, 0x130)):
                     raise RuntimeError(f'unexpected original game allocation {[descriptor, size, count]}')
                 result = 0 if descriptor == 0x129a4c8 and (constructor_one_hundred_thirty_one_case == 2 or constructor_one_hundred_thirty_seven_case == 2 or constructor_one_hundred_forty_three_case == 2 or constructor_one_hundred_forty_four_case == 2 or constructor_one_hundred_fifty_case == 2) else heap_state['next']
                 total = size * count
                 if result:
                     uc.mem_write(result, bytes(total))
                     heap_state['next'] = (result+total+15)&~15
+                    heap_state['game_allocations'][result] = total
+            elif name == 'game_reallocate':
+                descriptor, old, size, count = [read(sp+4+n*4) for n in range(4)]
+                if descriptor != 0x128cad0 or count != 1 or not size or old not in heap_state['game_allocations']:
+                    raise RuntimeError(f'unexpected original game reallocation {[descriptor, old, size, count]}')
+                old_size = heap_state['game_allocations'].pop(old)
+                result = heap_state['next']
+                copied = min(old_size, size)
+                uc.mem_write(result, bytes(uc.mem_read(old, copied)) + bytes(size-copied))
+                heap_state['next'] = (result+size+15)&~15
+                heap_state['game_allocations'][result] = size
             elif name == 'load_library_w':
                 ptr = read(sp+4)
                 units = []
@@ -1674,6 +1698,80 @@ def main():
                 stack_ranges=((0, 16),), stack_fields=('args',),
                 register_fields=('ecx',)))
             print('STARTUP_WINMAIN_PATH_STRING_ENTERED original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_PATH_STRING_READY '):
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-path-string-ready',
+                'WinMain executable path string conversion return',
+                WINMAIN_REGISTRATION_GLOBALS,
+                stack_ranges=((0, 16),), stack_fields=('args',),
+                register_fields=('ecx',)))
+            print('STARTUP_WINMAIN_PATH_STRING_READY original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_PATH_GLOBAL_READY '):
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-path-global-ready',
+                'WinMain executable path global assignment',
+                WINMAIN_REGISTRATION_GLOBALS,
+                stack_ranges=((0, 16),), stack_fields=('args',),
+                register_fields=('ecx',)))
+            print('STARTUP_WINMAIN_PATH_GLOBAL_READY original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_PATH_NORMALIZED '):
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-path-normalized',
+                'WinMain executable path slash and drive normalization',
+                WINMAIN_REGISTRATION_GLOBALS,
+                stack_ranges=((0, 16),), stack_fields=('args',)))
+            print('STARTUP_WINMAIN_PATH_NORMALIZED original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_PATH_TOOLS_REMOVED '):
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-path-tools-removed',
+                'WinMain executable path tools-suffix removal',
+                WINMAIN_REGISTRATION_GLOBALS,
+                stack_ranges=((0, 16),), stack_fields=('args',)))
+            print('STARTUP_WINMAIN_PATH_TOOLS_REMOVED original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_PATH_INITIALIZED '):
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-path-initialized',
+                'WinMain executable path initializer return',
+                WINMAIN_REGISTRATION_GLOBALS,
+                stack_ranges=((0, 16),), stack_fields=('args',)))
+            print('STARTUP_WINMAIN_PATH_INITIALIZED original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_ENGINE_PATH_SOURCE_READY '):
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-engine-path-source-ready',
+                'WinMain engine path source return',
+                WINMAIN_REGISTRATION_GLOBALS,
+                stack_ranges=((0, 16),), stack_fields=('args',)))
+            print('STARTUP_WINMAIN_ENGINE_PATH_SOURCE_READY original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_ENGINE_PATH_COPY_READY '):
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-engine-path-copy-ready',
+                'WinMain engine path global copy',
+                WINMAIN_REGISTRATION_GLOBALS,
+                stack_ranges=((0, 16),), stack_fields=('args',)))
+            print('STARTUP_WINMAIN_ENGINE_PATH_COPY_READY original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_ENGINE_PATH_ASSEMBLED '):
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-engine-path-assembled',
+                'WinMain engine code path assembly',
+                WINMAIN_REGISTRATION_GLOBALS,
+                stack_ranges=((0, 16),), stack_fields=('args',)))
+            print('STARTUP_WINMAIN_ENGINE_PATH_ASSEMBLED original-x86=MATCH')
+            continue
+        if line.startswith('STARTUP_WINMAIN_ENGINE_PATH_READY '):
+            visited.update(verify_global_checkpoint(
+                line, 'winmain-engine-path-ready',
+                'WinMain engine code path initializer return',
+                WINMAIN_REGISTRATION_GLOBALS,
+                stack_ranges=((0, 16),), stack_fields=('args',)))
+            print('STARTUP_WINMAIN_ENGINE_PATH_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_SUBSYSTEM_TABLE_READY '):
             visited.update(verify_global_checkpoint(

@@ -113,13 +113,25 @@ STOPS = {0xF23011, 0xF23016, 0xF17C56, 0xF22EB4, 0xF17C67,
          # Existing-instance assertion path in the engine-core initializer.
          0xCAD481,
          # Engine-path assertion traps remain explicit failure variants.
-         0x41B2B7, 0x41B392, 0x41818C, 0x4181D0, 0x415BE0,
+         0x41B2B7, 0x41B392, 0x41818C, 0x4181D0, 0x4184D2,
          0x4405E9, 0x440619, 0x4403B5,
          # Untaken engine-path assertion, API-failure, capacity, and return
          # variants remain bounded until their own fixtures are admitted.
-         0x41817D, 0x4181C1, 0x418279, 0x41829D, 0x41853E,
-         0x41B3E1, 0x43FD9B, 0x440394, 0x4405DA, 0x440605,
+         0x41817D, 0x4181C1, 0x418279,
+         # These continuations require their translated child to return. The
+         # current checkpoints intentionally stop inside that child, so do not
+         # claim coverage of the caller tails yet.
+         0x41B3FE,
+         0x43FD9B, 0x440394, 0x4403A6, 0x4405DA, 0x440605,
          0x440627, 0xCAD471,
+         # UTF-8 conversion grows once from inline storage in the verified
+         # path; later reallocation remains an explicit alternative boundary.
+         0x415310,
+         # The verified global path owns ordinary capacity; lazy materializing
+         # of shared (-1 capacity) strings remains an alternative boundary.
+         0x415640,
+         # 00CAD420 cannot resume until the bounded engine-path child returns.
+         0xCAD492,
          0x417FD7, 0x41800F, 0x418055, 0x41805D,
          # Resolver fallback and activation failure arms are not taken by the
          # deterministic successful startup fixture.
@@ -423,7 +435,8 @@ AUTO_FUNCTION_ROOTS = (
     0xCB2820, 0x418D60, 0x418B60, 0x417FC0, 0x418AD0, 0x418B30,
     0x418D53, 0x418B00, 0xCA6060, 0xCA60FA, 0xCB28D2, 0xD473E0,
     0xCAD420, 0x41B3F0, 0x41B200, 0x418530, 0x418160, 0xCA5230,
-    0x43FD90, 0x4405D0, 0x440350,
+    0x43FD90, 0x4405D0, 0x440350, 0x415BE0, 0x415400,
+    0x443BB0, 0x416680, 0x416770, 0x4154A0, 0x416470, 0x4162A0,
     0xB4C1F0, 0xB4B950, 0x91FE80, 0x91FDB0,
     0x9FF2D0, 0x9FEBB0, 0x95B0A0, 0x95AFC0,
     0x69A800, 0x69A760, 0x6B7E80, 0x69AB60, 0x5D2C90, 0x6C4960,
@@ -448,7 +461,11 @@ AUTO_FUNCTION_ENDS = {0x6C5A78: 0x6C5F03, 0xC3CE8B: 0xC3CE91,
                       0x41B200: 0x41B3F0, 0x418530: 0x418544,
                       0x418160: 0x41852A, 0xCA5230: 0xCA5236,
                       0x43FD90: 0x43FDDC, 0x4405D0: 0x44063B,
-                      0x440350: 0x4403BA}
+                      0x440350: 0x4403BA, 0x415BE0: 0x415D33,
+                      0x415400: 0x415452, 0x443BB0: 0x443BBE,
+                      0x416680: 0x4166F9, 0x416770: 0x4167D4,
+                      0x4154A0: 0x41557C, 0x416470: 0x4164BA,
+                      0x4162A0: 0x416373}
 AUTO_FACTORY_BATCH_ROOTS = (0x5126C0, 0x69A760, 0x5D2CB0, 0x6C4960,
                             0x6C5A78, 0x4BEEB0, 0xB4B950, 0x91FDB0,
                             0x95AFC0, 0x95B0F8, 0x9FEBB0, 0x9FF340,
@@ -714,6 +731,7 @@ IMPORTS.update({0x10A7308: ('IsProcessorFeaturePresent', 1),
                 0xF23CFF: ('allocation_size', 1),
                 0xF2209F: ('reallocate', 2),
                 0x4132A0: ('game_allocate', 3),
+                0x415310: ('game_reallocate', 4),
                 0x43EB90: ('manager_register', 2),
                 0x44AAE0: ('vector_insert_u32', 3),
                 0x478D10: ('vector_insert_u8', 3),
@@ -728,6 +746,9 @@ IMPORTS.update({0x10A7308: ('IsProcessorFeaturePresent', 1),
                 0x4158D0: ('reserve_small_string', 1),
                 0xF18440: ('memmove', 3),
                 0xF17D50: ('memcpy', 3),
+                0xF18AD0: ('strchr', 2),
+                0xF18DD7: ('toupper', 1),
+                0xF18F18: ('tolower', 1),
                 0x423280: ('string_pool_init', 0),
                 0x423730: ('intern_string', 3),
                 0x43FD40: ('copy_bounded', 3),
@@ -739,7 +760,8 @@ U64_DIV_BOUNDARIES = {0xF19E60}
 X87_I64_BOUNDARIES = {0xF18186}
 CDECL_IMPORTS = {0xF25852, 0xF30820, 0xF26890, 0xF28C15, 0xF1F0DC, 0xF18390, 0xF2209F,
                 0xF26500, 0xF18111, 0xF23CFF, 0xF1ABC0, 0x423280}
-CDECL_IMPORTS.update((0x4132A0, 0x4137D0, 0xF18440, 0xF17D50))
+CDECL_IMPORTS.update((0x4132A0, 0x415310, 0x4137D0, 0xF18440, 0xF17D50,
+                      0xF18AD0, 0xF18DD7, 0xF18F18))
 CDECL_IMPORTS.add(0x415E80)
 CDECL_IMPORTS.add(0x415E10)
 CDECL_IMPORTS.update((0x43FD40, 0x4A4EC0))
@@ -796,6 +818,7 @@ INDIRECT_TARGETS[0x41B2AD] = (0x421860,)
 INDIRECT_TARGETS[0x41B388] = (0x421860,)
 INDIRECT_TARGETS[0x418182] = (0x421860,)
 INDIRECT_TARGETS[0x4181C6] = (0x421860,)
+INDIRECT_TARGETS[0x4184C8] = (0x421860,)
 INDIRECT_TARGETS[0x4405DF] = (0x421860,)
 INDIRECT_TARGETS[0x44060F] = (0x421860,)
 INDIRECT_TARGETS[0x4403AB] = (0x421860,)
@@ -837,6 +860,13 @@ def startup_indirect_targets(image, ranges):
 def translate(insn):
     """Startup arithmetic that can report a guest divide fault to its caller."""
     args = insn.operands
+    if insn.mnemonic == 'bsr' and len(args) == 2 and args[0].type == lift.X86_OP_REG:
+        value = lift.value(insn, args[1])
+        return [f'let value = {value};',
+                'r.zero = value == 0;',
+                'if value != 0 {',
+                lift.store(insn, args[0], '31 - value.leading_zeros()'),
+                '}']
     if insn.mnemonic == 'fld' and len(args) == 1 and args[0].type == lift.X86_OP_MEM and args[0].size == 4:
         source = lift.address(insn, args[0].mem)
         return ['r.x87_st1 = r.x87_st0;',
