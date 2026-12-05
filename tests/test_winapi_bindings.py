@@ -9,12 +9,15 @@ class WinapiBindingTests(unittest.TestCase):
                     "sdk_contract": {"convention": "stdcall", "stack_bytes": 4},
                     "fixture_binding": "missing"}
         method = {"module": "KERNEL32.dll", "native_name": "Thing", "owner": "Apis",
-                  "return_type": "UInt32", "parameters": [
-                      {"name": "value", "type": "Windows.Win32.Foundation.HANDLE"}]}
+                  "return_type": "UInt32", "signature_calling_convention": "Default",
+                  "parameters": [{"name": "value", "type": "Windows.Win32.Foundation.HANDLE",
+                                  "attributes": "In", "custom_attributes": ["ExampleAttribute"]}]}
         result = generate({"imports_detail": [imported]}, {"methods": [method]})[0]
         self.assertEqual(result["winmd_contract"]["parameters"][0]["marshal"],
                          "guest_pointer_or_handle")
         self.assertEqual(result["sdk_abi"]["stack_bytes"], 4)
+        self.assertEqual(result["winmd_contract"]["parameters"][0]["attributes"], "In")
+        self.assertEqual(result["winmd_contract"]["signature_calling_convention"], "Default")
 
     def test_ambiguous_metadata_is_not_adopted(self):
         imported = {"slot": "0x10", "dll": "a.dll", "name": "F", "ordinal": None,

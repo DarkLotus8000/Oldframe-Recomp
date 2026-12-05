@@ -43,9 +43,14 @@ def generate(abi, metadata):
                 "owner": exemplar["owner"],
                 "return_type": return_type,
                 "return_marshal": marshal_kind(return_type),
+                "import_attributes": exemplar.get("import_attributes"),
+                "signature_calling_convention": exemplar.get("signature_calling_convention"),
+                "custom_attributes": exemplar.get("custom_attributes", []),
                 "parameters": [
                     {"name": parameter["name"], "type": parameter_type,
-                     "marshal": marshal_kind(parameter_type)}
+                     "marshal": marshal_kind(parameter_type),
+                     "attributes": parameter.get("attributes"),
+                     "custom_attributes": parameter.get("custom_attributes", [])}
                     for parameter, parameter_type in zip(exemplar["parameters"], parameter_types,
                                                          strict=True)
                 ],
@@ -60,6 +65,7 @@ def generate(abi, metadata):
             "sdk_abi": imported["sdk_contract"],
             "winmd_contract": metadata_contract,
             "winmd_candidates": len(candidates),
+            "winmd_candidate_metadata": list(candidates) if len(candidates) > 1 else [],
             "fixture_binding": imported["fixture_binding"],
         })
     return bindings

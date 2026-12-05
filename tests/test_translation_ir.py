@@ -1,4 +1,5 @@
 import hashlib
+import json
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -10,7 +11,7 @@ from tests.test_startup_lift import pe
 from tools.bulk_translation import census
 from tools.export_ida_analysis import encode_address_deltas
 from tools.generate_translation_ir import (
-    generate, load_cross_version_contracts, load_remill_blocks, lower_instruction,
+    generate, load_cross_version_contracts, load_remill_blocks, load_winapi_bindings, lower_instruction,
 )
 
 class TranslationIrTests(unittest.TestCase):
@@ -46,7 +47,15 @@ class TranslationIrTests(unittest.TestCase):
             cache = root / "cache.json"
             census(executable, index, cache, 1)
             args = (executable, index, cache, root / "ir", [0x401000], 1, 1)
-            first = generate(*args)
+            binding_manifest = root / "bindings.json"
+            bindings = [{"slot": "0x1234", "name": "Example"}]
+            binding_manifest.write_text(json.dumps({"executable_sha256": index["executable_sha256"],
+                                                    "bindings": bindings}), encoding="utf-8")
+            first = generate(*args, winapi_manifest=binding_manifest)
+            self.assertEqual(first["winapi_binding_records"], 1)
+            self.assertEqual(json.loads((root / "ir" / "winapi_bindings.json").read_text()), bindings)
+            with self.assertRaisesRegex(ValueError, "different executable"):
+                load_winapi_bindings(binding_manifest, "other")
             self.assertEqual(first["generated_instruction_instances"], 2)
             self.assertEqual(first["changed_shards"], 1)
             with patch("tools.generate_translation_ir._lower_function") as lower:

@@ -116,8 +116,16 @@ def load_cross_version_contracts(path, executable_sha):
              "status": "exact_byte_validated_evidence"}
             for item in payload.get("matches", ())]
 
+def load_winapi_bindings(path, executable_sha):
+    if path is None or not path.is_file():
+        return []
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    if payload.get("executable_sha256") != executable_sha:
+        raise ValueError("WinAPI bindings belong to a different executable")
+    return payload["bindings"]
+
 def generate(executable, index, semantic_cache, output, seeds, function_limit, workers,
-             remill_manifest=None, cross_version_matches=None):
+             remill_manifest=None, cross_version_matches=None, winapi_manifest=None):
     executable_sha = hashlib.sha256(executable.read_bytes()).hexdigest()
     if index["executable_sha256"] != executable_sha:
         raise ValueError("analysis index belongs to a different executable")
@@ -126,6 +134,7 @@ def generate(executable, index, semantic_cache, output, seeds, function_limit, w
     cache = semantic_cache_entries(semantic_cache, executable_sha, translator)
     remill_blocks = load_remill_blocks(remill_manifest, executable_sha)
     contracts = load_cross_version_contracts(cross_version_matches, executable_sha)
+    bindings = load_winapi_bindings(winapi_manifest, executable_sha)
     functions = {item["start"]: item for item in index["functions"]}
     work, cycles, missing = dependency_worklist(index, seeds or functions, limit=function_limit)
     tasks = defaultdict(list)
@@ -196,6 +205,12 @@ def generate(executable, index, semantic_cache, output, seeds, function_limit, w
     else:
         contract_path.unlink(missing_ok=True)
 
+    bindings_path = output / "winapi_bindings.json"
+    if bindings:
+        write_if_changed(bindings_path, json.dumps(bindings, separators=(",", ":")) + "\n")
+    else:
+        bindings_path.unlink(missing_ok=True)
+
     manifest = {
         "seeds": seeds,
         "function_limit": function_limit,
@@ -208,6 +223,7 @@ def generate(executable, index, semantic_cache, output, seeds, function_limit, w
         "remill_generated_unverified_blocks": len(remill_blocks),
         "remill_manifest": str(remill_manifest) if remill_blocks else None,
         "exact_cross_version_contracts": len(contracts),
+        "winapi_binding_records": len(bindings),
         "dependency_cycles": cycles,
         "missing_dependencies": missing,
         "shards": len(shard_inputs),
@@ -227,6 +243,8 @@ def main(argv=None):
                         default=Path("target/remill-frontier/manifest.json"))
     parser.add_argument("--cross-version-matches", type=Path,
                         default=Path("target/cross-version-matches.json"))
+    parser.add_argument("--winapi-manifest", type=Path,
+                        default=Path("target/winapi-bindings.json"))
     parser.add_argument("--seed", action="append", type=lambda value: int(value, 0),
                         default=[])
     parser.add_argument("--function-limit", type=int,
@@ -240,7 +258,7 @@ def main(argv=None):
         parser.error("--function-limit must be positive")
     manifest = generate(args.installation / "Warframe.exe", index, args.semantic_cache,
                         args.output, seeds, args.function_limit, max(1, args.workers),
-                        args.remill_manifest, args.cross_version_matches)
+                        args.remill_manifest, args.cross_version_matches, args.winapi_manifest)
     manifest["elapsed_seconds"] = round(perf_counter() - started, 3)
     summary = {key: value for key, value in manifest.items()
                if key not in ("dependency_cycles", "missing_dependencies", "shard_inputs")}
