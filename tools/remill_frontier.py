@@ -123,7 +123,7 @@ def main(argv=None):
         hashlib.sha256(args.semantic_cache.read_bytes()).digest(),
         hashlib.sha256(args.coverage_report.read_bytes()).digest(),
         hashlib.sha256(Path(__file__).read_bytes()).digest(),
-        tool_digest, args.limit.to_bytes(8, "little"),
+        bytes.fromhex(executable_sha), tool_digest, args.limit.to_bytes(8, "little"),
     ))).hexdigest()
     manifest = args.output / "manifest.json"
     if manifest.exists():
@@ -133,7 +133,7 @@ def main(argv=None):
             for item in previous.get("blocks", ()))
         if previous.get("selection_key") == selection_key and bitcode_present:
             summary = {key: previous[key] for key in (
-                "format_version", "executable_sha256", "remill_sha256", "selected_blocks")}
+                "executable_sha256", "remill_sha256", "selected_blocks")}
             summary.update({"generated_blocks": 0,
                             "reused_blocks": previous["selected_blocks"],
                             "failed_blocks": 0,
@@ -148,7 +148,6 @@ def main(argv=None):
         entries = list(pool.map(lambda item: lift_one(args.remill, args.output, tool_digest, item),
                                 candidates))
     summary = {
-        "format_version": 1,
         "executable_sha256": executable_sha,
         "remill_sha256": tool_digest.hex(),
         "selection_key": selection_key,

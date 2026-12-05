@@ -9,3 +9,5 @@ __pycache__/
 /.claude-*.log
 /.claude/settings.local.json
 /CLAUDE.local.md
+/tools/winmd-export/bin/
+/tools/winmd-export/obj/

@@ -148,8 +148,10 @@ RSDS `S:\Evolution\Code\EE.Retail.pdb`, GUID `55DB1B99-51C2-4ED4-AF9F-1AF12853A5
 
 ### Automation frontier
 
-- Generate executable Rust from supported IR in independent modules, with explicit unresolved exits. Automate frontier roots, SCC admission, indirect-target evidence and call-return/coverage bookkeeping.
-- Generalize instruction families and CPU semantics using generated instruction-level differential tests (operands, flags, memory, exceptions). Use census sample addresses and single-form block/function unlock counts.
-- Use census PE import inventory and `tools/winapi_abi.py` (SDK short-import x86 stack cleanup evidence) to prioritize host interfaces. Derive types from Windows SDK metadata; generate typed bindings and shared guest memory/handle/callback marshalling. Distinguish ABI evidence, real behavior, fixtures and unresolved dynamic imports.
-- Reduce replay cost with reusable execution snapshots, shared/automatic checkpoints, continuous compatible replay and first-divergence diagnostics.
-- Keep generated and verified coverage separate; benchmark throughput per usage and retain regression checks.
+- Integrate Remill bitcode with IR generation, executable code and differential verification. Benchmark batched/library lifting; isolate failures and invalidate caches on executable, lifter, semantics and configuration changes.
+- Automate executable-wide discovery, SCC admission, indirect targets and coverage. Generalize instruction semantics with generated differential tests; retain explicit unresolved exits and separate generated/verified coverage.
+- Export the EE index reproducibly and extend exact-byte matching with relocation-independent fingerprints, CFG and call-graph evidence. Preserve confidence and verify signatures independently.
+- Complete WinMD export and generate typed Windows bindings and guest/host marshalling from metadata, x86 SDK ABI evidence and verified behavior. Keep fixtures and unresolved imports separate.
+- Reduce replay cost with reusable snapshots, automatic checkpoints and first-divergence diagnostics. Benchmark throughput and preserve regressions.
+
+Prototype tools: `tools/remill_frontier.py`, `tools/cross_version_match.py`, `tools/winmd-export`. They are not yet integrated into production execution.

@@ -50,7 +50,7 @@ foreach (var typeHandle in reader.TypeDefinitions)
     }
 }
 var options = new JsonSerializerOptions { WriteIndented = false };
-File.WriteAllText(args[1], JsonSerializer.Serialize(new { format_version = 1, methods }, options) + "\n");
+File.WriteAllText(args[1], JsonSerializer.Serialize(new { methods }, options) + "\n");
 Console.WriteLine(JsonSerializer.Serialize(new { methods = methods.Count }));
 return 0;
 
@@ -75,12 +75,12 @@ static string TypeName(MetadataReader reader, EntityHandle handle)
 {
     return handle.Kind switch
     {
-        HandleKind.TypeDefinition => Name(reader.GetTypeDefinition((TypeDefinitionHandle)handle)),
-        HandleKind.TypeReference => Name(reader.GetTypeReference((TypeReferenceHandle)handle)),
+        HandleKind.TypeDefinition => DefinitionName(reader.GetTypeDefinition((TypeDefinitionHandle)handle)),
+        HandleKind.TypeReference => ReferenceName(reader.GetTypeReference((TypeReferenceHandle)handle)),
         _ => "",
     };
-    string Name(TypeDefinition type) => Join(type.Namespace, type.Name);
-    string Name(TypeReference type) => Join(type.Namespace, type.Name);
+    string DefinitionName(TypeDefinition type) => Join(type.Namespace, type.Name);
+    string ReferenceName(TypeReference type) => Join(type.Namespace, type.Name);
     string Join(StringHandle space, StringHandle name) =>
         string.IsNullOrEmpty(reader.GetString(space)) ? reader.GetString(name) :
         reader.GetString(space) + "." + reader.GetString(name);

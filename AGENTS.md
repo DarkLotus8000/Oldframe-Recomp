@@ -8,9 +8,11 @@ Translate 100% of actual executable instructions of Warframe U5.1, including unc
 
 Use Windows CMD in `D:\GitHub\Oldframe-Recomp`. Original installation `D:\Warframe 2012` is read-only.
 
-- IDA Pro 9.5: reuse `C:\Tools\IDA-Databases\Warframe-U5.1.i64`; close MCP leases.
+- IDA Pro 9.5: reuse `C:\Tools\IDA-Databases\Warframe-U5.1.i64` and symbolized donor `C:\Tools\IDA-Databases\EE.i64`; close IDA/MCP leases before reopening.
 - REA 6.10.1: `REA_ANALYSIS_PROVIDER=ida`, `REA_IDA_MCP_CONFIG=C:\Users\Arch\rea\ida-mcp.json`, adapter `idalib-mcp --stdio --max-workers 1`; provider check `binary_session(refresh_candidates=true)`.
 - Ghidra: `GHIDRA_INSTALL_DIR=C:\Tools\ghidra_12.2_PUBLIC`, JDK 25 via `JAVA_HOME`.
+- Remill/LLVM 17: `C:\Tools\remill`; lifter `install\bin\remill-lift-17.exe`.
+- .NET 10 SDK and Windows SDK: WinMD metadata and x86 import ABI evidence.
 - ProcMon: `C:\Tools\Procmon\Procmon64.exe`; bounded, filtered traces for real runtime/loader/filesystem diagnostics, not known incomplete boots.
 
 Reuse analysis evidence; choose focused IDA/Hex-Rays, REA, Ghidra or PE/Capstone as appropriate. Decompilation is evidence, not proof.
@@ -18,7 +20,7 @@ Reuse analysis evidence; choose focused IDA/Hex-Rays, REA, Ghidra or PE/Capstone
 ## Development
 
 - Inspect the working tree and [INTERNALS.md](INTERNALS.md). Preserve existing work; no concurrent edits to the same checkout.
-- Highest priority: executable-wide discovery, generation and differential verification automation. Maximize accurately translated instructions per agent usage; prefer measurable infrastructure gains over incremental startup progress.
+- Prioritize executable-wide discovery, translation and differential verification. Maximize verified throughput per agent usage over incremental startup progress; see the automation frontier in INTERNALS.md.
 - Track discovered, semantic-supported, generated-unverified and execution-verified code separately. Admit supported unverified code separately, retain unresolved paths/imports/edges, preserve regression coverage and report limitations accurately.
 - Generate modular code; write only changed outputs. Edit generators, not generated files. Use content-based invalidation and regenerate disposable caches instead of versions, migration or backward compatibility.
 - Separate production guest state, real Windows APIs, allocation and resource lifetimes from fixtures. Use actual process paths/arguments, original defaults and no-argument launch; inject no options.

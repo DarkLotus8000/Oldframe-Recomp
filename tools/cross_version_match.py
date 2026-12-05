@@ -78,7 +78,6 @@ def main(argv=None):
     ee_index = json.loads(args.ee_index.read_text(encoding="utf-8"))
     matches, failures = match(executable, index, ee_index, max(1, args.workers))
     payload = {
-        "format_version": 1,
         "warframe_sha256": executable_sha,
         "ee_input_path": ee_index.get("input_path"),
         "warframe_functions": len(index["functions"]),
