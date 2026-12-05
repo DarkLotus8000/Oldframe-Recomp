@@ -176,7 +176,7 @@ def main(argv=None):
                         args.output, seeds, args.function_limit, max(1, args.workers))
     manifest["elapsed_seconds"] = round(perf_counter() - started, 3)
     print(json.dumps({key: value for key, value in manifest.items()
-                      if key != "shard_inputs"}, indent=2))
+                      if key not in ("dependency_cycles", "shard_inputs")}, indent=2))
 
 if __name__ == "__main__":
     main()

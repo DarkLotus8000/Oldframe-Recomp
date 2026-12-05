@@ -1,0 +1,168 @@
+"""Lift high-impact native-semantic frontier blocks with Remill in parallel."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from time import perf_counter
+
+from capstone import Cs, CS_ARCH_X86, CS_MODE_32
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from analysis_index import decode_address_deltas, load_index  # noqa: E402
+import lift  # noqa: E402
+from startup_lift import translate  # noqa: E402
+from tools.bulk_translation import _form  # noqa: E402
+
+DEFAULT_REMILL = Path(r"C:\Tools\remill\install\bin\remill-lift-17.exe")
+
+def image_slice(image, mappings, image_base, start, end):
+    start_rva, end_rva = start - image_base, end - image_base
+    for rva, size, offset in mappings:
+        if rva <= start_rva and end_rva <= rva + size:
+            begin = offset + start_rva - rva
+            return image[begin:begin + end - start]
+    return None
+
+def block_frontier(image, index, semantic_cache, report, limit):
+    image_base, mappings = lift.pe_sections(image)
+    cache = json.loads(semantic_cache.read_text(encoding="utf-8"))["functions"]
+    rank = {item["form"]: position for position, item in enumerate(report["unsupported_forms"])}
+    decoder = Cs(CS_ARCH_X86, CS_MODE_32)
+    decoder.detail = True
+    candidates = []
+    for function in index["functions"]:
+        cached = cache.get(str(function["start"]), {}).get("result", {})
+        statuses = cached.get("block_statuses", ())
+        addresses = decode_address_deltas(function["instruction_deltas"], function["start"])
+        for block, status in zip(function.get("basic_blocks", ()), statuses, strict=True):
+            if status != "blocked":
+                continue
+            start_delta, end_delta, _ = block
+            start, end = function["start"] + start_delta, function["start"] + end_delta
+            blockers = set()
+            for address in addresses:
+                if address < start:
+                    continue
+                if address >= end:
+                    break
+                offset = image_slice(image, mappings, image_base, address, min(address + 15, end))
+                instruction = next(decoder.disasm(offset or b"", address, count=1), None)
+                if instruction is None:
+                    blockers.add("decode-failure")
+                    continue
+                if instruction.mnemonic in {"int3", "ret", "call", "jmp", *lift.CONDITIONS}:
+                    continue
+                try:
+                    translate(instruction)
+                except (KeyError, TypeError, ValueError, IndexError, AttributeError):
+                    blockers.add(_form(instruction))
+            if not blockers:
+                continue
+            body = image_slice(image, mappings, image_base, start, end)
+            if body is None:
+                continue
+            priority = min(rank.get(form, len(rank)) for form in blockers)
+            candidates.append((priority, start, end, tuple(sorted(blockers)), body))
+    candidates.sort(key=lambda item: (item[0], item[1]))
+    return candidates[:limit]
+
+def lift_one(remill, output, tool_digest, candidate):
+    _, start, end, blockers, body = candidate
+    key = hashlib.sha256(tool_digest + start.to_bytes(8, "little") + body).hexdigest()
+    relative = Path(key[:2]) / f"{key}.bc"
+    destination = output / relative
+    if destination.exists() and destination.stat().st_size:
+        return {"start": start, "end": end, "blockers": blockers,
+                "status": "reused", "bitcode": str(relative), "sha256": key}
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    temporary = destination.with_suffix(f".{os.getpid()}.tmp")
+    command = [str(remill), "--arch=x86", "--os=windows", f"--address={start}",
+               f"--entry_address={start}", f"--bytes={body.hex()}",
+               f"--bc_out={temporary}", "--logtostderr"]
+    completed = subprocess.run(command, capture_output=True, text=True, timeout=120)
+    if completed.returncode or not temporary.exists() or not temporary.stat().st_size:
+        temporary.unlink(missing_ok=True)
+        message = (completed.stderr or completed.stdout).strip().splitlines()
+        return {"start": start, "end": end, "blockers": blockers,
+                "status": "failed", "error": message[-1] if message else "no bitcode output"}
+    temporary.replace(destination)
+    return {"start": start, "end": end, "blockers": blockers,
+            "status": "generated", "bitcode": str(relative), "sha256": key}
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("installation", type=Path)
+    parser.add_argument("--analysis-index", type=Path, default=Path("target/ida-analysis.json"))
+    parser.add_argument("--semantic-cache", type=Path,
+                        default=Path("target/bulk-translation-cache.json"))
+    parser.add_argument("--coverage-report", type=Path,
+                        default=Path("target/bulk-translation-report.json"))
+    parser.add_argument("--output", type=Path, default=Path("target/remill-frontier"))
+    parser.add_argument("--remill", type=Path, default=DEFAULT_REMILL)
+    parser.add_argument("--limit", type=int, default=256)
+    parser.add_argument("--workers", type=int, default=max(1, min(12, os.cpu_count() or 1)))
+    args = parser.parse_args(argv)
+    if not args.remill.is_file():
+        parser.error(f"Remill lifter not found: {args.remill}")
+    started = perf_counter()
+    executable = args.installation / "Warframe.exe"
+    image = executable.read_bytes()
+    executable_sha = hashlib.sha256(image).hexdigest()
+    tool_digest = hashlib.sha256(args.remill.read_bytes()).digest()
+    selection_key = hashlib.sha256(b"".join((
+        hashlib.sha256(args.analysis_index.read_bytes()).digest(),
+        hashlib.sha256(args.semantic_cache.read_bytes()).digest(),
+        hashlib.sha256(args.coverage_report.read_bytes()).digest(),
+        hashlib.sha256(Path(__file__).read_bytes()).digest(),
+        tool_digest, args.limit.to_bytes(8, "little"),
+    ))).hexdigest()
+    manifest = args.output / "manifest.json"
+    if manifest.exists():
+        previous = json.loads(manifest.read_text(encoding="utf-8"))
+        bitcode_present = all(
+            item["status"] != "failed" and (args.output / item["bitcode"]).is_file()
+            for item in previous.get("blocks", ()))
+        if previous.get("selection_key") == selection_key and bitcode_present:
+            summary = {key: previous[key] for key in (
+                "format_version", "executable_sha256", "remill_sha256", "selected_blocks")}
+            summary.update({"generated_blocks": 0,
+                            "reused_blocks": previous["selected_blocks"],
+                            "failed_blocks": 0,
+                            "elapsed_seconds": round(perf_counter() - started, 3)})
+            print(json.dumps(summary, indent=2))
+            return
+    index = load_index(args.analysis_index, executable_sha)
+    report = json.loads(args.coverage_report.read_text(encoding="utf-8"))
+    candidates = block_frontier(image, index, args.semantic_cache, report, args.limit)
+    args.output.mkdir(parents=True, exist_ok=True)
+    with ThreadPoolExecutor(max_workers=max(1, args.workers)) as pool:
+        entries = list(pool.map(lambda item: lift_one(args.remill, args.output, tool_digest, item),
+                                candidates))
+    summary = {
+        "format_version": 1,
+        "executable_sha256": executable_sha,
+        "remill_sha256": tool_digest.hex(),
+        "selection_key": selection_key,
+        "selected_blocks": len(candidates),
+        "generated_blocks": sum(item["status"] == "generated" for item in entries),
+        "reused_blocks": sum(item["status"] == "reused" for item in entries),
+        "failed_blocks": sum(item["status"] == "failed" for item in entries),
+        "elapsed_seconds": round(perf_counter() - started, 3),
+    }
+    payload = {**summary, "blocks": entries}
+    rendered = json.dumps(payload, indent=2) + "\n"
+    if not manifest.exists() or manifest.read_text(encoding="utf-8") != rendered:
+        manifest.write_text(rendered, encoding="utf-8", newline="\n")
+    print(json.dumps(summary, indent=2))
+
+if __name__ == "__main__":
+    main()
