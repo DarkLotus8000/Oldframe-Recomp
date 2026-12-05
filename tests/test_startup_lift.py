@@ -7,7 +7,8 @@ from capstone import Cs, CS_ARCH_X86, CS_MODE_32
 import lift
 from lift import write_text_if_changed
 from startup_lift import (automatic_factory_roots, automatic_untaken_assertion_stops,
-                          discover, scan_function_scope, tail_import_lines, translate)
+                          discover, scan_function_scope, tail_import_lines, translate,
+                          FIXTURE_IMPORTS, IMPORTS, PRODUCTION_ONLY_ROOTS)
 
 def pe(code):
     image = bytearray(0x200) + code
@@ -265,6 +266,11 @@ class DiscoveryTests(unittest.TestCase):
         stopped = discover(pe(code), 0x401000, ranges, {0x401020}, {},
                            auto_function_roots=(0x401010,))
         self.assertNotIn(0x401020, stopped)
+
+    def test_production_only_initializer_is_not_a_production_import(self):
+        self.assertIn(0xf25852, PRODUCTION_ONLY_ROOTS)
+        self.assertEqual(FIXTURE_IMPORTS[0xf25852], ('initialize_ctype', 0))
+        self.assertNotIn(0xf25852, IMPORTS)
 
     def test_verified_returning_call_site_admits_only_its_continuation(self):
         code = bytearray(b'\x90' * 0x30)

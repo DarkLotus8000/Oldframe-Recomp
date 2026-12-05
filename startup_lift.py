@@ -426,8 +426,10 @@ STOPS = {0xF23011, 0xF23016, 0xF17C56, 0xF22EB4, 0xF17C67,
 COOKIE = 0x1310B30
 # Function roots admitted by a conservative control-flow scan. Direct callees
 # remain explicit execution boundaries until they are promoted to this set.
+PRODUCTION_ONLY_ROOTS = (0xF25852, 0xF256B8)
+FIXTURE_IMPORTS = {0xF25852: ('initialize_ctype', 0)}
 AUTO_FUNCTION_ROOTS = (
-  0xF25852, 0xF256B8,
+    *PRODUCTION_ONLY_ROOTS,
     0x6C5A20, 0x5B4520, 0x420AC0, 0x4209A0, 0x420D40, 0x57BEC0,
     0x417F40, 0x417F80,
     0x478590, 0x477620, 0x4760A0, 0x4745F0, 0x473DC0, 0x473DD0,
@@ -1349,6 +1351,13 @@ def discover(image, entry, ranges, stops, imports, limit=None, indirect_targets=
         })
     return decoded
 
+def fixture_startup_code(image, indirect_targets, auto_roots):
+    """Discover the deterministic checkpoint scope separately from production."""
+    return discover(image, ENTRY, RANGES, startup_stops(image), IMPORTS | FIXTURE_IMPORTS,
+                    indirect_targets=indirect_targets,
+                    auto_function_roots=tuple(root for root in auto_roots
+                                              if root not in PRODUCTION_ONLY_ROOTS))
+
 def generate_startup(image, report=None, analysis_index_path=None, analysis_expand=0,
                      analysis_cache_path=None):
     if hashlib.sha256(image).hexdigest() != DIGEST:
@@ -1390,6 +1399,13 @@ def generate_startup(image, report=None, analysis_index_path=None, analysis_expa
     code = discover(image, ENTRY, RANGES, startup_stops(image), IMPORTS,
                     indirect_targets=indirect_targets,
                     auto_function_roots=auto_roots, report=report)
+    fixture_code = fixture_startup_code(image, indirect_targets, auto_roots)
+    if report is not None:
+        report['production_discovered_instructions'] = len(code)
+        report['fixture_discovered_instructions'] = len(fixture_code)
+    code.update(fixture_code)
+    if report is not None:
+        report['discovered_instructions'] = report['translated_instructions'] = len(code)
     if analysis_index_path and report is not None:
         report['analysis_index']['unsupported_ranking'] = rank_unsupported(
             report.get('automatic_scan_errors', ()), index['functions'])
@@ -1418,6 +1434,8 @@ def generate_startup(image, report=None, analysis_index_path=None, analysis_expa
              f'for _ in 0..{TRANSLATED_STARTUP_EXECUTION_BUDGET} {{',
              'if pc == 0x401140 && m.dirty_baseline.as_ref().is_some_and(Vec::is_empty) { m.dirty_baseline = Some(m.bytes.clone()); }',
              'if pc == stop { m.stack = r.esp; m.frame = r.ebp; m.eax = r.eax; m.ecx = r.ecx; m.esi = r.esi; return Ok(()); }',
+             # Keep the existing deterministic ctype fixture out of production.
+             'if !m.production && pc == 0xf25852 { r.eax = m.import(pc, r.esp + 4, r.ecx)?; pc = m.read32(r.esp); r.esp += 4; continue; }',
              'let dispatch = match pc >> 14 {']
     lines += [f'{bucket:#x} => {name}::execute(&mut r, m, &mut pc, stop),' for bucket, name in module_names.items()]
     lines += ['_ => Ok(Dispatch::Miss),', ' }?;',
