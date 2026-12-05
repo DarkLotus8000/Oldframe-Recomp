@@ -1,8 +1,8 @@
-"""Read PE32 import and delay-import slots without loading the executable."""
+"""Read PE32 import and export tables without loading the image."""
 
 from struct import calcsize, unpack_from
 
-def pe_imports(image):
+def pe_tables(image):
     if image[:2] != b"MZ":
         raise ValueError("not a PE image")
     pe = unpack_from("<I", image, 0x3c)[0]
@@ -12,7 +12,7 @@ def pe_imports(image):
     optional_size = unpack_from("<H", image, pe + 20)[0]
     optional = pe + 24
     if optional_size < 96 or unpack_from("<H", image, optional)[0] != 0x10b:
-        raise ValueError("import inventory requires PE32")
+        raise ValueError("inventory requires PE32")
     base = unpack_from("<I", image, optional + 28)[0]
     header_size = unpack_from("<I", image, optional + 60)[0]
     directory_count = min(unpack_from("<I", image, optional + 92)[0],
@@ -32,26 +32,33 @@ def pe_imports(image):
                 end = min(offset + size, len(image))
                 if position < end:
                     return position, end
-        raise ValueError(f"unmapped import RVA {rva:#x}")
+        raise ValueError(f"unmapped PE RVA {rva:#x}")
 
     def read(rva, fmt):
         offset, end = region(rva)
         if offset + calcsize(fmt) > end:
-            raise ValueError(f"truncated import data at {rva:#x}")
+            raise ValueError(f"truncated PE data at {rva:#x}")
         return unpack_from(fmt, image, offset)
 
     def string(rva):
         offset, end = region(rva)
         nul = image.find(b"\0", offset, end)
         if nul < 0:
-            raise ValueError(f"unterminated import name at {rva:#x}")
+            raise ValueError(f"unterminated PE string at {rva:#x}")
         return image[offset:nul].decode("ascii")
 
+    def directory(index):
+        if index >= directory_count:
+            return 0, 0
+        return unpack_from("<II", image, optional + 96 + index * 8)
+
+    return base, directory, region, read, string
+
+def pe_imports(image):
+    base, directory, region, read, string = pe_tables(image)
     slots = {}
-    for directory, width, delay in ((1, 20, False), (13, 32, True)):
-        if directory >= directory_count:
-            continue
-        rva, size = unpack_from("<II", image, optional + 96 + directory * 8)
+    for index, width, delay in ((1, 20, False), (13, 32, True)):
+        rva, size = directory(index)
         if not rva:
             continue
         for offset in range(0, size - width + 1, width):
@@ -83,3 +90,37 @@ def pe_imports(image):
         else:
             raise ValueError("unterminated import descriptor table")
     return slots
+
+def pe_exports(image):
+    _, directory, region, read, string = pe_tables(image)
+    rva, size = directory(0)
+    if not rva:
+        return {}
+    if size < 40:
+        raise ValueError("truncated export directory")
+    _, _, _, _, _, ordinal_base, functions, names, eat, name_table, ordinal_table = read(
+        rva, "<IIHHIIIIIII")
+    exports = {}
+    if functions:
+        offset, end = region(eat)
+        if functions > (end - offset) // 4:
+            raise ValueError("truncated export address table")
+    for index in range(functions):
+        address = read(eat + index * 4, "<I")[0]
+        if address:
+            exports[ordinal_base + index] = {
+                "rva": address, "names": [],
+                "forwarder": string(address) if rva <= address < rva + size else None,
+            }
+    if names:
+        offset, end = region(name_table)
+        ordinal_offset, ordinal_end = region(ordinal_table)
+        if names > min((end - offset) // 4, (ordinal_end - ordinal_offset) // 2):
+            raise ValueError("truncated export name table")
+    for index in range(names):
+        name_rva = read(name_table + index * 4, "<I")[0]
+        ordinal = ordinal_base + read(ordinal_table + index * 2, "<H")[0]
+        if ordinal not in exports:
+            raise ValueError("invalid named export ordinal")
+        exports[ordinal]["names"].append(string(name_rva))
+    return exports

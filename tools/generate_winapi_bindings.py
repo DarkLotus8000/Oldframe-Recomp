@@ -3,9 +3,15 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import sys
 from collections import defaultdict
 from pathlib import Path
+from struct import error as StructError
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from tools.pe_imports import pe_exports  # noqa: E402
 
 POINTER_MARKERS = ("*", "&", "PWSTR", "PSTR", "HANDLE", "PROC", "LP")
 
@@ -26,8 +32,36 @@ def metadata_index(methods):
         index[(method["module"].lower(), method["native_name"])].append(method)
     return index
 
-def generate(abi, metadata):
+def local_exports(imports, installation):
+    evidence = {}
+    if installation is None:
+        return evidence
+    for dll in sorted({item["dll"] for item in imports}):
+        if Path(dll).name != dll or "/" in dll or "\\" in dll:
+            continue
+        path = installation / dll
+        if not path.is_file():
+            continue
+        image = path.read_bytes()
+        try:
+            exports = pe_exports(image)
+        except (ValueError, StructError) as error:
+            print(f"Cannot read exports from {path}: {error}", file=sys.stderr)
+            continue
+        named = {name: ordinal for ordinal, entry in exports.items() for name in entry["names"]}
+        digest = hashlib.sha256(image).hexdigest()
+        for item in imports:
+            if item["dll"] != dll:
+                continue
+            ordinal = item["ordinal"] if item["ordinal"] is not None else named.get(item["name"])
+            if ordinal in exports:
+                evidence[item["slot"]] = {"dll_sha256": digest, "ordinal": ordinal,
+                                           **exports[ordinal]}
+    return evidence
+
+def generate(abi, metadata, installation=None):
     index = metadata_index(metadata["methods"])
+    exports = local_exports(abi["imports_detail"], installation)
     bindings = []
     for imported in abi["imports_detail"]:
         candidates = index.get((imported["dll"].lower(), imported["name"]), ())
@@ -63,6 +97,7 @@ def generate(abi, metadata):
             "delay": imported["delay"],
             "references": imported["references"],
             "sdk_abi": imported["sdk_contract"],
+            "local_export": exports.get(imported["slot"]),
             "winmd_contract": metadata_contract,
             "winmd_candidates": len(candidates),
             "winmd_candidate_metadata": list(candidates) if len(candidates) > 1 else [],
@@ -76,13 +111,15 @@ def main(argv=None):
     parser.add_argument("--metadata", type=Path,
                         default=Path("target/win32metadata/win32-api.json"))
     parser.add_argument("--output", type=Path, default=Path("target/winapi-bindings.json"))
+    parser.add_argument("--installation", type=Path)
     args = parser.parse_args(argv)
     abi = json.loads(args.abi.read_text(encoding="utf-8"))
     metadata = json.loads(args.metadata.read_text(encoding="utf-8"))
-    bindings = generate(abi, metadata)
+    bindings = generate(abi, metadata, args.installation)
     payload = {
         "executable_sha256": abi["executable_sha256"],
         "imports": len(bindings),
+        "local_export_matches": sum(item["local_export"] is not None for item in bindings),
         "sdk_abi_contracts": sum(item["sdk_abi"] is not None for item in bindings),
         "winmd_contracts": sum(item["winmd_contract"] is not None for item in bindings),
         "combined_contracts": sum(item["sdk_abi"] is not None

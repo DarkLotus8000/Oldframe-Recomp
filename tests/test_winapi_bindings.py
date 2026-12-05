@@ -1,4 +1,9 @@
+import hashlib
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from tests.test_pe_imports import export_image
 
 from tools.generate_winapi_bindings import generate, marshal_kind
 
@@ -32,6 +37,20 @@ class WinapiBindingTests(unittest.TestCase):
     def test_callback_marshalling(self):
         self.assertEqual(marshal_kind("fnptr[StdCall](UInt32)->Void"), "guest_callback")
         self.assertEqual(marshal_kind("fnptr"), "guest_callback")
+
+    def test_local_ordinal_is_evidence_not_abi(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            image = export_image()
+            (root / "sample.dll").write_bytes(image)
+            imported = {"slot": "0x10", "dll": "sample.dll", "name": None, "ordinal": 7,
+                        "delay": False, "references": 1, "sdk_contract": None,
+                        "fixture_binding": "missing"}
+            binding = generate({"imports_detail": [imported]}, {"methods": []}, root)[0]
+            self.assertEqual(binding["local_export"]["names"], ["Second"])
+            self.assertEqual(binding["local_export"]["dll_sha256"], hashlib.sha256(image).hexdigest())
+            self.assertIsNone(binding["sdk_abi"])
+            self.assertIsNone(binding["winmd_contract"])
 
     def test_scalar_marshalling(self):
         self.assertEqual(marshal_kind("UInt32"), "scalar")
