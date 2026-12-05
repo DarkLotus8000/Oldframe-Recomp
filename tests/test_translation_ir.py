@@ -97,6 +97,31 @@ class TranslationIrTests(unittest.TestCase):
                                    ]})
         self.assertEqual(rows[1]["status"], "blocked")
 
+    def test_outside_flowchart_instructions_are_lowered_without_invented_edges(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            executable = root / "Warframe.exe"
+            image = pe(bytes.fromhex("c390ffd0cc"))
+            executable.write_bytes(image)
+            start = 0x401000
+            function = {"start": start, "instruction_count": 4,
+                        "instruction_deltas": encode_address_deltas([start, start + 1, start + 2, start + 4], start),
+                        "basic_blocks": [[0, 1, []], [1, 1, []]]}
+            index = {"executable_sha256": hashlib.sha256(image).hexdigest(),
+                     "functions": [function]}
+            cache = root / "cache.json"
+            census(executable, index, cache, 1)
+            report = generate(executable, index, cache, root / "ir", [start], 1, 1)
+            rows = json.loads((root / "ir" / "outside_flowchart.json").read_text())
+            self.assertEqual(report["generated_instruction_instances"], 1)
+            self.assertEqual(report["remaining_nonempty_blocked_ranges"], 0)
+            self.assertEqual(report["outside_flowchart_instruction_instances"], 3)
+            self.assertEqual(report["outside_flowchart_statuses"],
+                             {"generated_unverified": 1, "translated_trap": 1, "unresolved_control": 1})
+            self.assertEqual([row["address"] for row in rows], [start + 1, start + 2, start + 4])
+            self.assertEqual(rows[1]["ir"], ["unresolved", "call", "eax"])
+            self.assertTrue(all("successors" not in row for row in rows))
+
     def test_remill_blocks_remain_explicitly_unverified(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)

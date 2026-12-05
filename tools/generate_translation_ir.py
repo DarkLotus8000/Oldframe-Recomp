@@ -9,7 +9,7 @@ import inspect
 import json
 import os
 import sys
-from collections import defaultdict
+from collections import Counter, defaultdict
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 from time import perf_counter
@@ -28,6 +28,7 @@ from tools.bulk_translation import (  # noqa: E402
     _address_bytes, _initialize_worker, _translator_digest, semantic_cache_entries, worker_decoder,
 )
 from tools.pe_imports import pe_imports  # noqa: E402
+from tools.index_coverage import flowchart_gaps  # noqa: E402
 
 _IMPORT_SLOTS = set()
 
@@ -164,6 +165,37 @@ def blocked_worklist(tasks, remill_blocks):
                                                           for row in covered for owner in row["owners"])}
     return result, summary
 
+def lower_outside_flowcharts(executable, tasks, import_slots):
+    """Preserve isolated indexed instructions without inventing block boundaries or edges."""
+    _initialize_ir_worker(executable, import_slots)
+    decoder = worker_decoder()
+    rows = []
+    counts = Counter()
+    for batch in tasks.values():
+        for function, _ in batch:
+            root = function["start"]
+            addresses = decode_address_deltas(function["instruction_deltas"], root)
+            _, outside = flowchart_gaps(function, addresses)
+            for address in outside:
+                instruction = next(decoder.disasm(_address_bytes(address), address, count=1), None)
+                row = {"function": root, "address": address}
+                if instruction is None:
+                    row["status"] = "decode_failure"
+                else:
+                    row.update(size=instruction.size, mnemonic=instruction.mnemonic,
+                               operands=instruction.op_str)
+                    try:
+                        lowered = lower_instruction(instruction)
+                    except (KeyError, TypeError, ValueError, IndexError, AttributeError):
+                        row["status"] = "unsupported"
+                    else:
+                        row["ir"] = lowered
+                        row["status"] = {"unresolved": "unresolved_control", "trap": "translated_trap"}.get(
+                            lowered[0], "generated_unverified")
+                rows.append(row)
+                counts[row["status"]] += 1
+    return sorted(rows, key=lambda row: (row["address"], row["function"])), dict(sorted(counts.items()))
+
 def generate(executable, index, semantic_cache, output, seeds, function_limit, workers,
              remill_manifest=None, cross_version_matches=None, winapi_manifest=None):
     executable_sha = hashlib.sha256(executable.read_bytes()).hexdigest()
@@ -255,6 +287,8 @@ def generate(executable, index, semantic_cache, output, seeds, function_limit, w
         bindings_path.unlink(missing_ok=True)
 
     write_if_changed(output / "blocked_blocks.json", json.dumps(blocked, separators=(",", ":")) + "\n")
+    outside, outside_counts = lower_outside_flowcharts(executable, tasks, import_slots)
+    write_if_changed(output / "outside_flowchart.json", json.dumps(outside, separators=(",", ":")) + "\n")
     manifest = {
         "seeds": seeds,
         "function_limit": function_limit,
@@ -266,6 +300,10 @@ def generate(executable, index, semantic_cache, output, seeds, function_limit, w
         "generated_trap_blocks": sum(item["traps"] for item in shard_inputs.values()),
         "remill_generated_unverified_blocks": len(remill_blocks),
         **blocked_summary,
+        "remaining_nonempty_blocked_ranges": sum(row["start"] < row["end"] and row["status"] == "blocked"
+                                                  for row in blocked),
+        "outside_flowchart_instruction_instances": len(outside),
+        "outside_flowchart_statuses": outside_counts,
         "remill_manifest": str(remill_manifest) if remill_blocks else None,
         "exact_cross_version_contracts": len(contracts),
         "winapi_binding_records": len(bindings),
