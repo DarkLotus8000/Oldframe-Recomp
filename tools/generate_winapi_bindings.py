@@ -3,15 +3,17 @@
 from __future__ import annotations
 
 import argparse
+import ctypes
 import hashlib
 import json
+import re
 import sys
 from collections import defaultdict
 from pathlib import Path
 from struct import error as StructError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from tools.pe_imports import pe_exports  # noqa: E402
+from tools.pe_imports import pe_exports, x86_code_ranges  # noqa: E402
 
 POINTER_MARKERS = ("*", "&", "PWSTR", "PSTR", "HANDLE", "PROC", "LP")
 
@@ -41,6 +43,44 @@ def find_dlls(imports, installation):
                 found[path.name.lower()].append(path)
     return found
 
+def export_symbol(imported, exported):
+    if not exported or not exported["x86_code"] or exported["forwarder"]:
+        return None
+    if imported["name"] in exported["names"]:
+        return imported["name"]
+    if imported["ordinal"] is not None and len(exported["names"]) == 1:
+        return exported["names"][0]
+    return None
+
+def decorated_export_abi(symbol):
+    if symbol is None:
+        return None
+    match = re.fullmatch(r"_[A-Za-z_][A-Za-z0-9_]*@(\d+)", symbol)
+    if match and int(match[1]) % 4 == 0:
+        return {"source": "x86_export_decoration", "symbol": symbol,
+                "convention": "stdcall", "stack_bytes": int(match[1])}
+    return None
+
+def undecorator():
+    """Use the Windows system demangler; the result is signature evidence, not ABI proof."""
+    if sys.platform != "win32":
+        return lambda symbol: None
+    try:
+        function = ctypes.WinDLL("dbghelp.dll", winmode=0x800).UnDecorateSymbolName
+    except (OSError, AttributeError):
+        return lambda symbol: None
+    function.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint32, ctypes.c_uint32]
+    function.restype = ctypes.c_uint32
+    def demangle(symbol):
+        if not symbol or not symbol.startswith("?"):
+            return None
+        output = ctypes.create_string_buffer(8192)
+        if not function(symbol.encode("ascii"), output, len(output), 0):
+            return None
+        value = output.value.decode("ascii", errors="replace")
+        return value if value != symbol else None
+    return demangle
+
 def local_exports(imports, installation):
     evidence = {}
     for dll, paths in sorted(find_dlls(imports, installation).items()):
@@ -54,6 +94,7 @@ def local_exports(imports, installation):
         image = path.read_bytes()
         try:
             exports = pe_exports(image)
+            code_ranges = x86_code_ranges(image)
         except (ValueError, StructError) as error:
             print(f"Cannot read exports from {path}: {error}", file=sys.stderr)
             continue
@@ -65,13 +106,16 @@ def local_exports(imports, installation):
             if ordinal in exports:
                 evidence[item["slot"]] = {"dll_sha256": digest, "ordinal": ordinal,
                                            "relative_path": str(path.relative_to(installation)),
-                                           **exports[ordinal]}
+                                           **exports[ordinal],
+                                           "x86_code": any(start <= exports[ordinal]["rva"] < end
+                                                           for start, end in code_ranges)}
     return evidence
 
 def generate(abi, metadata, installation=None):
     index = metadata_index(metadata["methods"])
     exports = local_exports(abi["imports_detail"], installation)
     bindings = []
+    demangle = undecorator()
     for imported in abi["imports_detail"]:
         candidates = index.get((imported["dll"].lower(), imported["name"]), ())
         contracts = {
@@ -98,6 +142,8 @@ def generate(abi, metadata, installation=None):
                                                          strict=True)
                 ],
             }
+        exported = exports.get(imported["slot"])
+        symbol = export_symbol(imported, exported)
         bindings.append({
             "slot": imported["slot"],
             "dll": imported["dll"],
@@ -106,7 +152,9 @@ def generate(abi, metadata, installation=None):
             "delay": imported["delay"],
             "references": imported["references"],
             "sdk_abi": imported["sdk_contract"],
-            "local_export": exports.get(imported["slot"]),
+            "local_export": exported,
+            "local_export_abi": decorated_export_abi(symbol),
+            "demangled_export": demangle(symbol),
             "winmd_contract": metadata_contract,
             "winmd_candidates": len(candidates),
             "winmd_candidate_metadata": list(candidates) if len(candidates) > 1 else [],
@@ -141,6 +189,9 @@ def main(argv=None):
         "unresolved_contracts": len(unresolved),
         "unresolved_by_dll": dict(sorted(by_dll.items())),
         "unresolved_with_local_export": sum(item["local_export"] is not None for item in unresolved),
+        "export_decoration_abi_candidates": sum(item["local_export_abi"] is not None for item in bindings),
+        "unresolved_with_export_abi_candidate": sum(item["local_export_abi"] is not None for item in unresolved),
+        "demangled_exports": sum(item["demangled_export"] is not None for item in bindings),
         "bindings": bindings,
     }
     args.output.parent.mkdir(parents=True, exist_ok=True)
