@@ -20,7 +20,7 @@ Reuse cached analysis and batch address worklists; query only relevant functions
 ## Development
 
 - Inspect the working tree and [INTERNALS.md](INTERNALS.md). Preserve existing work; no concurrent edits to the same checkout.
-- Prioritize executable-wide discovery, translation and differential verification. Maximize verified throughput per agent usage over incremental startup progress; see the automation frontier in INTERNALS.md.
+- Prioritize executable integration and batched differential verification of existing IR/Remill artifacts, while continuing code discovery. Maximize verified throughput per agent usage; do not repeat lifting or manual translation where reusable artifacts suffice.
 - Track unique instruction addresses and indexed instances separately; distinguish discovered, semantic-supported, generated, executable and execution-verified coverage. Retain unresolved paths/imports/edges and regression coverage.
 - Generate modular code; write only changed outputs. Edit generators, not generated files. Use content-based invalidation and regenerate disposable caches instead of versions, migration or backward compatibility.
 - Separate production guest state, real Windows APIs, allocation and resource lifetimes from fixtures. Use actual process paths/arguments, original defaults and no-argument launch; inject no options.
