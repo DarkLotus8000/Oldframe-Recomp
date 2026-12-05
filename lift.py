@@ -145,7 +145,7 @@ def store(insn, operand, expr):
             full = f"r.{LOW_BYTE[reg]}"
             if expr == "0":
                 return f"{full} &= !0xff;"
-            return f"{full} = ({full} & !0xff) | {expr};"
+            return f"{full} = ({full} & !0xff) | (({expr}) & 0xff);"
         if reg in HIGH_BYTE:
             full = f"r.{HIGH_BYTE[reg]}"
             return f"{full} = ({full} & !0xff00) | ((({expr}) & 0xff) << 8);"
@@ -236,34 +236,31 @@ def translate(insn):
                 f"r.sign = (result & {sign_bit:#x}) != 0;",
                 f"r.overflow = ({lhs} & {mask:#x}) == {overflow_at:#x};",
                 store(insn, operands[0], "result")]
-    if op in ("add", "sub", "cmp"):
-        lhs, rhs = (value(insn, operand) for operand in operands)
-        method = "overflowing_add" if op == "add" else "overflowing_sub"
-        lines = [f"let (result, carry) = {lhs}.{method}({rhs});",
-                 "r.carry = carry;", "r.zero = result == 0;",
-                 "r.parity = (result as u8).count_ones() & 1 == 0;"]
-        sign_bit = 1 << (operands[0].size * 8 - 1)
-        # Signed comparisons use SF/OF from the operand width, including word compares.
-        if op == "cmp":
-            lines += [f"r.sign = (result & {sign_bit:#x}) != 0;",
-                      f"r.overflow = (({lhs} ^ {rhs}) & ({lhs} ^ result) & {sign_bit:#x}) != 0;"]
+    if op in ("add", "sub", "cmp", "adc", "sbb", "neg"):
+        bits = operands[0].size * 8
+        if bits not in (8, 16, 32):
+            raise ValueError(f"unsupported arithmetic width at {insn.address:#x}")
+        width = f"u{bits}"
+        lhs, rhs = ("0", value(insn, operands[0])) if op == "neg" else (
+            value(insn, operands[0]), value(insn, operands[1]))
+        adding = op in ("add", "adc")
+        method = "overflowing_add" if adding else "overflowing_sub"
+        sign_bit = 1 << (bits - 1)
+        lines = [f"let lhs: u32 = {lhs};", f"let rhs: u32 = {rhs};",
+                 f"let (result, carry) = (lhs as {width}).{method}(rhs as {width});"]
+        if op in ("adc", "sbb"):
+            lines += [f"let (result, carry_in) = result.{method}({width}::from(r.carry));",
+                      "r.carry = carry || carry_in;"]
+        else:
+            lines.append("r.carry = carry;")
+        overflow = "!(lhs ^ rhs)" if adding else "(lhs ^ rhs)"
+        lines += ["let result = u32::from(result);", "r.zero = result == 0;",
+                  "r.parity = (result as u8).count_ones() & 1 == 0;",
+                  f"r.sign = (result & {sign_bit:#x}) != 0;",
+                  f"r.overflow = ({overflow} & (lhs ^ result) & {sign_bit:#x}) != 0;"]
         if op != "cmp":
             lines.append(store(insn, operands[0], "result"))
         return lines
-    if op == "neg":
-        lhs = value(insn, operands[0])
-        return [f"let (result, carry) = 0u32.overflowing_sub({lhs});",
-                "r.carry = carry;", "r.zero = result == 0;",
-                "r.parity = (result as u8).count_ones() & 1 == 0;",
-                store(insn, operands[0], "result")]
-    if op in ("adc", "sbb"):
-        lhs, rhs = (value(insn, operand) for operand in operands)
-        method = "overflowing_add" if op == "adc" else "overflowing_sub"
-        return [f"let (result, first_carry) = {lhs}.{method}({rhs});",
-                f"let (result, carry) = result.{method}(u32::from(r.carry));",
-                "r.carry = first_carry || carry;", "r.zero = result == 0;",
-                "r.parity = (result as u8).count_ones() & 1 == 0;",
-                store(insn, operands[0], "result")]
     if op in ("shrd", "shld") and operands[0].size == 4 and operands[2].type == X86_OP_IMM:
         lhs, rhs, _ = (value(insn, operand) for operand in operands)
         count = operands[2].imm & 31
@@ -282,7 +279,8 @@ def translate(insn):
                     "r.overflow = false;", store(insn, operands[0], "0")]
         expr = lhs if lhs == rhs else f"{lhs} {symbol} {rhs}"
         sign_bit = 1 << (operands[0].size * 8 - 1)
-        lines = [f"let result = {expr};", "r.carry = false;", "r.zero = result == 0;",
+        mask = (1 << (operands[0].size * 8)) - 1
+        lines = [f"let result = ({expr}) & {mask:#x}u32;", "r.carry = false;", "r.zero = result == 0;",
                  "r.parity = (result as u8).count_ones() & 1 == 0;",
                  f"r.sign = (result & {sign_bit:#x}) != 0;", "r.overflow = false;"]
         if op != "test":
