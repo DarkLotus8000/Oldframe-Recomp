@@ -1,6 +1,6 @@
 """Read PE32 import and delay-import slots without loading the executable."""
 
-from struct import unpack_from
+from struct import calcsize, unpack_from
 
 def pe_imports(image):
     if image[:2] != b"MZ":
@@ -36,7 +36,6 @@ def pe_imports(image):
 
     def read(rva, fmt):
         offset, end = region(rva)
-        from struct import calcsize
         if offset + calcsize(fmt) > end:
             raise ValueError(f"truncated import data at {rva:#x}")
         return unpack_from(fmt, image, offset)

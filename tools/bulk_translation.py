@@ -16,6 +16,7 @@ import sys
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
+from struct import error as StructError
 from time import perf_counter
 
 from capstone import Cs, CS_ARCH_X86, CS_MODE_32, __version__ as capstone_version
@@ -49,11 +50,11 @@ def worker_decoder():
         _DECODER.detail = True
     return _DECODER
 
-def _initialize_worker(executable):
+def _initialize_worker(executable, iat=None):
     global _IMAGE, _IMAGE_BASE, _MAPPINGS, _IAT
     _IMAGE = Path(executable).read_bytes()
     _IMAGE_BASE, _MAPPINGS = pe_sections(_IMAGE)
-    _IAT = pe_imports(_IMAGE)
+    _IAT = iat or {}
 
 def _address_bytes(address, size=15):
     rva = address - _IMAGE_BASE
@@ -230,6 +231,11 @@ def census(executable, index, cache_path, workers):
     executable_sha = hashlib.sha256(image).hexdigest()
     if index["executable_sha256"] != executable_sha:
         raise ValueError("analysis index belongs to a different executable")
+    import_error = None
+    try:
+        iat = pe_imports(image)
+    except (ValueError, StructError) as error:
+        iat, import_error = {}, str(error)
     translator = _translator_digest()
     cached = semantic_cache_entries(cache_path, executable_sha, translator)
 
@@ -249,11 +255,11 @@ def census(executable, index, cache_path, workers):
     work = [function for function, _ in tasks]
     if work:
         if workers == 1:
-            _initialize_worker(executable)
+            _initialize_worker(executable, iat)
             results.extend(map(_classify, work))
         else:
             with ProcessPoolExecutor(max_workers=workers, initializer=_initialize_worker,
-                                     initargs=(executable,)) as pool:
+                                     initargs=(executable, iat)) as pool:
                 results.extend(pool.map(_classify, work, chunksize=64))
 
     new_cache = {}
@@ -309,7 +315,8 @@ def census(executable, index, cache_path, workers):
         # Differential coverage is maintained by the startup verifier and is
         # not yet mapped onto the executable-wide index.
         "execution_verified_instructions": None,
-        "pe_imports": import_inventory(pe_imports(image), index["functions"], results),
+        "pe_import_error": import_error,
+        "pe_imports": import_inventory(iat, index["functions"], results),
         "fully_supported_functions": complete,
         "recognized_basic_blocks": sum(block_counts.values()),
         "fully_supported_basic_blocks": block_counts["fully_supported"],
@@ -364,10 +371,13 @@ def main(argv=None):
     print(f"top unsupported forms: {report['unsupported_forms'][:10]}")
     missing = [entry for entry in report["pe_imports"]
                if entry["fixture_binding"] != "present"]
-    print(f"PE import slots without matching fixtures: {len(missing)}")
-    print("top missing imports:", [(entry["dll"], entry["name"] or entry["ordinal"],
-                                   entry["slot"], entry["references"],
-                                   entry["thunk_references"]) for entry in missing[:10]])
+    if report["pe_import_error"]:
+        print(f"PE import inventory unavailable: {report['pe_import_error']}")
+    else:
+        print(f"PE import slots without matching fixtures: {len(missing)}")
+        print("top missing imports:", [(entry["dll"], entry["name"] or entry["ordinal"],
+                                       entry["slot"], entry["references"],
+                                       entry["thunk_references"]) for entry in missing[:10]])
 
 if __name__ == "__main__":
     main()

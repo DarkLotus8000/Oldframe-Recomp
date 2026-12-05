@@ -144,12 +144,12 @@ Test-only limits: `OLDFRAME_STARTUP_DISCOVERY_LIMIT` 65,536 (16,384–1,048,576)
 
 `tools/bulk_translation.py`: parallel exact-address semantic census, per-function content cache. `tools/generate_translation_ir.py`: unverified IR, address-sharded under `target/translation-ir`; all indexed functions by default, optional dependency roots/bounds. Reuses unchanged shards. Detailed coverage, blocker rankings and timings belong in `target/bulk-translation-report.json` and the IR manifest, not here. Previous cold/warm census: 31.598s/2.661s; modular compilation and targeted replay substantially reduced earlier overhead.
 
-RSDS `S:\Evolution\Code\EE.Retail.pdb`, GUID `55DB1B99-51C2-4ED4-AF9F-1AF12853A592`, age 3, timestamp `50E202C5`. No matching PDB found. Other Evolution Engine PDBs require matching donor executables for conservative cross-version matching; never apply mismatched symbols directly.
+RSDS `S:\Evolution\Code\EE.Retail.pdb`, GUID `55DB1B99-51C2-4ED4-AF9F-1AF12853A592`, age 3, timestamp `50E202C5`. No matching PDB found. Donor Darkness II PDB GUID `A71011A1-314A-4AD8-B60C-41C5C973B33C`, age 2, has shared engine symbols; pair it with the matching donor executable for conservative cross-version matching. Never apply mismatched symbols directly.
 
 ### Automation frontier
 
 - Generate executable Rust from supported IR in independent modules, with explicit unresolved exits. Automate frontier roots, SCC admission, indirect-target evidence and call-return/coverage bookkeeping.
 - Generalize instruction families and CPU semantics using generated instruction-level differential tests (operands, flags, memory, exceptions). Use census sample addresses and single-form block/function unlock counts.
-- Use census PE import inventory to prioritize host interfaces. Derive x86 signatures/types from Windows SDK/Win32 metadata; generate typed bindings and reusable guest memory/handle/callback marshalling. Keep actual host behavior, fixtures and unresolved dynamic imports distinct.
+- Use census PE import inventory and `tools/winapi_abi.py` (SDK short-import x86 stack cleanup evidence) to prioritize host interfaces. Derive types from Windows SDK metadata; generate typed bindings and shared guest memory/handle/callback marshalling. Distinguish ABI evidence, real behavior, fixtures and unresolved dynamic imports.
 - Reduce replay cost with reusable execution snapshots, shared/automatic checkpoints, continuous compatible replay and first-divergence diagnostics.
 - Keep generated and verified coverage separate; benchmark throughput per usage and retain regression checks.

@@ -50,6 +50,8 @@ py tools\bulk_translation.py "D:\Warframe 2012"
 py tools\generate_translation_ir.py "D:\Warframe 2012"
 ```
 
+Optional x86 SDK import ABI evidence: `py tools\winapi_abi.py` (`--lib-dir` or `--library` for additional SDK/CRT libraries).
+
 ## Git
 
 User handles staging, commits and pushes. Do not stage, commit, branch, create worktrees or push unless explicitly requested. Never reset/rewrite history or overwrite unrelated work. Keep proprietary inputs, extracted assets, generated translations, databases and local logs out of Git.
