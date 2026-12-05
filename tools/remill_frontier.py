@@ -23,6 +23,7 @@ from analysis_index import decode_address_deltas, load_index  # noqa: E402
 import lift  # noqa: E402
 from startup_lift import translate  # noqa: E402
 from tools.bulk_translation import _form  # noqa: E402
+from tools.index_coverage import flowchart_gaps  # noqa: E402
 
 DEFAULT_REMILL = Path(r"C:\Tools\remill\install\bin\remill-lift-17.exe")
 
@@ -62,6 +63,7 @@ def block_frontier(image, index, semantic_cache, report, limit):
     decoder = Cs(CS_ARCH_X86, CS_MODE_32)
     decoder.detail = True
     candidates = []
+    outside_candidates = []
     excluded = defaultdict(list)
     for function in index["functions"]:
         cached = cache.get(str(function["start"]), {}).get("result", {})
@@ -69,9 +71,28 @@ def block_frontier(image, index, semantic_cache, report, limit):
         blocks = function.get("basic_blocks", ())
         if len(blocks) != len(statuses):
             raise ValueError(f"stale semantic cache at {function['start']:#x}")
-        if "blocked" not in statuses:
+        if "blocked" not in statuses and not cached.get("unsupported"):
             continue
         addresses = decode_address_deltas(function["instruction_deltas"], function["start"])
+        if cached.get("unsupported"):
+            _, outside = flowchart_gaps(function, addresses)
+            for address in outside:
+                for rva, size, offset in mappings:
+                    delta = address - image_base - rva
+                    if 0 <= delta < size:
+                        begin = offset + delta
+                        body = image[begin:begin + min(15, size - delta)]
+                        instruction = next(decoder.disasm(body, address, count=1), None)
+                        if instruction is not None and instruction.mnemonic not in {
+                                "int3", "ret", "call", "jmp", *lift.CONDITIONS}:
+                            try:
+                                translate(instruction)
+                            except (KeyError, TypeError, ValueError, IndexError, AttributeError):
+                                form = _form(instruction)
+                                outside_candidates.append((rank.get(form, len(rank)), address,
+                                                           address + instruction.size, (form,),
+                                                           bytes(instruction.bytes)))
+                        break
         for block, status in zip(blocks, statuses, strict=True):
             if status != "blocked":
                 continue
@@ -112,7 +133,7 @@ def block_frontier(image, index, semantic_cache, report, limit):
     exclusions = [{"start": start, "end": end, "owners": owners}
                   for (start, end), owners in sorted(excluded.items())
                   if (start, end) not in eligible_ranges]
-    return (eligible[:limit] if limit else eligible), exclusions, len(eligible)
+    return (eligible[:limit] if limit else eligible), exclusions, len(eligible), select_candidates(outside_candidates, 0)
 
 def lift_one(remill, output, tool_digest, candidate):
     _, start, end, blockers, body = candidate
@@ -172,6 +193,7 @@ def main(argv=None):
         hashlib.sha256(args.semantic_cache.read_bytes()).digest(),
         frontier_rank_digest(report),
         hashlib.sha256(Path(__file__).read_bytes()).digest(),
+        hashlib.sha256((ROOT / "tools/index_coverage.py").read_bytes()).digest(),
         bytes.fromhex(executable_sha), tool_digest, args.limit.to_bytes(8, "little"),
     ))).hexdigest()
     manifest = args.output / "manifest.json"
@@ -180,19 +202,23 @@ def main(argv=None):
         bitcode_present = all(
             item["status"] != "failed" and (args.output / item["bitcode"]).is_file()
             and (args.output / item["bitcode"]).stat().st_size
-            for item in previous.get("blocks", ()))
+            for item in previous.get("blocks", []) + previous.get("outside_instructions", []))
         if previous.get("selection_key") == selection_key and bitcode_present:
             summary = {key: previous[key] for key in (
                 "executable_sha256", "remill_sha256", "selected_blocks", "eligible_block_ranges",
-                "deferred_block_ranges", "excluded_block_ranges", "excluded_block_reasons")}
+                "deferred_block_ranges", "excluded_block_ranges", "excluded_block_reasons",
+                "selected_outside_instructions")}
             summary.update({"generated_blocks": 0,
                             "reused_blocks": previous["selected_blocks"],
                             "failed_blocks": 0,
+                            "generated_outside_instructions": 0,
+                            "reused_outside_instructions": previous["selected_outside_instructions"],
+                            "failed_outside_instructions": 0,
                             "elapsed_seconds": round(perf_counter() - started, 3)})
             print(json.dumps(summary, indent=2))
             return
     index = load_index(args.analysis_index, executable_sha)
-    candidates, exclusions, eligible_count = block_frontier(
+    candidates, exclusions, eligible_count, outside_candidates = block_frontier(
         image, index, args.semantic_cache, report, args.limit)
     reasons = Counter(reason for row in exclusions
                       for reason in {owner["reason"] for owner in row["owners"]})
@@ -200,6 +226,8 @@ def main(argv=None):
     with ThreadPoolExecutor(max_workers=max(1, args.workers)) as pool:
         entries = list(pool.map(lambda item: lift_one(args.remill, args.output, tool_digest, item),
                                 candidates))
+        outside_entries = list(pool.map(lambda item: lift_one(args.remill, args.output, tool_digest, item),
+                                        outside_candidates))
     summary = {
         "executable_sha256": executable_sha,
         "remill_sha256": tool_digest.hex(),
@@ -212,9 +240,14 @@ def main(argv=None):
         "generated_blocks": sum(item["status"] == "generated" for item in entries),
         "reused_blocks": sum(item["status"] == "reused" for item in entries),
         "failed_blocks": sum(item["status"] == "failed" for item in entries),
+        "selected_outside_instructions": len(outside_entries),
+        "generated_outside_instructions": sum(item["status"] == "generated" for item in outside_entries),
+        "reused_outside_instructions": sum(item["status"] == "reused" for item in outside_entries),
+        "failed_outside_instructions": sum(item["status"] == "failed" for item in outside_entries),
         "elapsed_seconds": round(perf_counter() - started, 3),
     }
-    payload = {**summary, "blocks": entries, "excluded_ranges": exclusions}
+    payload = {**summary, "blocks": entries, "outside_instructions": outside_entries,
+               "excluded_ranges": exclusions}
     rendered = json.dumps(payload, indent=2) + "\n"
     if not manifest.exists() or manifest.read_text(encoding="utf-8") != rendered:
         manifest.write_text(rendered, encoding="utf-8", newline="\n")

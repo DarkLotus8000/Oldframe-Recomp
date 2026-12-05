@@ -122,6 +122,35 @@ class TranslationIrTests(unittest.TestCase):
             self.assertEqual(rows[1]["ir"], ["unresolved", "call", "eax"])
             self.assertTrue(all("successors" not in row for row in rows))
 
+    def test_outside_remill_matches_exact_instruction_range(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            executable = root / "Warframe.exe"
+            image = pe(bytes.fromhex("c3d90578563412"))
+            executable.write_bytes(image)
+            start = 0x401000
+            function = {"start": start, "instruction_count": 2,
+                        "instruction_deltas": encode_address_deltas([start, start + 1], start),
+                        "basic_blocks": [[0, 1, []]]}
+            index = {"executable_sha256": hashlib.sha256(image).hexdigest(),
+                     "functions": [function]}
+            cache = root / "cache.json"
+            census(executable, index, cache, 1)
+            (root / "block.bc").write_bytes(b"bitcode")
+            manifest = root / "remill.json"
+            manifest.write_text(json.dumps({"executable_sha256": index["executable_sha256"],
+                                            "outside_instructions": [
+                                                {"start": start + 1, "end": start + 7,
+                                                 "blockers": ["fld mem:4"], "status": "generated",
+                                                 "bitcode": "block.bc", "sha256": "key"}]}))
+            with patch("tools.generate_translation_ir.translate", side_effect=ValueError("unsupported")):
+                report = generate(executable, index, cache, root / "ir", [start], 1, 1,
+                                  remill_manifest=manifest)
+            rows = json.loads((root / "ir" / "outside_flowchart.json").read_text())
+            self.assertEqual(report["remill_generated_unverified_blocks"], 0)
+            self.assertEqual(report["outside_flowchart_statuses"], {"remill_generated_unverified": 1})
+            self.assertEqual(rows[0]["remill"]["cache_key"], "key")
+
     def test_remill_blocks_remain_explicitly_unverified(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)

@@ -31,15 +31,31 @@ class RemillFrontierTests(unittest.TestCase):
             cache.write_text(json.dumps({"functions": {str(root): {"result": {
                 "block_statuses": ["blocked", "blocked", "blocked"]}}}}), encoding="utf-8")
             with patch("tools.remill_frontier.translate", side_effect=ValueError("unsupported")):
-                candidates, excluded, eligible = block_frontier(
+                candidates, excluded, eligible, outside = block_frontier(
                     image, index, cache, {"unsupported_forms": []}, 0)
         self.assertEqual(candidates, [])
+        self.assertEqual(outside, [])
         self.assertEqual(eligible, 0)
         self.assertEqual([(row["start"], row["owners"][0]["reason"]) for row in excluded], [
             (root, "no_reproduced_semantic_blocker"),
             (root + 1, "no_indexed_instructions"),
             (root + 3, "range_not_file_backed"),
         ])
+
+    def test_outside_frontier_uses_exact_instruction_bytes(self):
+        image = pe(bytes.fromhex("c3d9057856341290"))
+        root = 0x401000
+        function = {"start": root, "instruction_deltas": encode_address_deltas([root, root + 1, root + 7], root),
+                    "basic_blocks": [[0, 1, []]]}
+        with TemporaryDirectory() as directory:
+            cache = Path(directory) / "cache.json"
+            cache.write_text(json.dumps({"functions": {str(root): {"result": {
+                "block_statuses": ["fully_supported"], "unsupported": {"fld mem:4": 1}}}}}), encoding="utf-8")
+            with patch("tools.remill_frontier.translate", side_effect=[ValueError("unsupported"), []]):
+                candidates, excluded, eligible, outside = block_frontier(
+                    image, {"functions": [function]}, cache, {"unsupported_forms": []}, 0)
+        self.assertEqual((candidates, excluded, eligible), ([], [], 0))
+        self.assertEqual(outside, [(0, root + 1, root + 7, ("fld mem:4",), bytes.fromhex("d90578563412"))])
 
     def test_rank_digest_ignores_report_statistics(self):
         forms = [{"form": "a", "instances": 2}, {"form": "b", "instances": 1}]

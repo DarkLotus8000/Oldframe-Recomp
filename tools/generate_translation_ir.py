@@ -88,14 +88,14 @@ def write_if_changed(path, content):
     path.write_text(content, encoding="utf-8", newline="\n")
     return True
 
-def load_remill_blocks(manifest_path, executable_sha):
+def load_remill_blocks(manifest_path, executable_sha, field="blocks"):
     if manifest_path is None or not manifest_path.is_file():
         return []
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     if manifest.get("executable_sha256") != executable_sha:
         raise ValueError("Remill manifest belongs to a different executable")
     blocks = []
-    for block in manifest.get("blocks", ()):
+    for block in manifest.get(field, ()):
         if block["status"] == "failed":
             continue
         bitcode = manifest_path.parent / block["bitcode"]
@@ -165,12 +165,13 @@ def blocked_worklist(tasks, remill_blocks):
                                                           for row in covered for owner in row["owners"])}
     return result, summary
 
-def lower_outside_flowcharts(executable, tasks, import_slots):
+def lower_outside_flowcharts(executable, tasks, import_slots, remill_instructions=()):
     """Preserve isolated indexed instructions without inventing block boundaries or edges."""
     _initialize_ir_worker(executable, import_slots)
     decoder = worker_decoder()
     rows = []
     counts = Counter()
+    available = {(item["start"], item["end"]): item for item in remill_instructions}
     for batch in tasks.values():
         for function, _ in batch:
             root = function["start"]
@@ -187,7 +188,10 @@ def lower_outside_flowcharts(executable, tasks, import_slots):
                     try:
                         lowered = lower_instruction(instruction)
                     except (KeyError, TypeError, ValueError, IndexError, AttributeError):
-                        row["status"] = "unsupported"
+                        remill = available.get((address, address + instruction.size))
+                        row["status"] = "remill_generated_unverified" if remill else "unsupported"
+                        if remill:
+                            row["remill"] = remill
                     else:
                         row["ir"] = lowered
                         row["status"] = {"unresolved": "unresolved_control", "trap": "translated_trap"}.get(
@@ -205,6 +209,7 @@ def generate(executable, index, semantic_cache, output, seeds, function_limit, w
     import_slots = pe_imports(executable.read_bytes())
     cache = semantic_cache_entries(semantic_cache, executable_sha, translator)
     remill_blocks = load_remill_blocks(remill_manifest, executable_sha)
+    remill_instructions = load_remill_blocks(remill_manifest, executable_sha, "outside_instructions")
     contracts = load_cross_version_contracts(cross_version_matches, executable_sha)
     bindings = load_winapi_bindings(winapi_manifest, executable_sha)
     functions = {item["start"]: item for item in index["functions"]}
@@ -287,7 +292,7 @@ def generate(executable, index, semantic_cache, output, seeds, function_limit, w
         bindings_path.unlink(missing_ok=True)
 
     write_if_changed(output / "blocked_blocks.json", json.dumps(blocked, separators=(",", ":")) + "\n")
-    outside, outside_counts = lower_outside_flowcharts(executable, tasks, import_slots)
+    outside, outside_counts = lower_outside_flowcharts(executable, tasks, import_slots, remill_instructions)
     write_if_changed(output / "outside_flowchart.json", json.dumps(outside, separators=(",", ":")) + "\n")
     manifest = {
         "seeds": seeds,
