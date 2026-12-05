@@ -15,7 +15,7 @@ Use Windows CMD in `D:\GitHub\Oldframe-Recomp`. Original installation `D:\Warfra
 - .NET 10 SDK and Windows SDK `D:\Windows Kits\10`: WinMD metadata and x86 import ABI evidence. Cache the official `Windows.Win32.winmd` under ignored `target\win32metadata`.
 - ProcMon: `C:\Tools\Procmon\Procmon64.exe`; bounded, filtered traces for real runtime/loader/filesystem diagnostics, not known incomplete boots.
 
-Reuse analysis evidence; choose focused IDA/Hex-Rays, REA, Ghidra or PE/Capstone as appropriate. Decompilation is evidence, not proof.
+Reuse cached analysis and batch address worklists; query only relevant functions/shards, not full reports or decompilations. Decompilation is evidence, not proof.
 
 ## Development
 
