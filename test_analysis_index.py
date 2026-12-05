@@ -1,9 +1,14 @@
 import unittest
 
-from analysis_index import dependency_worklist, rank_unsupported
-
+from analysis_index import decode_address_deltas, dependency_worklist, rank_unsupported
+from tools.export_ida_analysis import encode_address_deltas
 
 class AnalysisIndexTests(unittest.TestCase):
+    def test_instruction_addresses_round_trip_compact_index(self):
+        addresses = [0x400ff0, 0x401001, 0x401080, 0x402000]
+        encoded = encode_address_deltas(addresses, 0x401000)
+        self.assertEqual(decode_address_deltas(encoded, 0x401000), addresses)
+
     def test_dependency_worklist_handles_cycles_and_missing_targets(self):
         index = {"functions": [
             {"start": 1, "direct_callees": [2, 9], "instruction_count": 4},
@@ -24,7 +29,6 @@ class AnalysisIndexTests(unittest.TestCase):
         ], functions)
         self.assertEqual(ranked[0]["form"], "cpuid")
         self.assertEqual(ranked[0]["potential_instructions"], 100)
-
 
 if __name__ == "__main__":
     unittest.main()

@@ -4,7 +4,6 @@ import argparse
 import json
 from pathlib import Path
 
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("startup_report", type=Path)
@@ -33,7 +32,6 @@ def main():
         "unresolved_direct_target_count": len(targets),
         "targets": targets,
     }, indent=2))
-
 
 if __name__ == "__main__":
     main()

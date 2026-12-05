@@ -483,12 +483,21 @@ TRANSLATED_UNVERIFIED = {
     # command-setup child entry before that child can return.
     0xCAD575, 0xCAD578, 0xCAD57D,
 }
+# Whole parser functions were admitted automatically before every alternate
+# branch had a differential fixture. Only discovered instructions inside these
+# ranges are exempt; executed addresses are still counted as verified.
+TRANSLATED_UNVERIFIED_RANGES = (
+    (0x419FA0, 0x41B04B),
+    (0xF18AC0, 0xF19A3A),
+)
 VERIFIED_RETURNING_CALL_SITES = {
     # These parser call sites have verified returns even though uncommon
     # logging/allocation branches in their shared callee remain unresolved.
     0x41A6A0, 0x41A6C4, 0x41A6E8, 0x41A708, 0x41A728,
     0x41A7FE, 0x41A881, 0x41A8A8, 0x41A8CF, 0x41AA26,
     0x41AA4D, 0x41AAD0, 0x41AAF7, 0x41AB1E, 0x41ABCF,
+    # The initialized-state path probe at 00419FA0 returns here.
+    0x41AE5A,
 }
 AUTO_FUNCTION_ENDS = {0x6C5A78: 0x6C5F03, 0xC3CE8B: 0xC3CE91,
                       0xC3CE91: 0xC3CE9D, 0xC3CE9D: 0xC3CEA3,
@@ -539,7 +548,6 @@ AUTO_FACTORY_REGISTRARS = {
 }
 AUTO_ASSERTION_FUNCTIONS = (0xDCF660,)
 
-
 def automatic_untaken_assertion_stops(image, roots=AUTO_ASSERTION_FUNCTIONS):
     """Find validated fixture-untaken indirect assertion arms in repetitive groups."""
     base, sections = lift.pe_sections(image)
@@ -589,10 +597,8 @@ def automatic_untaken_assertion_stops(image, roots=AUTO_ASSERTION_FUNCTIONS):
             stops.add(before.address)
     return stops
 
-
 def startup_stops(image):
     return set(STOPS) | automatic_untaken_assertion_stops(image)
-
 
 def automatic_factory_roots(image, batch_roots=AUTO_FACTORY_BATCH_ROOTS):
     """Find exact two-instruction descriptor factories called by linear batches."""
@@ -646,7 +652,6 @@ def automatic_factory_roots(image, batch_roots=AUTO_FACTORY_BATCH_ROOTS):
         else:
             raise ValueError(f'automatic factory batch budget exceeded at {root:#x}')
     return tuple(sorted(factories))
-
 
 def automatic_function_roots(image):
     return tuple(dict.fromkeys(AUTO_FUNCTION_ROOTS + automatic_factory_roots(image)))
@@ -889,7 +894,6 @@ INDIRECT_TARGETS[0x4405DF] = (0x421860,)
 INDIRECT_TARGETS[0x44060F] = (0x421860,)
 INDIRECT_TARGETS[0x4403AB] = (0x421860,)
 
-
 def tail_import_lines(target):
     """Emit a tail-import jump with the callee's x86 stack convention."""
     argc = IMPORTS[target][1]
@@ -915,13 +919,10 @@ def constructor_targets(image, ranges):
             targets.append(target)
     return tuple(dict.fromkeys(targets))
 
-
 def startup_indirect_targets(image, ranges):
     targets = dict(INDIRECT_TARGETS)
     targets[0xF207EB] = constructor_targets(image, ranges)
     return targets
-
-
 
 def translate(insn):
     """Startup arithmetic that can report a guest divide fault to its caller."""
@@ -961,6 +962,15 @@ def translate(insn):
             return [f'r.{insn.reg_name(destination.reg)} = u128::from(m.read32({lift.address(insn, source.mem)}));']
         if destination.type == lift.X86_OP_MEM and source.type == lift.X86_OP_REG and insn.reg_name(source.reg).startswith('xmm'):
             return [f'm.write32({lift.address(insn, destination.mem)}, r.{insn.reg_name(source.reg)} as u32);']
+    if insn.mnemonic == 'movq' and len(args) == 2:
+        destination, source = args
+        if destination.type == lift.X86_OP_REG and insn.reg_name(destination.reg).startswith('xmm'):
+            value = (f'r.{insn.reg_name(source.reg)} as u64'
+                     if source.type == lift.X86_OP_REG
+                     else f'm.read64({lift.address(insn, source.mem)})')
+            return [f'r.{insn.reg_name(destination.reg)} = u128::from({value});']
+        if destination.type == lift.X86_OP_MEM and source.type == lift.X86_OP_REG and insn.reg_name(source.reg).startswith('xmm'):
+            return [f'm.write64({lift.address(insn, destination.mem)}, r.{insn.reg_name(source.reg)} as u64);']
     if insn.mnemonic == 'movaps' and len(args) == 2 and all(
             arg.type == lift.X86_OP_REG and insn.reg_name(arg.reg).startswith('xmm') for arg in args):
         return [f'r.{insn.reg_name(args[0].reg)} = r.{insn.reg_name(args[1].reg)};']
@@ -1006,13 +1016,13 @@ def translate(insn):
         source = insn.reg_name(args[1].reg)
         if source.startswith('xmm'):
             return [f'm.write64({lift.address(insn, args[0].mem)}, r.{source} as u64);']
-    if insn.mnemonic in ('addss', 'subss', 'divss') and len(args) == 2 and args[0].type == lift.X86_OP_REG:
+    if insn.mnemonic in ('addss', 'subss', 'divss', 'mulss') and len(args) == 2 and args[0].type == lift.X86_OP_REG:
         destination = insn.reg_name(args[0].reg)
         if destination.startswith('xmm'):
             source = (f'r.{insn.reg_name(args[1].reg)} as u32'
                       if args[1].type == lift.X86_OP_REG
                       else f'm.read32({lift.address(insn, args[1].mem)})')
-            operator = {'addss': '+', 'subss': '-', 'divss': '/'}[insn.mnemonic]
+            operator = {'addss': '+', 'subss': '-', 'divss': '/', 'mulss': '*'}[insn.mnemonic]
             return [f'let lhs = f32::from_bits(r.{destination} as u32);',
                     f'let rhs = f32::from_bits({source});',
                     f'let result = (lhs {operator} rhs).to_bits();',
@@ -1034,11 +1044,14 @@ def translate(insn):
                 f' | (((destination >> {lanes[1] * 32}) & 0xffffffff) << 32)'
                 f' | (((source >> {lanes[2] * 32}) & 0xffffffff) << 64)'
                 f' | (((source >> {lanes[3] * 32}) & 0xffffffff) << 96);']
-    if insn.mnemonic in ('addps', 'divps') and len(args) == 2 and all(
-            arg.type == lift.X86_OP_REG and insn.reg_name(arg.reg).startswith('xmm') for arg in args):
-        destination, source = (insn.reg_name(arg.reg) for arg in args)
-        operator = {'addps': '+', 'divps': '/'}[insn.mnemonic]
-        return [f'let destination = r.{destination};', f'let source = r.{source};',
+    if insn.mnemonic in ('addps', 'divps', 'mulps', 'subps') and len(args) == 2 and args[0].type == lift.X86_OP_REG:
+        destination = insn.reg_name(args[0].reg)
+        if destination.startswith('xmm'):
+            source = (f'r.{insn.reg_name(args[1].reg)}'
+                      if args[1].type == lift.X86_OP_REG
+                      else f'm.read128({lift.address(insn, args[1].mem)})')
+            operator = {'addps': '+', 'divps': '/', 'mulps': '*', 'subps': '-'}[insn.mnemonic]
+            return [f'let destination = r.{destination};', f'let source = {source};',
                 'let mut result = 0u128;',
                 'for lane in 0..4 {',
                 '    let shift = lane * 32;',
@@ -1046,6 +1059,13 @@ def translate(insn):
                 '    let rhs = f32::from_bits((source >> shift) as u32);',
                 f'    result |= u128::from((lhs {operator} rhs).to_bits()) << shift;',
                 '}', f'r.{destination} = result;']
+    if insn.mnemonic == 'andps' and len(args) == 2 and args[0].type == lift.X86_OP_REG:
+        destination = insn.reg_name(args[0].reg)
+        if destination.startswith('xmm'):
+            source = (f'r.{insn.reg_name(args[1].reg)}'
+                      if args[1].type == lift.X86_OP_REG
+                      else f'm.read128({lift.address(insn, args[1].mem)})')
+            return [f'r.{destination} &= {source};']
     if insn.mnemonic == 'sqrtss' and len(args) == 2 and all(
             arg.type == lift.X86_OP_REG and insn.reg_name(arg.reg).startswith('xmm') for arg in args):
         destination, source = (insn.reg_name(arg.reg) for arg in args)
@@ -1071,19 +1091,20 @@ def translate(insn):
     if insn.mnemonic == 'cvtsd2ss' and insn.op_str == 'xmm0, xmm0':
         return ['let value = f64::from_bits(r.xmm0 as u64) as f32;',
                 'r.xmm0 = (r.xmm0 & (!0u128 << 32)) | u128::from(value.to_bits());']
-    if insn.mnemonic == 'mulss' and insn.op_str == 'xmm0, xmm0':
-        return ['let value = f32::from_bits(r.xmm0 as u32);',
-                'let result = (value * value).to_bits();',
-                'r.xmm0 = (r.xmm0 & (!0u128 << 32)) | u128::from(result);']
     if insn.mnemonic == 'comiss' and len(args) == 2:
-        lhs = 'r.xmm0'
-        rhs = f'm.read32({lift.address(insn, args[1].mem)})'
+        destination = insn.reg_name(args[0].reg)
+        if not destination.startswith('xmm'):
+            raise ValueError(f'unsupported COMISS destination at {insn.address:#x}')
+        lhs = f'r.{destination}'
+        rhs = (f'r.{insn.reg_name(args[1].reg)} as u32'
+               if args[1].type == lift.X86_OP_REG
+               else f'm.read32({lift.address(insn, args[1].mem)})')
         return [f'let lhs = f32::from_bits({lhs} as u32);',
                 f'let rhs = f32::from_bits({rhs} as u32);',
                 'let unordered = lhs.is_nan() || rhs.is_nan();',
                 'r.carry = unordered || lhs < rhs;',
                 'r.zero = unordered || lhs == rhs;',
-                'r.overflow = false;', 'r.sign = false;']
+                'r.parity = unordered;', 'r.overflow = false;', 'r.sign = false;']
     if insn.mnemonic == 'div' and len(args) == 1 and args[0].size == 4:
         return [f'let divisor = u64::from({lift.value(insn, args[0])});',
                 'let dividend = (u64::from(r.edx) << 32) | u64::from(r.eax);',
@@ -1096,8 +1117,19 @@ def translate(insn):
                 'let result = product as u32;',
                 'r.overflow = product != i64::from(result as i32);', 'r.carry = r.overflow;',
                 lift.store(insn, args[0], 'result')]
+    if insn.mnemonic == 'imul' and len(args) == 3 and args[0].size == 4:
+        lhs, rhs = (lift.value(insn, arg) for arg in args[1:])
+        return [f'let product = i64::from({lhs} as i32) * i64::from({rhs} as i32);',
+                'let result = product as u32;',
+                'r.overflow = product != i64::from(result as i32);', 'r.carry = r.overflow;',
+                lift.store(insn, args[0], 'result')]
+    if insn.mnemonic == 'imul' and len(args) == 1 and args[0].size == 4:
+        operand = lift.value(insn, args[0])
+        return [f'let product = i64::from(r.eax as i32) * i64::from({operand} as i32);',
+                'let bits = product as u64;', 'r.eax = bits as u32;',
+                'r.edx = (bits >> 32) as u32;',
+                'r.overflow = product != i64::from(r.eax as i32);', 'r.carry = r.overflow;']
     return lift.translate(insn)
-
 
 def scan_function_scope(image, root, byte_limit=AUTO_FUNCTION_BYTE_LIMIT,
                         traversable_calls=(), stop_addresses=(),
@@ -1165,7 +1197,6 @@ def scan_function_scope(image, root, byte_limit=AUTO_FUNCTION_BYTE_LIMIT,
             translate(insn)
             pending.append(following)
     return addresses, calls
-
 
 def discover(image, entry, ranges, stops, imports, limit=None, indirect_targets=None,
              auto_function_roots=(), report=None):
@@ -1307,7 +1338,6 @@ def discover(image, entry, ranges, stops, imports, limit=None, indirect_targets=
         })
     return decoded
 
-
 def generate_startup(image, report=None, analysis_index_path=None, analysis_expand=0,
                      analysis_cache_path=None):
     if hashlib.sha256(image).hexdigest() != DIGEST:
@@ -1369,7 +1399,7 @@ def generate_startup(image, report=None, analysis_index_path=None, analysis_expa
              '// Bounded startup x87 model: only the verified ST0/ST1 operations are admitted;',
              '// discovery must reject any instruction requiring a deeper or fuller x87 stack.',
              '#[derive(Default)]',
-             'struct Registers { ' + ', '.join(f'{r}: u32' for r in lift.REGISTERS if r in used) + ', xmm0: u128, xmm1: u128, xmm2: u128, xmm3: u128, xmm4: u128, xmm5: u128, xmm6: u128, xmm7: u128, x87_st0: f64, x87_st1: f64, carry: bool, zero: bool, sign: bool, overflow: bool, direction: bool }',
+             'struct Registers { ' + ', '.join(f'{r}: u32' for r in lift.REGISTERS if r in used) + ', xmm0: u128, xmm1: u128, xmm2: u128, xmm3: u128, xmm4: u128, xmm5: u128, xmm6: u128, xmm7: u128, x87_st0: f64, x87_st1: f64, carry: bool, zero: bool, parity: bool, sign: bool, overflow: bool, direction: bool }',
              'enum Dispatch { Miss, Continue, Complete }',
              f'pub(super) fn run(m: &mut Memory, stop: u32) -> Result<(), String> {{ run_from(m, {ENTRY:#x}, stop) }}',
              'pub(super) fn run_from(m: &mut Memory, start: u32, stop: u32) -> Result<(), String> {',

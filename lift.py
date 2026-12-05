@@ -68,11 +68,15 @@ CONDITIONS = {
     "je": "r.zero",
     "jne": "!r.zero",
     "jge": "r.sign == r.overflow",
+    "jg": "!r.zero && r.sign == r.overflow",
     "jl": "r.sign != r.overflow",
+    "jle": "r.zero || r.sign != r.overflow",
     "jns": "!r.sign",
+    "js": "r.sign",
+    "jnp": "!r.parity",
+    "jp": "r.parity",
 }
 TERMINATORS = {*CONDITIONS, "call", "int3", "jmp", "ret"}
-
 
 def pe_sections(image):
     """Read the preferred image base and the PE32 section mappings."""
@@ -91,7 +95,6 @@ def pe_sections(image):
                 for i in range(section_count)]
     return image_base, sections
 
-
 def verified_bytes(image, sections, name, start_rva, end_rva, digest):
     for rva, size, file_offset in sections:
         if rva <= start_rva and end_rva <= rva + size:
@@ -101,7 +104,6 @@ def verified_bytes(image, sections, name, start_rva, end_rva, digest):
                 raise ValueError(f"{name} bytes differ from the verified Warframe U5.1 executable")
             return body
     raise ValueError(f"{name} RVA is outside the PE sections")
-
 
 def address(insn, mem):
     if mem.segment and insn.reg_name(mem.segment) != "fs":
@@ -119,7 +121,6 @@ def address(insn, mem):
     result, *offsets = parts
     return result + "".join(f".wrapping_add({offset})" for offset in offsets)
 
-
 def value(insn, operand):
     if operand.type == X86_OP_IMM:
         return f"{operand.imm & 0xFFFFFFFF:#x}"
@@ -136,7 +137,6 @@ def value(insn, operand):
     if operand.type == X86_OP_MEM and operand.size in (1, 2, 4):
         return f"m.read{operand.size * 8}({address(insn, operand.mem)})"
     raise ValueError(f"unsupported operand at {insn.address:#x}")
-
 
 def store(insn, operand, expr):
     if operand.type == X86_OP_REG:
@@ -158,7 +158,6 @@ def store(insn, operand, expr):
         return f"m.write{operand.size * 8}({address(insn, operand.mem)}, {expr});"
     raise ValueError(f"unsupported destination at {insn.address:#x}")
 
-
 def translate(insn):
     op = insn.mnemonic
     operands = insn.operands
@@ -169,6 +168,8 @@ def translate(insn):
         return [store(insn, operands[0], f"!{value(insn, operands[0])}")]
     if op == "leave":
         return ["r.esp = r.ebp;", "r.ebp = m.read32(r.esp);", "r.esp += 4;"]
+    if op == "cdq":
+        return ["r.edx = if r.eax & 0x80000000 != 0 { u32::MAX } else { 0 };"]
     if op in ("mov", "movzx"):
         return [store(insn, operands[0], value(insn, operands[1]))]
     if op == "movsx":
@@ -231,6 +232,7 @@ def translate(insn):
         sign_bit = 1 << (bits - 1)
         overflow_at = sign_bit - 1 if op == "inc" else sign_bit
         return [f"let result = {lhs}.{method}(1) & {mask:#x};", "r.zero = result == 0;",
+                "r.parity = (result as u8).count_ones() & 1 == 0;",
                 f"r.sign = (result & {sign_bit:#x}) != 0;",
                 f"r.overflow = ({lhs} & {mask:#x}) == {overflow_at:#x};",
                 store(insn, operands[0], "result")]
@@ -238,7 +240,8 @@ def translate(insn):
         lhs, rhs = (value(insn, operand) for operand in operands)
         method = "overflowing_add" if op == "add" else "overflowing_sub"
         lines = [f"let (result, carry) = {lhs}.{method}({rhs});",
-                 "r.carry = carry;", "r.zero = result == 0;"]
+                 "r.carry = carry;", "r.zero = result == 0;",
+                 "r.parity = (result as u8).count_ones() & 1 == 0;"]
         sign_bit = 1 << (operands[0].size * 8 - 1)
         # Signed comparisons use SF/OF from the operand width, including word compares.
         if op == "cmp":
@@ -251,6 +254,7 @@ def translate(insn):
         lhs = value(insn, operands[0])
         return [f"let (result, carry) = 0u32.overflowing_sub({lhs});",
                 "r.carry = carry;", "r.zero = result == 0;",
+                "r.parity = (result as u8).count_ones() & 1 == 0;",
                 store(insn, operands[0], "result")]
     if op in ("adc", "sbb"):
         lhs, rhs = (value(insn, operand) for operand in operands)
@@ -258,6 +262,7 @@ def translate(insn):
         return [f"let (result, first_carry) = {lhs}.{method}({rhs});",
                 f"let (result, carry) = result.{method}(u32::from(r.carry));",
                 "r.carry = first_carry || carry;", "r.zero = result == 0;",
+                "r.parity = (result as u8).count_ones() & 1 == 0;",
                 store(insn, operands[0], "result")]
     if op in ("shrd", "shld") and operands[0].size == 4 and operands[2].type == X86_OP_IMM:
         lhs, rhs, _ = (value(insn, operand) for operand in operands)
@@ -273,11 +278,12 @@ def translate(insn):
         lhs, rhs = (value(insn, operand) for operand in operands)
         symbol = {"and": "&", "or": "|", "xor": "^", "test": "&"}[op]
         if op == "xor" and lhs == rhs:
-            return ["r.carry = false;", "r.zero = true;", "r.sign = false;",
+            return ["r.carry = false;", "r.zero = true;", "r.parity = true;", "r.sign = false;",
                     "r.overflow = false;", store(insn, operands[0], "0")]
         expr = lhs if lhs == rhs else f"{lhs} {symbol} {rhs}"
         sign_bit = 1 << (operands[0].size * 8 - 1)
         lines = [f"let result = {expr};", "r.carry = false;", "r.zero = result == 0;",
+                 "r.parity = (result as u8).count_ones() & 1 == 0;",
                  f"r.sign = (result & {sign_bit:#x}) != 0;", "r.overflow = false;"]
         if op != "test":
             lines.append(store(insn, operands[0], "result"))
@@ -294,6 +300,7 @@ def translate(insn):
                   else f"{lhs} {operator} {count}")
         return [f"r.carry = ({carry} & 1) != 0;",
                 f"let result = {result};", "r.zero = result == 0;",
+                "r.parity = (result as u8).count_ones() & 1 == 0;",
                 store(insn, operands[0], "result")]
     if op in ("shl", "shr", "sar") and operands[0].size == 4 and operands[1].type == X86_OP_REG:
         lhs = value(insn, operands[0])
@@ -304,18 +311,18 @@ def translate(insn):
                  else f"({lhs} >> (count - 1))")
         return [f"let count = {count_source} & 31;", "if count != 0 {",
                 f"r.carry = ({carry} & 1) != 0;", f"let result = {result};",
-                "r.zero = result == 0;", store(insn, operands[0], "result"), "}"]
+                "r.zero = result == 0;",
+                "r.parity = (result as u8).count_ones() & 1 == 0;",
+                store(insn, operands[0], "result"), "}"]
     if op in ("nop", "prefetcht0"):
         return []
     raise ValueError(f"unsupported instruction {op} at {insn.address:#x}")
-
 
 def disassemble(decoder, body, address):
     instructions = list(decoder.disasm(body, address))
     if sum(insn.size for insn in instructions) != len(body):
         raise ValueError(f"incomplete disassembly at {address:#x}")
     return instructions
-
 
 def validate_signed_branches(instructions):
     """Reject signed branches whose flag producer is not modeled."""
@@ -332,7 +339,6 @@ def validate_signed_branches(instructions):
             producers = ('cmp',) if insn.mnemonic in ('jge', 'jl') else ('test', 'inc', 'dec')
             if previous is None or previous.mnemonic not in producers or insn.address in direct_targets:
                 raise ValueError(f'unsupported signed flag producer at {insn.address:#x}')
-
 
 def generate(image):
     base, sections = pe_sections(image)
@@ -405,7 +411,7 @@ def generate(image):
     yield "// Derived locally from the verified U5.1 executable by lift.py."
     yield "use super::Memory;"
     yield "#[derive(Default)]"
-    yield "struct Registers { " + ", ".join(f"{reg}: u32" for reg in REGISTERS) + ", xmm0: u64, carry: bool, zero: bool, sign: bool, overflow: bool }"
+    yield "struct Registers { " + ", ".join(f"{reg}: u32" for reg in REGISTERS) + ", xmm0: u64, carry: bool, zero: bool, parity: bool, sign: bool, overflow: bool }"
     yield f"const LITERAL_TARGETS: [u32; {TABLE_SIZE}] = ["
     for target in jump_targets:
         yield f"    {target:#x},"
@@ -499,7 +505,6 @@ def generate(image):
     yield "    }"
     yield "}"
 
-
 def write_text_if_changed(path, content):
     """Preserve mtimes so an unchanged lift remains a no-op for Cargo."""
     try:
@@ -509,7 +514,6 @@ def write_text_if_changed(path, content):
         pass
     path.write_text(content, encoding="utf-8", newline="\n")
     return True
-
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -540,7 +544,6 @@ def main():
     except (OSError, StructError, ValueError) as error:
         parser.exit(1, f"[Error] {error}\n")
     print("Generated src/lifted.rs from 17 x86 code regions and 32 jump targets.")
-
 
 if __name__ == "__main__":
     main()

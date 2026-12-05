@@ -4,7 +4,7 @@
 /src/startup_lifted.rs
 /src/startup_lifted/
 /src/startup_data.bin
-/__pycache__/
+__pycache__/
 /.codex-*.log
 /.claude-*.log
 /.claude/settings.local.json

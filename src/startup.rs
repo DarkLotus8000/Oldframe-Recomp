@@ -1332,9 +1332,7 @@ pub fn run_checkpoints() -> Result<(), String> {
     run_batch_state_checkpoint("STARTUP_WINMAIN_COMMAND_ISSPACE_ENTERED", "winmain-command-isspace-entered", 0xf19a0c)?;
     run_batch_state_checkpoint("STARTUP_WINMAIN_COMMAND_ISSPACE_READY", "winmain-command-isspace-ready", 0x41a3d5)?;
     run_batch_state_checkpoint("STARTUP_WINMAIN_COMMAND_TOKEN_TRIM_ENTERED", "winmain-command-token-trim-entered", 0x415de0)?;
-    run_batch_state_checkpoint("STARTUP_WINMAIN_COMMAND_APPEND_ENTERED", "winmain-command-append-entered", 0x416f10)?;
     run_batch_state_checkpoint("STARTUP_WINMAIN_COMMAND_PATH_PROBE_ENTERED", "winmain-command-path-probe-entered", 0x419fa0)?;
-    run_batch_state_checkpoint("STARTUP_WINMAIN_COMMAND_PATH_CHECK_ENTERED", "winmain-command-path-check-entered", 0x444750)?;
     run_batch_state_checkpoint("STARTUP_WINMAIN_COMMAND_STRSTR_ONE_BYTE", "winmain-command-strstr-one-byte", 0xf177ed)?;
     run_batch_state_checkpoint("STARTUP_WINMAIN_COMMAND_STRCHR_OPTIMIZED_ENTERED", "winmain-command-strchr-optimized-entered", 0xf18ad6)?;
     run_batch_state_checkpoint("STARTUP_WINMAIN_COMMAND_STRSTR_READY", "winmain-command-strstr-ready", 0x41adaf)?;
@@ -1343,6 +1341,7 @@ pub fn run_checkpoints() -> Result<(), String> {
     run_batch_state_checkpoint("STARTUP_WINMAIN_COMMAND_STRICMP_ENTERED", "winmain-command-stricmp-entered", 0xf1922a)?;
     run_batch_state_checkpoint("STARTUP_WINMAIN_COMMAND_ASCII_COMPARE_ENTERED", "winmain-command-ascii-compare-entered", 0xf19131)?;
     run_batch_state_checkpoint("STARTUP_WINMAIN_COMMAND_ASCII_COMPARE_READY", "winmain-command-ascii-compare-ready", 0x41a1b2)?;
+    run_batch_state_checkpoint("STARTUP_WINMAIN_COMMAND_PATH_PROBE_RETURNED", "winmain-command-path-probe-returned", 0x41ae5f)?;
     run_allocator_checkpoints()?;
     run_locale_checkpoints()?;
     Ok(())
@@ -1472,9 +1471,8 @@ fn selected_checkpoint_spec(label: &str) -> Option<(&'static str, u32)> {
         "STARTUP_WINMAIN_COMMAND_ISSPACE_ENTERED" => ("winmain-command-isspace-entered", 0xf19a0c),
         "STARTUP_WINMAIN_COMMAND_ISSPACE_READY" => ("winmain-command-isspace-ready", 0x41a3d5),
         "STARTUP_WINMAIN_COMMAND_TOKEN_TRIM_ENTERED" => ("winmain-command-token-trim-entered", 0x415de0),
-        "STARTUP_WINMAIN_COMMAND_APPEND_ENTERED" => ("winmain-command-append-entered", 0x416f10),
         "STARTUP_WINMAIN_COMMAND_PATH_PROBE_ENTERED" => ("winmain-command-path-probe-entered", 0x419fa0),
-        "STARTUP_WINMAIN_COMMAND_PATH_CHECK_ENTERED" => ("winmain-command-path-check-entered", 0x444750),
+        "STARTUP_WINMAIN_COMMAND_PATH_PROBE_RETURNED" => ("winmain-command-path-probe-returned", 0x41ae5f),
         "STARTUP_WINMAIN_COMMAND_STRSTR_ONE_BYTE" => ("winmain-command-strstr-one-byte", 0xf177ed),
         "STARTUP_WINMAIN_COMMAND_STRCHR_OPTIMIZED_ENTERED" => ("winmain-command-strchr-optimized-entered", 0xf18ad6),
         "STARTUP_WINMAIN_COMMAND_STRSTR_READY" => ("winmain-command-strstr-ready", 0x41adaf),
@@ -1902,7 +1900,6 @@ fn run_constructor_forty_four_checkpoints() -> Result<(), String> {
         m.calls.iter().map(|slot| format!("{slot:08x}")).collect::<Vec<_>>().join(","));
     Ok(())
 }
-
 
 fn run_constructor_forty_five_checkpoints() -> Result<(), String> {
     for variant in 0..2 {
@@ -3060,12 +3057,6 @@ fn run_constructor_four_hundred_fifty_five_checkpoint() -> Result<(), String> {
     Ok(())
 }
 
-
-
-
-
-
-
 fn run_constructor_batch_checkpoint(number: u32, stop: u32) -> Result<(), String> {
     run_batch_state_checkpoint(
         &format!("STARTUP_CONSTRUCTOR_{number:03}_READY"),
@@ -3123,7 +3114,7 @@ fn run_batch_state_checkpoint(label: &str, dirty_selector: &str, stop: u32) -> R
         .is_some_and(|value| value == dirty_selector);
     let before = track_dirty.then(|| m.bytes.clone());
     m.dirty_baseline = track_dirty.then(Vec::new);
-    translated::run(&mut m, stop)?;
+    translated::run(&mut m, stop).map_err(|error| format!("{label}: {error}"))?;
     let state = m.bytes[0x1327000..0x1328000]
         .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
     let heap = m.bytes[0x80000..m.heap_next as usize]

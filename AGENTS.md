@@ -23,7 +23,7 @@ Reuse analysis evidence; choose focused IDA/Hex-Rays, REA, Ghidra or PE/Capstone
 - Generate modular code; write only changed outputs. Edit generators, not generated files. Use content-based invalidation and regenerate disposable caches instead of versions, migration or backward compatibility.
 - Separate production guest state, real Windows APIs, allocation and resource lifetimes from fixtures. Use actual process paths/arguments, original defaults and no-argument launch; inject no options.
 - Work autonomously through recoverable failures. Avoid redundant builds, replays, analysis, large outputs and Git operations; report necessary desktop checks separately.
-- At most one blank line between code sections, including generated code. Keep docs concise: unique technical evidence and one current checkpoint, not session logs. Use Git history/generated reports.
+- At most one blank line between code sections throughout source, tests, documentation and generated code. Use one space between sentences in comments, docstrings and documentation. Preserve indentation and meaningful string contents. Run `py tools\check_formatting.py` after edits. Keep docs concise: unique technical evidence and one current checkpoint, not session logs. Use Git history/generated reports.
 
 ## Validation
 
@@ -42,6 +42,12 @@ py lift.py --analysis-index target\ida-analysis.json --analysis-cache target\ana
 ```
 
 Use `--analysis-expand N` for bounded admission and `tools/discovery_frontier.py` for unresolved dependencies until automated.
+
+Run the executable-wide semantic census after translator changes. Its content-addressed per-function cache makes unchanged reruns cheap; the report keeps semantic support distinct from execution verification.
+
+```cmd
+py tools\bulk_translation.py "D:\Warframe 2012" --workers 12
+```
 
 ## Git
 

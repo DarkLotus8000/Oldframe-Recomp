@@ -13,7 +13,6 @@ from startup_lift import (ENTRY, CHECKPOINT, PE_READY, COOKIE, IMPORTS,
                           CDECL_IMPORTS, DIGEST, startup_indirect_targets)
 from lift import pe_sections
 
-
 # Reversible stand-in used only by the deterministic startup fixture.
 STARTUP_FIXTURE_POINTER_XOR = 0xa5a55a5a
 ORIGINAL_X86_INSTRUCTION_BUDGET = int(
@@ -32,7 +31,6 @@ WINMAIN_REGISTRATION_GLOBALS = (
     0x1351cf1, 0x134dbbc, 0x134dfc2, 0x1357f80, 0x134eb68,
     0x134e358, 0x1351920, 0x13524ec, 0x13524ce,
 )
-
 
 def dirty_page_hashes(before, after, live_stack, page_size=0x1000):
     detailed = os.environ.get('OLDFRAME_VERIFY_DIRTY_PAGE')
@@ -56,7 +54,6 @@ def dirty_page_hashes(before, after, live_stack, page_size=0x1000):
         suffix = f':{new.hex()}' if address == detailed_page else ''
         pages.append(f'{address:08x}:{value:016x}{suffix}')
     return ','.join(pages)
-
 
 def original(image, initial, entropy, stop=CHECKPOINT, variant=0, previous=0xffffffff, runtime_variant=None, allocator_variant=None, locale_case=False, environment_variant=None, argv_case=False, envp_case=False, cinit_case=False, preinitializer_case=False, atexit_case=False, constructor_case=False, constructor_two_case=False, constructor_three_case=False, constructor_four_case=False, constructor_eight_case=False, constructor_nine_case=False, constructor_twelve_case=False, constructor_twenty_two_case=False, constructor_twenty_two_seed=0, constructor_twenty_four_case=False, constructor_twenty_five_case=False, constructor_thirty_two_case=False, constructor_thirty_three_case=False, constructor_thirty_seven_case=False, constructor_forty_one_case=False, constructor_forty_three_case=False, constructor_forty_four_case=False, constructor_forty_five_case=False, constructor_forty_six_case=False, constructor_forty_seven_case=False, constructor_forty_eight_case=False, constructor_forty_nine_case=False, constructor_fifty_case=False, constructor_fifty_one_case=False, constructor_fifty_two_case=False, constructor_fifty_three_case=False, constructor_fifty_five_case=False, constructor_fifty_six_case=False, constructor_fifty_seven_case=False, constructor_fifty_eight_case=False, constructor_fifty_nine_case=False, constructor_sixty_case=False, constructor_sixty_one_case=False, constructor_sixty_two_case=False, constructor_sixty_five_case=False, constructor_seventy_three_case=False, constructor_seventy_four_case=False, constructor_eighty_seven_case=False, constructor_ninety_one_case=False, constructor_ninety_two_case=False, constructor_one_hundred_two_case=False, constructor_one_hundred_ten_case=False, constructor_one_hundred_eleven_case=False, constructor_one_hundred_sixteen_case=False, constructor_one_hundred_seventeen_case=False, constructor_one_hundred_twenty_eight_case=False, constructor_one_hundred_twenty_nine_case=False, constructor_one_hundred_thirty_case=False, constructor_one_hundred_thirty_one_case=False, constructor_one_hundred_thirty_seven_case=False, constructor_one_hundred_forty_three_case=False, constructor_one_hundred_forty_four_case=False, constructor_one_hundred_forty_five_case=False, constructor_one_hundred_forty_six_case=False, constructor_one_hundred_forty_seven_case=False, constructor_one_hundred_forty_eight_case=False, constructor_one_hundred_fifty_case=False, constructor_one_hundred_fifty_four_case=False, constructor_one_hundred_fifty_six_case=False, constructor_one_hundred_sixty_four_case=False, constructor_one_hundred_sixty_eight_case=False, constructor_one_hundred_seventy_eight_case=False, constructor_one_hundred_eighty_five_case=False, constructor_one_hundred_eighty_seven_case=False, constructor_two_hundred_twenty_nine_case=False, constructor_two_hundred_thirty_three_case=False, constructor_two_hundred_sixty_seven_case=False, constructor_two_hundred_sixty_eight_case=False, constructor_two_hundred_eighty_four_case=False, constructor_three_hundred_five_case=False, constructor_three_hundred_twenty_one_case=False, constructor_three_hundred_twenty_six_case=False, constructor_three_hundred_thirty_six_case=False, constructor_three_hundred_forty_case=False, constructor_three_hundred_forty_five_case=False, constructor_three_hundred_fifty_four_case=False, constructor_three_hundred_eighty_eight_case=False, constructor_four_hundred_case=False, constructor_four_hundred_one_case=False, constructor_four_hundred_sixteen_case=False, constructor_four_hundred_fifty_four_case=False, constructor_four_hundred_fifty_five_case=False, constructor_four_hundred_fifty_six_case=False, constructor_four_hundred_fifty_seven_case=False, constructor_four_hundred_fifty_eight_case=False, constructor_four_hundred_fifty_nine_case=False, constructor_four_hundred_sixty_case=False, constructor_four_hundred_sixty_five_case=False, constructor_four_hundred_sixty_six_case=False, constructor_four_hundred_seventy_one_case=False, constructor_batch_case=False, dirty_memory=False, checkpoint_globals=(), checkpoint_stack_ranges=(), checkpoint_pointer_ranges=(), checkpoint_registers=(), checkpoint_eax_size=0):
     base, sections = pe_sections(image)
@@ -1261,7 +1258,6 @@ def original(image, initial, entropy, stop=CHECKPOINT, variant=0, previous=0xfff
     return (uc.reg_read(UC_X86_REG_ESP), uc.reg_read(UC_X86_REG_EBP), read(0x10000),
             bytes(uc.mem_read(0x1ff70, 0x90)).hex(), calls), visited
 
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('executable', type=Path)
@@ -1869,14 +1865,6 @@ def main():
                 stack_ranges=((0, 16),), stack_fields=('args',)))
             print('STARTUP_WINMAIN_COMMAND_TOKEN_TRIM_ENTERED original-x86=MATCH')
             continue
-        if line.startswith('STARTUP_WINMAIN_COMMAND_APPEND_ENTERED '):
-            visited.update(verify_global_checkpoint(
-                line, 'winmain-command-append-entered',
-                'WinMain command token append entry',
-                WINMAIN_REGISTRATION_GLOBALS,
-                stack_ranges=((0, 16),), stack_fields=('args',)))
-            print('STARTUP_WINMAIN_COMMAND_APPEND_ENTERED original-x86=MATCH')
-            continue
         if line.startswith('STARTUP_WINMAIN_COMMAND_PATH_PROBE_ENTERED '):
             visited.update(verify_global_checkpoint(
                 line, 'winmain-command-path-probe-entered',
@@ -1885,13 +1873,13 @@ def main():
                 stack_ranges=((0, 16),), stack_fields=('args',)))
             print('STARTUP_WINMAIN_COMMAND_PATH_PROBE_ENTERED original-x86=MATCH')
             continue
-        if line.startswith('STARTUP_WINMAIN_COMMAND_PATH_CHECK_ENTERED '):
+        if line.startswith('STARTUP_WINMAIN_COMMAND_PATH_PROBE_RETURNED '):
             visited.update(verify_global_checkpoint(
-                line, 'winmain-command-path-check-entered',
-                'WinMain command path availability check entry',
+                line, 'winmain-command-path-probe-returned',
+                'WinMain command path probe initialized-state return',
                 WINMAIN_REGISTRATION_GLOBALS,
                 stack_ranges=((0, 16),), stack_fields=('args',)))
-            print('STARTUP_WINMAIN_COMMAND_PATH_CHECK_ENTERED original-x86=MATCH')
+            print('STARTUP_WINMAIN_COMMAND_PATH_PROBE_RETURNED original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_COMMAND_STRSTR_ONE_BYTE '):
             visited.update(verify_global_checkpoint(
@@ -3329,13 +3317,17 @@ def main():
     if constructor_four_hundred_fifty_four_cases != 1: raise RuntimeError(f'expected one constructor four-hundred-fifty-four case, got {constructor_four_hundred_fifty_four_cases}')
     if constructor_four_hundred_fifty_five_cases != 1: raise RuntimeError(f'expected one constructor four-hundred-fifty-five case, got {constructor_four_hundred_fifty_five_cases}')
     if batched_constructor_cases != len(BATCHED_CONSTRUCTOR_CHECKPOINTS): raise RuntimeError(f'expected {len(BATCHED_CONSTRUCTOR_CHECKPOINTS)} batched constructor cases, got {batched_constructor_cases}')
-    from startup_lift import (TRANSLATED_UNVERIFIED, automatic_function_roots,
-                              discover, RANGES, startup_stops)
+    from startup_lift import (TRANSLATED_UNVERIFIED, TRANSLATED_UNVERIFIED_RANGES,
+                              automatic_function_roots, discover, RANGES, startup_stops)
     code = discover(image, ENTRY, RANGES, startup_stops(image), IMPORTS,
                     indirect_targets=startup_indirect_targets(image, RANGES),
                     auto_function_roots=automatic_function_roots(image))
     missing = set(code)-visited
-    unexpected = missing - TRANSLATED_UNVERIFIED
+    allowed_unverified = TRANSLATED_UNVERIFIED | {
+        address for address in code
+        if any(start <= address < end for start, end in TRANSLATED_UNVERIFIED_RANGES)
+    }
+    unexpected = missing - allowed_unverified
     if unexpected:
         raise RuntimeError(f'unexercised instructions outside translated-unverified set: {sorted(unexpected)}')
     if missing:

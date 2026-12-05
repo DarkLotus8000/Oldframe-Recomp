@@ -4,10 +4,10 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from capstone import Cs, CS_ARCH_X86, CS_MODE_32
+import lift
 from lift import write_text_if_changed
 from startup_lift import (automatic_factory_roots, automatic_untaken_assertion_stops,
                           discover, scan_function_scope, tail_import_lines, translate)
-
 
 def pe(code):
     image = bytearray(0x200) + code
@@ -20,7 +20,6 @@ def pe(code):
     struct.pack_into('<I', image, 0xb4, 0x400000)
     struct.pack_into('<III', image, 0x184, 0x1000, len(code), 0x200)
     return image
-
 
 class DiscoveryTests(unittest.TestCase):
     def test_discovers_validated_indirect_assertion_boundary(self):
@@ -96,6 +95,45 @@ class DiscoveryTests(unittest.TestCase):
         self.assertIn('for lane in 0..4', bodies[1])
         self.assertIn('.sqrt()', bodies[2])
         self.assertIn('lhs / rhs', bodies[3])
+
+    def test_general_sse_multiply_compare_and_mask_translation(self):
+        decoder = Cs(CS_ARCH_X86, CS_MODE_32)
+        decoder.detail = True
+        instructions = [next(decoder.disasm(code, 0x401000)) for code in (
+            bytes.fromhex('f30f59cb'), bytes.fromhex('0f59d1'),
+            bytes.fromhex('0f5905b09b0a01'), bytes.fromhex('0f54e5'),
+            bytes.fromhex('0f2fcb'))]
+        bodies = ['\n'.join(translate(insn)) for insn in instructions]
+        self.assertIn('lhs * rhs', bodies[0])
+        self.assertIn('for lane in 0..4', bodies[1])
+        self.assertIn('m.read128', bodies[2])
+        self.assertEqual(bodies[3], 'r.xmm4 &= r.xmm5;')
+        self.assertIn('r.xmm1', bodies[4])
+        self.assertIn('r.xmm3', bodies[4])
+        self.assertIn('r.parity = unordered', bodies[4])
+
+    def test_general_movq_subps_cdq_and_js_translation(self):
+        decoder = Cs(CS_ARCH_X86, CS_MODE_32)
+        decoder.detail = True
+        movq, subps, cdq = [next(decoder.disasm(code, 0x401000)) for code in (
+            bytes.fromhex('660fd60c24'), bytes.fromhex('0f5cda'), b'\x99')]
+        self.assertIn('m.write64', '\n'.join(translate(movq)))
+        self.assertIn('lhs - rhs', '\n'.join(translate(subps)))
+        self.assertIn('0x80000000', '\n'.join(translate(cdq)))
+        self.assertEqual(lift.CONDITIONS['js'], 'r.sign')
+
+    def test_imul_forms_preserve_wide_product_and_overflow(self):
+        decoder = Cs(CS_ARCH_X86, CS_MODE_32)
+        decoder.detail = True
+        one, three = [next(decoder.disasm(code, 0x401000)) for code in (
+            bytes.fromhex('f7eb'), bytes.fromhex('6bc807'))]
+        one_body = '\n'.join(translate(one))
+        three_body = '\n'.join(translate(three))
+        self.assertIn('r.edx = (bits >> 32) as u32', one_body)
+        self.assertIn('i64::from(r.eax as i32)', one_body)
+        self.assertIn('i64::from(r.eax as i32)', three_body)
+        self.assertIn('* i64::from(0x7 as i32)', three_body)
+        self.assertIn('r.ecx = result', three_body)
 
     def test_timing_sse_and_x87_translation(self):
         decoder = Cs(CS_ARCH_X86, CS_MODE_32)

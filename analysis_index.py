@@ -3,11 +3,29 @@
 from __future__ import annotations
 
 import hashlib
+import base64
 import json
 import re
 from collections import Counter, deque
 from pathlib import Path
 
+def decode_address_deltas(encoded, base):
+    """Decode the compact monotonic instruction stream from index v3."""
+    addresses = []
+    address = base
+    value = shift = 0
+    for byte in base64.b64decode(encoded):
+        value |= (byte & 0x7f) << shift
+        if byte & 0x80:
+            shift += 7
+            continue
+        delta = (value >> 1) ^ -(value & 1)
+        address += delta
+        addresses.append(address)
+        value = shift = 0
+    if shift:
+        raise ValueError("truncated instruction-address varint")
+    return addresses
 
 def load_index(path: Path, executable_sha256: str | None = None):
     payload = json.loads(path.read_text(encoding="utf-8"))
@@ -17,7 +35,6 @@ def load_index(path: Path, executable_sha256: str | None = None):
     if executable_sha256 and recorded and recorded != executable_sha256:
         raise ValueError("analysis index belongs to a different executable")
     return payload
-
 
 def strongly_connected_components(graph):
     """Return dependency cycles in deterministic topological discovery order."""
@@ -53,7 +70,6 @@ def strongly_connected_components(graph):
             visit(node)
     return result
 
-
 def dependency_worklist(index, seeds, excluded=(), limit=None):
     """Breadth-first function worklist with explicit cycles and missing targets."""
     functions = {item["start"]: item for item in index["functions"]}
@@ -80,7 +96,6 @@ def dependency_worklist(index, seeds, excluded=(), limit=None):
               if len(part) > 1 or (part and part[0] in graph[part[0]])]
     return ordered, cycles, sorted(missing)
 
-
 def rank_unsupported(failures, functions):
     """Rank forms by frequency and instructions potentially unlocked."""
     sizes = {item["start"]: item.get("instruction_count", 0) for item in functions}
@@ -97,13 +112,11 @@ def rank_unsupported(failures, functions):
              "potential_instructions": totals[form]}
             for form in sorted(roots, key=lambda x: (-totals[x], -roots[x], x))]
 
-
 def cache_key(executable_sha256, index):
     identity = {"executable_sha256": executable_sha256,
                 "format_version": index.get("format_version"),
                 "database_identity": index.get("database_identity")}
     return hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
-
 
 def cached_worklist(cache_path, index, executable_sha256, seeds, excluded=(), limit=None):
     """Reuse a dependency plan until the executable, index, or inputs change."""

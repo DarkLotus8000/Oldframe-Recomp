@@ -17,6 +17,14 @@ verify-startup.cmd "D:\Warframe 2012"
 
 This generates code before building, tests startup against original x86 in Unicorn, and verifies caches and assets. Replace the installation path as needed.
 
+Executable-wide automation uses the persistent IDA function index to classify reusable instruction semantics independently of the bounded startup path. The first run populates a content-addressed per-function cache; later runs only revisit functions affected by executable or translator changes:
+
+```cmd
+py tools\bulk_translation.py "D:\Warframe 2012" --workers 12
+```
+
+The generated report at `target\bulk-translation-report.json` separates exact IDA-indexed instructions, translator-supported semantics, independently schedulable basic blocks, unresolved indirect control flow, and execution-verified coverage.
+
 Asset preview after building (Esc to close; use `--asset-info` for headless verification):
 
 ```cmd
