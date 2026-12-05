@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import bisect
 import hashlib
+import inspect
 import json
 import os
 import sys
@@ -13,7 +14,7 @@ from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 from time import perf_counter
 
-from capstone.x86 import X86_OP_IMM
+from capstone.x86 import X86_OP_IMM, X86_OP_MEM
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -26,6 +27,14 @@ from startup_lift import translate  # noqa: E402
 from tools.bulk_translation import (  # noqa: E402
     _address_bytes, _initialize_worker, _translator_digest, semantic_cache_entries, worker_decoder,
 )
+from tools.pe_imports import pe_imports  # noqa: E402
+
+_IMPORT_SLOTS = set()
+
+def _initialize_ir_worker(executable, import_slots):
+    global _IMPORT_SLOTS
+    _initialize_worker(executable, import_slots)
+    _IMPORT_SLOTS = set(import_slots)
 
 def lower_instruction(instruction):
     """Return compact generated IR while keeping unresolved exits explicit."""
@@ -37,6 +46,11 @@ def lower_instruction(instruction):
     if instruction.mnemonic in {"call", "jmp", *lift.CONDITIONS}:
         if len(operands) == 1 and operands[0].type == X86_OP_IMM:
             return [instruction.mnemonic, operands[0].imm]
+        if (instruction.mnemonic in {"call", "jmp"} and len(operands) == 1
+                and operands[0].type == X86_OP_MEM and not operands[0].mem.base
+                and not operands[0].mem.index and not operands[0].mem.segment
+                and operands[0].mem.disp & 0xffffffff in _IMPORT_SLOTS):
+            return ["import", instruction.mnemonic, operands[0].mem.disp & 0xffffffff]
         return ["unresolved", instruction.mnemonic, instruction.op_str]
     return ["rust", *translate(instruction)]
 
@@ -63,6 +77,9 @@ def _lower_function(task):
         blocks.append([start, end, status, successors, instructions])
     return function_start, function.get("direct_callees", ()), blocks
 
+LOWERING_DIGEST = hashlib.sha256((inspect.getsource(lower_instruction)
+                                  + inspect.getsource(_lower_function)).encode()).hexdigest()
+
 def write_if_changed(path, content):
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.exists() and path.read_text(encoding="utf-8") == content:
@@ -70,12 +87,45 @@ def write_if_changed(path, content):
     path.write_text(content, encoding="utf-8", newline="\n")
     return True
 
-def generate(executable, index, semantic_cache, output, seeds, function_limit, workers):
+def load_remill_blocks(manifest_path, executable_sha):
+    if manifest_path is None or not manifest_path.is_file():
+        return []
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if manifest.get("executable_sha256") != executable_sha:
+        raise ValueError("Remill manifest belongs to a different executable")
+    blocks = []
+    for block in manifest.get("blocks", ()):
+        if block["status"] == "failed":
+            continue
+        bitcode = manifest_path.parent / block["bitcode"]
+        if not bitcode.is_file() or not bitcode.stat().st_size:
+            raise ValueError(f"missing Remill bitcode for {block['start']:#x}")
+        blocks.append({"start": block["start"], "end": block["end"],
+                       "blockers": block["blockers"], "status": "remill_generated_unverified",
+                       "bitcode": str(bitcode), "cache_key": block["sha256"]})
+    return blocks
+
+def load_cross_version_contracts(path, executable_sha):
+    if path is None or not path.is_file():
+        return []
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    if payload.get("warframe_sha256") != executable_sha:
+        raise ValueError("cross-version matches belong to a different executable")
+    return [{"warframe_start": item["warframe_start"], "ee_name": item["ee_name"],
+             "ee_signature": item["ee_signature"],
+             "status": "exact_byte_validated_evidence"}
+            for item in payload.get("matches", ())]
+
+def generate(executable, index, semantic_cache, output, seeds, function_limit, workers,
+             remill_manifest=None, cross_version_matches=None):
     executable_sha = hashlib.sha256(executable.read_bytes()).hexdigest()
     if index["executable_sha256"] != executable_sha:
         raise ValueError("analysis index belongs to a different executable")
     translator = _translator_digest()
+    import_slots = pe_imports(executable.read_bytes())
     cache = semantic_cache_entries(semantic_cache, executable_sha, translator)
+    remill_blocks = load_remill_blocks(remill_manifest, executable_sha)
+    contracts = load_cross_version_contracts(cross_version_matches, executable_sha)
     functions = {item["start"]: item for item in index["functions"]}
     work, cycles, missing = dependency_worklist(index, seeds or functions, limit=function_limit)
     tasks = defaultdict(list)
@@ -88,8 +138,7 @@ def generate(executable, index, semantic_cache, output, seeds, function_limit, w
             raise ValueError(f"regenerate semantic cache with bulk_translation.py for {address:#x}")
         tasks[address >> 16].append((function, statuses))
 
-    identity = content_digest([executable_sha, translator,
-                               hashlib.sha256(Path(__file__).read_bytes()).hexdigest()])
+    identity = content_digest([executable_sha, translator, LOWERING_DIGEST])
     previous = read_cache(output / "manifest.json").get("shard_inputs", {})
     output.mkdir(parents=True, exist_ok=True)
     expected, pending, shard_inputs = set(), [], {}
@@ -127,15 +176,25 @@ def generate(executable, index, semantic_cache, output, seeds, function_limit, w
     changed = 0
     if pending:
         if workers == 1:
-            _initialize_worker(executable)
+            _initialize_ir_worker(executable, import_slots)
             changed = emit(map)
         else:
-            with ProcessPoolExecutor(max_workers=workers, initializer=_initialize_worker,
-                                     initargs=(executable,)) as pool:
+            with ProcessPoolExecutor(max_workers=workers, initializer=_initialize_ir_worker,
+                                     initargs=(executable, import_slots)) as pool:
                 changed = emit(lambda fn, batch: pool.map(fn, batch, chunksize=16))
     for stale in output.glob("shard_*.json"):
         if stale.name not in expected:
             stale.unlink()
+    remill_path = output / "remill_blocks.json"
+    if remill_blocks:
+        write_if_changed(remill_path, json.dumps(remill_blocks, separators=(",", ":")) + "\n")
+    else:
+        remill_path.unlink(missing_ok=True)
+    contract_path = output / "cross_version_contracts.json"
+    if contracts:
+        write_if_changed(contract_path, json.dumps(contracts, separators=(",", ":")) + "\n")
+    else:
+        contract_path.unlink(missing_ok=True)
 
     manifest = {
         "seeds": seeds,
@@ -146,6 +205,9 @@ def generate(executable, index, semantic_cache, output, seeds, function_limit, w
         "generated_instruction_instances": sum(item["instructions"] for item in shard_inputs.values()),
         "generated_unresolved_exit_blocks": sum(item["unresolved"] for item in shard_inputs.values()),
         "generated_trap_blocks": sum(item["traps"] for item in shard_inputs.values()),
+        "remill_generated_unverified_blocks": len(remill_blocks),
+        "remill_manifest": str(remill_manifest) if remill_blocks else None,
+        "exact_cross_version_contracts": len(contracts),
         "dependency_cycles": cycles,
         "missing_dependencies": missing,
         "shards": len(shard_inputs),
@@ -161,6 +223,10 @@ def main(argv=None):
     parser.add_argument("--semantic-cache", type=Path,
                         default=Path("target/bulk-translation-cache.json"))
     parser.add_argument("--output", type=Path, default=Path("target/translation-ir"))
+    parser.add_argument("--remill-manifest", type=Path,
+                        default=Path("target/remill-frontier/manifest.json"))
+    parser.add_argument("--cross-version-matches", type=Path,
+                        default=Path("target/cross-version-matches.json"))
     parser.add_argument("--seed", action="append", type=lambda value: int(value, 0),
                         default=[])
     parser.add_argument("--function-limit", type=int,
@@ -173,10 +239,13 @@ def main(argv=None):
     if args.function_limit is not None and args.function_limit < 1:
         parser.error("--function-limit must be positive")
     manifest = generate(args.installation / "Warframe.exe", index, args.semantic_cache,
-                        args.output, seeds, args.function_limit, max(1, args.workers))
+                        args.output, seeds, args.function_limit, max(1, args.workers),
+                        args.remill_manifest, args.cross_version_matches)
     manifest["elapsed_seconds"] = round(perf_counter() - started, 3)
-    print(json.dumps({key: value for key, value in manifest.items()
-                      if key not in ("dependency_cycles", "shard_inputs")}, indent=2))
+    summary = {key: value for key, value in manifest.items()
+               if key not in ("dependency_cycles", "missing_dependencies", "shard_inputs")}
+    summary["missing_dependency_count"] = len(manifest["missing_dependencies"])
+    print(json.dumps(summary, indent=2))
 
 if __name__ == "__main__":
     main()

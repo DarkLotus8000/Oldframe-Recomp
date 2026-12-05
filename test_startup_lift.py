@@ -167,6 +167,15 @@ class DiscoveryTests(unittest.TestCase):
         self.assertIn('wrapping_add(4)', body)
         self.assertTrue(body.endswith('r.ecx = 0;'))
 
+    def test_stosd_honors_direction_without_consuming_count(self):
+        decoder = Cs(CS_ARCH_X86, CS_MODE_32)
+        decoder.detail = True
+        instruction = next(decoder.disasm(b'\xab', 0x401000))
+        body = '\n'.join(translate(instruction))
+        self.assertIn('m.write32(r.edi, r.eax)', body)
+        self.assertIn('if r.direction', body)
+        self.assertNotIn('r.ecx', body)
+
     def test_bit_scan_reverse_translation_preserves_zero_destination(self):
         decoder = Cs(CS_ARCH_X86, CS_MODE_32)
         decoder.detail = True

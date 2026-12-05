@@ -136,7 +136,9 @@ Compare registers, stack, globals, heap, pointers/objects, callbacks and ordered
 
 Test-only limits: `OLDFRAME_STARTUP_DISCOVERY_LIMIT` 65,536 (16,384–1,048,576); `OLDFRAME_TRANSLATED_STARTUP_BUDGET` / `OLDFRAME_ORIGINAL_X86_BUDGET` 1,048,576 (524,288–16,777,216).
 
-`src/runtime.rs` / `oldframe-game`: actual executable, installation root, argv and raw Windows command line; continuous guest execution not connected (explicit failure, stale diagnostic address). Production imports, allocation, thread/TLS/SEH, guest/host pointer/handle marshaling, loader/resource lifetimes, COM/synchronization and async I/O remain incomplete.
+`src/runtime.rs` / `oldframe-game` now starts continuous guest execution at the original PE entry with the actual executable path, arguments and raw Windows command line. A no-argument fresh process reaches original initializer `00F25852` before reporting an explicit production boundary. It uses real process timing/identity/startup APIs, command-line and environment conversion, a guest heap backed by the production arena, real TLS/FLS indices, host critical sections and opaque guest handle/pointer tokens. Host heaps, critical sections and surviving TLS/FLS indices are released when execution stops. The deterministic pointer XOR and fixture paths are not used.
+
+Production remains incomplete at `00F25852 → 00F256B8`: the original CRT floating-point/locale initializer and its dependent per-thread state must be translated or implemented with equivalent guest state before continuous startup can proceed. Guest interlocked operations are serialized only by the current single-dispatch execution model; real guest threading requires shared atomic memory. Production heap growth beyond the pre-image arena, SEH, loader/resource lifetimes, COM, synchronization callbacks and async I/O remain incomplete.
 
 ## Discovery and scaling
 
@@ -144,14 +146,22 @@ Test-only limits: `OLDFRAME_STARTUP_DISCOVERY_LIMIT` 65,536 (16,384–1,048,576)
 
 `tools/bulk_translation.py`: parallel exact-address semantic census, per-function content cache. `tools/generate_translation_ir.py`: unverified IR, address-sharded under `target/translation-ir`; all indexed functions by default, optional dependency roots/bounds. Reuses unchanged shards. Detailed coverage, blocker rankings and timings belong in `target/bulk-translation-report.json` and the IR manifest, not here. Previous cold/warm census: 31.598s/2.661s; modular compilation and targeted replay substantially reduced earlier overhead.
 
+Current census: 44,130 recognized functions, 3,956,350 decoded instruction instances, 3,837,438 supported by native translator semantics, 25,142 wholly supported functions and 513,861 wholly supported blocks out of 592,360. PE-validated IAT calls and tail jumps resolve 1,951 formerly indirect transfers; 82,981 register, vtable and non-IAT memory transfers remain unresolved. There are 14,832 blocked blocks and 9,147 explicit trap blocks. These are static classifications, not execution verification.
+
+`tools/remill_frontier.py` uses Remill/LLVM 17 as a cached fallback for ranked blocked blocks. The first 256 selected blocks all lift successfully; an exact warm run takes about 0.27 seconds. Their bitcode is admitted to modular IR as `remill_generated_unverified`, never as native-semantic or execution-verified coverage. Full IR contains 3,747,583 native instruction instances in 577,528 blocks across 203 address shards plus those 256 Remill blocks; 54,520 blocks retain explicit unresolved exits. A 4,096-function unchanged sample reloads its 17 shards in about 1.35 seconds.
+
+The symbolized EE donor index contains 73,925 named functions. Exact decoded-instruction byte fingerprints yield 1,413 unambiguous Warframe name/signature contracts with no decode failures; the cached match reload takes about 0.18 seconds. Modular IR carries these as `exact_byte_validated_evidence`; they do not establish behavior or authorize approximate types.
+
+The WinMD exporter reads 18,364 P/Invoke methods from the official Windows metadata package. For Warframe's 569 PE imports, x86 SDK short-import objects establish 391 ABI contracts and WinMD supplies 359 unique type contracts; all 359 overlap, leaving 178 imports unresolved by both sources, primarily third-party DLLs and ordinal imports. `tools/generate_winapi_bindings.py` records guest pointer/handle marshalling categories for production host generation without treating fixtures as runtime implementations.
+
 RSDS `S:\Evolution\Code\EE.Retail.pdb`, GUID `55DB1B99-51C2-4ED4-AF9F-1AF12853A592`, age 3, timestamp `50E202C5`. No matching PDB found. Donor Darkness II PDB GUID `A71011A1-314A-4AD8-B60C-41C5C973B33C`, age 2, has shared engine symbols; pair it with the matching donor executable for conservative cross-version matching. Never apply mismatched symbols directly.
 
 ### Automation frontier
 
-- Integrate Remill bitcode with IR generation, executable code and differential verification. Benchmark batched/library lifting; isolate failures and invalidate caches on executable, lifter, semantics and configuration changes.
+- Compile integrated Remill bitcode into executable modules and add a Remill-versus-Unicorn/native differential runner before promoting fallback blocks. Benchmark batched/library lifting and isolate failures.
 - Automate executable-wide discovery, SCC admission, indirect targets and coverage. Generalize instruction semantics with generated differential tests; retain explicit unresolved exits and separate generated/verified coverage.
 - Export the EE index reproducibly and extend exact-byte matching with relocation-independent fingerprints, CFG and call-graph evidence. Preserve confidence and verify signatures independently.
-- Complete WinMD export and generate typed Windows bindings and guest/host marshalling from metadata, x86 SDK ABI evidence and verified behavior. Keep fixtures and unresolved imports separate.
+- Generate production Windows host implementations from the typed binding manifest and verified behavior. Resolve third-party and ordinal imports separately; keep fixtures out of runtime dispatch.
 - Reduce replay cost with reusable snapshots, automatic checkpoints and first-divergence diagnostics. Benchmark throughput and preserve regressions.
 
-Prototype tools: `tools/remill_frontier.py`, `tools/cross_version_match.py`, `tools/winmd-export`. They are not yet integrated into production execution.
+Automation tools: `tools/remill_frontier.py`, `tools/cross_version_match.py`, `tools/winmd-export` and `tools/generate_winapi_bindings.py`. Their evidence is integrated into generated IR; production execution and Remill differential promotion remain incomplete.

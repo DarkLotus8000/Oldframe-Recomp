@@ -27,6 +27,21 @@ class BulkTranslationTests(unittest.TestCase):
         self.assertEqual(result["unresolved_control"], {"call reg:4": 1, "jmp mem:4": 1})
         self.assertEqual(result["block_statuses"], ["supported_with_unresolved_exit"])
 
+    def test_pe_validated_iat_call_is_resolved_control(self):
+        slot = 0x10a7000
+        body = bytes.fromhex("ff1500700a01")
+        function = {"start": 0x401000, "instruction_count": 1,
+                    "instruction_deltas": encode_address_deltas([0x401000], 0x401000),
+                    "basic_blocks": [[0, len(body), []]]}
+        with (patch("tools.bulk_translation._IMAGE", body),
+              patch("tools.bulk_translation._IMAGE_BASE", 0x400000),
+              patch("tools.bulk_translation._MAPPINGS", [(0x1000, len(body), 0)]),
+              patch("tools.bulk_translation._IAT", {slot: {}})):
+            result = _classify(function)
+        self.assertEqual(result["supported"], 1)
+        self.assertEqual(result["unresolved_control"], {})
+        self.assertEqual(result["block_statuses"], ["fully_supported"])
+
     def test_signed_greater_branches_use_shared_control_semantics(self):
         # jg +2; jle +0
         result = _classify((0x401000, bytes.fromhex("7f027e00"), 2))

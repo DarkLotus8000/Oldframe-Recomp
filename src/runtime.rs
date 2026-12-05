@@ -65,11 +65,12 @@ impl LaunchContext {
 /// values or reporting a fabricated successful launch.
 pub fn run() -> Result<(), String> {
     let context = LaunchContext::from_current_process()?;
-    Err(format!(
-        "production runtime initialized from {} (installation root {}); translated production execution is not connected (bounded verification reaches 0x00CAD492)",
+    eprintln!(
+        "Oldframe production startup: {} (installation root {})",
         context.executable().display(),
         context.installation_root().display()
-    ))
+    );
+    crate::startup::run_production()
 }
 
 #[cfg(windows)]

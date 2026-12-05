@@ -9,7 +9,9 @@ from capstone import Cs, CS_ARCH_X86, CS_MODE_32
 from test_startup_lift import pe
 from tools.bulk_translation import census
 from tools.export_ida_analysis import encode_address_deltas
-from tools.generate_translation_ir import generate, lower_instruction
+from tools.generate_translation_ir import (
+    generate, load_cross_version_contracts, load_remill_blocks, lower_instruction,
+)
 
 class TranslationIrTests(unittest.TestCase):
     def setUp(self):
@@ -24,6 +26,11 @@ class TranslationIrTests(unittest.TestCase):
         self.assertEqual(self.lower("ffd0"), ["unresolved", "call", "eax"])
         self.assertEqual(self.lower("c20800"), ["ret", 8])
         self.assertEqual(self.lower("cc"), ["trap", "int3"])
+
+    def test_validated_iat_control_flow_is_explicit(self):
+        with patch("tools.generate_translation_ir._IMPORT_SLOTS", {0x12345678}):
+            self.assertEqual(self.lower("ff1578563412"),
+                             ["import", "call", 0x12345678])
 
     def test_generation_rejects_stale_semantic_cache(self):
         with TemporaryDirectory() as directory:
@@ -58,6 +65,30 @@ class TranslationIrTests(unittest.TestCase):
         lowered = self.lower("99")
         self.assertEqual(lowered[0], "rust")
         self.assertIn("r.edx", "\n".join(lowered[1:]))
+
+    def test_remill_blocks_remain_explicitly_unverified(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            bitcode = root / "block.bc"
+            bitcode.write_bytes(b"bitcode")
+            manifest = root / "manifest.json"
+            manifest.write_text('{"executable_sha256":"abc","blocks":[{'
+                                '"start":1,"end":2,"blockers":["x"],'
+                                '"status":"reused","bitcode":"block.bc","sha256":"key"}]}',
+                                encoding="utf-8")
+            blocks = load_remill_blocks(manifest, "abc")
+            self.assertEqual(blocks[0]["status"], "remill_generated_unverified")
+            with self.assertRaisesRegex(ValueError, "different executable"):
+                load_remill_blocks(manifest, "def")
+
+    def test_cross_version_contracts_are_evidence(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "matches.json"
+            path.write_text('{"warframe_sha256":"abc","matches":[{'
+                            '"warframe_start":1,"ee_name":"Name","ee_signature":"Sig"}]}',
+                            encoding="utf-8")
+            contracts = load_cross_version_contracts(path, "abc")
+            self.assertEqual(contracts[0]["status"], "exact_byte_validated_evidence")
 
 if __name__ == "__main__":
     unittest.main()

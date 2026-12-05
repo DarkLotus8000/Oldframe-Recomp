@@ -74,10 +74,26 @@ def main(argv=None):
     executable = args.installation / "Warframe.exe"
     image = executable.read_bytes()
     executable_sha = hashlib.sha256(image).hexdigest()
+    input_key = hashlib.sha256(b"".join((
+        bytes.fromhex(executable_sha),
+        hashlib.sha256(args.analysis_index.read_bytes()).digest(),
+        hashlib.sha256(args.ee_index.read_bytes()).digest(),
+        hashlib.sha256(Path(__file__).read_bytes()).digest(),
+    ))).hexdigest()
+    if args.output.exists():
+        previous = json.loads(args.output.read_text(encoding="utf-8"))
+        if previous.get("input_key") == input_key:
+            summary = {key: value for key, value in previous.items()
+                       if key not in ("matches", "elapsed_seconds")}
+            summary["elapsed_seconds"] = round(perf_counter() - started, 3)
+            summary["reused"] = True
+            print(json.dumps(summary, indent=2))
+            return
     index = load_index(args.analysis_index, executable_sha)
     ee_index = json.loads(args.ee_index.read_text(encoding="utf-8"))
     matches, failures = match(executable, index, ee_index, max(1, args.workers))
     payload = {
+        "input_key": input_key,
         "warframe_sha256": executable_sha,
         "ee_input_path": ee_index.get("input_path"),
         "warframe_functions": len(index["functions"]),

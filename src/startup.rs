@@ -39,8 +39,111 @@ struct Memory {
     // Some post-WinMain checks compare writes from WinMain entry so stale CRT
     // stack scratch cannot hide or fabricate initialized-memory differences.
     dirty_baseline: Option<Vec<u8>>,
+    production: bool,
+    production_heap: isize,
+    production_allocations: Vec<(u32, u32)>,
+    production_kernel32: isize,
+    production_encoded_pointers: Vec<(u32, u32)>,
+    production_critical_sections: Vec<(u32, Box<[usize; 8]>)>,
+    production_handles: Vec<(u32, isize)>,
+    production_fls_indices: Vec<u32>,
+    production_tls_indices: Vec<u32>,
 }
 impl Memory {
+    fn new(production: bool) -> Self {
+        let memory = Self {
+            bytes: vec![0; 0x1400000],
+            entropy: 0x12345678,
+            calls: Vec::new(),
+            stack: 0,
+            frame: 0,
+            fs_base: 0x10000,
+            eax: 0,
+            ecx: 0,
+            esi: 0,
+            heap_result: 0x60000,
+            fls_mask: 15,
+            module_present: true,
+            tls_index: 7,
+            tls_success: true,
+            tls_value: 0,
+            locks: Vec::new(),
+            lock_failure: usize::MAX,
+            tls_allocations: 0,
+            thread_slot_failure: false,
+            allocation_failures: 0,
+            allocation_calls: 0,
+            heap_next: 0x80000,
+            game_allocations: Vec::new(),
+            thread_value: 0,
+            thread_set_success: true,
+            allocation_fail_at: usize::MAX,
+            stdio_variant: 0,
+            environment_variant: 0,
+            dirty_baseline: None,
+            production,
+            production_heap: 0,
+            production_allocations: Vec::new(),
+            production_kernel32: 0,
+            production_encoded_pointers: Vec::new(),
+            production_critical_sections: Vec::new(),
+            production_handles: Vec::new(),
+            production_fls_indices: Vec::new(),
+            production_tls_indices: Vec::new(),
+        };
+        memory
+    }
+
+    fn load_image(&mut self) {
+        self.bytes[0x400000..0x400000 + translated::PE_HEADERS.len()]
+            .copy_from_slice(translated::PE_HEADERS);
+        for &(addr, offset, size) in translated::DATA_RANGES {
+            self.bytes[addr as usize..addr as usize + size]
+                .copy_from_slice(&translated::IMAGE_DATA[offset..offset + size]);
+        }
+        if self.production {
+            for &slot in translated::IMPORT_SLOTS {
+                self.write32(slot, slot);
+            }
+        }
+    }
+
+    fn production_handle_token(&mut self, handle: isize) -> u32 {
+        if handle == 0 || handle == -1 {
+            return handle as u32;
+        }
+        if let Some((token, _)) = self.production_handles.iter().find(|(_, value)| *value == handle) {
+            return *token;
+        }
+        let token = 0x71000000 + self.production_handles.len() as u32;
+        self.production_handles.push((token, handle));
+        token
+    }
+
+    fn production_host_handle(&self, token: u32) -> Result<isize, String> {
+        if token == 0 || token == u32::MAX {
+            return Ok(token as i32 as isize);
+        }
+        self.production_handles.iter().find(|(candidate, _)| *candidate == token)
+            .map(|(_, handle)| *handle)
+            .ok_or_else(|| format!("unknown guest handle {token:#x}"))
+    }
+
+    fn production_allocate(&mut self, size: u32, zero: bool) -> Result<u32, String> {
+        let aligned = size.checked_add(15).ok_or("guest heap size overflow")? & !15;
+        let pointer = self.heap_next;
+        let end = pointer.checked_add(aligned).ok_or("guest heap size overflow")?;
+        if end > 0x400000 {
+            return Err("production guest heap arena exhausted".into());
+        }
+        self.heap_next = end;
+        if zero {
+            self.bytes[pointer as usize..end as usize].fill(0);
+        }
+        self.production_allocations.push((pointer, aligned));
+        Ok(pointer)
+    }
+
     fn read8(&self, addr: u32) -> u32 {
         self.bytes[addr as usize] as u32
     }
@@ -81,6 +184,9 @@ impl Memory {
     }
     fn import(&mut self, slot: u32, stack: u32, ecx: u32) -> Result<u32, String> {
         self.calls.push(slot);
+        if self.production {
+            return self.production_import(slot, stack, ecx);
+        }
         match slot {
             0x10a7268 | 0x10a709c => {
                 let ptr = self.read32(stack);
@@ -962,49 +1068,472 @@ impl Memory {
             _ => Err(format!("unresolved startup import slot {slot:#x}")),
         }
     }
+
+    #[cfg(windows)]
+    fn production_import(&mut self, slot: u32, stack: u32, _ecx: u32) -> Result<u32, String> {
+        #[repr(C)]
+        struct StartupInfoW {
+            cb: u32,
+            reserved: *mut u16,
+            desktop: *mut u16,
+            title: *mut u16,
+            x: u32,
+            y: u32,
+            x_size: u32,
+            y_size: u32,
+            x_chars: u32,
+            y_chars: u32,
+            fill: u32,
+            flags: u32,
+            show: u16,
+            reserved_size: u16,
+            reserved_bytes: *mut u8,
+            stdin_handle: isize,
+            stdout_handle: isize,
+            stderr_handle: isize,
+        }
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetSystemTimeAsFileTime(value: *mut u64);
+            fn QueryPerformanceCounter(value: *mut i64) -> i32;
+            fn GetCurrentProcessId() -> u32;
+            fn GetCurrentThreadId() -> u32;
+            fn GetTickCount() -> u32;
+            fn GetVersion() -> u32;
+            fn GetStartupInfoW(value: *mut StartupInfoW);
+            fn GetStdHandle(kind: u32) -> isize;
+            fn GetFileType(handle: isize) -> u32;
+            fn SetHandleCount(count: u32) -> u32;
+            fn GetCommandLineA() -> *const u8;
+            fn GetEnvironmentStringsW() -> *mut u16;
+            fn FreeEnvironmentStringsW(value: *mut u16) -> i32;
+            fn WideCharToMultiByte(code_page: u32, flags: u32, source: *const u16,
+                                   source_length: i32, destination: *mut u8,
+                                   destination_length: i32, default_character: *const u8,
+                                   used_default: *mut i32) -> i32;
+            fn GetModuleHandleW(name: *const u16) -> isize;
+            fn GetProcAddress(module: isize, name: *const u8) -> *const std::ffi::c_void;
+            fn HeapSetInformation(heap: isize, class: u32, value: *const u8, size: usize) -> i32;
+            fn HeapCreate(options: u32, initial_size: usize, maximum_size: usize) -> isize;
+            fn FlsAlloc(callback: *const std::ffi::c_void) -> u32;
+            fn FlsGetValue(index: u32) -> *mut std::ffi::c_void;
+            fn FlsSetValue(index: u32, value: *mut std::ffi::c_void) -> i32;
+            fn FlsFree(index: u32) -> i32;
+            fn TlsAlloc() -> u32;
+            fn TlsGetValue(index: u32) -> *mut std::ffi::c_void;
+            fn TlsSetValue(index: u32, value: *mut std::ffi::c_void) -> i32;
+            fn TlsFree(index: u32) -> i32;
+            fn InitializeCriticalSectionAndSpinCount(section: *mut std::ffi::c_void,
+                                                     spin: u32) -> i32;
+            fn InitializeCriticalSection(section: *mut std::ffi::c_void);
+            fn DeleteCriticalSection(section: *mut std::ffi::c_void);
+            fn EnterCriticalSection(section: *mut std::ffi::c_void);
+            fn LeaveCriticalSection(section: *mut std::ffi::c_void);
+            fn TryEnterCriticalSection(section: *mut std::ffi::c_void) -> i32;
+        }
+        match slot {
+            0x10a7268 => {
+                let mut value = 0u64;
+                unsafe { GetSystemTimeAsFileTime(&mut value) };
+                self.write64(self.read32(stack), value);
+                Ok(0)
+            }
+            0x10a709c => {
+                let mut value = 0i64;
+                let result = unsafe { QueryPerformanceCounter(&mut value) };
+                self.write64(self.read32(stack), value as u64);
+                Ok(result as u32)
+            }
+            0x10a7138 => Ok(unsafe { GetCurrentProcessId() }),
+            0x10a7154 => Ok(unsafe { GetCurrentThreadId() }),
+            0x10a7304 => Ok(unsafe { GetTickCount() }),
+            0x10a70b0 => Ok(unsafe { GetVersion() }),
+            0x10a7280 => {
+                let destination = self.read32(stack);
+                let mut value: StartupInfoW = unsafe { std::mem::zeroed() };
+                unsafe { GetStartupInfoW(&mut value) };
+                self.bytes[destination as usize..destination as usize + 68].fill(0);
+                for (offset, field) in [
+                    (0, 68), (16, value.x), (20, value.y), (24, value.x_size),
+                    (28, value.y_size), (32, value.x_chars), (36, value.y_chars),
+                    (40, value.fill), (44, value.flags),
+                ] {
+                    self.write32(destination + offset, field);
+                }
+                self.write16(destination + 48, value.show.into());
+                self.write16(destination + 50, value.reserved_size.into());
+                Ok(0)
+            }
+            0x10a72d4 => {
+                let handle = unsafe { GetStdHandle(self.read32(stack)) };
+                Ok(self.production_handle_token(handle))
+            }
+            0x10a72d8 => Ok(unsafe {
+                GetFileType(self.production_host_handle(self.read32(stack))?)
+            }),
+            0x10a72d0 => Ok(unsafe { SetHandleCount(self.read32(stack)) }),
+            0x10a7278 => {
+                let source = unsafe { GetCommandLineA() };
+                if source.is_null() {
+                    return Ok(0);
+                }
+                let mut length = 0usize;
+                while length < 32768 && unsafe { *source.add(length) } != 0 {
+                    length += 1;
+                }
+                if length == 32768 {
+                    return Err("process command line exceeds production limit".into());
+                }
+                let destination = self.production_allocate((length + 1) as u32, false)?;
+                let bytes = unsafe { std::slice::from_raw_parts(source, length + 1) };
+                self.bytes[destination as usize..destination as usize + length + 1]
+                    .copy_from_slice(bytes);
+                Ok(destination)
+            }
+            0x10a72e4 => {
+                let source = unsafe { GetEnvironmentStringsW() };
+                if source.is_null() {
+                    return Ok(0);
+                }
+                let mut length = 0usize;
+                loop {
+                    if length >= 1 << 20 {
+                        unsafe { FreeEnvironmentStringsW(source) };
+                        return Err("process environment exceeds production limit".into());
+                    }
+                    if unsafe { *source.add(length) } == 0
+                        && unsafe { *source.add(length + 1) } == 0
+                    {
+                        length += 2;
+                        break;
+                    }
+                    length += 1;
+                }
+                let destination = self.production_allocate((length * 2) as u32, false)?;
+                let words = unsafe { std::slice::from_raw_parts(source, length) };
+                for (index, word) in words.iter().copied().enumerate() {
+                    self.write16(destination + index as u32 * 2, word.into());
+                }
+                unsafe { FreeEnvironmentStringsW(source) };
+                Ok(destination)
+            }
+            0x10a72e0 => {
+                let pointer = self.read32(stack);
+                let Some(index) = self.production_allocations.iter()
+                    .position(|(address, _)| *address == pointer)
+                else {
+                    return Ok(0);
+                };
+                self.production_allocations.swap_remove(index);
+                Ok(1)
+            }
+            0x10a72c4 => {
+                let code_page = self.read32(stack);
+                let flags = self.read32(stack + 4);
+                let source_address = self.read32(stack + 8);
+                let source_length = self.read32(stack + 12) as i32;
+                let destination_address = self.read32(stack + 16);
+                let destination_length = self.read32(stack + 20) as i32;
+                let default_address = self.read32(stack + 24);
+                let used_address = self.read32(stack + 28);
+                let word_count = if source_length < 0 {
+                    let mut count = 0usize;
+                    while self.read16(source_address + count as u32 * 2) != 0 {
+                        count += 1;
+                    }
+                    count + 1
+                } else {
+                    source_length as usize
+                };
+                let source: Vec<u16> = (0..word_count)
+                    .map(|index| self.read16(source_address + index as u32 * 2) as u16)
+                    .collect();
+                let mut destination = vec![0u8; destination_length.max(0) as usize];
+                let default_character = (default_address != 0).then(|| self.read8(default_address) as u8);
+                let mut used_default = 0i32;
+                let result = unsafe {
+                    WideCharToMultiByte(
+                        code_page,
+                        flags,
+                        source.as_ptr(),
+                        source_length,
+                        if destination_address == 0 { std::ptr::null_mut() }
+                        else { destination.as_mut_ptr() },
+                        destination_length,
+                        default_character.as_ref().map_or(std::ptr::null(), |value| value),
+                        if used_address == 0 { std::ptr::null_mut() } else { &mut used_default },
+                    )
+                };
+                if result > 0 && destination_address != 0 {
+                    let count = result as usize;
+                    self.bytes[destination_address as usize..destination_address as usize + count]
+                        .copy_from_slice(&destination[..count]);
+                }
+                if used_address != 0 {
+                    self.write32(used_address, used_default as u32);
+                }
+                Ok(result as u32)
+            }
+            0x10a727c => {
+                let heap = self.read32(stack);
+                let class = self.read32(stack + 4);
+                let value = self.read32(stack + 8);
+                let size = self.read32(stack + 12) as usize;
+                if heap != 0 || value != 0 {
+                    return Err("HeapSetInformation pointer marshalling is not implemented".into());
+                }
+                Ok(unsafe { HeapSetInformation(0, class, std::ptr::null(), size) } as u32)
+            }
+            0x10a70a4 => {
+                let source = self.read32(stack);
+                let mut name = Vec::new();
+                if source != 0 {
+                    for index in 0..32768 {
+                        let character = self.read16(source + index * 2) as u16;
+                        name.push(character);
+                        if character == 0 {
+                            break;
+                        }
+                    }
+                    if name.last() != Some(&0) {
+                        return Err("unterminated module name".into());
+                    }
+                }
+                let handle = unsafe {
+                    GetModuleHandleW(if source == 0 { std::ptr::null() } else { name.as_ptr() })
+                };
+                if handle == 0 {
+                    return Ok(0);
+                }
+                self.production_kernel32 = handle;
+                Ok(0x70000000)
+            }
+            0x10a70a8 => {
+                if self.read32(stack) != 0x70000000 || self.production_kernel32 == 0 {
+                    return Err("GetProcAddress received an unknown guest module".into());
+                }
+                let source = self.read32(stack + 4) as usize;
+                let length = self.bytes[source..]
+                    .iter()
+                    .position(|byte| *byte == 0)
+                    .ok_or("unterminated API name")?;
+                let name = &self.bytes[source..source + length];
+                let candidates = [b"FlsAlloc".as_slice(), b"FlsGetValue", b"FlsSetValue", b"FlsFree"];
+                let Some(index) = candidates.iter().position(|candidate| *candidate == name) else {
+                    return Err(format!("unimplemented production dynamic import {}",
+                                       String::from_utf8_lossy(name)));
+                };
+                let address = unsafe { GetProcAddress(self.production_kernel32,
+                                                      self.bytes[source..].as_ptr()) };
+                Ok(if address.is_null() { 0 } else { 0x50000 + index as u32 * 16 })
+            }
+            0x50000 => {
+                let index = unsafe { FlsAlloc(std::ptr::null()) };
+                if index != u32::MAX {
+                    self.production_fls_indices.push(index);
+                }
+                Ok(index)
+            }
+            0x50010 => Ok(unsafe { FlsGetValue(self.read32(stack)) } as usize as u32),
+            0x50020 => Ok(unsafe {
+                FlsSetValue(self.read32(stack), self.read32(stack + 4) as usize as *mut _)
+            } as u32),
+            0x50030 => {
+                let index = self.read32(stack);
+                let result = unsafe { FlsFree(index) } as u32;
+                if result != 0 {
+                    self.production_fls_indices.retain(|candidate| *candidate != index);
+                }
+                Ok(result)
+            }
+            0x10a7088 => {
+                let index = unsafe { TlsAlloc() };
+                if index != u32::MAX {
+                    self.production_tls_indices.push(index);
+                }
+                Ok(index)
+            }
+            0x10a72ec => Ok(unsafe { TlsGetValue(self.read32(stack)) } as usize as u32),
+            0x10a72f0 => Ok(unsafe {
+                TlsSetValue(self.read32(stack), self.read32(stack + 4) as usize as *mut _)
+            } as u32),
+            0x10a72f4 => {
+                let index = self.read32(stack);
+                let result = unsafe { TlsFree(index) } as u32;
+                if result != 0 {
+                    self.production_tls_indices.retain(|candidate| *candidate != index);
+                }
+                Ok(result)
+            }
+            0x10a7284 => {
+                let pointer = self.read32(stack);
+                if let Some((_, encoded)) = self.production_encoded_pointers
+                    .iter().find(|(plain, _)| *plain == pointer)
+                {
+                    return Ok(*encoded);
+                }
+                let encoded = 0xe0000000u32
+                    .checked_add(self.production_encoded_pointers.len() as u32)
+                    .ok_or("encoded pointer token space exhausted")?;
+                self.production_encoded_pointers.push((pointer, encoded));
+                Ok(encoded)
+            }
+            0x10a7288 => {
+                let encoded = self.read32(stack);
+                self.production_encoded_pointers.iter()
+                    .find(|(_, token)| *token == encoded)
+                    .map(|(plain, _)| *plain)
+                    .ok_or_else(|| format!("unknown encoded guest pointer {encoded:#x}"))
+            }
+            0x10a71a4 | 0x10a7110 => {
+                let guest = self.read32(stack);
+                if self.production_critical_sections.iter().any(|(address, _)| *address == guest) {
+                    return Err(format!("critical section {guest:#x} initialized twice"));
+                }
+                let mut storage = Box::new([0usize; 8]);
+                let pointer = storage.as_mut_ptr().cast();
+                let result = if slot == 0x10a71a4 {
+                    unsafe { InitializeCriticalSectionAndSpinCount(pointer, self.read32(stack + 4)) }
+                } else {
+                    unsafe { InitializeCriticalSection(pointer) };
+                    1
+                };
+                if result != 0 {
+                    self.production_critical_sections.push((guest, storage));
+                }
+                Ok(result as u32)
+            }
+            0x10a70c8 | 0x10a70c4 | 0x10a71a8 => {
+                let guest = self.read32(stack);
+                let storage = self.production_critical_sections.iter_mut()
+                    .find(|(address, _)| *address == guest)
+                    .ok_or_else(|| format!("unknown critical section {guest:#x}"))?;
+                let pointer = storage.1.as_mut_ptr().cast();
+                match slot {
+                    0x10a70c8 => unsafe { EnterCriticalSection(pointer) },
+                    0x10a70c4 => unsafe { LeaveCriticalSection(pointer) },
+                    _ => return Ok(unsafe { TryEnterCriticalSection(pointer) } as u32),
+                }
+                Ok(0)
+            }
+            0x10a710c => {
+                let guest = self.read32(stack);
+                let index = self.production_critical_sections.iter()
+                    .position(|(address, _)| *address == guest)
+                    .ok_or_else(|| format!("unknown critical section {guest:#x}"))?;
+                let mut storage = self.production_critical_sections.swap_remove(index).1;
+                unsafe { DeleteCriticalSection(storage.as_mut_ptr().cast()) };
+                Ok(0)
+            }
+            0x10a72f8 | 0x10a72fc => {
+                let address = self.read32(stack);
+                let previous = self.read32(address);
+                let value = if slot == 0x10a72f8 {
+                    previous.wrapping_add(1)
+                } else {
+                    previous.wrapping_sub(1)
+                };
+                self.write32(address, value);
+                Ok(value)
+            }
+            0x10a7098 => {
+                let address = self.read32(stack);
+                let previous = self.read32(address);
+                self.write32(address, self.read32(stack + 4));
+                Ok(previous)
+            }
+            0x10a7094 => {
+                let address = self.read32(stack);
+                let previous = self.read32(address);
+                if previous == self.read32(stack + 8) {
+                    self.write32(address, self.read32(stack + 4));
+                }
+                Ok(previous)
+            }
+            0x10a7300 => {
+                let options = self.read32(stack);
+                let initial = self.read32(stack + 4) as usize;
+                let maximum = self.read32(stack + 8) as usize;
+                let handle = unsafe { HeapCreate(options, initial, maximum) };
+                if handle == 0 {
+                    return Ok(0);
+                }
+                self.production_heap = handle;
+                Ok(self.heap_result)
+            }
+            0x10a7328 => {
+                if self.read32(stack) != self.heap_result || self.production_heap == 0 {
+                    return Err("HeapAlloc received an unknown guest heap handle".into());
+                }
+                let flags = self.read32(stack + 4);
+                let size = self.read32(stack + 8);
+                self.production_allocate(size, flags & 8 != 0)
+            }
+            _ => Err(format!("unimplemented production import slot {slot:#x}")),
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn production_import(&mut self, slot: u32, _stack: u32, _ecx: u32) -> Result<u32, String> {
+        Err(format!("production Windows import {slot:#x} is unavailable on this host"))
+    }
+}
+
+impl Drop for Memory {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        if self.production {
+            #[link(name = "kernel32")]
+            extern "system" {
+                fn DeleteCriticalSection(section: *mut std::ffi::c_void);
+                fn HeapDestroy(heap: isize) -> i32;
+                fn FlsFree(index: u32) -> i32;
+                fn TlsFree(index: u32) -> i32;
+            }
+            for (_, mut storage) in self.production_critical_sections.drain(..) {
+                unsafe { DeleteCriticalSection(storage.as_mut_ptr().cast()) };
+            }
+            if self.production_heap != 0 {
+                unsafe { HeapDestroy(self.production_heap) };
+                self.production_heap = 0;
+            }
+            for index in self.production_fls_indices.drain(..) {
+                unsafe { FlsFree(index) };
+            }
+            for index in self.production_tls_indices.drain(..) {
+                unsafe { TlsFree(index) };
+            }
+        }
+    }
 }
 
 /// Run the actual PE entry through its first call and stop before CRT startup.
 /// Inputs are reproducible fixtures, not a production security-cookie source.
 pub fn checkpoint(initial: u32, entropy: u32) -> Result<(u32, u32, u32, Vec<u32>), String> {
-    let mut m = Memory {
-        bytes: vec![0; 0x1400000],
-        entropy,
-        calls: Vec::new(),
-        stack: 0,
-        frame: 0,
-        fs_base: 0x10000,
-        eax: 0,
-        ecx: 0,
-        esi: 0,
-        heap_result: 0x60000,
-        fls_mask: 15,
-        module_present: true,
-        tls_index: 7,
-        tls_success: true,
-        tls_value: 0,
-        locks: Vec::new(),
-        lock_failure: usize::MAX,
-        tls_allocations: 0,
-        thread_slot_failure: false,
-        allocation_failures: 0,
-        allocation_calls: 0,
-        heap_next: 0x80000,
-        game_allocations: Vec::new(),
-        thread_value: 0,
-        thread_set_success: true,
-        allocation_fail_at: usize::MAX,
-        stdio_variant: 0,
-        environment_variant: 0,
-        dirty_baseline: None,
-    };
+    let mut m = Memory::new(false);
+    m.entropy = entropy;
+    for &slot in translated::IMPORT_SLOTS {
+        m.write32(slot, slot);
+    }
     m.write32(COOKIE, initial);
     m.write32(COOKIE + 4, 0xdeadbeef);
     translated::run(&mut m, 0xf17bd9)?;
     if m.stack != INITIAL_STACK {
         return Err(format!("startup stack imbalance: {:#x}", m.stack));
     }
-    Ok((m.read32(COOKIE), m.read32(COOKIE + 4), m.stack, m.calls))
+    let calls = std::mem::take(&mut m.calls);
+    Ok((m.read32(COOKIE), m.read32(COOKIE + 4), m.stack, calls))
+}
+
+/// Execute translated startup from the original PE entry with production host imports.
+pub fn run_production() -> Result<(), String> {
+    let mut memory = Memory::new(true);
+    memory.load_image();
+    memory.write32(COOKIE, 0xbb40e64e);
+    memory.write32(COOKIE + 4, 0xdeadbeef);
+    memory.write32(memory.fs_base, 0xffffffff);
+    translated::run(&mut memory, 0)?;
+    Err("translated production startup returned without a process exit".into())
 }
 
 pub fn run_checkpoints() -> Result<(), String> {
@@ -1486,43 +2015,8 @@ fn selected_checkpoint_spec(label: &str) -> Option<(&'static str, u32)> {
 }
 
 fn seh_memory(variant: u32, previous: u32) -> Memory {
-    let mut m = Memory {
-        bytes: vec![0; 0x1400000],
-        entropy: 0x12345678,
-        calls: Vec::new(),
-        stack: 0,
-        frame: 0,
-        fs_base: 0x10000,
-        eax: 0,
-        ecx: 0,
-        esi: 0,
-        heap_result: 0x60000,
-        fls_mask: 15,
-        module_present: true,
-        tls_index: 7,
-        tls_success: true,
-        tls_value: 0,
-        locks: Vec::new(),
-        lock_failure: usize::MAX,
-        tls_allocations: 0,
-        thread_slot_failure: false,
-        allocation_failures: 0,
-        allocation_calls: 0,
-        heap_next: 0x80000,
-        game_allocations: Vec::new(),
-        thread_value: 0,
-        thread_set_success: true,
-        allocation_fail_at: usize::MAX,
-        stdio_variant: 0,
-        environment_variant: 0,
-        dirty_baseline: None,
-    };
-    m.bytes[0x400000..0x400000 + translated::PE_HEADERS.len()]
-        .copy_from_slice(translated::PE_HEADERS);
-    for &(addr, offset, size) in translated::DATA_RANGES {
-        m.bytes[addr as usize..addr as usize + size]
-            .copy_from_slice(&translated::IMAGE_DATA[offset..offset + size]);
-    }
+    let mut m = Memory::new(false);
+    m.load_image();
     m.write32(COOKIE, 0xbb40e64e);
     m.write32(COOKIE + 4, 0xdeadbeef);
     m.write32(m.fs_base, previous);

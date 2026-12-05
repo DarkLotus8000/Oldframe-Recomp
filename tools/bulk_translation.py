@@ -101,6 +101,7 @@ def _classify(function):
         instruction = instructions[0]
         decoded += 1
         operands = instruction.operands
+        slots = set()
         if fixture_body is None:
             slots = {operand.mem.disp & 0xffffffff for operand in operands
                      if operand.type == X86_OP_MEM and not operand.mem.base
@@ -114,7 +115,10 @@ def _classify(function):
                 ref["jumps"] += instruction.mnemonic == "jmp"
                 if expected == 1 and address == start and instruction.mnemonic == "jmp":
                     import_thunk = slot
-        direct_control = (instruction.mnemonic in {"int3", "ret"} or (
+        resolved_import_control = (instruction.mnemonic in {"call", "jmp"}
+                                   and len(operands) == 1 and bool(slots))
+        direct_control = (instruction.mnemonic in {"int3", "ret"}
+                          or resolved_import_control or (
             instruction.mnemonic in {"call", "jmp", *lift.CONDITIONS}
             and len(operands) == 1 and operands[0].type == X86_OP_IMM))
         indirect_control = (instruction.mnemonic in {"call", "jmp"}

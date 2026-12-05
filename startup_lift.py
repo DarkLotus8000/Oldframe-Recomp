@@ -427,6 +427,7 @@ COOKIE = 0x1310B30
 # Function roots admitted by a conservative control-flow scan. Direct callees
 # remain explicit execution boundaries until they are promoted to this set.
 AUTO_FUNCTION_ROOTS = (
+  0xF25852, 0xF256B8,
     0x6C5A20, 0x5B4520, 0x420AC0, 0x4209A0, 0x420D40, 0x57BEC0,
     0x417F40, 0x417F80,
     0x478590, 0x477620, 0x4760A0, 0x4745F0, 0x473DC0, 0x473DD0,
@@ -768,7 +769,6 @@ IMPORTS = {0x10A7268: ('GetSystemTimeAsFileTime', 1),
            0x10A72C4: ('WideCharToMultiByte', 8),
            0x10A72E0: ('FreeEnvironmentStringsW', 1),
            0x10A72DC: ('GetModuleFileNameA', 3),
-           0xF25852: ('initialize_ctype', 0),
            0xF30820: ('isleadbyte', 1),
            0xF26890: ('strlen', 1),
            0xF28C15: ('copy_s', 3),
@@ -822,7 +822,7 @@ IMPORTS.update({0x10A7104: ('GetCurrentProcess', 0),
 XMM_BOUNDARIES = {0xF187A1}
 U64_DIV_BOUNDARIES = {0xF19E60}
 X87_I64_BOUNDARIES = {0xF18186}
-CDECL_IMPORTS = {0xF25852, 0xF30820, 0xF26890, 0xF28C15, 0xF1F0DC, 0xF18390, 0xF2209F,
+CDECL_IMPORTS = {0xF30820, 0xF26890, 0xF28C15, 0xF1F0DC, 0xF18390, 0xF2209F,
                 0xF26500, 0xF18111, 0xF23CFF, 0xF1ABC0, 0x423280}
 CDECL_IMPORTS.update((0x4132A0, 0x415310, 0x4137D0, 0xF18440, 0xF17D50,
                       0xF18AD0, 0xF18DD7, 0xF18F18))
@@ -1088,6 +1088,13 @@ def translate(insn):
                 '        r.edi = r.edi.wrapping_add(4);',
                 '    }',
                 '}', 'r.ecx = 0;']
+    if insn.mnemonic == 'stosd':
+        return ['m.write32(r.edi, r.eax);',
+                'if r.direction {',
+                '    r.edi = r.edi.wrapping_sub(4);',
+                '} else {',
+                '    r.edi = r.edi.wrapping_add(4);',
+                '}']
     if insn.mnemonic == 'cvtsd2ss' and insn.op_str == 'xmm0, xmm0':
         return ['let value = f64::from_bits(r.xmm0 as u64) as f32;',
                 'r.xmm0 = (r.xmm0 & (!0u128 << 32)) | u128::from(value.to_bits());']
@@ -1519,6 +1526,8 @@ def generate_startup(image, report=None, analysis_index_path=None, analysis_expa
             path.write_text(content, encoding='utf-8', newline='\n')
     header_size = unpack_from('<I', image, pe+24+60)[0]
     lines.append('pub(super) const PE_HEADERS: &[u8] = &[' + ','.join(str(b) for b in image[:header_size]) + '];')
+    lines.append('pub(super) const IMPORT_SLOTS: &[u32] = &['
+                 + ','.join(f'{slot:#x}' for slot in sorted(IMPORTS)) + '];')
     # Map initialized data as data, without embedding executable x86 sections.
     section_count = unpack_from('<H', image, pe+6)[0]
     section_table = pe+24+unpack_from('<H', image, pe+20)[0]
