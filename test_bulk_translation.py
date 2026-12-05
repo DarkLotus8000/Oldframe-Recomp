@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from test_startup_lift import pe
-from tools.bulk_translation import _classify, _form, census
+from tools.bulk_translation import _classify, _form, census, import_inventory
 from tools.export_ida_analysis import encode_address_deltas
 
 class BulkTranslationTests(unittest.TestCase):
@@ -59,6 +59,20 @@ class BulkTranslationTests(unittest.TestCase):
             self.assertEqual(census(executable, index, cache, 1)["cache_misses"], 1)
             with patch("tools.bulk_translation._translator_digest", return_value="changed"):
                 self.assertEqual(census(executable, index, cache, 1)["cache_misses"], 1)
+
+    def test_import_inventory_distinguishes_thunk_and_direct_references(self):
+        slot = 0x10a7304
+        slots = {slot: {"dll": "kernel32.dll", "name": "GetTickCount",
+                        "ordinal": None, "delay": False}}
+        functions = [{"start": 0x401000, "call_sites": [[0, [0x100]]]},
+                     {"start": 0x401100}]
+        results = [{"start": 0x401100, "import_thunk": slot,
+                    "import_refs": {str(slot): {"references": 1, "calls": 0,
+                                               "jumps": 1, "sample": 0x401100}}}]
+        entry = import_inventory(slots, functions, results)[0]
+        self.assertEqual(entry["fixture_binding"], "present")
+        self.assertEqual(entry["jumps"], 1)
+        self.assertEqual(entry["thunk_references"], 1)
 
     def test_operand_form_is_stable(self):
         from capstone import Cs, CS_ARCH_X86, CS_MODE_32

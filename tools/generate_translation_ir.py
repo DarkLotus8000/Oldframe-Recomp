@@ -13,7 +13,6 @@ from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 from time import perf_counter
 
-from capstone import Cs, CS_ARCH_X86, CS_MODE_32
 from capstone.x86 import X86_OP_IMM
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -25,7 +24,7 @@ from analysis_index import (  # noqa: E402
 import lift  # noqa: E402
 from startup_lift import translate  # noqa: E402
 from tools.bulk_translation import (  # noqa: E402
-    _address_bytes, _initialize_worker, _translator_digest, semantic_cache_entries,
+    _address_bytes, _initialize_worker, _translator_digest, semantic_cache_entries, worker_decoder,
 )
 
 def lower_instruction(instruction):
@@ -43,8 +42,7 @@ def lower_instruction(instruction):
 
 def _lower_function(task):
     function, statuses = task
-    decoder = Cs(CS_ARCH_X86, CS_MODE_32)
-    decoder.detail = True
+    decoder = worker_decoder()
     function_start = function["start"]
     addresses = decode_address_deltas(function["instruction_deltas"], function_start)
     blocks = []

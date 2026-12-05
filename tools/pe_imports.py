@@ -1,0 +1,86 @@
+"""Read PE32 import and delay-import slots without loading the executable."""
+
+from struct import unpack_from
+
+def pe_imports(image):
+    if image[:2] != b"MZ":
+        raise ValueError("not a PE image")
+    pe = unpack_from("<I", image, 0x3c)[0]
+    if image[pe:pe + 4] != b"PE\0\0":
+        raise ValueError("invalid PE signature")
+    section_count = unpack_from("<H", image, pe + 6)[0]
+    optional_size = unpack_from("<H", image, pe + 20)[0]
+    optional = pe + 24
+    if optional_size < 96 or unpack_from("<H", image, optional)[0] != 0x10b:
+        raise ValueError("import inventory requires PE32")
+    base = unpack_from("<I", image, optional + 28)[0]
+    header_size = unpack_from("<I", image, optional + 60)[0]
+    directory_count = min(unpack_from("<I", image, optional + 92)[0],
+                          (optional_size - 96) // 8)
+    sections = []
+    for i in range(section_count):
+        section = optional + optional_size + i * 40
+        rva, raw_size, raw_offset = unpack_from("<III", image, section + 12)
+        sections.append((rva, raw_size, raw_offset))
+
+    def region(rva):
+        if 0 <= rva < header_size and rva < len(image):
+            return rva, min(header_size, len(image))
+        for start, size, offset in sections:
+            if start <= rva < start + size:
+                position = offset + rva - start
+                end = min(offset + size, len(image))
+                if position < end:
+                    return position, end
+        raise ValueError(f"unmapped import RVA {rva:#x}")
+
+    def read(rva, fmt):
+        offset, end = region(rva)
+        from struct import calcsize
+        if offset + calcsize(fmt) > end:
+            raise ValueError(f"truncated import data at {rva:#x}")
+        return unpack_from(fmt, image, offset)
+
+    def string(rva):
+        offset, end = region(rva)
+        nul = image.find(b"\0", offset, end)
+        if nul < 0:
+            raise ValueError(f"unterminated import name at {rva:#x}")
+        return image[offset:nul].decode("ascii")
+
+    slots = {}
+    for directory, width, delay in ((1, 20, False), (13, 32, True)):
+        if directory >= directory_count:
+            continue
+        rva, size = unpack_from("<II", image, optional + 96 + directory * 8)
+        if not rva:
+            continue
+        for offset in range(0, size - width + 1, width):
+            fields = read(rva + offset, "<" + "I" * (width // 4))
+            if not any(fields):
+                break
+            if delay:
+                attributes, name, _, iat, lookup, *_ = fields
+                to_rva = (lambda value: value) if attributes & 1 else (lambda value: value - base)
+                name, iat, lookup = map(to_rva, (name, iat, lookup))
+            else:
+                lookup, _, _, name, iat = fields
+                lookup = lookup or iat
+                to_rva = lambda value: value
+            if min(name, iat, lookup) <= 0:
+                raise ValueError("incomplete import descriptor")
+            dll = string(name).lower()
+            table, end = region(lookup)
+            for index in range((end - table) // 4):
+                entry = unpack_from("<I", image, table + index * 4)[0]
+                if not entry:
+                    break
+                ordinal = entry & 0xffff if entry & 0x80000000 else None
+                symbol = None if ordinal is not None else string(to_rva(entry) + 2)
+                slot = base + iat + index * 4
+                slots[slot] = {"dll": dll, "name": symbol, "ordinal": ordinal, "delay": delay}
+            else:
+                raise ValueError(f"unterminated import lookup table for {dll}")
+        else:
+            raise ValueError("unterminated import descriptor table")
+    return slots

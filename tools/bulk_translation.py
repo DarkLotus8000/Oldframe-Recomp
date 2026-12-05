@@ -27,7 +27,8 @@ sys.path.insert(0, str(ROOT))
 from analysis_index import content_digest, decode_address_deltas, load_index, read_cache  # noqa: E402
 import lift  # noqa: E402
 from lift import pe_sections  # noqa: E402
-from startup_lift import translate  # noqa: E402
+from startup_lift import CDECL_IMPORTS, IMPORTS, translate  # noqa: E402
+from tools.pe_imports import pe_imports  # noqa: E402
 
 def _form(instruction):
     kinds = {X86_OP_REG: "reg", X86_OP_IMM: "imm", X86_OP_MEM: "mem"}
@@ -38,11 +39,21 @@ def _form(instruction):
 _IMAGE = None
 _IMAGE_BASE = None
 _MAPPINGS = None
+_IAT = {}
+_DECODER = None
+
+def worker_decoder():
+    global _DECODER
+    if _DECODER is None:
+        _DECODER = Cs(CS_ARCH_X86, CS_MODE_32)
+        _DECODER.detail = True
+    return _DECODER
 
 def _initialize_worker(executable):
-    global _IMAGE, _IMAGE_BASE, _MAPPINGS
+    global _IMAGE, _IMAGE_BASE, _MAPPINGS, _IAT
     _IMAGE = Path(executable).read_bytes()
     _IMAGE_BASE, _MAPPINGS = pe_sections(_IMAGE)
+    _IAT = pe_imports(_IMAGE)
 
 def _address_bytes(address, size=15):
     rva = address - _IMAGE_BASE
@@ -63,9 +74,10 @@ def _classify(function):
     else:
         start = function["start"]
         expected = function.get("instruction_count", 0)
-    decoder = Cs(CS_ARCH_X86, CS_MODE_32)
-    decoder.detail = True
+    decoder = worker_decoder()
     decoded = supported = 0
+    import_refs = {}
+    import_thunk = None
     unsupported = Counter()
     unresolved_control = Counter()
     instruction_status = {}
@@ -88,6 +100,19 @@ def _classify(function):
         instruction = instructions[0]
         decoded += 1
         operands = instruction.operands
+        if fixture_body is None:
+            slots = {operand.mem.disp & 0xffffffff for operand in operands
+                     if operand.type == X86_OP_MEM and not operand.mem.base
+                     and not operand.mem.index and not operand.mem.segment
+                     and operand.mem.disp & 0xffffffff in _IAT}
+            for slot in slots:
+                ref = import_refs.setdefault(slot, {"references": 0, "calls": 0,
+                                                    "jumps": 0, "sample": address})
+                ref["references"] += 1
+                ref["calls"] += instruction.mnemonic == "call"
+                ref["jumps"] += instruction.mnemonic == "jmp"
+                if expected == 1 and address == start and instruction.mnemonic == "jmp":
+                    import_thunk = slot
         direct_control = (instruction.mnemonic in {"int3", "ret"} or (
             instruction.mnemonic in {"call", "jmp", *lift.CONDITIONS}
             and len(operands) == 1 and operands[0].type == X86_OP_IMM))
@@ -146,6 +171,8 @@ def _classify(function):
         "block_statuses": block_statuses,
         "unsupported": dict(unsupported),
         "unsupported_samples": samples,
+        "import_refs": import_refs,
+        "import_thunk": import_thunk,
         "unlockable_blocks": dict(unlockable_blocks),
         "unresolved_control": dict(unresolved_control),
     }
@@ -154,7 +181,7 @@ def _translator_digest():
     return content_digest([capstone_version, *(
         hashlib.sha256((ROOT / path).read_bytes()).hexdigest()
         for path in ("lift.py", "startup_lift.py", "analysis_index.py",
-                     "tools/bulk_translation.py")
+                     "tools/bulk_translation.py", "tools/pe_imports.py")
     )])
 
 def semantic_cache_entries(path, executable_sha, translator):
@@ -163,6 +190,40 @@ def semantic_cache_entries(path, executable_sha, translator):
             and cache.get("translator_sha256") == translator):
         return cache.get("functions", {})
     return {}
+
+def import_inventory(slots, functions, results):
+    inventory = {slot: {**entry, "slot": f"{slot:#010x}",
+                        "references": 0, "calls": 0, "jumps": 0,
+                        "thunk_references": 0, "sample_addresses": []}
+                 for slot, entry in slots.items()}
+    thunks = {}
+    for result in results:
+        if result["import_thunk"] is not None:
+            thunks[result["start"]] = result["import_thunk"]
+        for slot, reference in result["import_refs"].items():
+            entry = inventory[int(slot)]
+            for key in ("references", "calls", "jumps"):
+                entry[key] += reference[key]
+            sample = f"{reference['sample']:#010x}"
+            if len(entry["sample_addresses"]) < 3 and sample not in entry["sample_addresses"]:
+                entry["sample_addresses"].append(sample)
+    for function in functions:
+        for _, targets in function.get("call_sites", ()):
+            for slot in {thunks[function["start"] + delta] for delta in targets
+                         if function["start"] + delta in thunks}:
+                inventory[slot]["thunk_references"] += 1
+    for slot, entry in inventory.items():
+        fixture = IMPORTS.get(slot)
+        entry["fixture_binding"] = "missing"
+        if fixture:
+            entry["fixture_binding"] = ("present" if fixture[0] == entry["name"]
+                                        else "name_mismatch")
+            entry["fixture_name"] = fixture[0]
+            entry["fixture_stack_slots"] = fixture[1]
+            entry["fixture_convention"] = "cdecl" if slot in CDECL_IMPORTS else "callee_cleanup"
+    return sorted(inventory.values(), key=lambda entry: (
+        -(entry["calls"] + entry["jumps"] + entry["thunk_references"]),
+        -entry["references"], entry["slot"]))
 
 def census(executable, index, cache_path, workers):
     image = executable.read_bytes()
@@ -248,6 +309,7 @@ def census(executable, index, cache_path, workers):
         # Differential coverage is maintained by the startup verifier and is
         # not yet mapped onto the executable-wide index.
         "execution_verified_instructions": None,
+        "pe_imports": import_inventory(pe_imports(image), index["functions"], results),
         "fully_supported_functions": complete,
         "recognized_basic_blocks": sum(block_counts.values()),
         "fully_supported_basic_blocks": block_counts["fully_supported"],
@@ -297,9 +359,15 @@ def main(argv=None):
     if not args.report.exists() or args.report.read_text(encoding="utf-8") != rendered:
         args.report.write_text(rendered, encoding="utf-8", newline="\n")
     print(json.dumps({key: value for key, value in report.items()
-                      if key not in ("unsupported_forms", "unresolved_indirect_forms")}, indent=2))
+                      if key not in ("unsupported_forms", "unresolved_indirect_forms", "pe_imports")}, indent=2))
     print(f"unresolved indirect forms: {report['unresolved_indirect_forms'][:10]}")
     print(f"top unsupported forms: {report['unsupported_forms'][:10]}")
+    missing = [entry for entry in report["pe_imports"]
+               if entry["fixture_binding"] != "present"]
+    print(f"PE import slots without matching fixtures: {len(missing)}")
+    print("top missing imports:", [(entry["dll"], entry["name"] or entry["ordinal"],
+                                   entry["slot"], entry["references"],
+                                   entry["thunk_references"]) for entry in missing[:10]])
 
 if __name__ == "__main__":
     main()
