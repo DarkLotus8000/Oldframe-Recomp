@@ -122,7 +122,10 @@ def main(argv=None):
     payload = {"status": "donor_catalog_and_string_evidence_only",
                "catalog": declarations, "types": types, "file_offsets": strings}
     if args.scripts is not None:
-        paths = ensure_scripts(args.installation, args.scripts)
+        try:
+            paths = ensure_scripts(args.installation, args.scripts)
+        except subprocess.CalledProcessError as error:
+            parser.exit(error.returncode, "Lua extraction failed; see the error above.\n")
         if not paths:
             parser.error("no readable Lua script files found under --scripts")
         usage = script_usage((path.relative_to(args.scripts).as_posix(), path.read_text(encoding="utf-8-sig"))

@@ -71,16 +71,45 @@ fn source_path(name: &str) -> io::Result<std::path::PathBuf> {
     Ok(path.to_path_buf())
 }
 
+fn path_key(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/").to_lowercase()
+}
+
+fn unique_path(relative: &Path, index: usize, reserved: &HashSet<String>,
+               used: &mut HashSet<String>) -> std::path::PathBuf {
+    if used.insert(path_key(relative)) {
+        return relative.to_owned();
+    }
+    let stem = relative.file_stem().unwrap().to_string_lossy();
+    let extension = relative.extension().unwrap().to_string_lossy();
+    let mut suffix = format!("~entry-{index}");
+    loop {
+        let candidate = relative.with_file_name(format!("{stem}{suffix}.{extension}"));
+        let key = path_key(&candidate);
+        if !reserved.contains(&key) && used.insert(key) {
+            return candidate;
+        }
+        suffix.push('~');
+    }
+}
+
 fn extract_sources(installation: &Path, output: &Path) -> io::Result<()> {
     let folder = installation.join("Cache.Windows");
     let entries = cache::read_toc(&folder.join("H.Font.toc"))?;
     let mut archive = BufReader::new(File::open(folder.join("H.Font.cache"))?);
+    let selected = entries.iter().enumerate()
+        .filter(|(_, entry)| entry.path.to_ascii_lowercase().ends_with(".lua"))
+        .map(|(index, entry)| Ok((index + 1, entry, source_path(&entry.path)?)))
+        .collect::<io::Result<Vec<_>>>()?;
+    let reserved = selected.iter().map(|(_, _, path)| path_key(path)).collect();
     let mut paths = HashSet::new();
     let mut scripts = Vec::new();
-    for entry in entries.iter().filter(|entry| entry.path.to_ascii_lowercase().ends_with(".lua")) {
-        let relative = source_path(&entry.path)?;
-        if !paths.insert(relative.to_string_lossy().to_ascii_lowercase()) {
-            return Err(invalid(format!("duplicate Lua path: {}", entry.path)));
+    let mut duplicates = 0;
+    for (index, entry, original) in selected {
+        let relative = unique_path(&original, index, &reserved, &mut paths);
+        if relative != original {
+            duplicates += 1;
+            println!("Duplicate Lua path: {} -> {}", entry.path, relative.display());
         }
         let mut asset = Vec::new();
         cache::extract(&mut archive, entry, &mut asset)?;
@@ -100,7 +129,7 @@ fn extract_sources(installation: &Path, output: &Path) -> io::Result<()> {
         fs::write(destination, text)?;
         saved += 1;
     }
-    println!("Lua source: {} records, {saved} written, {} unchanged", scripts.len(), scripts.len() - saved);
+    println!("Lua source: {} records, {saved} written, {} unchanged, {duplicates} renamed duplicates", scripts.len(), scripts.len() - saved);
     Ok(())
 }
 
@@ -135,6 +164,21 @@ mod tests {
         asset.extend(b"--\xf6\ntrailing metadata");
         assert_eq!(source_text(&asset).unwrap(), "--ö\n");
         assert!(source_text(&asset[..35]).is_err());
+    }
+
+    #[test]
+    fn preserves_duplicate_paths_and_existing_suffixes() {
+        let original = Path::new("Lotus/Script.lua");
+        let duplicate = Path::new("lotus/script.lua");
+        let collision = Path::new("Lotus/Script~entry-4.lua");
+        let reserved = [original, duplicate, collision].iter().map(|path| path_key(path)).collect();
+        let mut used = HashSet::new();
+        assert_eq!(unique_path(original, 1, &reserved, &mut used), original);
+        assert_eq!(unique_path(duplicate, 3, &reserved, &mut used),
+                   Path::new("lotus/script~entry-3.lua"));
+        assert_eq!(unique_path(original, 4, &reserved, &mut used),
+                   Path::new("Lotus/Script~entry-4~.lua"));
+        assert_eq!(unique_path(collision, 5, &reserved, &mut used), collision);
     }
 
     #[test]
