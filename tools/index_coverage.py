@@ -37,6 +37,23 @@ def coverage(index, imports):
                     "indexed_instruction" if address in addresses else "not_indexed")
         missing.append({"address": address, "referencing_functions": count, "category": category,
                         "caller_samples": sorted(callers.get(address, ()))[:8]})
+    target_sites = defaultdict(list)
+    for site, targets in sorted(indirect.items()):
+        for target in targets:
+            target_sites[target].append(site)
+    def target_category(address):
+        if address in imports:
+            return "import_slot"
+        if address in entries:
+            return "function_entry"
+        if address in addresses:
+            return "indexed_instruction"
+        return "not_indexed"
+    target_groups = [
+        {"target": target, "category": target_category(target),
+         "site_count": len(sites), "sample_sites": sites[:8]}
+        for target, sites in sorted(target_sites.items(), key=lambda item: (-len(item[1]), item[0]))
+    ]
     return {
         "indexed_instruction_instances": instances,
         "unique_indexed_instruction_addresses": len(addresses),
@@ -46,6 +63,9 @@ def coverage(index, imports):
         "unique_indirect_sites": len(indirect),
         "indirect_sites_with_indexed_target_evidence": sum(bool(targets) for targets in indirect.values()),
         "call_targets": missing,
+        "distinct_indirect_target_candidates": len(target_groups),
+        "indirect_target_candidate_categories": dict(Counter(item["category"] for item in target_groups)),
+        "indirect_target_groups": target_groups,
         "indirect_target_evidence": [
             {"address": address, "targets": sorted(targets)}
             for address, targets in sorted(indirect.items()) if targets
@@ -67,7 +87,7 @@ def main(argv=None):
     if not args.output.exists() or args.output.read_text(encoding="utf-8") != rendered:
         args.output.write_text(rendered, encoding="utf-8", newline="\n")
     print(json.dumps({key: value for key, value in report.items()
-                      if key not in ("call_targets", "indirect_target_evidence")}, indent=2))
+                      if key not in ("call_targets", "indirect_target_evidence", "indirect_target_groups")}, indent=2))
 
 if __name__ == "__main__":
     main()

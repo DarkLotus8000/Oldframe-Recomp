@@ -4,7 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from tools.remill_frontier import frontier_rank_digest, image_slice, lift_one
+from tools.remill_frontier import frontier_rank_digest, image_slice, lift_one, select_candidates
 
 class RemillFrontierTests(unittest.TestCase):
     def test_image_slice_requires_one_file_backed_section(self):
@@ -22,6 +22,17 @@ class RemillFrontierTests(unittest.TestCase):
         self.assertEqual(frontier_rank_digest(report), digest)
         report["unsupported_forms"] = forms[::-1]
         self.assertNotEqual(frontier_rank_digest(report), digest)
+
+    def test_unique_frontier_and_unlimited_batch(self):
+        candidates = [
+            (2, 0x401000, 0x401001, ("a",), b"\x90"),
+            (1, 0x401000, 0x401001, ("b",), b"\x90"),
+            (0, 0x401010, 0x401011, ("c",), b"\xc3"),
+        ]
+        self.assertEqual(select_candidates(candidates, 0), [
+            candidates[2], (1, 0x401000, 0x401001, ("a", "b"), b"\x90"),
+        ])
+        self.assertEqual(select_candidates(candidates, 1), [candidates[2]])
 
     def test_timeout_is_an_individual_failure(self):
         candidate = (0, 0x401000, 0x401001, ("sample",), b"\x90")

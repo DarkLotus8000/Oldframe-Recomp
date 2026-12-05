@@ -26,6 +26,11 @@ class IndexCoverageTests(unittest.TestCase):
         self.assertEqual(report["unique_indirect_sites"], 2)
         self.assertEqual(report["indirect_sites_with_indexed_target_evidence"], 1)
         self.assertEqual(report["indirect_target_evidence"], [{"address": 12, "targets": [20, 30]}])
+        self.assertEqual(report["indirect_target_candidate_categories"], {"function_entry": 1, "import_slot": 1})
+        self.assertEqual(report["indirect_target_groups"], [
+            {"target": 20, "category": "function_entry", "site_count": 1, "sample_sites": [12]},
+            {"target": 30, "category": "import_slot", "site_count": 1, "sample_sites": [12]},
+        ])
 
 if __name__ == "__main__":
     unittest.main()

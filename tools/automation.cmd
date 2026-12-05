@@ -7,7 +7,8 @@ set "LUA_CATALOG=%~2"
 if not defined LUA_CATALOG set "LUA_CATALOG=D:\Downloads\steam2browser-win-x64 (1)\steam2info\extracted\67391_6\Tools\wscite\evolution.api"
 py tools\bulk_translation.py "%GAME_ROOT%" || exit /b 1
 py tools\index_coverage.py "%GAME_ROOT%" || exit /b 1
-py tools\remill_frontier.py "%GAME_ROOT%" --limit 256 || exit /b 1
+if not defined REMILL_LIMIT set "REMILL_LIMIT=256"
+py tools\remill_frontier.py "%GAME_ROOT%" --limit "%REMILL_LIMIT%" || exit /b 1
 py tools\cross_version_match.py "%GAME_ROOT%" || exit /b 1
 dotnet run --project tools\winmd-export -- target\win32metadata\71.0.45-preview\Windows.Win32.winmd target\win32metadata\win32-api.json || exit /b 1
 py tools\winapi_abi.py --lib-dir "D:\Windows Kits\10\Lib\10.0.28000.0\um\x86" --lib-dir "D:\Windows Kits\10\Lib\10.0.28000.0\ucrt\x86" || exit /b 1

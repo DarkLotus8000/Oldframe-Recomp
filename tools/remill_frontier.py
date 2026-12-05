@@ -37,6 +37,20 @@ def frontier_rank_digest(report):
     forms = [item["form"] for item in report["unsupported_forms"]]
     return hashlib.sha256(json.dumps(forms, separators=(",", ":")).encode()).digest()
 
+def select_candidates(candidates, limit):
+    unique = {}
+    for priority, start, end, blockers, body in candidates:
+        key = (start, end)
+        if key in unique:
+            previous = unique[key]
+            if previous[4] != body:
+                raise ValueError(f"inconsistent bytes for frontier block {start:#x}")
+            priority = min(priority, previous[0])
+            blockers = tuple(sorted(set(blockers) | set(previous[3])))
+        unique[key] = (priority, start, end, blockers, body)
+    ordered = sorted(unique.values(), key=lambda item: (item[0], item[1], item[2]))
+    return ordered[:limit] if limit else ordered
+
 def block_frontier(image, index, semantic_cache, report, limit):
     image_base, mappings = lift.pe_sections(image)
     cache = json.loads(semantic_cache.read_text(encoding="utf-8"))["functions"]
@@ -75,8 +89,7 @@ def block_frontier(image, index, semantic_cache, report, limit):
                 continue
             priority = min(rank.get(form, len(rank)) for form in blockers)
             candidates.append((priority, start, end, tuple(sorted(blockers)), body))
-    candidates.sort(key=lambda item: (item[0], item[1]))
-    return candidates[:limit]
+    return select_candidates(candidates, limit)
 
 def lift_one(remill, output, tool_digest, candidate):
     _, start, end, blockers, body = candidate
@@ -116,9 +129,11 @@ def main(argv=None):
                         default=Path("target/bulk-translation-report.json"))
     parser.add_argument("--output", type=Path, default=Path("target/remill-frontier"))
     parser.add_argument("--remill", type=Path, default=DEFAULT_REMILL)
-    parser.add_argument("--limit", type=int, default=256)
+    parser.add_argument("--limit", type=int, default=256, help="maximum unique blocks; 0 lifts the full blocked frontier")
     parser.add_argument("--workers", type=int, default=max(1, min(12, os.cpu_count() or 1)))
     args = parser.parse_args(argv)
+    if args.limit < 0:
+        parser.error("--limit cannot be negative")
     if not args.remill.is_file():
         parser.error(f"Remill lifter not found: {args.remill}")
     started = perf_counter()
@@ -141,6 +156,7 @@ def main(argv=None):
         previous = json.loads(manifest.read_text(encoding="utf-8"))
         bitcode_present = all(
             item["status"] != "failed" and (args.output / item["bitcode"]).is_file()
+            and (args.output / item["bitcode"]).stat().st_size
             for item in previous.get("blocks", ()))
         if previous.get("selection_key") == selection_key and bitcode_present:
             summary = {key: previous[key] for key in (
