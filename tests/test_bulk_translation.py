@@ -4,7 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from test_startup_lift import pe
+from tests.test_startup_lift import pe
 from tools.bulk_translation import _classify, _form, census, import_inventory
 from tools.export_ida_analysis import encode_address_deltas
 

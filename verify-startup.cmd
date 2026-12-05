@@ -5,7 +5,7 @@ set "GAME_ROOT=%~1"
 if not defined GAME_ROOT set "GAME_ROOT=D:\Warframe 2012"
 py lift.py "%GAME_ROOT%\Warframe.exe" || exit /b 1
 py tools\check_formatting.py || exit /b 1
-py -m unittest discover || exit /b 1
+py -m unittest discover -s tests -t . || exit /b 1
 cargo test --offline || exit /b 1
 cargo build --release --offline || exit /b 1
 py verify_startup.py "%GAME_ROOT%\Warframe.exe" || exit /b 1

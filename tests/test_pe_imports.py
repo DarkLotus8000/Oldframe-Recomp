@@ -1,7 +1,7 @@
 import unittest
 from struct import pack_into
 
-from test_startup_lift import pe
+from tests.test_startup_lift import pe
 from tools.pe_imports import pe_imports
 
 def import_image():

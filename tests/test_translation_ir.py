@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from capstone import Cs, CS_ARCH_X86, CS_MODE_32
 
-from test_startup_lift import pe
+from tests.test_startup_lift import pe
 from tools.bulk_translation import census
 from tools.export_ida_analysis import encode_address_deltas
 from tools.generate_translation_ir import (
