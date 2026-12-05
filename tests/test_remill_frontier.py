@@ -1,10 +1,13 @@
+import json
 import subprocess
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from tools.remill_frontier import frontier_rank_digest, image_slice, lift_one, select_candidates
+from tests.test_startup_lift import pe
+from tools.export_ida_analysis import encode_address_deltas
+from tools.remill_frontier import block_frontier, frontier_rank_digest, image_slice, lift_one, select_candidates
 
 class RemillFrontierTests(unittest.TestCase):
     def test_image_slice_requires_one_file_backed_section(self):
@@ -13,6 +16,30 @@ class RemillFrontierTests(unittest.TestCase):
         self.assertEqual(image_slice(image, mappings, 0x400000, 0x401002, 0x401006),
                          image[10:14])
         self.assertIsNone(image_slice(image, mappings, 0x400000, 0x400fff, 0x401002))
+
+        self.assertIsNone(image_slice(image, mappings, 0x400000, 0x401002, 0x401002))
+        self.assertIsNone(image_slice(image[:10], mappings, 0x400000, 0x401002, 0x401006))
+
+    def test_frontier_reports_excluded_ranges(self):
+        image = pe(b"\xc3\x90\x90\x90")
+        root = 0x401000
+        function = {"start": root, "instruction_deltas": encode_address_deltas([root, root + 3], root),
+                    "basic_blocks": [[0, 1, []], [1, 3, []], [3, 5, []]]}
+        index = {"functions": [function]}
+        with TemporaryDirectory() as directory:
+            cache = Path(directory) / "cache.json"
+            cache.write_text(json.dumps({"functions": {str(root): {"result": {
+                "block_statuses": ["blocked", "blocked", "blocked"]}}}}), encoding="utf-8")
+            with patch("tools.remill_frontier.translate", side_effect=ValueError("unsupported")):
+                candidates, excluded, eligible = block_frontier(
+                    image, index, cache, {"unsupported_forms": []}, 0)
+        self.assertEqual(candidates, [])
+        self.assertEqual(eligible, 0)
+        self.assertEqual([(row["start"], row["owners"][0]["reason"]) for row in excluded], [
+            (root, "no_reproduced_semantic_blocker"),
+            (root + 1, "no_indexed_instructions"),
+            (root + 3, "range_not_file_backed"),
+        ])
 
     def test_rank_digest_ignores_report_statistics(self):
         forms = [{"form": "a", "instances": 2}, {"form": "b", "instances": 1}]

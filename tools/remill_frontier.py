@@ -9,6 +9,7 @@ import json
 import os
 import subprocess
 import sys
+from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from time import perf_counter
@@ -26,11 +27,14 @@ from tools.bulk_translation import _form  # noqa: E402
 DEFAULT_REMILL = Path(r"C:\Tools\remill\install\bin\remill-lift-17.exe")
 
 def image_slice(image, mappings, image_base, start, end):
+    if end <= start:
+        return None
     start_rva, end_rva = start - image_base, end - image_base
     for rva, size, offset in mappings:
         if rva <= start_rva and end_rva <= rva + size:
             begin = offset + start_rva - rva
-            return image[begin:begin + end - start]
+            if begin + end - start <= len(image):
+                return image[begin:begin + end - start]
     return None
 
 def frontier_rank_digest(report):
@@ -58,11 +62,17 @@ def block_frontier(image, index, semantic_cache, report, limit):
     decoder = Cs(CS_ARCH_X86, CS_MODE_32)
     decoder.detail = True
     candidates = []
+    excluded = defaultdict(list)
     for function in index["functions"]:
         cached = cache.get(str(function["start"]), {}).get("result", {})
         statuses = cached.get("block_statuses", ())
+        blocks = function.get("basic_blocks", ())
+        if len(blocks) != len(statuses):
+            raise ValueError(f"stale semantic cache at {function['start']:#x}")
+        if "blocked" not in statuses:
+            continue
         addresses = decode_address_deltas(function["instruction_deltas"], function["start"])
-        for block, status in zip(function.get("basic_blocks", ()), statuses, strict=True):
+        for block, status in zip(blocks, statuses, strict=True):
             if status != "blocked":
                 continue
             start_delta, end_delta, _ = block
@@ -70,6 +80,10 @@ def block_frontier(image, index, semantic_cache, report, limit):
             blockers = set()
             first = bisect.bisect_left(addresses, start)
             last = bisect.bisect_left(addresses, end, lo=first)
+            if first == last:
+                excluded[start, end].append({"function": function["start"],
+                                              "reason": "no_indexed_instructions"})
+                continue
             for address in addresses[first:last]:
                 offset = image_slice(image, mappings, image_base, address, min(address + 15, end))
                 instruction = next(decoder.disasm(offset or b"", address, count=1), None)
@@ -83,13 +97,22 @@ def block_frontier(image, index, semantic_cache, report, limit):
                 except (KeyError, TypeError, ValueError, IndexError, AttributeError):
                     blockers.add(_form(instruction))
             if not blockers:
+                excluded[start, end].append({"function": function["start"],
+                                              "reason": "no_reproduced_semantic_blocker"})
                 continue
             body = image_slice(image, mappings, image_base, start, end)
             if body is None:
+                excluded[start, end].append({"function": function["start"],
+                                              "reason": "range_not_file_backed"})
                 continue
             priority = min(rank.get(form, len(rank)) for form in blockers)
             candidates.append((priority, start, end, tuple(sorted(blockers)), body))
-    return select_candidates(candidates, limit)
+    eligible = select_candidates(candidates, 0)
+    eligible_ranges = {(start, end) for _, start, end, _, _ in eligible}
+    exclusions = [{"start": start, "end": end, "owners": owners}
+                  for (start, end), owners in sorted(excluded.items())
+                  if (start, end) not in eligible_ranges]
+    return (eligible[:limit] if limit else eligible), exclusions, len(eligible)
 
 def lift_one(remill, output, tool_digest, candidate):
     _, start, end, blockers, body = candidate
@@ -160,7 +183,8 @@ def main(argv=None):
             for item in previous.get("blocks", ()))
         if previous.get("selection_key") == selection_key and bitcode_present:
             summary = {key: previous[key] for key in (
-                "executable_sha256", "remill_sha256", "selected_blocks")}
+                "executable_sha256", "remill_sha256", "selected_blocks", "eligible_block_ranges",
+                "deferred_block_ranges", "excluded_block_ranges", "excluded_block_reasons")}
             summary.update({"generated_blocks": 0,
                             "reused_blocks": previous["selected_blocks"],
                             "failed_blocks": 0,
@@ -168,7 +192,10 @@ def main(argv=None):
             print(json.dumps(summary, indent=2))
             return
     index = load_index(args.analysis_index, executable_sha)
-    candidates = block_frontier(image, index, args.semantic_cache, report, args.limit)
+    candidates, exclusions, eligible_count = block_frontier(
+        image, index, args.semantic_cache, report, args.limit)
+    reasons = Counter(reason for row in exclusions
+                      for reason in {owner["reason"] for owner in row["owners"]})
     args.output.mkdir(parents=True, exist_ok=True)
     with ThreadPoolExecutor(max_workers=max(1, args.workers)) as pool:
         entries = list(pool.map(lambda item: lift_one(args.remill, args.output, tool_digest, item),
@@ -178,12 +205,16 @@ def main(argv=None):
         "remill_sha256": tool_digest.hex(),
         "selection_key": selection_key,
         "selected_blocks": len(candidates),
+        "eligible_block_ranges": eligible_count,
+        "deferred_block_ranges": eligible_count - len(candidates),
+        "excluded_block_ranges": len(exclusions),
+        "excluded_block_reasons": dict(sorted(reasons.items())),
         "generated_blocks": sum(item["status"] == "generated" for item in entries),
         "reused_blocks": sum(item["status"] == "reused" for item in entries),
         "failed_blocks": sum(item["status"] == "failed" for item in entries),
         "elapsed_seconds": round(perf_counter() - started, 3),
     }
-    payload = {**summary, "blocks": entries}
+    payload = {**summary, "blocks": entries, "excluded_ranges": exclusions}
     rendered = json.dumps(payload, indent=2) + "\n"
     if not manifest.exists() or manifest.read_text(encoding="utf-8") != rendered:
         manifest.write_text(rendered, encoding="utf-8", newline="\n")
