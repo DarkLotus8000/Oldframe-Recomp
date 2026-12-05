@@ -250,6 +250,22 @@ class DiscoveryTests(unittest.TestCase):
                          auto_function_roots=(0x401000, 0x401010))
         self.assertEqual(set(found), {0x401000, 0x401010})
 
+    def test_automatic_boundary_does_not_remove_explicitly_admitted_callee(self):
+        code = bytearray(b'\x90' * 0x30)
+        code[:11] = bytes.fromhex('e81b000000e806000000c3')
+        code[0x10:0x16] = bytes.fromhex('e80b000000c3')
+        code[0x20] = 0xc3
+        ranges = ((0x401000, 0x40100b), (0x401020, 0x401021))
+        report = {}
+        found = discover(pe(code), 0x401000, ranges, set(), {},
+                         auto_function_roots=(0x401010,), report=report)
+        self.assertIn(0x401020, found)
+        self.assertNotIn(0x401015, found)
+        self.assertNotIn('0x00401020', report['unresolved_direct_targets'])
+        stopped = discover(pe(code), 0x401000, ranges, {0x401020}, {},
+                           auto_function_roots=(0x401010,))
+        self.assertNotIn(0x401020, stopped)
+
     def test_verified_returning_call_site_admits_only_its_continuation(self):
         code = bytearray(b'\x90' * 0x30)
         code[0:6] = bytes.fromhex('e80b000000c3')

@@ -1266,6 +1266,10 @@ def discover(image, entry, ranges, stops, imports, limit=None, indirect_targets=
         auto_boundaries.update(boundaries)
     auto_boundaries.update(failed_auto)
     auto_boundaries.difference_update(auto_addresses)
+    # An automatic caller's unresolved dependency must not remove code already
+    # admitted by the explicit startup scope. Preserve failed scans and stops.
+    auto_boundaries = {target for target in auto_boundaries
+                       if target in failed_auto or not any(lo <= target < hi for lo, hi in ranges)}
     stops = set(stops) | auto_boundaries
     pending, decoded, occupied = [entry], {}, {}
     while pending:
