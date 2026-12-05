@@ -10,10 +10,10 @@ import re
 import sys
 from collections import defaultdict
 from pathlib import Path
-from struct import error as StructError
+from struct import error as StructError, unpack_from
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from tools.pe_imports import pe_exports, x86_code_ranges  # noqa: E402
+from tools.pe_imports import pe_exports, pe_tables  # noqa: E402
 
 POINTER_MARKERS = ("*", "&", "PWSTR", "PSTR", "HANDLE", "PROC", "LP")
 
@@ -80,6 +80,23 @@ def undecorator():
         value = output.value.decode("ascii", errors="replace")
         return value if value != symbol else None
     return demangle
+
+def x86_code_ranges(image):
+    """Return file-backed executable-section RVAs, only for x86 PE32."""
+    pe_tables(image)
+    pe = unpack_from("<I", image, 0x3c)[0]
+    machine, count = unpack_from("<HH", image, pe + 4)
+    if machine != 0x14c:
+        return []
+    table = pe + 24 + unpack_from("<H", image, pe + 20)[0]
+    ranges = []
+    for index in range(count):
+        section = table + index * 40
+        rva, size, offset = unpack_from("<III", image, section + 12)
+        flags = unpack_from("<I", image, section + 36)[0]
+        if flags & 0x20000000 and offset < len(image):
+            ranges.append((rva, rva + min(size, len(image) - offset)))
+    return ranges
 
 def local_exports(imports, installation):
     evidence = {}
