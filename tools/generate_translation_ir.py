@@ -124,6 +124,46 @@ def load_winapi_bindings(path, executable_sha):
         raise ValueError("WinAPI bindings belong to a different executable")
     return payload["bindings"]
 
+def blocked_worklist(tasks, remill_blocks):
+    """Match exact block bounds and retain every indexed owner and successor."""
+    available = {(block["start"], block["end"]): block for block in remill_blocks}
+    rows = {}
+    for batch in tasks.values():
+        for function, statuses in batch:
+            root = function["start"]
+            blocked = [(block, status) for block, status in zip(function["basic_blocks"], statuses, strict=True)
+                       if status == "blocked"]
+            if not blocked:
+                continue
+            addresses = decode_address_deltas(function["instruction_deltas"], root)
+            for (start_delta, end_delta, successors), _ in blocked:
+                start, end = root + start_delta, root + end_delta
+                key = (start, end)
+                first = bisect.bisect_left(addresses, start)
+                last = bisect.bisect_left(addresses, end, lo=first)
+                row = rows.setdefault(key, {"start": start, "end": end, "owners": []})
+                row["owners"].append({"function": root, "successors": [root + delta for delta in successors],
+                                      "instruction_count": last - first})
+    result = []
+    for key, row in sorted(rows.items()):
+        remill = available.get(key)
+        row["status"] = "remill_generated_unverified" if remill else "blocked"
+        if remill:
+            row["remill_cache_key"] = remill["cache_key"]
+        row["owners"].sort(key=lambda owner: owner["function"])
+        result.append(row)
+    covered = [row for row in result if row["status"] == "remill_generated_unverified"]
+    uncovered = len(result) - len(covered)
+    summary = {"unique_blocked_ranges": len(result),
+               "remill_matched_block_ranges": len(covered),
+               "remaining_blocked_ranges": uncovered,
+               "remill_unmatched_ranges": len(available.keys() - rows.keys()),
+               "blocked_block_instances": sum(len(row["owners"]) for row in result),
+               "remill_matched_block_instances": sum(len(row["owners"]) for row in covered),
+               "remill_matched_instruction_instances": sum(owner["instruction_count"]
+                                                          for row in covered for owner in row["owners"])}
+    return result, summary
+
 def generate(executable, index, semantic_cache, output, seeds, function_limit, workers,
              remill_manifest=None, cross_version_matches=None, winapi_manifest=None):
     executable_sha = hashlib.sha256(executable.read_bytes()).hexdigest()
@@ -149,6 +189,7 @@ def generate(executable, index, semantic_cache, output, seeds, function_limit, w
             raise ValueError(f"regenerate semantic cache with bulk_translation.py for {address:#x}")
         tasks[address >> 16].append((function, statuses))
 
+    blocked, blocked_summary = blocked_worklist(tasks, remill_blocks)
     identity = content_digest([executable_sha, translator, LOWERING_DIGEST])
     previous = read_cache(output / "manifest.json").get("shard_inputs", {})
     output.mkdir(parents=True, exist_ok=True)
@@ -213,6 +254,7 @@ def generate(executable, index, semantic_cache, output, seeds, function_limit, w
     else:
         bindings_path.unlink(missing_ok=True)
 
+    write_if_changed(output / "blocked_blocks.json", json.dumps(blocked, separators=(",", ":")) + "\n")
     manifest = {
         "seeds": seeds,
         "function_limit": function_limit,
@@ -223,6 +265,7 @@ def generate(executable, index, semantic_cache, output, seeds, function_limit, w
         "generated_unresolved_exit_blocks": sum(item["unresolved"] for item in shard_inputs.values()),
         "generated_trap_blocks": sum(item["traps"] for item in shard_inputs.values()),
         "remill_generated_unverified_blocks": len(remill_blocks),
+        **blocked_summary,
         "remill_manifest": str(remill_manifest) if remill_blocks else None,
         "exact_cross_version_contracts": len(contracts),
         "winapi_binding_records": len(bindings),

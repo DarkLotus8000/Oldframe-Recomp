@@ -11,7 +11,7 @@ from tests.test_startup_lift import pe
 from tools.bulk_translation import census
 from tools.export_ida_analysis import encode_address_deltas
 from tools.generate_translation_ir import (
-    generate, load_cross_version_contracts, load_remill_blocks, load_winapi_bindings, lower_instruction,
+    blocked_worklist, generate, load_cross_version_contracts, load_remill_blocks, load_winapi_bindings, lower_instruction,
 )
 
 class TranslationIrTests(unittest.TestCase):
@@ -74,6 +74,28 @@ class TranslationIrTests(unittest.TestCase):
         lowered = self.lower("99")
         self.assertEqual(lowered[0], "rust")
         self.assertIn("r.edx", "\n".join(lowered[1:]))
+
+    def test_blocked_worklist_matches_exact_ranges_and_preserves_owners(self):
+        def function(root, addresses, blocks):
+            return {"start": root, "instruction_deltas": encode_address_deltas(addresses, root),
+                    "basic_blocks": blocks}
+        tasks = {0: [
+            (function(10, [10, 11, 12, 14], [[0, 3, [4]], [4, 5, []]]), ["blocked", "fully_supported"]),
+            (function(8, [10, 11, 12, 20], [[2, 5, [12]], [12, 13, []]]), ["blocked", "blocked"]),
+        ]}
+        remill = [{"start": 10, "end": 13, "cache_key": "matched"},
+                  {"start": 20, "end": 22, "cache_key": "wrong_end"}]
+        rows, summary = blocked_worklist(tasks, remill)
+        self.assertEqual(summary, {"unique_blocked_ranges": 2, "remill_matched_block_ranges": 1,
+                                   "remaining_blocked_ranges": 1, "remill_unmatched_ranges": 1,
+                                   "blocked_block_instances": 3, "remill_matched_block_instances": 2,
+                                   "remill_matched_instruction_instances": 6})
+        self.assertEqual(rows[0], {"start": 10, "end": 13, "status": "remill_generated_unverified",
+                                   "remill_cache_key": "matched", "owners": [
+                                       {"function": 8, "successors": [20], "instruction_count": 3},
+                                       {"function": 10, "successors": [14], "instruction_count": 3},
+                                   ]})
+        self.assertEqual(rows[1]["status"], "blocked")
 
     def test_remill_blocks_remain_explicitly_unverified(self):
         with TemporaryDirectory() as directory:

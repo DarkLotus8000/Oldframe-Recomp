@@ -46,7 +46,7 @@ py lift.py --analysis-index target\ida-analysis.json --analysis-cache target\ana
 
 Use `--analysis-expand N` for bounded admission and `tools/discovery_frontier.py` for unresolved dependencies until automated.
 
-Run the full automation pipeline with `tools\automation.cmd "D:\Warframe 2012"` (requires the cached EE index, WinMD and donor Lua catalog; optional second argument overrides catalog path). Lua source is recovered locally under ignored `target/lua-scripts`. For focused iteration run the relevant tools only; IR supports dependency seeds/limits and `REMILL_LIMIT` controls batch size (0 = all blocked candidates). Remill bitcode and donor names remain unverified evidence until independently validated.
+Run the full automation pipeline with `tools\automation.cmd "D:\Warframe 2012"` (requires the cached EE index, WinMD and donor Lua catalog; optional second argument overrides catalog path). Lua source is recovered locally under ignored `target/lua-scripts`. For focused iteration run the relevant tools only; IR supports dependency seeds/limits and `REMILL_LIMIT` controls batch size (default 0 = all eligible blocked candidates). Remill bitcode and donor names remain unverified evidence until independently validated.
 
 ## Git
 
