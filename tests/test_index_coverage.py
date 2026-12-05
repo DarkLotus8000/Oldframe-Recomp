@@ -32,5 +32,21 @@ class IndexCoverageTests(unittest.TestCase):
             {"target": 30, "category": "import_slot", "site_count": 1, "sample_sites": [12]},
         ])
 
+    def test_flowchart_gaps_distinguish_empty_ranges_and_shared_code(self):
+        index = {"functions": [
+            {"start": 10, "instruction_deltas": encode_address_deltas([10, 11, 12, 14], 10),
+             "basic_blocks": [[0, 2, []], [1, 3, []], [6, 6, []], [10, 12, []], [20, 21, []]]},
+            {"start": 20, "instruction_deltas": encode_address_deltas([20, 21], 20),
+             "basic_blocks": [[0, 2, []]]},
+        ]}
+        report = coverage(index, {})
+        self.assertEqual(report["empty_flowchart_range_categories"],
+                         {"zero_length": 1, "indexed_elsewhere": 1, "nonempty_unindexed": 1})
+        self.assertEqual(report["empty_flowchart_ranges"], 3)
+        self.assertEqual(report["instructions_outside_own_flowchart"], 1)
+        self.assertEqual(report["instructions_outside_flowchart_details"],
+                         [{"function": 10, "addresses": [14]}])
+        self.assertEqual(report["empty_flowchart_details"][1]["global_instruction_count"], 2)
+
 if __name__ == "__main__":
     unittest.main()
