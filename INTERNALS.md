@@ -142,13 +142,13 @@ Test-only limits: `OLDFRAME_STARTUP_DISCOVERY_LIMIT` 65,536 (16,384–1,048,576)
 
 `startup_lift.py`: bounded root scanning. `analysis_index.py`: BFS/SCC dependency planning. `tools/export_ida_analysis.py`: signed-delta exact addresses, calls and CFG successors (44,130 functions, 3,956,350 instruction instances, 592,360 blocks). Earlier census of unique decoded addresses: 4,096,960. These are analysis estimates, not boot readiness.
 
-`tools/bulk_translation.py`: parallel exact-address semantic census, per-function content cache. `tools/generate_translation_ir.py`: dependency-selected unverified IR, address-sharded under `target/translation-ir`. Detailed coverage, blocker rankings and timings belong in `target/bulk-translation-report.json` and the IR manifest, not here. Previous cold/warm census: 31.598s/2.661s; modular compilation and targeted replay substantially reduced earlier overhead.
+`tools/bulk_translation.py`: parallel exact-address semantic census, per-function content cache. `tools/generate_translation_ir.py`: unverified IR, address-sharded under `target/translation-ir`; all indexed functions by default, optional dependency roots/bounds. Reuses unchanged shards. Detailed coverage, blocker rankings and timings belong in `target/bulk-translation-report.json` and the IR manifest, not here. Previous cold/warm census: 31.598s/2.661s; modular compilation and targeted replay substantially reduced earlier overhead.
 
 RSDS `S:\Evolution\Code\EE.Retail.pdb`, timestamp `50E202C5`; no matching local PDB found. DIA/llvm-pdbutil/AnalyzeInline require matching PDB; FLIRT and bulk IDA useful without it.
 
 ### Automation frontier
 
 - Generate executable Rust from supported IR in independent modules, with explicit unresolved exits. Automate frontier roots, SCC admission, indirect-target evidence and call-return/coverage bookkeeping.
-- Generalize instruction families and CPU semantics using generated instruction-level differential tests (operands, flags, memory, exceptions).
+- Generalize instruction families and CPU semantics using generated instruction-level differential tests (operands, flags, memory, exceptions). Use census sample addresses and single-form block/function unlock counts.
 - Reduce replay cost with reusable execution snapshots, shared/automatic checkpoints, continuous compatible replay and first-divergence diagnostics.
 - Keep generated and verified coverage separate; benchmark throughput per usage and retain regression checks.

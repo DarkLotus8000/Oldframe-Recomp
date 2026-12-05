@@ -2,6 +2,7 @@ import hashlib
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 from capstone import Cs, CS_ARCH_X86, CS_MODE_32
 
@@ -38,7 +39,17 @@ class TranslationIrTests(unittest.TestCase):
             cache = root / "cache.json"
             census(executable, index, cache, 1)
             args = (executable, index, cache, root / "ir", [0x401000], 1, 1)
-            self.assertEqual(generate(*args)["generated_instruction_instances"], 2)
+            first = generate(*args)
+            self.assertEqual(first["generated_instruction_instances"], 2)
+            self.assertEqual(first["changed_shards"], 1)
+            with patch("tools.generate_translation_ir._lower_function") as lower:
+                warm = generate(*args)
+                self.assertEqual(warm["reused_shards"], 1)
+                self.assertEqual(warm["changed_shards"], 0)
+                lower.assert_not_called()
+            shard = next((root / "ir").glob("shard_*.json"))
+            shard.write_text("[]\n", encoding="utf-8")
+            self.assertEqual(generate(*args)["changed_shards"], 1)
             function["basic_blocks"][0][2] = [0]
             with self.assertRaisesRegex(ValueError, "regenerate semantic cache"):
                 generate(*args)

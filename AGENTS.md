@@ -43,7 +43,7 @@ py lift.py --analysis-index target\ida-analysis.json --analysis-cache target\ana
 
 Use `--analysis-expand N` for bounded admission and `tools/discovery_frontier.py` for unresolved dependencies until automated.
 
-Run census after translator changes, then generate unverified IR (12 workers by default):
+Run census after translator changes, then generate unverified IR (12 workers; use `--seed` or `--function-limit` to restrict IR generation):
 
 ```cmd
 py tools\bulk_translation.py "D:\Warframe 2012"

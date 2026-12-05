@@ -17,6 +17,8 @@ class BulkTranslationTests(unittest.TestCase):
         self.assertEqual(result["unsupported"], {"cpuid": 1})
         self.assertEqual(result["unresolved_control"], {})
         self.assertEqual(result["block_statuses"], ["blocked"])
+        self.assertEqual(result["unlockable_blocks"], {"cpuid": 1})
+        self.assertEqual(result["unsupported_samples"], {"cpuid": 0x401002})
 
     def test_indirect_control_is_not_an_instruction_semantic_gap(self):
         result = _classify((0x401000, bytes.fromhex("ffd0ff20"), 2))

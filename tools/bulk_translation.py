@@ -69,6 +69,8 @@ def _classify(function):
     unsupported = Counter()
     unresolved_control = Counter()
     instruction_status = {}
+    unsupported_at = {}
+    samples = {}
     if fixture_body is not None:
         addresses = [item.address for item in decoder.disasm(fixture_body, start)]
     else:
@@ -79,6 +81,8 @@ def _classify(function):
         instructions = list(decoder.disasm(body, address, count=1))
         if not instructions or instructions[0].address != address:
             unsupported["decode-failure"] += 1
+            unsupported_at[address] = "decode-failure"
+            samples.setdefault("decode-failure", address)
             instruction_status[address] = "unsupported"
             continue
         instruction = instructions[0]
@@ -102,10 +106,14 @@ def _classify(function):
                 supported += 1
                 instruction_status[address] = "supported"
             except (KeyError, TypeError, ValueError, IndexError, AttributeError):
-                unsupported[_form(instruction)] += 1
+                form = _form(instruction)
+                unsupported[form] += 1
+                unsupported_at[address] = form
+                samples.setdefault(form, address)
                 instruction_status[address] = "unsupported"
     block_counts = Counter()
     block_statuses = []
+    unlockable_blocks = Counter()
     for start_delta, end_delta, _ in function.get("basic_blocks", ()):
         first = bisect.bisect_left(addresses, start + start_delta)
         last = bisect.bisect_left(addresses, start + end_delta, lo=first)
@@ -114,6 +122,10 @@ def _classify(function):
                     for address in block_addresses}
         if not block_addresses or "unsupported" in statuses:
             status = "blocked"
+            blockers = {unsupported_at[address] for address in block_addresses
+                        if address in unsupported_at}
+            if len(blockers) == 1 and "unresolved" not in statuses:
+                unlockable_blocks[next(iter(blockers))] += 1
         elif "unresolved" in statuses:
             status = "supported_with_unresolved_exit"
         elif "trap" in statuses:
@@ -133,6 +145,8 @@ def _classify(function):
         # schedule independent blocks without repeating semantic analysis.
         "block_statuses": block_statuses,
         "unsupported": dict(unsupported),
+        "unsupported_samples": samples,
+        "unlockable_blocks": dict(unlockable_blocks),
         "unresolved_control": dict(unresolved_control),
     }
 
@@ -201,10 +215,21 @@ def census(executable, index, cache_path, workers):
     forms = Counter()
     form_functions = Counter()
     form_potential = Counter()
+    unlockable_functions = Counter()
+    unlockable_blocks = Counter()
+    samples = {}
     unresolved = Counter()
     for result in results:
         forms.update(result["unsupported"])
-        unresolved.update(result.get("unresolved_control", {}))
+        unresolved.update(result["unresolved_control"])
+        unlockable_blocks.update(result["unlockable_blocks"])
+        for form, address in result["unsupported_samples"].items():
+            examples = samples.setdefault(form, [])
+            if len(examples) < 3 and address not in examples:
+                examples.append(address)
+        if (len(result["unsupported"]) == 1 and not result["unresolved_control"]
+                and not result["decode_failures"]):
+            unlockable_functions[next(iter(result["unsupported"]))] += 1
         for form in result["unsupported"]:
             form_functions[form] += 1
             form_potential[form] += result["expected"]
@@ -241,8 +266,14 @@ def census(executable, index, cache_path, workers):
         "unsupported_forms": [
             {"form": form, "instances": count,
              "blocked_functions": form_functions[form],
-             "potential_function_instructions": form_potential[form]}
-            for form, count in forms.most_common()
+             "potential_function_instructions": form_potential[form],
+             "unlockable_functions": unlockable_functions[form],
+             "unlockable_blocks": unlockable_blocks[form],
+             "sample_addresses": [f"{address:#010x}" for address in samples[form]]}
+            for form in sorted(forms, key=lambda form: (-unlockable_blocks[form],
+                                                        -unlockable_functions[form],
+                                                        -forms[form], form))
+            for count in (forms[form],)
         ],
     }
 
