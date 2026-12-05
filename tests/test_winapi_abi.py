@@ -3,7 +3,7 @@ from pathlib import Path
 from struct import pack
 from tempfile import TemporaryDirectory
 
-from tools.winapi_abi import library_imports, match_imports, short_import
+from tools.winapi_abi import library_imports, match_imports, sdk_libraries, short_import
 
 def member(symbol, name_type=3, ordinal=0, kind=0, machine=0x14c):
     strings = symbol.encode() + b"\0kernel32.dll\0"
@@ -36,6 +36,16 @@ class WinapiAbiTests(unittest.TestCase):
     def test_ordinal_and_exact_export(self):
         self.assertEqual(short_import(member("_Foo@4", name_type=0, ordinal=17))["ordinal"], 17)
         self.assertEqual(short_import(member("_Foo@4", name_type=1))["name"], "_Foo@4")
+
+    def test_library_name_need_not_match_dll(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / "umbrella.lib"
+            path.write_bytes(archive(member("_Foo@4")))
+            libraries = sdk_libraries([root], [path])
+            self.assertEqual(libraries, [path])
+            imported = {"dll": "kernel32.dll", "name": "Foo", "ordinal": None}
+            self.assertEqual(match_imports([imported], libraries)[0]["sdk_contract"]["stack_bytes"], 4)
 
     def test_archive_and_fixture_mismatch(self):
         image = archive(member("_Foo@12"), member("_Bar@0"))

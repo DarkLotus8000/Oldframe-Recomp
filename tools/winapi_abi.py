@@ -73,6 +73,9 @@ def sdk_lib_dirs():
     return [path for path in (versions[-1] / "um/x86", versions[-1] / "ucrt/x86")
             if path.is_dir()]
 
+def sdk_libraries(dirs, extra=()):
+    return sorted(set(extra).union(path for directory in dirs for path in directory.glob("*.lib")))
+
 def identity(entry):
     return entry["dll"].lower(), entry["name"], entry["ordinal"]
 
@@ -115,17 +118,13 @@ def main(argv=None):
         parser.error(report["pe_import_error"])
     imports = report["pe_imports"]
     dirs = args.lib_dir or sdk_lib_dirs()
-    libraries = set(args.library)
-    for dll in {entry["dll"] for entry in imports}:
-        for directory in dirs:
-            path = directory / (Path(dll).stem + ".lib")
-            if path.is_file():
-                libraries.add(path)
+    libraries = sdk_libraries(dirs, args.library)
     if not libraries:
         parser.error("no x86 SDK import libraries found; supply --lib-dir or --library")
-    results = match_imports(imports, sorted(libraries))
+    results = match_imports(imports, libraries)
     mismatches = [entry for entry in results if entry["fixture_abi_agrees"] is False]
     summary = {"imports": len(results),
+               "libraries_scanned": len(libraries),
                "sdk_matches": sum(bool(entry["sdk_candidates"]) for entry in results),
                "stdcall_stack_sizes": sum(entry["sdk_contract"] is not None
                                           and entry["sdk_contract"]["convention"] == "stdcall"

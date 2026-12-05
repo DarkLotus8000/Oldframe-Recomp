@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import bisect
 import hashlib
 import json
 import os
@@ -32,6 +33,10 @@ def image_slice(image, mappings, image_base, start, end):
             return image[begin:begin + end - start]
     return None
 
+def frontier_rank_digest(report):
+    forms = [item["form"] for item in report["unsupported_forms"]]
+    return hashlib.sha256(json.dumps(forms, separators=(",", ":")).encode()).digest()
+
 def block_frontier(image, index, semantic_cache, report, limit):
     image_base, mappings = lift.pe_sections(image)
     cache = json.loads(semantic_cache.read_text(encoding="utf-8"))["functions"]
@@ -49,11 +54,9 @@ def block_frontier(image, index, semantic_cache, report, limit):
             start_delta, end_delta, _ = block
             start, end = function["start"] + start_delta, function["start"] + end_delta
             blockers = set()
-            for address in addresses:
-                if address < start:
-                    continue
-                if address >= end:
-                    break
+            first = bisect.bisect_left(addresses, start)
+            last = bisect.bisect_left(addresses, end, lo=first)
+            for address in addresses[first:last]:
                 offset = image_slice(image, mappings, image_base, address, min(address + 15, end))
                 instruction = next(decoder.disasm(offset or b"", address, count=1), None)
                 if instruction is None:
@@ -123,10 +126,13 @@ def main(argv=None):
     image = executable.read_bytes()
     executable_sha = hashlib.sha256(image).hexdigest()
     tool_digest = hashlib.sha256(args.remill.read_bytes()).digest()
+    report = json.loads(args.coverage_report.read_text(encoding="utf-8"))
+    if report["executable_sha256"] != executable_sha:
+        parser.error("coverage report belongs to a different executable")
     selection_key = hashlib.sha256(b"".join((
         hashlib.sha256(args.analysis_index.read_bytes()).digest(),
         hashlib.sha256(args.semantic_cache.read_bytes()).digest(),
-        hashlib.sha256(args.coverage_report.read_bytes()).digest(),
+        frontier_rank_digest(report),
         hashlib.sha256(Path(__file__).read_bytes()).digest(),
         bytes.fromhex(executable_sha), tool_digest, args.limit.to_bytes(8, "little"),
     ))).hexdigest()
@@ -146,7 +152,6 @@ def main(argv=None):
             print(json.dumps(summary, indent=2))
             return
     index = load_index(args.analysis_index, executable_sha)
-    report = json.loads(args.coverage_report.read_text(encoding="utf-8"))
     candidates = block_frontier(image, index, args.semantic_cache, report, args.limit)
     args.output.mkdir(parents=True, exist_ok=True)
     with ThreadPoolExecutor(max_workers=max(1, args.workers)) as pool:
