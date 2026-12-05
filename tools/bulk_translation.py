@@ -10,7 +10,6 @@ from __future__ import annotations
 import argparse
 import bisect
 import hashlib
-import inspect
 import json
 import os
 import sys
@@ -19,14 +18,13 @@ from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 from time import perf_counter
 
-from capstone import Cs, CS_ARCH_X86, CS_MODE_32
+from capstone import Cs, CS_ARCH_X86, CS_MODE_32, __version__ as capstone_version
 from capstone.x86 import X86_OP_IMM, X86_OP_MEM, X86_OP_REG
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-CLASSIFIER_VERSION = 3
 
-from analysis_index import decode_address_deltas, load_index  # noqa: E402
+from analysis_index import content_digest, decode_address_deltas, load_index, read_cache  # noqa: E402
 import lift  # noqa: E402
 from lift import pe_sections  # noqa: E402
 from startup_lift import translate  # noqa: E402
@@ -73,13 +71,8 @@ def _classify(function):
     instruction_status = {}
     if fixture_body is not None:
         addresses = [item.address for item in decoder.disasm(fixture_body, start)]
-    elif function.get("instruction_deltas"):
-        addresses = decode_address_deltas(function["instruction_deltas"], start)
     else:
-        addresses = []
-        body = _image_slice(_IMAGE, _MAPPINGS, _IMAGE_BASE, start, function["end"])
-        if body is not None:
-            addresses = [item.address for item in decoder.disasm(body, start)]
+        addresses = decode_address_deltas(function["instruction_deltas"], start)
     for address in addresses:
         body = (fixture_body[address - start:] if fixture_body is not None
                 else _address_bytes(address))
@@ -143,61 +136,50 @@ def _classify(function):
         "unresolved_control": dict(unresolved_control),
     }
 
-def _image_slice(image, mappings, image_base, start, end):
-    start_rva, end_rva = start - image_base, end - image_base
-    for rva, size, offset in mappings:
-        if rva <= start_rva and end_rva <= rva + size:
-            begin = offset + start_rva - rva
-            return image[begin:begin + end_rva - start_rva]
-    return None
-
 def _translator_digest():
-    digest = hashlib.sha256()
-    for function in (translate, lift.translate, lift.value, lift.store, lift.address):
-        digest.update(inspect.getsource(function).encode())
-    digest.update(json.dumps(lift.CONDITIONS, sort_keys=True).encode())
-    return digest.hexdigest()
+    return content_digest([capstone_version, *(
+        hashlib.sha256((ROOT / path).read_bytes()).hexdigest()
+        for path in ("lift.py", "startup_lift.py", "analysis_index.py",
+                     "tools/bulk_translation.py")
+    )])
+
+def semantic_cache_entries(path, executable_sha, translator):
+    cache = read_cache(path)
+    if (cache.get("executable_sha256") == executable_sha
+            and cache.get("translator_sha256") == translator):
+        return cache.get("functions", {})
+    return {}
 
 def census(executable, index, cache_path, workers):
     image = executable.read_bytes()
     executable_sha = hashlib.sha256(image).hexdigest()
-    if index.get("executable_sha256") not in (None, executable_sha):
+    if index["executable_sha256"] != executable_sha:
         raise ValueError("analysis index belongs to a different executable")
-    image_base, mappings = pe_sections(image)
     translator = _translator_digest()
-    cached = {}
-    if cache_path.exists():
-        payload = json.loads(cache_path.read_text(encoding="utf-8"))
-        if (payload.get("executable_sha256") == executable_sha
-                and payload.get("classifier_version") == CLASSIFIER_VERSION):
-            cached = payload.get("functions", {})
+    cached = semantic_cache_entries(cache_path, executable_sha, translator)
 
     results, tasks = [], []
     cache_hits = 0
     for function in index["functions"]:
         start = function["start"]
-        content = hashlib.sha256(json.dumps(function, sort_keys=True,
-                                             separators=(",", ":")).encode()).hexdigest()
+        content = content_digest(function)
         key = str(start)
         old = cached.get(key)
-        if old and old.get("content_sha256") == content and old.get("translator") == translator:
+        if old and old.get("content_sha256") == content:
             results.append(old["result"])
             cache_hits += 1
         else:
             tasks.append((function, content))
 
     work = [function for function, _ in tasks]
-    _initialize_worker(executable)
-    if workers == 1:
-        fresh = map(_classify, work)
-    else:
-        pool = ProcessPoolExecutor(max_workers=workers, initializer=_initialize_worker,
-                                   initargs=(executable,))
-        fresh = pool.map(_classify, work, chunksize=64)
-    fresh = list(fresh)
-    if workers != 1:
-        pool.shutdown()
-    results.extend(fresh)
+    if work:
+        if workers == 1:
+            _initialize_worker(executable)
+            results.extend(map(_classify, work))
+        else:
+            with ProcessPoolExecutor(max_workers=workers, initializer=_initialize_worker,
+                                     initargs=(executable,)) as pool:
+                results.extend(pool.map(_classify, work, chunksize=64))
 
     new_cache = {}
     old_by_start = {int(key): value for key, value in cached.items()}
@@ -208,10 +190,9 @@ def census(executable, index, cache_path, workers):
         if content is None and start in old_by_start:
             content = old_by_start[start].get("content_sha256")
         if content:
-            new_cache[str(start)] = {"content_sha256": content, "translator": translator,
-                                     "result": result}
-    cache_payload = {"classifier_version": CLASSIFIER_VERSION,
-                     "executable_sha256": executable_sha, "functions": new_cache}
+            new_cache[str(start)] = {"content_sha256": content, "result": result}
+    cache_payload = {"executable_sha256": executable_sha, "translator_sha256": translator,
+                     "functions": new_cache}
     rendered = json.dumps(cache_payload, separators=(",", ":")) + "\n"
     cache_path.parent.mkdir(parents=True, exist_ok=True)
     if not cache_path.exists() or cache_path.read_text(encoding="utf-8") != rendered:
@@ -235,8 +216,6 @@ def census(executable, index, cache_path, workers):
         block_counts.update(item.get("basic_blocks", {}))
     return {
         "executable_sha256": executable_sha,
-        "analysis_index_format": index.get("format_version"),
-        "classifier_version": CLASSIFIER_VERSION,
         "recognized_functions": len(index["functions"]),
         "recognized_instruction_instances": index.get("recognized_function_instructions"),
         "decoded_instruction_instances": decoded,

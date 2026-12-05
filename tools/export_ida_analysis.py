@@ -12,7 +12,7 @@ from pathlib import Path
 from time import perf_counter
 
 def encode_address_deltas(addresses, base):
-    """Encode monotonically increasing addresses as unsigned varints."""
+    """Encode signed address deltas as zigzag varints."""
     output = bytearray()
     previous = base
     for address in addresses:
@@ -34,7 +34,7 @@ def ida_basic_blocks(db, function):
         for block in db.functions.get_flowchart(function)
     ]
 
-def export_database(db, output_path, executable_path=None, database_identity=None):
+def export_database(db, output_path, executable_path, database_identity=None):
     started = perf_counter()
     functions = []
     total_instructions = 0
@@ -78,20 +78,18 @@ def export_database(db, output_path, executable_path=None, database_identity=Non
             "basic_blocks": ida_basic_blocks(db, function),
         })
     payload = {
-        "format_version": 3,
         "database_identity": database_identity,
-        "executable_sha256": (hashlib.sha256(Path(executable_path).read_bytes()).hexdigest()
-                              if executable_path else None),
+        "executable_sha256": hashlib.sha256(Path(executable_path).read_bytes()).hexdigest(),
         "recognized_functions": len(functions),
         "recognized_function_instructions": total_instructions,
         "unique_direct_call_targets": len(direct_targets),
         "indirect_control_transfers": indirect_transfers,
         "functions": functions,
-        "export_seconds": round(perf_counter() - started, 3),
     }
     output = Path(output_path)
     output.parent.mkdir(parents=True, exist_ok=True)
     rendered = json.dumps(payload, separators=(",", ":")) + "\n"
     if not output.exists() or output.read_text(encoding="utf-8") != rendered:
         output.write_text(rendered, encoding="utf-8", newline="\n")
-    return {key: value for key, value in payload.items() if key != "functions"}
+    return {**{key: value for key, value in payload.items() if key != "functions"},
+            "export_seconds": round(perf_counter() - started, 3)}

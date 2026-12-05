@@ -1369,7 +1369,6 @@ def generate_startup(image, report=None, analysis_index_path=None, analysis_expa
             auto_roots = tuple(dict.fromkeys((*auto_roots, *work)))
         if report is not None:
             report['analysis_index'] = {
-                'format_version': index['format_version'],
                 'worklist_functions': len(work),
                 'dependency_cycles': [[f'{address:#010x}' for address in part]
                                       for part in cycles],

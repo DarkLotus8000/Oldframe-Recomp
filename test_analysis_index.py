@@ -1,6 +1,10 @@
+import json
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
-from analysis_index import decode_address_deltas, dependency_worklist, rank_unsupported
+from analysis_index import (cached_worklist, decode_address_deltas, dependency_worklist,
+                            load_index, rank_unsupported, strongly_connected_components)
 from tools.export_ida_analysis import encode_address_deltas
 
 class AnalysisIndexTests(unittest.TestCase):
@@ -19,6 +23,40 @@ class AnalysisIndexTests(unittest.TestCase):
         self.assertEqual(work, [1, 2, 3])
         self.assertEqual(cycles, [(2, 3)])
         self.assertEqual(missing, [9])
+
+    def test_index_requires_exact_instruction_metadata_and_identity(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "index.json"
+            index = {"executable_sha256": "exe", "functions": [
+                {"start": 1, "instruction_deltas": "", "basic_blocks": []},
+            ]}
+            path.write_text(json.dumps(index), encoding="utf-8")
+            self.assertEqual(load_index(path, "exe"), index)
+            with self.assertRaisesRegex(ValueError, "different executable"):
+                load_index(path, "other")
+            del index["functions"][0]["instruction_deltas"]
+            path.write_text(json.dumps(index), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "regenerate"):
+                load_index(path, "exe")
+
+    def test_worklist_cache_tracks_index_content(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "worklist.json"
+            index = {"functions": [{"start": 1, "direct_callees": [2]},
+                                   {"start": 2, "direct_callees": []}]}
+            self.assertEqual(cached_worklist(path, index, "exe", [1]), ([1, 2], [], [], False))
+            self.assertTrue(cached_worklist(path, index, "exe", [1])[-1])
+            index["functions"][0]["direct_callees"] = [3]
+            self.assertEqual(cached_worklist(path, index, "exe", [1]), ([1], [], [3], False))
+            path.write_text("{", encoding="utf-8")
+            self.assertFalse(cached_worklist(path, index, "exe", [1])[-1])
+
+    def test_dependency_cycles_do_not_exhaust_python_stack(self):
+        graph = {node: [node + 1] for node in range(2000)}
+        graph[2000] = [1000]
+        components = strongly_connected_components(graph)
+        self.assertIn(tuple(range(1000, 2001)), components)
+        self.assertEqual(sum(map(len, components)), 2001)
 
     def test_unsupported_ranking_uses_potential_coverage(self):
         functions = [{"start": 1, "instruction_count": 100},

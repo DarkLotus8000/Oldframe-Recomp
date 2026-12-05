@@ -2,9 +2,9 @@
 
 ## Current verified checkpoint
 
-`STARTUP_WINMAIN_COMMAND_PATH_PROBE_RETURNED` (`0041AE5F`): the initialized-state path probe and verified caller return edge match. Full debug verification passes with 50,432 translated instructions: 49,826 execution-verified and 606 explicitly translated-unverified parser alternatives. The speculative append (`00416F10`) and path-availability (`00444750`) fixture checkpoints were removed because the fixture never reached them; both remain explicit unresolved alternative boundaries.
+`STARTUP_WINMAIN_COMMAND_PATH_PROBE_RETURNED` (`0041AE5F`): the initialized-state path probe and verified caller return edge match. Full debug verification passes with 50,432 translated instructions: 49,826 execution-verified and 606 explicitly translated-unverified parser alternatives. Unreached alternatives: `00416F10`, `00444750`.
 
-Next: executable-wide automation is the current priority. Convert indexed semantic coverage into independently generated function/basic-block modules, resolve indirect edges in bulk, and connect differential verification coverage without making one unsupported path block unrelated code. Resume the parser caller only after a measurable automation increment.
+Next: automation frontier below; parser caller remains incomplete.
 
 Earlier detailed evidence, including constructor ranges, fixture values and REA IDs: [historical record](https://github.com/DarkLotus8000/Oldframe-Recomp/blob/6a744df6ffe71f10b86005b7fa4c00cc7f05dd49/INTERNALS.md). Consult selectively; its checkpoints are superseded.
 
@@ -12,7 +12,7 @@ Earlier detailed evidence, including constructor ranges, fixture values and REA 
 
 PE32 base `00400000`, entry RVA `00B17D46` / VA `00F17D46`, build `2012.12.31.16.20`, SHA-256 `614c08f25b531d590c5aa6d9cf35b1e406e83d35fbd50e61188f19247fb176ae`. Addresses below are VAs.
 
-`lift.py` validates cache ranges/jump table; `startup_lift.py` validates full hash/entry. Capstone → Rust preserves guest registers, flags, memory, stack and control flow. Generated files: `src/lifted.rs`, `src/startup_lifted.rs` with 16 KiB guest-address modules, `src/startup_data.bin` (non-executable PE data). Bounded CPU model: XMM0–7, DF-aware REP MOVSD, only two x87 slots; signed branches have restricted flag provenance.
+`lift.py` validates cache ranges/jump table; `startup_lift.py` validates full hash/entry. Capstone → Rust preserves guest registers, flags, memory, stack and control flow. Generated files: `src/lifted.rs`, `src/startup_lifted.rs` with 16 KiB guest-address modules, `src/startup_data.bin` (non-executable PE data). Bounded CPU model: XMM0–7, DF-aware REP MOVSD, two x87 slots; restricted flag provenance.
 
 ## Cache and asset path
 
@@ -140,22 +140,15 @@ Test-only limits: `OLDFRAME_STARTUP_DISCOVERY_LIMIT` 65,536 (16,384–1,048,576)
 
 ## Discovery and scaling
 
-`startup_lift.py`: bounded root scanning. `analysis_index.py`: BFS dependencies, SCCs, cached worklists and encountered-blocker ranking. `tools/export_ida_analysis.py`: local IDA function/call/indirect-site index.
+`startup_lift.py`: bounded root scanning. `analysis_index.py`: BFS/SCC dependency planning. `tools/export_ida_analysis.py`: signed-delta exact addresses, calls and CFG successors (44,130 functions, 3,956,350 instruction instances, 592,360 blocks). Earlier census of unique decoded addresses: 4,096,960. These are analysis estimates, not boot readiness.
 
-IDA estimates: 44,130 functions, 3,956,350 in-function instructions, 26,069 unique direct targets, 84,932 indirect transfers; earlier 4,096,960 unique decoded executable addresses. Different categories, not authoritative total coverage or boot readiness.
+`tools/bulk_translation.py`: parallel exact-address semantic census, per-function content cache. `tools/generate_translation_ir.py`: dependency-selected unverified IR, address-sharded under `target/translation-ir`. Detailed coverage, blocker rankings and timings belong in `target/bulk-translation-report.json` and the IR manifest, not here. Previous cold/warm census: 31.598s/2.661s; modular compilation and targeted replay substantially reduced earlier overhead.
 
-Benchmarks: modular release compile 23m09s → ~23s (different slices); focused replay 19s → 6.08s; IDA export 106.33s; completed-root skipping avoided 83.3% of scans (1,217 roots). Generation ~6.2–6.4s cached/uncached; decoding/emission dominate.
-
-RSDS `S:\Evolution\Code\EE.Retail.pdb`, timestamp `50E202C5`; no matching local PDB found. DIA/llvm-pdbutil/AnalyzeInline require matching PDB; FLIRT and bulk IDA are useful without it.
+RSDS `S:\Evolution\Code\EE.Retail.pdb`, timestamp `50E202C5`; no matching local PDB found. DIA/llvm-pdbutil/AnalyzeInline require matching PDB; FLIRT and bulk IDA useful without it.
 
 ### Automation frontier
 
-IDA index format 3 stores signed-delta encoded instruction addresses, direct-call sites and 592,360 basic blocks with successor edges. The 116.665-second export contains 3,956,350 exact instruction addresses across 44,130 functions; every stream matches IDA's count. This removed the earlier 7,040-instruction loss caused by decoding nominal function extents through chunks, embedded data and padding.
-
-`tools/bulk_translation.py` classifies those exact addresses independently with 12 workers and a content-addressed per-function cache. The current cold run decoded all 3,956,350 instructions in 31.598 seconds (125,209/s); an unchanged warm run took 2.661 seconds (1.49M/s, 44,130 hits). The cache retains block statuses aligned with the index, allowing later generation to schedule supported blocks without repeating semantic analysis.
-
-The census reports 3,783,045 translator-supported instruction instances and 21,665 wholly supported functions. Of 592,360 blocks, 493,699 are fully supported, 54,740 have supported instructions with an unresolved indirect exit, and 43,921 contain a semantic gap. This is semantic support, not generated or execution-verified coverage. Adding general `JG`/`JLE` flag semantics raised support by 15,020 instructions and wholly supported functions by 1,848. The index contains 84,932 unresolved indirect transfers. The highest remaining instruction frontiers are breakpoint/exception behavior, register-register COMISS, one-operand IMUL, and general packed/scalar SSE forms; `target/bulk-translation-report.json` ranks instances, affected functions and potential function instructions.
-
-- Generate the independently supported basic blocks as stable modules with explicit unresolved exits. Maintain discovered, semantic-supported, generated-unverified and execution-verified states separately.
-- Schedule SCC-condensed dependencies and independent modules from the persistent cache; benchmark cold/warm and worker scaling after material changes.
-- Feed bulk indirect-target evidence and differential branch coverage back into generation without masking unresolved alternatives.
+- Generate executable Rust from supported IR in independent modules, with explicit unresolved exits. Automate frontier roots, SCC admission, indirect-target evidence and call-return/coverage bookkeeping.
+- Generalize instruction families and CPU semantics using generated instruction-level differential tests (operands, flags, memory, exceptions).
+- Reduce replay cost with reusable execution snapshots, shared/automatic checkpoints, continuous compatible replay and first-divergence diagnostics.
+- Keep generated and verified coverage separate; benchmark throughput per usage and retain regression checks.

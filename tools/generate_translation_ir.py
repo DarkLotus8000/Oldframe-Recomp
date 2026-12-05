@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import bisect
+import hashlib
 import json
 import os
 import sys
@@ -18,10 +19,12 @@ from capstone.x86 import X86_OP_IMM
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from analysis_index import decode_address_deltas, dependency_worklist, load_index  # noqa: E402
+from analysis_index import content_digest, decode_address_deltas, dependency_worklist, load_index  # noqa: E402
 import lift  # noqa: E402
 from startup_lift import translate  # noqa: E402
-from tools.bulk_translation import _address_bytes, _initialize_worker  # noqa: E402
+from tools.bulk_translation import (  # noqa: E402
+    _address_bytes, _initialize_worker, _translator_digest, semantic_cache_entries,
+)
 
 def lower_instruction(instruction):
     """Return compact generated IR while keeping unresolved exits explicit."""
@@ -68,16 +71,20 @@ def write_if_changed(path, content):
     return True
 
 def generate(executable, index, semantic_cache, output, seeds, function_limit, workers):
-    cache = json.loads(semantic_cache.read_text(encoding="utf-8"))
+    executable_sha = hashlib.sha256(executable.read_bytes()).hexdigest()
+    if index["executable_sha256"] != executable_sha:
+        raise ValueError("analysis index belongs to a different executable")
+    cache = semantic_cache_entries(semantic_cache, executable_sha, _translator_digest())
     functions = {item["start"]: item for item in index["functions"]}
     work, cycles, missing = dependency_worklist(index, seeds, limit=function_limit)
     tasks = []
     for address in work:
-        cached = cache.get("functions", {}).get(str(address), {}).get("result", {})
-        statuses = cached.get("block_statuses")
+        cached = cache.get(str(address), {})
+        statuses = cached.get("result", {}).get("block_statuses")
         function = functions[address]
-        if statuses is None or len(statuses) != len(function.get("basic_blocks", ())):
-            raise ValueError(f"semantic cache is stale or incomplete for {address:#x}")
+        if (cached.get("content_sha256") != content_digest(function)
+                or statuses is None or len(statuses) != len(function["basic_blocks"])):
+            raise ValueError(f"regenerate semantic cache with bulk_translation.py for {address:#x}")
         tasks.append((function, statuses))
     _initialize_worker(executable)
     if workers == 1:
@@ -109,7 +116,6 @@ def generate(executable, index, semantic_cache, output, seeds, function_limit, w
         if stale.name not in expected:
             stale.unlink()
     manifest = {
-        "format_version": 1,
         "seeds": seeds,
         "function_limit": function_limit,
         "planned_functions": len(work),

@@ -1,6 +1,12 @@
+import hashlib
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
-from tools.bulk_translation import _classify, _form
+from test_startup_lift import pe
+from tools.bulk_translation import _classify, _form, census
+from tools.export_ida_analysis import encode_address_deltas
 
 class BulkTranslationTests(unittest.TestCase):
     def test_supported_and_unsupported_forms_are_counted_independently(self):
@@ -31,6 +37,26 @@ class BulkTranslationTests(unittest.TestCase):
         self.assertEqual(result["supported"], 1)
         self.assertEqual(result["unsupported"], {})
         self.assertEqual(result["block_statuses"], ["translated_trap"])
+
+    def test_semantic_cache_uses_content_and_skips_empty_work(self):
+        with TemporaryDirectory() as directory:
+            executable = Path(directory) / "Warframe.exe"
+            image = pe(bytes.fromhex("89d8c3"))
+            executable.write_bytes(image)
+            cache = Path(directory) / "cache.json"
+            function = {"start": 0x401000, "instruction_count": 2,
+                        "instruction_deltas": encode_address_deltas([0x401000, 0x401002], 0x401000),
+                        "basic_blocks": [[0, 3, []]]}
+            index = {"executable_sha256": hashlib.sha256(image).hexdigest(),
+                     "functions": [function]}
+            self.assertEqual(census(executable, index, cache, 1)["cache_misses"], 1)
+            with patch("tools.bulk_translation.ProcessPoolExecutor") as pool:
+                self.assertEqual(census(executable, index, cache, 12)["cache_hits"], 1)
+                pool.assert_not_called()
+            function["basic_blocks"] = [[0, 2, []], [2, 3, []]]
+            self.assertEqual(census(executable, index, cache, 1)["cache_misses"], 1)
+            with patch("tools.bulk_translation._translator_digest", return_value="changed"):
+                self.assertEqual(census(executable, index, cache, 1)["cache_misses"], 1)
 
     def test_operand_form_is_stable(self):
         from capstone import Cs, CS_ARCH_X86, CS_MODE_32

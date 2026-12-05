@@ -18,8 +18,8 @@ Reuse analysis evidence; choose focused IDA/Hex-Rays, REA, Ghidra or PE/Capstone
 ## Development
 
 - Inspect the working tree and [INTERNALS.md](INTERNALS.md). Preserve existing work; no concurrent edits to the same checkout.
-- Maximize accurate instructions translated per agent usage. Prefer automated recursive/bulk discovery, reusable semantics and differential verification. Benchmark meaningful improvements; sophisticated infrastructure is welcome where beneficial.
-- Track discovered, translated and execution-verified code separately. Admit supported unverified code separately, retain unresolved paths/imports/edges, preserve regression coverage and report limitations accurately.
+- Highest priority: executable-wide discovery, generation and differential verification automation. Maximize accurately translated instructions per agent usage; prefer measurable infrastructure gains over incremental startup progress.
+- Track discovered, semantic-supported, generated-unverified and execution-verified code separately. Admit supported unverified code separately, retain unresolved paths/imports/edges, preserve regression coverage and report limitations accurately.
 - Generate modular code; write only changed outputs. Edit generators, not generated files. Use content-based invalidation and regenerate disposable caches instead of versions, migration or backward compatibility.
 - Separate production guest state, real Windows APIs, allocation and resource lifetimes from fixtures. Use actual process paths/arguments, original defaults and no-argument launch; inject no options.
 - Work autonomously through recoverable failures. Avoid redundant builds, replays, analysis, large outputs and Git operations; report necessary desktop checks separately.
@@ -35,7 +35,7 @@ verify-startup-debug.cmd "D:\Warframe 2012"
 verify-startup.cmd "D:\Warframe 2012"
 ```
 
-Refresh the persistent IDA index via `tools/export_ida_analysis.py` only when needed. Current indexed discovery:
+Refresh the persistent IDA index via `tools/export_ida_analysis.py` (`export_database(db, output_path, executable_path)`) when needed. Indexed discovery:
 
 ```cmd
 py lift.py --analysis-index target\ida-analysis.json --analysis-cache target\analysis-worklist-cache.json --startup-report target\startup-discovery.json "D:\Warframe 2012"
@@ -43,10 +43,11 @@ py lift.py --analysis-index target\ida-analysis.json --analysis-cache target\ana
 
 Use `--analysis-expand N` for bounded admission and `tools/discovery_frontier.py` for unresolved dependencies until automated.
 
-Run the executable-wide semantic census after translator changes. Its content-addressed per-function cache makes unchanged reruns cheap; the report keeps semantic support distinct from execution verification.
+Run census after translator changes, then generate unverified IR (12 workers by default):
 
 ```cmd
-py tools\bulk_translation.py "D:\Warframe 2012" --workers 12
+py tools\bulk_translation.py "D:\Warframe 2012"
+py tools\generate_translation_ir.py "D:\Warframe 2012"
 ```
 
 ## Git

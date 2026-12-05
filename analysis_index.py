@@ -10,7 +10,7 @@ from collections import Counter, deque
 from pathlib import Path
 
 def decode_address_deltas(encoded, base):
-    """Decode the compact monotonic instruction stream from index v3."""
+    """Decode the signed-delta instruction address stream."""
     addresses = []
     address = base
     value = shift = 0
@@ -29,45 +29,53 @@ def decode_address_deltas(encoded, base):
 
 def load_index(path: Path, executable_sha256: str | None = None):
     payload = json.loads(path.read_text(encoding="utf-8"))
-    if payload.get("format_version", 0) < 1:
-        raise ValueError("unsupported analysis-index format")
-    recorded = payload.get("executable_sha256")
-    if executable_sha256 and recorded and recorded != executable_sha256:
+    if not payload.get("executable_sha256") or any(
+        "instruction_deltas" not in function or "basic_blocks" not in function
+        for function in payload["functions"]
+    ):
+        raise ValueError("regenerate the IDA index with executable_path and exact addresses")
+    if executable_sha256 and payload["executable_sha256"] != executable_sha256:
         raise ValueError("analysis index belongs to a different executable")
     return payload
 
 def strongly_connected_components(graph):
-    """Return dependency cycles in deterministic topological discovery order."""
-    index = 0
+    """Find dependency groups without recursion depth limits."""
     indices, low, stack, active, result = {}, {}, [], set(), []
 
-    def visit(node):
-        nonlocal index
-        indices[node] = low[node] = index
-        index += 1
+    def enter(node):
+        indices[node] = low[node] = len(indices)
         stack.append(node)
         active.add(node)
-        for child in sorted(graph.get(node, ())):
-            if child not in graph:
-                continue
-            if child not in indices:
-                visit(child)
-                low[node] = min(low[node], low[child])
-            elif child in active:
-                low[node] = min(low[node], indices[child])
-        if low[node] == indices[node]:
-            component = []
-            while True:
-                child = stack.pop()
-                active.remove(child)
-                component.append(child)
-                if child == node:
-                    break
-            result.append(tuple(sorted(component)))
+        return node, iter(sorted(graph[node]))
 
-    for node in sorted(graph):
-        if node not in indices:
-            visit(node)
+    for root in sorted(graph):
+        if root in indices:
+            continue
+        frames = [enter(root)]
+        while frames:
+            node, children = frames[-1]
+            child = next(children, None)
+            if child is not None:
+                if child not in graph:
+                    continue
+                if child not in indices:
+                    frames.append(enter(child))
+                elif child in active:
+                    low[node] = min(low[node], indices[child])
+                continue
+            frames.pop()
+            if low[node] == indices[node]:
+                component = []
+                while True:
+                    child = stack.pop()
+                    active.remove(child)
+                    component.append(child)
+                    if child == node:
+                        break
+                result.append(tuple(sorted(component)))
+            if frames:
+                parent = frames[-1][0]
+                low[parent] = min(low[parent], low[node])
     return result
 
 def dependency_worklist(index, seeds, excluded=(), limit=None):
@@ -112,21 +120,28 @@ def rank_unsupported(failures, functions):
              "potential_instructions": totals[form]}
             for form in sorted(roots, key=lambda x: (-totals[x], -roots[x], x))]
 
+def content_digest(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True,
+                                     separators=(",", ":")).encode()).hexdigest()
+
+def read_cache(path):
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (FileNotFoundError, json.JSONDecodeError):
+        return {}
+
 def cache_key(executable_sha256, index):
-    identity = {"executable_sha256": executable_sha256,
-                "format_version": index.get("format_version"),
-                "database_identity": index.get("database_identity")}
-    return hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
+    return content_digest([executable_sha256, index["functions"],
+                           hashlib.sha256(Path(__file__).read_bytes()).hexdigest()])
 
 def cached_worklist(cache_path, index, executable_sha256, seeds, excluded=(), limit=None):
     """Reuse a dependency plan until the executable, index, or inputs change."""
     path = Path(cache_path)
     key = hashlib.sha256((cache_key(executable_sha256, index) +
                           json.dumps([sorted(seeds), sorted(excluded), limit])).encode()).hexdigest()
-    if path.exists():
-        cached = json.loads(path.read_text(encoding="utf-8"))
-        if cached.get("key") == key:
-            return cached["work"], [tuple(part) for part in cached["cycles"]], cached["missing"], True
+    cached = read_cache(path)
+    if cached.get("key") == key:
+        return cached["work"], [tuple(part) for part in cached["cycles"]], cached["missing"], True
     work, cycles, missing = dependency_worklist(index, seeds, excluded, limit)
     payload = {"key": key, "work": work, "cycles": cycles, "missing": missing}
     rendered = json.dumps(payload, indent=2) + "\n"
