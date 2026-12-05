@@ -153,7 +153,7 @@ RSDS `S:\Evolution\Code\EE.Retail.pdb`, GUID `55DB1B99-51C2-4ED4-AF9F-1AF12853A5
 ### Automation frontier
 
 - Compile IR and Remill bitcode into executable modules; automate differential instruction/block/function tests, snapshots and first-divergence diagnostics. Benchmark batched lifting, isolate failures and hash actual semantics/configuration. Expand beyond the sample once validated.
-- Discover code outside known functions via executable-section gaps, xrefs, switch tables, callbacks and independent analysis; resolve indirect targets using data flow, vtables and runtime evidence. Keep unresolved exits explicit and measure unique-address coverage.
+- Discover code outside known functions via executable-section gaps, xrefs, switch tables, callbacks and independent analysis; resolve indirect targets using data flow, vtables and runtime evidence. Use `target/index-coverage.json` for unique-address counts, missing call targets and indexed indirect-target evidence; keep unresolved exits explicit.
 - Export the EE index reproducibly; extend matching with normalized fingerprints, CFG and call-graph evidence. Verify signatures independently.
 - Index x86 SDK libraries, resolve export forwarders/ordinals and dynamic imports; generate production host bindings from verified ABI, complete type/layout/callback metadata and behavior. Keep fixtures separate; do not infer ABI from names alone.
 - Preserve regression coverage and maximize verified throughput per agent usage. Keep historical statistics in generated reports or Git history.
