@@ -3,7 +3,9 @@
 import argparse
 import hashlib
 import json
+import os
 import re
+import subprocess
 from collections import Counter, defaultdict
 from pathlib import Path
 
@@ -85,11 +87,27 @@ def script_evidence(usage, catalog, offsets):
                        "donor_call_name_match": name in names, "file_offsets": offsets.get(name, [])})
     return sorted(result, key=lambda item: (-item["script_count"], -item["occurrences"], item["name"]))
 
+def ensure_scripts(installation, directory):
+    root = Path(__file__).resolve().parents[1]
+    default = root / "target/lua-scripts"
+    if directory.resolve() == default.resolve():
+        binary = root / "target" / ("extract-lua.exe" if os.name == "nt" else "extract-lua")
+        binary.parent.mkdir(parents=True, exist_ok=True)
+        sources = [root / "tools/extract_lua.rs", root / "src/cache.rs"]
+        digest = hashlib.sha256(b"".join(source.read_bytes() for source in sources)).hexdigest()
+        stamp = binary.with_suffix(".sha256")
+        if not binary.is_file() or not stamp.is_file() or stamp.read_text() != digest:
+            subprocess.run(["rustc", "--edition=2021", "-O", str(sources[0]), "-o", str(binary)],
+                           check=True)
+            stamp.write_text(digest)
+        subprocess.run([str(binary), str(installation), str(directory)], check=True)
+    return sorted(path for path in directory.rglob("*.lua") if path.is_file())
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("installation", type=Path)
     parser.add_argument("catalog", type=Path)
-    parser.add_argument("--scripts", type=Path)
+    parser.add_argument("--scripts", type=Path, default=Path(__file__).resolve().parents[1] / "target/lua-scripts")
     parser.add_argument("--output", type=Path, default=Path("target/lua-api-evidence.json"))
     args = parser.parse_args(argv)
     raw = args.catalog.read_bytes()
@@ -104,7 +122,7 @@ def main(argv=None):
     payload = {"status": "donor_catalog_and_string_evidence_only",
                "catalog": declarations, "types": types, "file_offsets": strings}
     if args.scripts is not None:
-        paths = sorted(path for path in args.scripts.rglob("*.lua") if path.is_file())
+        paths = ensure_scripts(args.installation, args.scripts)
         if not paths:
             parser.error("no readable Lua script files found under --scripts")
         usage = script_usage((path.relative_to(args.scripts).as_posix(), path.read_text(encoding="utf-8-sig"))

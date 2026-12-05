@@ -1,6 +1,9 @@
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
-from tools.lua_api_evidence import evidence, parse_catalog, script_calls, script_evidence, script_usage
+from tools.lua_api_evidence import ensure_scripts, evidence, parse_catalog, script_calls, script_evidence, script_usage
 
 class LuaApiEvidenceTests(unittest.TestCase):
     def test_catalog_preserves_declarations_and_inheritance(self):
@@ -45,6 +48,15 @@ class LuaApiEvidenceTests(unittest.TestCase):
         self.assertFalse(by_name["Field"]["donor_call_name_match"])
         self.assertEqual(by_name["Other"]["file_offsets"], [20])
         self.assertFalse(by_name["Other"]["donor_call_name_match"])
+
+    def test_explicit_script_directory_is_not_modified(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / "test.lua"
+            path.write_text("return true", encoding="utf-8")
+            with patch("tools.lua_api_evidence.subprocess.run") as run:
+                self.assertEqual(ensure_scripts(root, root), [path])
+                run.assert_not_called()
 
 if __name__ == "__main__":
     unittest.main()
