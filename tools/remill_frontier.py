@@ -88,7 +88,12 @@ def lift_one(remill, output, tool_digest, candidate):
     command = [str(remill), "--arch=x86", "--os=windows", f"--address={start}",
                f"--entry_address={start}", f"--bytes={body.hex()}",
                f"--bc_out={temporary}", "--logtostderr"]
-    completed = subprocess.run(command, capture_output=True, text=True, timeout=120)
+    try:
+        completed = subprocess.run(command, capture_output=True, text=True, timeout=120)
+    except subprocess.TimeoutExpired:
+        temporary.unlink(missing_ok=True)
+        return {"start": start, "end": end, "blockers": blockers,
+                "status": "failed", "error": "Remill timed out"}
     if completed.returncode or not temporary.exists() or not temporary.stat().st_size:
         temporary.unlink(missing_ok=True)
         message = (completed.stderr or completed.stdout).strip().splitlines()

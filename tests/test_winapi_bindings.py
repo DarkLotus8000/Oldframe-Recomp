@@ -26,6 +26,10 @@ class WinapiBindingTests(unittest.TestCase):
         self.assertIsNone(result["winmd_contract"])
         self.assertEqual(result["winmd_candidates"], 2)
 
+    def test_callback_marshalling(self):
+        self.assertEqual(marshal_kind("fnptr[StdCall](UInt32)->Void"), "guest_callback")
+        self.assertEqual(marshal_kind("fnptr"), "guest_callback")
+
     def test_scalar_marshalling(self):
         self.assertEqual(marshal_kind("UInt32"), "scalar")
 

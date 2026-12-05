@@ -10,6 +10,8 @@ from pathlib import Path
 POINTER_MARKERS = ("*", "&", "PWSTR", "PSTR", "HANDLE", "PROC", "LP")
 
 def marshal_kind(type_name):
+    if type_name.startswith("fnptr"):
+        return "guest_callback"
     if any(marker in type_name for marker in POINTER_MARKERS):
         return "guest_pointer_or_handle"
     if type_name in {"Single", "Double"}:

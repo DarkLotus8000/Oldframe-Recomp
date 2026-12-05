@@ -60,9 +60,8 @@ impl LaunchContext {
     }
 }
 
-/// Start the production runtime. Continuous guest execution is intentionally
-/// rejected at the current verified boundary instead of borrowing fixture
-/// values or reporting a fabricated successful launch.
+/// Start continuous production guest execution with real process state.
+/// Unimplemented runtime dependencies remain explicit execution boundaries.
 pub fn run() -> Result<(), String> {
     let context = LaunchContext::from_current_process()?;
     eprintln!(

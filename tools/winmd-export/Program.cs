@@ -99,7 +99,8 @@ sealed class TypeProvider : ISignatureTypeProvider<string, object?>
     public string GetArrayType(string elementType, ArrayShape shape) =>
         elementType + "[" + new string(',', shape.Rank - 1) + "]";
     public string GetByReferenceType(string elementType) => elementType + "&";
-    public string GetFunctionPointerType(MethodSignature<string> signature) => "fnptr";
+    public string GetFunctionPointerType(MethodSignature<string> signature) =>
+        $"fnptr[{signature.Header.CallingConvention}]({string.Join(",", signature.ParameterTypes)})->{signature.ReturnType}";
     public string GetGenericInstantiation(string genericType, System.Collections.Immutable.ImmutableArray<string> typeArguments) =>
         genericType + "<" + string.Join(",", typeArguments) + ">";
     public string GetGenericMethodParameter(object? context, int index) => "!!" + index;

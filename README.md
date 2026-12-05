@@ -24,7 +24,3 @@ target\release\warframe-u51-decoder-recomp.exe "D:\Warframe 2012" --window
 ```
 
 [Development instructions](AGENTS.md) · [Technical reference and current checkpoint](INTERNALS.md)
-
-## Executable-wide automation
-
-The ignored `target` analysis index drives a 12-worker semantic census and content-addressed modular IR. Optional Remill fallback blocks, exact-byte donor matches and Win32 metadata/SDK ABI contracts are attached as evidence while remaining separate from execution-verified startup coverage. Commands and tool locations are in [AGENTS.md](AGENTS.md); measured coverage is in [INTERNALS.md](INTERNALS.md).
