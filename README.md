@@ -1,39 +1,26 @@
 # Oldframe Recomp
 
-Static recompilation and preservation of the original 32-bit Warframe U5.1 closed-beta build (`2012.12.31.16.20`, December 31, 2012). The goal is a standalone native Windows client for local use, alongside tools for historical cache files and assets. Original game files are supplied locally, not distributed here.
+Static recompilation and preservation of Warframe U5.1 (32-bit closed beta, build `2012.12.31.16.20`, December 31, 2012) as a standalone native Windows client, including cache and asset tools. Original game files are supplied locally.
 
-## Status
-
-**Early development — not bootable or playable yet.**
-
-- Tested synchronous cache reading and decompression work, including a standalone preview of the original SigninReward texture.
-- Bounded translated startup passes CRT initialization, all 2,290 constructors, WinMain subsystem registration, and part of engine initialization.
-- The separate `oldframe-game` target is a production-runtime scaffold, not a working client.
-
-See [INTERNALS.md](INTERNALS.md) for the latest verified checkpoint and technical details.
-
-## Requirements
-
-- Windows, Python 3, Rust/Cargo and CMD.
-- A matching Warframe U5.1 installation, including `Warframe.exe` and `Cache.Windows`.
+**Not yet bootable or playable.** Tested cache decoding and asset preview work. Bounded startup reaches part of engine initialization; `oldframe-game` remains a runtime scaffold.
 
 ## Build and verify
 
-Run from the repository root, replacing the example installation path as needed:
+Requires Windows, Python 3, Rust/Cargo and the matching U5.1 installation (`Warframe.exe`, `Cache.Windows`).
+
+Run in CMD from the repository root:
 
 ```cmd
 py -m pip install -r requirements-verify.txt
 verify-startup.cmd "D:\Warframe 2012"
 ```
 
-This generates the Rust translations locally, builds and tests the project, compares translated startup against original x86 in Unicorn, and checks cache decoding and asset loading. Generated files must exist before building with Cargo.
+This generates code before building, tests startup against original x86 in Unicorn, and verifies caches and assets. Replace the installation path as needed.
 
-After a successful build, open the asset preview:
+Asset preview after building (Esc to close; use `--asset-info` for headless verification):
 
 ```cmd
 target\release\warframe-u51-decoder-recomp.exe "D:\Warframe 2012" --window
 ```
 
-Use `--asset-info` for headless asset verification. Close the preview with Esc or the close button.
-
-For development and focused verification, see [AGENTS.md](AGENTS.md).
+[Development instructions](AGENTS.md) · [Technical reference and current checkpoint](INTERNALS.md)
