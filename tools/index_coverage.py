@@ -4,7 +4,7 @@ import argparse
 import hashlib
 import json
 import sys
-from collections import Counter
+from collections import Counter, defaultdict
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -17,12 +17,16 @@ def coverage(index, imports):
     addresses = set()
     instances = 0
     references = Counter()
+    callers = defaultdict(set)
     indirect = {}
     for function in functions:
         decoded = decode_address_deltas(function["instruction_deltas"], function["start"])
         instances += len(decoded)
         addresses.update(decoded)
         references.update(set(function.get("direct_callees", ())))
+        for target in function.get("direct_callees", ()):
+            if target not in entries and target not in imports:
+                callers[target].add(function["start"])
         for site in function.get("indirect_sites", ()):
             indirect.setdefault(site["address"], set()).update(site["resolved_targets"])
     missing = []
@@ -31,7 +35,8 @@ def coverage(index, imports):
             continue
         category = ("import_slot" if address in imports else
                     "indexed_instruction" if address in addresses else "not_indexed")
-        missing.append({"address": address, "referencing_functions": count, "category": category})
+        missing.append({"address": address, "referencing_functions": count, "category": category,
+                        "caller_samples": sorted(callers.get(address, ()))[:8]})
     return {
         "indexed_instruction_instances": instances,
         "unique_indexed_instruction_addresses": len(addresses),

@@ -22,6 +22,7 @@ class IndexCoverageTests(unittest.TestCase):
                          {"indexed_instruction": 1, "import_slot": 1, "not_indexed": 1})
         self.assertEqual(report["call_targets"][0]["address"], 40)
         self.assertEqual(report["call_targets"][0]["referencing_functions"], 2)
+        self.assertEqual(report["call_targets"][0]["caller_samples"], [10, 20])
         self.assertEqual(report["unique_indirect_sites"], 2)
         self.assertEqual(report["indirect_sites_with_indexed_target_evidence"], 1)
         self.assertEqual(report["indirect_target_evidence"], [{"address": 12, "targets": [20, 30]}])

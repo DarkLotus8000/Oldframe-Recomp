@@ -32,16 +32,25 @@ def metadata_index(methods):
         index[(method["module"].lower(), method["native_name"])].append(method)
     return index
 
+def find_dlls(imports, installation):
+    wanted = {item["dll"].lower() for item in imports}
+    found = defaultdict(list)
+    if installation is not None:
+        for path in installation.rglob("*"):
+            if path.name.lower() in wanted and path.is_file():
+                found[path.name.lower()].append(path)
+    return found
+
 def local_exports(imports, installation):
     evidence = {}
-    if installation is None:
-        return evidence
-    for dll in sorted({item["dll"] for item in imports}):
-        if Path(dll).name != dll or "/" in dll or "\\" in dll:
+    for dll, paths in sorted(find_dlls(imports, installation).items()):
+        # Do not silently choose between different archived DLL builds.
+        images = {hashlib.sha256(path.read_bytes()).hexdigest(): path
+                  for path in sorted(paths)}
+        if len(images) != 1:
+            print(f"Ambiguous local DLL: {dll} ({len(images)} distinct files)", file=sys.stderr)
             continue
-        path = installation / dll
-        if not path.is_file():
-            continue
+        digest, path = next(iter(images.items()))
         image = path.read_bytes()
         try:
             exports = pe_exports(image)
@@ -49,13 +58,13 @@ def local_exports(imports, installation):
             print(f"Cannot read exports from {path}: {error}", file=sys.stderr)
             continue
         named = {name: ordinal for ordinal, entry in exports.items() for name in entry["names"]}
-        digest = hashlib.sha256(image).hexdigest()
         for item in imports:
-            if item["dll"] != dll:
+            if item["dll"].lower() != dll:
                 continue
             ordinal = item["ordinal"] if item["ordinal"] is not None else named.get(item["name"])
             if ordinal in exports:
                 evidence[item["slot"]] = {"dll_sha256": digest, "ordinal": ordinal,
+                                           "relative_path": str(path.relative_to(installation)),
                                            **exports[ordinal]}
     return evidence
 
@@ -116,6 +125,11 @@ def main(argv=None):
     abi = json.loads(args.abi.read_text(encoding="utf-8"))
     metadata = json.loads(args.metadata.read_text(encoding="utf-8"))
     bindings = generate(abi, metadata, args.installation)
+    unresolved = [item for item in bindings if item["sdk_abi"] is None
+                  and item["winmd_contract"] is None]
+    by_dll = defaultdict(int)
+    for item in unresolved:
+        by_dll[item["dll"]] += 1
     payload = {
         "executable_sha256": abi["executable_sha256"],
         "imports": len(bindings),
@@ -124,8 +138,9 @@ def main(argv=None):
         "winmd_contracts": sum(item["winmd_contract"] is not None for item in bindings),
         "combined_contracts": sum(item["sdk_abi"] is not None
                                   and item["winmd_contract"] is not None for item in bindings),
-        "unresolved_contracts": sum(item["sdk_abi"] is None
-                                    and item["winmd_contract"] is None for item in bindings),
+        "unresolved_contracts": len(unresolved),
+        "unresolved_by_dll": dict(sorted(by_dll.items())),
+        "unresolved_with_local_export": sum(item["local_export"] is not None for item in unresolved),
         "bindings": bindings,
     }
     args.output.parent.mkdir(parents=True, exist_ok=True)

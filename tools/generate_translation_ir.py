@@ -137,6 +137,8 @@ def generate(executable, index, semantic_cache, output, seeds, function_limit, w
     bindings = load_winapi_bindings(winapi_manifest, executable_sha)
     functions = {item["start"]: item for item in index["functions"]}
     work, cycles, missing = dependency_worklist(index, seeds or functions, limit=function_limit)
+    import_dependencies = [address for address in missing if address in import_slots]
+    missing = [address for address in missing if address not in import_slots]
     tasks = defaultdict(list)
     for address in work:
         cached = cache.get(str(address), {})
@@ -226,6 +228,7 @@ def generate(executable, index, semantic_cache, output, seeds, function_limit, w
         "winapi_binding_records": len(bindings),
         "dependency_cycles": cycles,
         "missing_dependencies": missing,
+        "import_dependencies": import_dependencies,
         "shards": len(shard_inputs),
         "shard_inputs": dict(sorted(shard_inputs.items())),
     }
@@ -261,8 +264,9 @@ def main(argv=None):
                         args.remill_manifest, args.cross_version_matches, args.winapi_manifest)
     manifest["elapsed_seconds"] = round(perf_counter() - started, 3)
     summary = {key: value for key, value in manifest.items()
-               if key not in ("dependency_cycles", "missing_dependencies", "shard_inputs")}
+               if key not in ("dependency_cycles", "missing_dependencies", "import_dependencies", "shard_inputs")}
     summary["missing_dependency_count"] = len(manifest["missing_dependencies"])
+    summary["import_dependency_count"] = len(manifest["import_dependencies"])
     print(json.dumps(summary, indent=2))
 
 if __name__ == "__main__":
