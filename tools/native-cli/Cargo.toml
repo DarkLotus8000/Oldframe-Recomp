@@ -57,3 +57,7 @@ path = "src/bin/remill_audit.rs"
 [[bin]]
 name = "oldframe-remill-compile"
 path = "src/bin/remill_compile.rs"
+
+[[bin]]
+name = "oldframe-lua-xrefs"
+path = "src/bin/lua_xrefs.rs"

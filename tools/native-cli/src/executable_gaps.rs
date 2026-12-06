@@ -30,6 +30,46 @@ impl Decoder {
         }
     }
 
+    pub(crate) fn with_details() -> Result<Self> {
+        use capstone_sys::{cs_option, cs_opt_type, cs_opt_value};
+        let mut decoder = Self::new()?;
+        unsafe {
+            let error = cs_option(decoder.handle, cs_opt_type::CS_OPT_DETAIL, cs_opt_value::CS_OPT_ON as usize);
+            if error != cs_err::CS_ERR_OK { return Err(format!("Capstone detail failed: {error}")); }
+            cs_free(decoder.instruction, 1);
+            decoder.instruction = cs_malloc(decoder.handle);
+            if decoder.instruction.is_null() { return Err("Capstone instruction allocation failed".into()); }
+        }
+        Ok(decoder)
+    }
+
+    pub(crate) fn operand_references(&mut self, body: &[u8], address: u64) -> Result<Vec<(u64,u64,&'static str)>> {
+        use capstone_sys::x86_op_type;
+        let mut result = Vec::new();
+        if self.length(body,address)?.is_none() { return Ok(result); }
+        unsafe {
+            let detail = (*self.instruction).detail.as_ref().ok_or("missing Capstone instruction detail")?;
+            let x86 = &detail.__bindgen_anon_1.x86;
+            // Capstone's generic group IDs: jump=1, call=2.
+            let control = detail.groups[..usize::from(detail.groups_count)].iter().any(|&g| matches!(g,1|2));
+            let operands = &x86.operands[..usize::from(x86.op_count)];
+            for operand in operands {
+                if x86.encoding.imm_size == 4 && !control && operand.type_ == x86_op_type::X86_OP_IMM {
+                    result.push((address + u64::from(x86.encoding.imm_offset),
+                        u64::from(operand.__bindgen_anon_1.imm as u32),"immediate"));
+                }
+                if x86.encoding.disp_size == 4 && operand.type_ == x86_op_type::X86_OP_MEM {
+                    let memory = operand.__bindgen_anon_1.mem;
+                    if memory.base == 0 && memory.index == 0 && memory.segment == 0 {
+                        result.push((address + u64::from(x86.encoding.disp_offset),
+                            u64::from(memory.disp as u32),"absolute_memory"));
+                    }
+                }
+            }
+        }
+        Ok(result)
+    }
+
     pub(crate) fn length(&mut self, body: &[u8], address: u64) -> Result<Option<usize>> {
         let mut code = body.as_ptr();
         let mut size = body.len().min(15);
@@ -50,7 +90,7 @@ impl Decoder {
 impl Drop for Decoder {
     fn drop(&mut self) {
         unsafe {
-            cs_free(self.instruction, 1);
+            if !self.instruction.is_null() { cs_free(self.instruction, 1); }
             cs_close(&mut self.handle);
         }
     }

@@ -89,6 +89,14 @@ impl<'a> Pe<'a> {
     }
 }
 
+pub(crate) struct FileSection<'a> {
+    pub(crate) start: u64,
+    pub(crate) raw: usize,
+    pub(crate) size: usize,
+    pub(crate) body: &'a [u8],
+    pub(crate) executable: bool,
+}
+
 pub(crate) struct FileMappings<'a> {
     pe: Pe<'a>,
 }
@@ -100,6 +108,19 @@ impl<'a> FileMappings<'a> {
             return Err("expected a 32-bit x86 executable".into());
         }
         Ok(Self { pe })
+    }
+
+    pub(crate) fn sections(&self) -> Result<Vec<FileSection<'a>>> {
+        let header = self.pe.optional - 24;
+        let table = self.pe.optional + usize::from(word(self.pe.data,header + 20)?);
+        self.pe.sections.iter().enumerate().map(|(i,&(rva,size,raw))| {
+            let end = raw.checked_add(size as usize).ok_or("section size overflow")?.min(self.pe.data.len());
+            Ok(FileSection {
+                start: self.pe.base + rva, raw, size: size as usize,
+                body: self.pe.data.get(raw..end).unwrap_or(&[]),
+                executable: dword(self.pe.data,table + i*40 + 36)? & 0x20000000 != 0,
+            })
+        }).collect()
     }
 
     pub(crate) fn region(&self, address: u64) -> Option<&'a [u8]> {
