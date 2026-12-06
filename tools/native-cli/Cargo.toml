@@ -97,3 +97,7 @@ path = "src/bin/remill_bridge_select.rs"
 [[bin]]
 name = "oldframe-remill-bridge-abi"
 path = "src/bin/remill_bridge_abi.rs"
+
+[[bin]]
+name = "oldframe-remill-bridge-sources"
+path = "src/bin/remill_bridge_sources.rs"

@@ -764,6 +764,7 @@ def main(argv=None):
     parser.add_argument("--bitcode-dir", type=Path, default=Path("target/remill-frontier"))
     parser.add_argument("--output", type=Path, default=Path("target/remill-bridge-probe"))
     parser.add_argument("--clang", type=Path)
+    parser.add_argument("--source-selection", type=Path, help="also export native wrapper and dispatch sources")
     parser.add_argument("--inspect-selection", type=Path, help="also validate selected artifact ABI with --selection-only")
     parser.add_argument("--selection-only", type=Path, help="write candidate evidence without compiling or executing")
     parser.add_argument("--cases", type=int, default=64)
@@ -797,6 +798,20 @@ def main(argv=None):
             evidence = [inspect_block(block, dis, Path(objects["llvm_nm"])) for block in [*existing, *originals]]
             args.inspect_selection.parent.mkdir(parents=True, exist_ok=True)
             args.inspect_selection.write_text(json.dumps(evidence, indent=2) + "\n", encoding="utf-8")
+        if args.source_selection:
+            synthetic = [{"kind": "synthetic", "start": SYNTHETIC_PC, "name": f"sub_{SYNTHETIC_PC:x}", "body": SYNTHETIC_BODY},
+                         {"kind": "synthetic_call", "start": CALL_PC, "name": f"sub_{CALL_PC:x}", "body": CALL_BODY}]
+            for i, leaf in enumerate(eligible[:args.native_leaves]):
+                pc = LEAF_CALL_BASE + i * 0x1000
+                body = b"\xe8" + (leaf["start"] - pc - 5).to_bytes(4, "little", signed=True) + bytes.fromhex("89c7")
+                synthetic.append({"kind": "native_leaf_call", "start": pc, "name": f"sub_{pc:x}", "body": body, "leaf": leaf})
+            blocks = [*synthetic, *existing, *originals]
+            leaves = {block["leaf"]["start"]: block["leaf"] for block in blocks if "leaf" in block}
+            sources = {"native_steps": native_steps(leaves.values()), "dispatch": dispatch_source(blocks),
+                       "synthetic_artifacts": synthetic}
+            args.source_selection.parent.mkdir(parents=True, exist_ok=True)
+            args.source_selection.write_text(json.dumps(sources, default=lambda v: v.hex() if isinstance(v, bytes) else str(v),
+                                                        indent=2) + "\n", encoding="utf-8")
         return
     if TARGET not in run(["rustup", "target", "list", "--installed"]).splitlines():
         parser.error(f"install the x86 Rust standard library: rustup target add {TARGET}")

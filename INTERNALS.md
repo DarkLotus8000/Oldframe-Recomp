@@ -174,3 +174,5 @@ RSDS `S:\Evolution\Code\EE.Retail.pdb`, GUID `55DB1B99-51C2-4ED4-AF9F-1AF12853A5
 `oldframe-remill-bridge-select` ports bounded original-byte and native-leaf admission, verified COFF/bitcode hash checks, original caller selection and rejection counts. Compare its JSON against the Python bridge `--selection-only` report before switching consumers. The C++ state-layout bridge and execution harness remain unchanged.
 
 `oldframe-remill-bridge-abi` independently disassembles selected bitcode, validates x86 Windows target/data layout, C calling convention and parameter/return contracts, and checks actual COFF external symbols. Compare against Python `--selection-only ... --inspect-selection ...` evidence before retiring those checks.
+
+`oldframe-remill-bridge-sources` generates existing native leaf wrappers, return-site checked C++ dispatch table and synthetic-call bytes from selected blocks. Full JSON comparison includes exact source strings and synthetic bytes. The external Remill lifter/compiler and C++ ABI bridge are unchanged pending execution migration.
