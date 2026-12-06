@@ -73,3 +73,7 @@ path = "src/bin/winapi_bindings.rs"
 [[bin]]
 name = "oldframe-remill-frontier"
 path = "src/bin/remill_frontier.rs"
+
+[[bin]]
+name = "oldframe-bulk-translation"
+path = "src/bin/bulk_translation.rs"

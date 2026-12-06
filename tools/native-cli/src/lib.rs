@@ -1,3 +1,4 @@
+pub mod bulk_translation;
 pub mod coverage;
 pub mod cross_version_match;
 pub mod discovery_frontier;
@@ -12,6 +13,8 @@ pub mod remill_frontier;
 pub mod remill_integration_evidence;
 pub mod remill_link_dependencies;
 mod semantic;
+#[path = "../../native_lower.rs"]
+mod native_lower;
 pub mod winapi_abi;
 pub mod winapi_bindings;
 pub mod winmd_export;
