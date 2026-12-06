@@ -1,0 +1,57 @@
+use oldframe_tools::{compare_report,ir_probe,probe_run::{self,Options},load_inputs};
+use std::{env,path::PathBuf,time::Instant};
+
+fn run()->Result<(),Box<dyn std::error::Error>> {
+    let started=Instant::now();
+    let mut args=env::args_os().skip(1);
+    let installation=PathBuf::from(args.next().ok_or("missing installation directory")?);
+    let mut index=PathBuf::from("target/ida-analysis.json");
+    let mut ir=PathBuf::from("target/translation-ir");
+    let mut output=None;
+    let mut compare=None;
+    let mut unicorn=env::var_os("UNICORN_DLL").map(PathBuf::from);
+    let mut group="integer".to_owned();
+    let(mut limit,mut per_form,mut count,mut seed)=(256,4,40,0x51i64);
+    while let Some(flag)=args.next(){
+        let value=args.next().ok_or("missing option value")?;
+        match flag.to_str(){
+            Some("--analysis-index")=>index=value.into(),
+            Some("--ir")=>ir=value.into(),
+            Some("--output")=>output=Some(PathBuf::from(value)),
+            Some("--compare")=>compare=Some(PathBuf::from(value)),
+            Some("--unicorn")=>unicorn=Some(PathBuf::from(value)),
+            Some("--group")=>group=value.into_string().map_err(|_|"invalid group")?,
+            Some("--limit")=>limit=value.to_str().ok_or("invalid limit")?.parse()?,
+            Some("--per-form")=>per_form=value.to_str().ok_or("invalid per-form")?.parse()?,
+            Some("--cases")=>count=value.to_str().ok_or("invalid cases")?.parse()?,
+            Some("--seed")=>seed=value.to_str().ok_or("invalid seed")?.parse()?,
+            _=>return Err(format!("unknown option: {}",flag.to_string_lossy()).into()),
+        }
+    }
+    let mut unicorn=unicorn.ok_or("provide --unicorn PATH or UNICORN_DLL (Unicorn 2.1 DLL)")?;
+    if unicorn.is_dir(){
+        unicorn=["unicorn.dll","unicorn2.dll"].iter().map(|name|unicorn.join(name)).find(|path|path.is_file())
+            .ok_or("no Unicorn DLL in directory")?;
+    }
+    let (image,_)=load_inputs(&installation,&index)?;
+    let cases=ir_probe::select_cases(&image,&ir,limit,per_form,&group)?;
+    let output=output.unwrap_or_else(||PathBuf::from(format!("target/native-ir-probe-{group}-rust")));
+    if let Some(reference)=&compare{
+        if reference.canonicalize().ok()==output.join("report.json").canonicalize().ok() && reference.is_file(){
+            return Err("use a separate probe output for parity verification".into());
+        }
+    }
+    let report=probe_run::run(Options{image:&image,cases:&cases,group:&group,count,seed,output:&output,unicorn:&unicorn})?;
+    if let Some(reference)=compare{
+        compare_report(&reference,&report)?;
+        println!("Rust/reference {group} differential IR probe: MATCH");
+    }
+    let mut summary=report["summary"].clone();
+    summary["elapsed_seconds"]=serde_json::json!(started.elapsed().as_secs_f64());
+    println!("{}",serde_json::to_string_pretty(&summary)?);
+    Ok(())
+}
+
+fn main(){
+    if let Err(error)=run(){eprintln!("{error}");std::process::exit(1);}
+}

@@ -1,0 +1,148 @@
+//! Compile generated IR independently and compare register, flag and memory state with Unicorn.
+use crate::{ir_probe::{self,FLAGS,REGISTERS,MEMORY_BASE,MEMORY_SIZE},
+    probe_vectors::{self,Input},unicorn_probe::Unicorn,write_report};
+use serde_json::{json,Value};
+use sha2::{Digest,Sha256};
+use std::{collections::BTreeMap,fs,io::Write,path::Path,process::{Command,Stdio},thread};
+
+type Result<T>=std::result::Result<T,Box<dyn std::error::Error>>;
+
+fn hex(body:&[u8])->String {
+    body.iter().map(|byte|format!("{byte:02x}")).collect()
+}
+
+fn unhex(body:&str)->Result<Vec<u8>> {
+    if !body.is_ascii() || body.len()%2!=0{return Err("invalid instruction bytes".into());}
+    (0..body.len()).step_by(2).map(|i|Ok(u8::from_str_radix(&body[i..i+2],16)?)).collect()
+}
+
+fn native_results(cases:&[Value],batches:&[Vec<Input>],output:&Path,memory:bool)->Result<Vec<Vec<u128>>> {
+    let source=output.join("probe.rs");
+    let binary=output.join(if cfg!(windows){"probe.exe"}else{"probe"});
+    let stamp=output.join("probe.sha256");
+    let rendered=probe_vectors::rust_source(cases,memory);
+    let compiler=Command::new("rustc").args(["--version","--verbose"]).output()?;
+    if !compiler.status.success(){return Err("rustc version check failed".into());}
+    let mut hash=Sha256::new();
+    hash.update(rendered.as_bytes());hash.update(&compiler.stdout);hash.update(b"-O");
+    let key=format!("{:x}",hash.finalize());
+    if !binary.is_file() || fs::read_to_string(&stamp).ok().is_none_or(|old|old.trim()!=key) ||
+        fs::read_to_string(&source).ok().as_deref()!=Some(rendered.as_str()) {
+        fs::write(&source,&rendered)?;
+        let status=Command::new("rustc").arg("-O").arg(&source).arg("-o").arg(&binary).status()?;
+        if !status.success(){return Err("native probe compilation failed".into());}
+        fs::write(&stamp,format!("{key}\n"))?;
+    }
+    let simd=cases.iter().any(|case|case["sse"]==true);
+    let mut child=Command::new(binary.canonicalize()?).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    let mut stdin=child.stdin.take().ok_or("missing native probe stdin")?;
+    let completed=thread::scope(|scope| {
+        let writer=scope.spawn(move ||->std::io::Result<()> {
+            for (i,batch) in batches.iter().enumerate() {
+                for (j,input) in batch.iter().enumerate() {
+                    write!(stdin,"{i}")?;
+                    for value in input.registers {write!(stdin," {value}")?;}
+                    write!(stdin," {}",input.flags)?;
+                    if memory {write!(stdin," {j}")?;}
+                    if simd {for value in probe_vectors::xmm_inputs(j){write!(stdin," {value}")?;}}
+                    writeln!(stdin)?;
+                }
+            }
+            Ok(())
+        });
+        let result=child.wait_with_output();
+        let write=writer.join().map_err(|_|std::io::Error::other("native probe input worker panicked"))?;
+        let completed=result?;
+        write?;
+        Ok::<_,std::io::Error>(completed)
+    })?;
+    if !completed.status.success(){return Err(format!("native probe failed: {}",String::from_utf8_lossy(&completed.stderr)).into());}
+    let text=String::from_utf8(completed.stdout)?;
+    let rows:Vec<Vec<u128>>=text.lines().map(|line|line.split_whitespace().map(str::parse).collect::<std::result::Result<Vec<_>,_>>())
+        .collect::<std::result::Result<_,_>>()?;
+    let width=9+if simd{8}else{0}+if memory{MEMORY_SIZE}else{0};
+    if rows.len()!=batches.iter().map(Vec::len).sum::<usize>() || rows.iter().any(|row|row.len()!=width){
+        return Err("unexpected native probe output".into());
+    }
+    Ok(rows)
+}
+
+pub struct Options<'a> {
+    pub image:&'a [u8],
+    pub cases:&'a [Value],
+    pub group:&'a str,
+    pub count:usize,
+    pub seed:i64,
+    pub output:&'a Path,
+    pub unicorn:&'a Path,
+}
+
+pub fn run(options:Options<'_>)->Result<Value> {
+    let Options{image,cases,group,count,seed,output,unicorn}=options;
+    if count==0 || cases.is_empty() || !ir_probe::valid_group(group){return Err("invalid probe inputs".into());}
+    let memory=ir_probe::has_memory(group);
+    let simd=group=="sse";
+    let inputs=probe_vectors::inputs(count,seed.unsigned_abs(),group=="shifts");
+    let batches:Vec<_>=cases.iter().map(|case|
+        if memory{inputs.iter().enumerate().map(|(i,input)|probe_vectors::memory_input(case,input,i)).collect()}
+        else{inputs.clone()}).collect();
+    let api=Unicorn::load(unicorn)?;
+    fs::create_dir_all(output)?;
+    let actual=native_results(cases,&batches,output,memory)?;
+    let mut forms=BTreeMap::<String,Value>::new();
+    let mut failures=Vec::new();
+    let mut total_failed=0;
+    for (i,case) in cases.iter().enumerate() {
+        let stats=forms.entry(case["form"].as_str().ok_or("missing form")?.to_owned())
+            .or_insert_with(||json!({"instructions":0,"cases":0,"failed_cases":0}));
+        stats["instructions"]=json!(stats["instructions"].as_u64().unwrap()+1);
+        stats["cases"]=json!(stats["cases"].as_u64().unwrap()+count as u64);
+        let body=unhex(case["bytes"].as_str().ok_or("missing instruction bytes")?)?;
+        let expected=api.results(case,&body,&batches[i],memory)?;
+        let mut first=None;
+        let mut failed=0usize;
+        for (j,(want,got)) in expected.iter().zip(&actual[i*count..(i+1)*count]).enumerate() {
+            if want.len()!=got.len(){return Err("reference/native result width mismatch".into());}
+            let input=&batches[i][j];
+            let differences=probe_vectors::differences(case,want,got,input);
+            if differences.is_empty(){continue;}
+            failed+=1;
+            if first.is_none() {
+                let mut row=json!({"initial_registers":input.registers,"initial_flags":input.flags,
+                    "expected":want[..9].iter().map(|v|*v as u32).collect::<Vec<_>>(),
+                    "actual":got[..9].iter().map(|v|*v as u32).collect::<Vec<_>>(),"differences":differences});
+                let mut offset=9;
+                if simd {
+                    offset+=8;
+                    row["initial_xmm"]=json!(probe_vectors::xmm_inputs(j).iter().map(|v|format!("{v:032x}")).collect::<Vec<_>>());
+                    row["expected_xmm"]=json!(want[9..offset].iter().map(|v|format!("{v:032x}")).collect::<Vec<_>>());
+                    row["actual_xmm"]=json!(got[9..offset].iter().map(|v|format!("{v:032x}")).collect::<Vec<_>>());
+                }
+                if memory {
+                    row["initial_memory"]=json!(hex(&probe_vectors::memory_bytes(j)));
+                    row["memory_differences"]=json!(want[offset..].iter().zip(&got[offset..]).enumerate()
+                        .filter(|(_, (a,b))|a!=b).map(|(i,(a,b))|json!([MEMORY_BASE+i as u32,*a as u8,*b as u8])).collect::<Vec<_>>());
+                }
+                first=Some(row);
+            }
+        }
+        if let Some(first)=first {
+            let mut row=case.clone();
+            row["failed_cases"]=json!(failed);
+            row["first_divergence"]=first;
+            failures.push(row);
+            stats["failed_cases"]=json!(stats["failed_cases"].as_u64().unwrap()+failed as u64);
+            total_failed+=failed;
+        }
+    }
+    let total=cases.len()*count;
+    let summary=json!({"selected_instruction_addresses":cases.len(),"instruction_forms":forms.len(),"executed_cases":total,
+        "passed_cases":total-total_failed,"failed_cases":total_failed,"addresses_with_divergences":failures.len(),
+        "failing_forms":forms.iter().filter(|(_,stats)|stats["failed_cases"]!=0).map(|(k,v)|(k,v)).collect::<BTreeMap<_,_>>()});
+    let report=json!({"status":"bounded_native_ir_differential_probe","executable_sha256":format!("{:x}",Sha256::digest(image)),
+        "group":group,"seed":seed,"modeled_flags":FLAGS.into_iter().collect::<BTreeMap<_,_>>(),"register_order":REGISTERS,
+        "memory_base":memory.then_some(MEMORY_BASE),"memory_size":if memory{MEMORY_SIZE}else{0},
+        "summary":summary,"forms":forms,"selected_addresses":cases.iter().map(|row|&row["address"]).collect::<Vec<_>>(),"divergences":failures});
+    write_report(&output.join("report.json"),&report)?;
+    Ok(report)
+}
