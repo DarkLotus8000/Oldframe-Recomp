@@ -23,6 +23,7 @@ struct Memory {
     tls_index: u32,
     tls_success: bool,
     tls_value: u32,
+    last_error: u32,
     locks: Vec<u32>,
     lock_failure: usize,
     tls_allocations: u32,
@@ -67,6 +68,7 @@ impl Memory {
             tls_index: 7,
             tls_success: true,
             tls_value: 0,
+            last_error: 0,
             locks: Vec::new(),
             lock_failure: usize::MAX,
             tls_allocations: 0,
@@ -182,11 +184,23 @@ impl Memory {
     fn write128(&mut self, addr: u32, value: u128) {
         self.bytes[addr as usize..addr as usize + 16].copy_from_slice(&value.to_le_bytes());
     }
+    fn guest_memset(&mut self, stack: u32) -> Result<u32, String> {
+        let destination = self.read32(stack);
+        let value = self.read32(stack + 4) as u8;
+        let count = self.read32(stack + 8) as usize;
+        if count != 0 {
+            let start = destination as usize;
+            let end = start.checked_add(count).ok_or("guest memset range overflow")?;
+            self.bytes.get_mut(start..end).ok_or("guest memset outside mapped memory")?.fill(value);
+        }
+        Ok(destination)
+    }
+
     fn import(&mut self, slot: u32, stack: u32, ecx: u32) -> Result<u32, String> {
-        self.calls.push(slot);
         if self.production {
             return self.production_import(slot, stack, ecx);
         }
+        self.calls.push(slot);
         match slot {
             0x10a7268 | 0x10a709c => {
                 let ptr = self.read32(stack);
@@ -307,8 +321,11 @@ impl Memory {
                 }
                 Ok(0x70005)
             }
-            0x10a70dc => Ok(0),
-            0x10a70e0 => Ok(0),
+            0x10a70dc => Ok(self.last_error),
+            0x10a70e0 => {
+                self.last_error = self.read32(stack);
+                Ok(0)
+            }
             0x10a70d4 => Ok(1),
             0x10a75f8 => {
                 if self.read32(stack) != 0 {
@@ -384,6 +401,18 @@ impl Memory {
                 };
                 self.tls_allocations += 1;
                 Ok(result)
+            }
+            0x10a72ec => {
+                let index = self.read32(stack);
+                let value = if index == 8 {
+                    self.thread_value
+                } else if index == self.tls_index {
+                    self.tls_value
+                } else {
+                    return Err("unexpected TLS index".into());
+                };
+                self.last_error = 0;
+                Ok(value)
             }
             0x10a72f0 => {
                 if self.read32(stack) == 8 {
@@ -675,14 +704,7 @@ impl Memory {
                 Ok(self.bytes[start..start + len].iter().rposition(|byte| *byte == needle)
                     .map(|offset| ptr + offset as u32).unwrap_or(0))
             }
-            0xf18390 => {
-                let destination = self.read32(stack);
-                let value = self.read32(stack + 4) as u8;
-                let count = self.read32(stack + 8) as usize;
-                let start = destination as usize;
-                self.bytes[start..start + count].fill(value);
-                Ok(destination)
-            }
+            0xf18390 => self.guest_memset(stack),
             0x415b30 => {
                 let source = self.read32(stack);
                 let start = source as usize;
@@ -826,6 +848,7 @@ impl Memory {
                 if self.read32(stack) != 9 {
                     return Err("unexpected FLS index".into());
                 }
+                self.last_error = 0;
                 Ok(self.thread_value)
             }
             0x50020 => {
@@ -1480,14 +1503,7 @@ impl Memory {
                 }
                 Ok(result)
             }
-            0xf18390 => {
-                let destination = self.read32(stack);
-                let value = self.read32(stack + 4) as u8;
-                let count = self.read32(stack + 8) as usize;
-                let start = destination as usize;
-                self.bytes[start..start + count].fill(value);
-                Ok(destination)
-            }
+            0xf18390 => self.guest_memset(stack),
             0x10a7088 => {
                 let index = unsafe { TlsAlloc() };
                 if index != u32::MAX {
@@ -4079,6 +4095,53 @@ mod tests {
                 (expected, !expected, INITIAL_STACK, count)
             );
         }
+    }
+
+    #[test]
+    fn fixture_thread_slots_and_last_error() {
+        let mut m = Memory::new(false);
+        let stack = INITIAL_STACK;
+        let invoke = |m: &mut Memory, slot, args: &[u32]| {
+            for (i, &value) in args.iter().enumerate() {
+                m.write32(stack + i as u32 * 4, value);
+            }
+            m.import(slot, stack, 0).unwrap()
+        };
+        assert_eq!(invoke(&mut m, 0x10a70e0, &[123]), 0);
+        assert_eq!(invoke(&mut m, 0x10a70dc, &[]), 123);
+        assert_eq!(invoke(&mut m, 0x50010, &[9]), 0);
+        assert_eq!(invoke(&mut m, 0x10a70dc, &[]), 0);
+        assert_eq!(invoke(&mut m, 0x50020, &[9, 0x81000]), 1);
+        assert_eq!(invoke(&mut m, 0x50010, &[9]), 0x81000);
+        m.thread_set_success = false;
+        assert_eq!(invoke(&mut m, 0x50020, &[9, 0x82000]), 0);
+        assert_eq!(invoke(&mut m, 0x50010, &[9]), 0x81000);
+        assert_eq!(invoke(&mut m, 0x10a72f0, &[7, 0x83000]), 1);
+        assert_eq!(invoke(&mut m, 0x10a72ec, &[7]), 0x83000);
+        assert_eq!(invoke(&mut m, 0x10a72ec, &[8]), 0x81000);
+        m.thread_set_success = true;
+        assert_eq!(invoke(&mut m, 0x10a72f0, &[8, 0x84000]), 1);
+        assert_eq!(invoke(&mut m, 0x10a72ec, &[8]), 0x84000);
+        assert_eq!(invoke(&mut m, 0x10a72ec, &[7]), 0x83000);
+        m.write32(stack, 0xffffffff);
+        assert!(m.import(0x10a72ec, stack, 0).is_err());
+    }
+
+    #[test]
+    fn guest_memset_preserves_return_and_range() {
+        let mut m = Memory::new(false);
+        let stack = INITIAL_STACK;
+        let destination = 0x21000;
+        m.write32(stack, destination);
+        m.write32(stack + 4, 0x1234);
+        m.write32(stack + 8, 3);
+        assert_eq!(m.guest_memset(stack).unwrap(), destination);
+        assert_eq!(m.read32(destination), 0x00343434);
+        m.write32(stack, u32::MAX);
+        m.write32(stack + 8, 0);
+        assert_eq!(m.guest_memset(stack).unwrap(), u32::MAX);
+        m.write32(stack + 8, 1);
+        assert!(m.guest_memset(stack).is_err());
     }
 
     #[cfg(windows)]

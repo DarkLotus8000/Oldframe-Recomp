@@ -139,6 +139,7 @@ def original(image, initial, entropy, stop=CHECKPOINT, variant=0, previous=0xfff
     thunks.update({slot: (slot, name, argc) for slot, (name, argc) in FIXTURE_IMPORTS.items()})
     calls = []
     tls = {}
+    last_error = 0
     locks = []
     tls_allocations = []
     heap_state = {'next': 0x80000, 'attempts': 0, 'game_allocations': {}}
@@ -163,6 +164,7 @@ def original(image, initial, entropy, stop=CHECKPOINT, variant=0, previous=0xfff
         write(0x1317f18, 42)
     dirty_before = bytes(uc.mem_read(0, 0x1400000)) if dirty_memory else None
     def hook(uc, pc, size, _):
+        nonlocal last_error
         nonlocal dirty_before
         if dirty_memory and pc == 0x401140 and stop != 0x401140:
             dirty_before = bytes(uc.mem_read(0, 0x1400000))
@@ -255,6 +257,9 @@ def original(image, initial, entropy, stop=CHECKPOINT, variant=0, previous=0xfff
                     raise RuntimeError(f'unexpected original mutex name {mutex_name!r}')
                 result = 0x70005
             elif name == 'GetLastError':
+                result = last_error
+            elif name == 'SetLastError':
+                last_error = read(sp+4)
                 result = 0
             elif name == 'CloseHandle':
                 result = 1
@@ -311,10 +316,15 @@ def original(image, initial, entropy, stop=CHECKPOINT, variant=0, previous=0xfff
             elif name == 'TlsAlloc':
                 result = (0xffffffff if runtime_variant == 10 else 7) if not tls_allocations else (0xffffffff if runtime_variant == 18 else 8)
                 tls_allocations.append(result)
-            elif name == 'TlsSetValue':
+            elif name == 'TlsGetValue':
                 if read(sp+4) not in (7,8): raise RuntimeError('unexpected original TLS index')
-                result = 0 if runtime_variant == 11 else 1
-                if result: tls[read(sp+4)] = read(sp+8)
+                result = tls.get(read(sp+4), 0)
+                last_error = 0
+            elif name == 'TlsSetValue':
+                slot_index = read(sp+4)
+                if slot_index not in (7,8): raise RuntimeError('unexpected original TLS index')
+                result = int(runtime_variant != (23 if slot_index == 8 else 11))
+                if result: tls[slot_index] = read(sp+8)
             elif name in ('EncodePointer', 'DecodePointer'): result = read(sp+4) ^ STARTUP_FIXTURE_POINTER_XOR
             elif name == 'security_cookie_check':
                 if uc.reg_read(UC_X86_REG_ECX) != read(COOKIE): raise RuntimeError('original security cookie mismatch')
@@ -383,6 +393,10 @@ def original(image, initial, entropy, stop=CHECKPOINT, variant=0, previous=0xfff
             elif name == 'FlsAlloc':
                 if read(sp+4) != 0xf22d03: raise RuntimeError('unexpected FLS cleanup callback')
                 result = 0xffffffff if runtime_variant == 17 else 9
+            elif name == 'FlsGetValue':
+                if read(sp+4) != 9: raise RuntimeError('unexpected original FLS slot')
+                result = tls.get(9, 0)
+                last_error = 0
             elif name == 'FlsSetValue':
                 if read(sp+4) != 9: raise RuntimeError('unexpected FLS slot')
                 result = 0 if runtime_variant == 23 else 1
