@@ -10,17 +10,23 @@ type Result<T> = std::result::Result<T, String>;
 #[derive(Deserialize)]
 pub struct DonorIndex {
     input_path: Option<Value>,
-    functions: Vec<Donor>,
+    pub(crate) functions: Vec<Donor>,
 }
 
 #[derive(Deserialize)]
-struct Donor {
-    start: u64,
-    instruction_count: usize,
-    byte_length: usize,
-    sha256: String,
-    name: String,
-    signature: Option<String>,
+pub(crate) struct Donor {
+    pub(crate) start: u64,
+    pub(crate) instruction_count: usize,
+    pub(crate) byte_length: usize,
+    pub(crate) sha256: String,
+    pub(crate) name: String,
+    pub(crate) signature: Option<String>,
+}
+
+impl DonorIndex {
+    pub fn input_path(&self) -> Option<&str> {
+        self.input_path.as_ref().and_then(Value::as_str)
+    }
 }
 
 fn fingerprint<'a>(addresses: &[u64], decoder: &mut Decoder,

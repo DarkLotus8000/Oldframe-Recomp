@@ -102,6 +102,10 @@ impl<'a> FileMappings<'a> {
         Ok(Self { pe })
     }
 
+    pub(crate) fn region(&self, address: u64) -> Option<&'a [u8]> {
+        self.pe.region(address.checked_sub(self.pe.base)?).ok()
+    }
+
     pub(crate) fn address_bytes(&self, address: u64) -> &'a [u8] {
         let Some(rva) = address.checked_sub(self.pe.base) else { return &[]; };
         for &(start, size, offset) in &self.pe.sections {

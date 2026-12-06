@@ -37,3 +37,7 @@ path = "src/bin/cross_version_match.rs"
 [[bin]]
 name = "oldframe-discovery-frontier"
 path = "src/bin/discovery_frontier.rs"
+
+[[bin]]
+name = "oldframe-normalized-donor-match"
+path = "src/bin/normalized_donor_match.rs"
