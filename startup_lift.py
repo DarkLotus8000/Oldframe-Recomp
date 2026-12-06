@@ -763,6 +763,14 @@ IMPORTS = {0x10A7268: ('GetSystemTimeAsFileTime', 1),
            0x10A70C8: ('EnterCriticalSection', 1),
            0x10A70C4: ('LeaveCriticalSection', 1),
            0x10A72F8: ('InterlockedIncrement', 1),
+           0x10A72FC: ('InterlockedDecrement', 1),
+           0x10A7310: ('GetCPInfo', 2),
+           0x10A7314: ('GetACP', 0),
+           0x10A7318: ('GetOEMCP', 0),
+           0x10A731C: ('IsValidCodePage', 1),
+           0x10A7320: ('LCMapStringW', 6),
+           0x10A7324: ('MultiByteToWideChar', 6),
+           0x10A7334: ('GetStringTypeW', 4),
            0x10A72D4: ('GetStdHandle', 1),
            0x10A72D8: ('GetFileType', 1),
            0x10A72D0: ('SetHandleCount', 1),
@@ -1141,18 +1149,22 @@ def translate(insn):
     return lift.translate(insn)
 
 def scan_function_scope(image, root, byte_limit=AUTO_FUNCTION_BYTE_LIMIT,
-                        traversable_calls=(), stop_addresses=(),
-                        returning_call_sites=()):
+                         traversable_calls=(), stop_addresses=(),
+                         returning_call_sites=(), returning_targets=(),
+                         indirect_targets=None, function_end=None):
     """Return reachable instruction addresses and direct external boundaries."""
     base, sections = lift.pe_sections(image)
+    if indirect_targets is None:
+        indirect_targets = INDIRECT_TARGETS
     decoder = lift.Cs(lift.CS_ARCH_X86, lift.CS_MODE_32)
     decoder.detail = True
     pending, addresses, calls = [root], set(), set()
+    scope_end = root + byte_limit
     while pending:
         pc = pending.pop()
         if pc in addresses or pc in stop_addresses:
             continue
-        if pc < root or pc >= root + byte_limit:
+        if pc < root or pc >= scope_end:
             raise ValueError(f'automatic function scope escaped {root:#x} at {pc:#x}')
         section = next((s for s in sections if s[0] <= pc-base < s[0]+s[1]), None)
         if section is None:
@@ -1175,8 +1187,8 @@ def scan_function_scope(image, root, byte_limit=AUTO_FUNCTION_BYTE_LIMIT,
                     if op == 'call':
                         pending.append(following)
                     continue
-                if op == 'call' and pc in INDIRECT_TARGETS:
-                    targets = set(INDIRECT_TARGETS[pc])
+                if op == 'call' and pc in indirect_targets:
+                    targets = set(indirect_targets[pc])
                     unresolved = targets - set(traversable_calls)
                     calls.update(unresolved)
                     if not unresolved:
@@ -1185,11 +1197,14 @@ def scan_function_scope(image, root, byte_limit=AUTO_FUNCTION_BYTE_LIMIT,
                 raise ValueError(f'unresolved {op} in automatic function {root:#x} at {pc:#x}: {insn.op_str}')
             target = arg.imm
             if op == 'call':
-                if target in traversable_calls:
+                local_call = function_end is not None and root <= target < function_end
+                if local_call:
+                    pending.extend((target, following))
+                elif target in traversable_calls or target in returning_targets:
                     pending.append(following)
-                else:
+                if not local_call and target not in traversable_calls:
                     calls.add(target)
-                    if pc in returning_call_sites:
+                    if pc in returning_call_sites and target not in returning_targets:
                         pending.append(following)
             elif op == 'jmp' and target in traversable_calls:
                 pass
@@ -1208,12 +1223,14 @@ def scan_function_scope(image, root, byte_limit=AUTO_FUNCTION_BYTE_LIMIT,
     return addresses, calls
 
 def discover(image, entry, ranges, stops, imports, limit=None, indirect_targets=None,
-             auto_function_roots=(), report=None):
+             auto_function_roots=(), returning_targets=(), function_ends=None, report=None):
     if limit is None:
         limit = STARTUP_DISCOVERY_INSTRUCTION_LIMIT
     base, sections = lift.pe_sections(image)
     if indirect_targets is None:
         indirect_targets = INDIRECT_TARGETS
+    if function_ends is None:
+        function_ends = {}
     decoder = lift.Cs(lift.CS_ARCH_X86, lift.CS_MODE_32)
     decoder.detail = True
     resolved_calls = (set(imports) | set(stops) | set(XMM_BOUNDARIES)
@@ -1235,7 +1252,10 @@ def discover(image, entry, ranges, stops, imports, limit=None, indirect_targets=
                 _, boundaries = scan_function_scope(
                     image, root, traversable_calls=resolved_calls,
                     stop_addresses=function_stops,
-                    returning_call_sites=VERIFIED_RETURNING_CALL_SITES)
+                    returning_call_sites=VERIFIED_RETURNING_CALL_SITES,
+                    returning_targets=returning_targets,
+                    indirect_targets=indirect_targets,
+                    function_end=function_ends.get(root))
             except ValueError as error:
                 failed_auto[root] = str(error)
                 continue
@@ -1259,7 +1279,10 @@ def discover(image, entry, ranges, stops, imports, limit=None, indirect_targets=
             addresses, boundaries = scan_function_scope(
                 image, root, traversable_calls=resolved_calls,
                 stop_addresses=function_stops,
-                returning_call_sites=VERIFIED_RETURNING_CALL_SITES)
+                returning_call_sites=VERIFIED_RETURNING_CALL_SITES,
+                returning_targets=returning_targets,
+                indirect_targets=indirect_targets,
+                function_end=function_ends.get(root))
         except ValueError as error:
             failed_auto[root] = str(error)
             continue
@@ -1307,9 +1330,6 @@ def discover(image, entry, ranges, stops, imports, limit=None, indirect_targets=
             arg = args[0]
             blocked_auto_call = False
             if arg.type == lift.X86_OP_IMM:
-                blocked_auto_call = (op == 'call' and pc in auto_addresses
-                                     and arg.imm not in resolved_calls
-                                     and pc not in VERIFIED_RETURNING_CALL_SITES)
                 if not ((op in ('call', 'jmp') and arg.imm in imports)
                         or (op == 'call' and (arg.imm in XMM_BOUNDARIES
                                              or arg.imm in U64_DIV_BOUNDARIES
@@ -1325,6 +1345,8 @@ def discover(image, entry, ranges, stops, imports, limit=None, indirect_targets=
                 pending.extend(target for target in indirect_targets[pc] if target not in imports)
             else:
                 raise ValueError(f'unresolved {op} at {pc:#x}: {insn.op_str}')
+            if op == 'call' and pc in auto_addresses and following not in auto_addresses:
+                blocked_auto_call = True
             if op != 'jmp' and not blocked_auto_call:
                 pending.append(following)
         else:
@@ -1358,6 +1380,27 @@ def fixture_startup_code(image, indirect_targets, auto_roots):
                     auto_function_roots=tuple(root for root in auto_roots
                                               if root not in PRODUCTION_ONLY_ROOTS))
 
+def indexed_returning_functions(image, index):
+    """Use indexed instruction boundaries to identify functions with a decoded RET tail."""
+    from analysis_index import decode_address_deltas
+    base, sections = lift.pe_sections(image)
+    decoder = lift.Cs(lift.CS_ARCH_X86, lift.CS_MODE_32)
+    returning = set()
+    for function in index['functions']:
+        addresses = decode_address_deltas(function['instruction_deltas'], function['start'])
+        for pc in reversed(addresses[-16:]):
+            section = next((part for part in sections if part[0] <= pc-base < part[0]+part[1]), None)
+            if section is None:
+                continue
+            rva, size, offset = section
+            file_offset = offset + pc-base-rva
+            body = image[file_offset:file_offset+min(15, rva+size-(pc-base))]
+            insn = next(decoder.disasm(body, pc, count=1), None)
+            if insn is not None and insn.mnemonic in ('ret', 'retf'):
+                returning.add(function['start'])
+                break
+    return returning
+
 def generate_startup(image, report=None, analysis_index_path=None, analysis_expand=0,
                      analysis_cache_path=None):
     if hashlib.sha256(image).hexdigest() != DIGEST:
@@ -1368,10 +1411,14 @@ def generate_startup(image, report=None, analysis_index_path=None, analysis_expa
         raise ValueError('unexpected PE entry point')
     indirect_targets = startup_indirect_targets(image, RANGES)
     auto_roots = automatic_function_roots(image)
+    returning_targets = set()
+    function_ends = {}
     if analysis_index_path:
         from analysis_index import cached_worklist, dependency_worklist, load_index, rank_unsupported
         index = load_index(analysis_index_path, hashlib.sha256(image).hexdigest())
-        seeds = [0xCAD0A0]
+        returning_targets = indexed_returning_functions(image, index)
+        function_ends = {function['start']: function['end'] for function in index['functions']}
+        seeds = list(PRODUCTION_ONLY_ROOTS)
         excluded = (set(IMPORTS) | set(startup_stops(image))) - set(seeds)
         if analysis_cache_path:
             work, cycles, missing, cache_hit = cached_worklist(
@@ -1395,10 +1442,12 @@ def generate_startup(image, report=None, analysis_index_path=None, analysis_expa
                 'missing_index_targets': [f'{address:#010x}' for address in missing],
                 'admitted_index_functions': min(len(work), analysis_expand),
                 'dependency_cache_hit': cache_hit,
+                'returning_functions': len(returning_targets),
             }
     code = discover(image, ENTRY, RANGES, startup_stops(image), IMPORTS,
                     indirect_targets=indirect_targets,
-                    auto_function_roots=auto_roots, report=report)
+                    auto_function_roots=auto_roots, returning_targets=returning_targets,
+                    function_ends=function_ends, report=report)
     fixture_code = fixture_startup_code(image, indirect_targets, auto_roots)
     if report is not None:
         report['production_discovered_instructions'] = len(code)

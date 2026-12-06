@@ -1092,6 +1092,12 @@ impl Memory {
             stdout_handle: isize,
             stderr_handle: isize,
         }
+        #[repr(C)]
+        struct CpInfo {
+            max_character_size: u32,
+            default_character: [u8; 2],
+            lead_byte: [u8; 12],
+        }
         #[link(name = "kernel32")]
         extern "system" {
             fn GetSystemTimeAsFileTime(value: *mut u64);
@@ -1100,6 +1106,10 @@ impl Memory {
             fn GetCurrentThreadId() -> u32;
             fn GetTickCount() -> u32;
             fn GetVersion() -> u32;
+            fn GetACP() -> u32;
+            fn GetOEMCP() -> u32;
+            fn IsValidCodePage(code_page: u32) -> i32;
+            fn GetCPInfo(code_page: u32, info: *mut CpInfo) -> i32;
             fn GetStartupInfoW(value: *mut StartupInfoW);
             fn GetStdHandle(kind: u32) -> isize;
             fn GetFileType(handle: isize) -> u32;
@@ -1111,6 +1121,14 @@ impl Memory {
                                    source_length: i32, destination: *mut u8,
                                    destination_length: i32, default_character: *const u8,
                                    used_default: *mut i32) -> i32;
+            fn MultiByteToWideChar(code_page: u32, flags: u32, source: *const u8,
+                                   source_length: i32, destination: *mut u16,
+                                   destination_length: i32) -> i32;
+            fn LCMapStringW(locale: u32, flags: u32, source: *const u16,
+                            source_length: i32, destination: *mut u16,
+                            destination_length: i32) -> i32;
+            fn GetStringTypeW(info_type: u32, source: *const u16,
+                              source_length: i32, character_types: *mut u16) -> i32;
             fn GetModuleHandleW(name: *const u16) -> isize;
             fn GetProcAddress(module: isize, name: *const u8) -> *const std::ffi::c_void;
             fn HeapSetInformation(heap: isize, class: u32, value: *const u8, size: usize) -> i32;
@@ -1271,6 +1289,81 @@ impl Memory {
                 }
                 if used_address != 0 {
                     self.write32(used_address, used_default as u32);
+                }
+                Ok(result as u32)
+            }
+            0x10a7324 => {
+                let source_address = self.read32(stack + 8);
+                let source_length = self.read32(stack + 12) as i32;
+                let destination_address = self.read32(stack + 16);
+                let destination_length = self.read32(stack + 20) as i32;
+                let byte_count = if source_length < 0 {
+                    let mut count = 0usize;
+                    while self.read8(source_address + count as u32) != 0 { count += 1; }
+                    count + 1
+                } else {
+                    source_length as usize
+                };
+                let source = self.bytes[source_address as usize..source_address as usize + byte_count].to_vec();
+                let mut destination = vec![0u16; destination_length.max(0) as usize];
+                let result = unsafe {
+                    MultiByteToWideChar(
+                        self.read32(stack), self.read32(stack + 4), source.as_ptr(), source_length,
+                        if destination_address == 0 { std::ptr::null_mut() } else { destination.as_mut_ptr() },
+                        destination_length,
+                    )
+                };
+                if result > 0 && destination_address != 0 {
+                    for (index, value) in destination[..result as usize].iter().enumerate() {
+                        self.write16(destination_address + index as u32 * 2, u32::from(*value));
+                    }
+                }
+                Ok(result as u32)
+            }
+            0x10a7320 => {
+                let source_address = self.read32(stack + 8);
+                let source_length = self.read32(stack + 12) as i32;
+                let destination_address = self.read32(stack + 16);
+                let destination_length = self.read32(stack + 20) as i32;
+                let word_count = if source_length < 0 {
+                    let mut count = 0usize;
+                    while self.read16(source_address + count as u32 * 2) != 0 { count += 1; }
+                    count + 1
+                } else {
+                    source_length as usize
+                };
+                let source: Vec<u16> = (0..word_count)
+                    .map(|index| self.read16(source_address + index as u32 * 2) as u16).collect();
+                let mut destination = vec![0u16; destination_length.max(0) as usize];
+                let result = unsafe {
+                    LCMapStringW(
+                        self.read32(stack), self.read32(stack + 4), source.as_ptr(), source_length,
+                        if destination_address == 0 { std::ptr::null_mut() } else { destination.as_mut_ptr() },
+                        destination_length,
+                    )
+                };
+                if result > 0 && destination_address != 0 {
+                    for (index, value) in destination[..result as usize].iter().enumerate() {
+                        self.write16(destination_address + index as u32 * 2, u32::from(*value));
+                    }
+                }
+                Ok(result as u32)
+            }
+            0x10a7334 => {
+                let source_address = self.read32(stack + 4);
+                let source_length = self.read32(stack + 8) as i32;
+                let destination_address = self.read32(stack + 12);
+                let source: Vec<u16> = (0..source_length.max(0) as usize)
+                    .map(|index| self.read16(source_address + index as u32 * 2) as u16).collect();
+                let mut character_types = vec![0u16; source.len()];
+                let result = unsafe {
+                    GetStringTypeW(self.read32(stack), source.as_ptr(), source_length,
+                                   character_types.as_mut_ptr())
+                };
+                if result != 0 {
+                    for (index, value) in character_types.into_iter().enumerate() {
+                        self.write16(destination_address + index as u32 * 2, u32::from(value));
+                    }
                 }
                 Ok(result as u32)
             }
@@ -1468,6 +1561,26 @@ impl Memory {
                 let flags = self.read32(stack + 4);
                 let size = self.read32(stack + 8);
                 self.production_allocate(size, flags & 8 != 0)
+            }
+            0x10a7314 => Ok(unsafe { GetACP() }),
+            0x10a7318 => Ok(unsafe { GetOEMCP() }),
+            0x10a731c => Ok(unsafe { IsValidCodePage(self.read32(stack)) } as u32),
+            0x10a7310 => {
+                let destination = self.read32(stack + 4);
+                let mut info = CpInfo {
+                    max_character_size: 0,
+                    default_character: [0; 2],
+                    lead_byte: [0; 12],
+                };
+                let result = unsafe { GetCPInfo(self.read32(stack), &mut info) };
+                if result != 0 {
+                    self.write32(destination, info.max_character_size);
+                    for (offset, value) in info.default_character.into_iter()
+                        .chain(info.lead_byte).enumerate() {
+                        self.write8(destination + 4 + offset as u32, u32::from(value));
+                    }
+                }
+                Ok(result as u32)
             }
             _ => Err(format!("unimplemented production import slot {slot:#x}")),
         }

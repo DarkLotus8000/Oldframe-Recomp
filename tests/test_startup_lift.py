@@ -281,6 +281,24 @@ class DiscoveryTests(unittest.TestCase):
         self.assertIn(0x401005, addresses)
         self.assertEqual(boundaries, {0x401010})
 
+    def test_indexed_return_target_keeps_caller_continuation_and_boundary(self):
+        code = bytearray(b'\x90' * 0x30)
+        code[0:6] = bytes.fromhex('e80b000000c3')
+        code[0x10:0x16] = bytes.fromhex('e8eb0f0000c3')
+        addresses, boundaries = scan_function_scope(
+            pe(code), 0x401000, 0x100, returning_targets=(0x401010,))
+        self.assertIn(0x401005, addresses)
+        self.assertEqual(boundaries, {0x401010})
+
+    def test_indexed_function_bounds_admit_local_call_labels(self):
+        code = bytearray(b'\x90' * 0x20)
+        code[0:6] = bytes.fromhex('e80b000000c3')
+        code[0x10] = 0xc3
+        addresses, boundaries = scan_function_scope(
+            pe(code), 0x401000, function_end=0x401011)
+        self.assertEqual(addresses, {0x401000, 0x401005, 0x401010})
+        self.assertEqual(boundaries, set())
+
     def test_discovery_report_separates_translation_from_execution_verification(self):
         report = {}
         found = discover(pe(bytes.fromhex('31c0c3')), 0x401000,
