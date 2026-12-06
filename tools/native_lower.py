@@ -133,7 +133,7 @@ def batch(image, base, mappings, addresses, classification=False, import_slots=(
     imports = import_array(tuple(import_slots))
     lib = library()
     output_type = ctypes.c_uint8 if classification else Lowered
-    output = (output_type * len(values))()
+    output = (output_type * len(inputs))()
     call = lib.classify_batch if classification else lib.lower_batch
     call(ctypes.c_char_p(image), len(image), base, sections, len(sections),
          inputs, len(inputs), imports, len(imports), output)
