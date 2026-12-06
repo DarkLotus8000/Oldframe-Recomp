@@ -4,7 +4,7 @@ use std::ffi::c_void;
 const LIMIT: usize = 0x2000000;
 type Hook = unsafe extern "C" fn(*mut c_void, u64, u32, *mut c_void);
 
-struct Trace {
+pub(crate) struct Trace {
     seen: Vec<u64>,
     events: Vec<u64>,
     addresses: Vec<u64>,
@@ -12,7 +12,7 @@ struct Trace {
 }
 
 #[no_mangle]
-unsafe extern "C" fn trace_new(events: *const u64, count: usize, callback: Hook) -> *mut Trace {
+pub(crate) unsafe extern "C" fn trace_new(events: *const u64, count: usize, callback: Hook) -> *mut Trace {
     let mut trace = Box::new(Trace {
         seen: vec![0; LIMIT / 64],
         events: vec![0; LIMIT / 64],
@@ -30,7 +30,7 @@ unsafe extern "C" fn trace_new(events: *const u64, count: usize, callback: Hook)
 }
 
 #[no_mangle]
-unsafe extern "C" fn trace_hook(engine: *mut c_void, pc: u64, size: u32, user: *mut c_void) {
+pub(crate) unsafe extern "C" fn trace_hook(engine: *mut c_void, pc: u64, size: u32, user: *mut c_void) {
     let trace = &mut *user.cast::<Trace>();
     if pc >= LIMIT as u64 {
         // Preserve exact tracing even if the guest mapping changes later.
@@ -50,13 +50,43 @@ unsafe extern "C" fn trace_hook(engine: *mut c_void, pc: u64, size: u32, user: *
 }
 
 #[no_mangle]
-unsafe extern "C" fn trace_addresses(trace: *const Trace, count: *mut usize) -> *const u64 {
+pub(crate) unsafe extern "C" fn trace_addresses(trace: *const Trace, count: *mut usize) -> *const u64 {
     let trace = &*trace;
     *count = trace.addresses.len();
     trace.addresses.as_ptr()
 }
 
 #[no_mangle]
-unsafe extern "C" fn trace_free(trace: *mut Trace) {
+pub(crate) unsafe extern "C" fn trace_free(trace: *mut Trace) {
     drop(Box::from_raw(trace));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ptr;
+
+    unsafe extern "C" fn record(engine:*mut c_void,pc:u64,_size:u32,_data:*mut c_void){
+        (*engine.cast::<Vec<u64>>()).push(pc);
+    }
+
+    #[test]
+    fn trace_keeps_unique_coverage_and_repeated_events(){
+        let events=[0x1005,0x1009];
+        let mut observed=Vec::<u64>::new();
+        unsafe {
+            let trace=trace_new(events.as_ptr(),events.len(),record);
+            assert!(!trace.is_null());
+            for pc in [0x1000,0x1005,0x1006,0x1005,0x1006,0x1005,0x1006,0x1008,0x1009]{
+                trace_hook((&mut observed as *mut Vec<u64>).cast(),pc,1,trace.cast());
+            }
+            let mut count=0;
+            let addresses=std::slice::from_raw_parts(trace_addresses(trace,&mut count),count).to_vec();
+            trace_free(trace);
+            assert_eq!(addresses,[0x1000,0x1005,0x1006,0x1008,0x1009]);
+            assert_eq!(observed,[0x1005,0x1005,0x1005,0x1009]);
+            let invalid=[LIMIT as u64];
+            assert_eq!(trace_new(invalid.as_ptr(),1,record),ptr::null_mut());
+        }
+    }
 }

@@ -197,6 +197,66 @@ mod native {
         }
     }
 
+
+    #[cfg(test)]
+    mod trace_tests {
+        use super::*;
+        use crate::startup_trace::{trace_new,trace_hook,trace_addresses,trace_free};
+        use std::{cell::RefCell,collections::BTreeSet};
+
+        type Read=unsafe extern "C" fn(Handle,i32,*mut c_void)->Status;
+        struct State {
+            read:Read,
+            stop:Stop,
+            events:Vec<(u64,u32)>,
+            error:Status,
+        }
+        thread_local! {static STATE:RefCell<Option<State>>=const{RefCell::new(None)};}
+
+        unsafe extern "C" fn record(engine:Handle,pc:u64,_size:u32,_data:*mut c_void){
+            STATE.with(|slot|{
+                if let Some(state)=slot.borrow_mut().as_mut(){
+                    if pc==0x1005{
+                        let mut eax=0u32;
+                        let status=(state.read)(engine,GPRS[0],(&mut eax as *mut u32).cast());
+                        if status!=0 {state.error=status;(state.stop)(engine);}
+                        else {state.events.push((pc,eax));}
+                    }else if pc==0x1009{
+                        state.error=(state.stop)(engine);
+                    }
+                }
+            });
+        }
+
+        #[test]
+        fn native_trace_matches_original_x86_loop(){
+            let Some(path)=std::env::var_os("UNICORN_DLL")else{return;};
+            let api=Unicorn::load(Path::new(&path)).unwrap();
+            let uc=api.engine().unwrap();
+            uc.map(0x1000,0x1000).unwrap();
+            uc.write(0x1000,&[0xb9,3,0,0,0,0x40,0xe2,0xfd,0x90,0x90]).unwrap();
+            let events=[0x1005,0x1009];
+            STATE.with(|slot|*slot.borrow_mut()=Some(State{read:api.reg_read,stop:api.stop,events:vec![],error:0}));
+            let trace=unsafe{trace_new(events.as_ptr(),events.len(),record)};
+            assert!(!trace.is_null());
+            let mut hook=0;
+            let status=unsafe{(api.hook)(uc.handle,&mut hook,4,trace_hook as *const () as *mut c_void,trace.cast(),1,0)};
+            api.check(status).unwrap();
+            let status=unsafe{(api.start)(uc.handle,0x1000,0x1fff,0,100)};
+            let eax=uc.get32(GPRS[0]).unwrap();
+            let mut count=0;
+            let coverage=unsafe{let addresses=trace_addresses(trace,&mut count);std::slice::from_raw_parts(addresses,count).iter().copied().collect::<BTreeSet<_>>()};
+            drop(uc);
+            unsafe{trace_free(trace);}
+            let state=STATE.with(|slot|slot.borrow_mut().take().unwrap());
+            api.check(status).unwrap();
+            api.check(state.error).unwrap();
+            assert_eq!(coverage,BTreeSet::from([0x1000,0x1005,0x1006,0x1008,0x1009]));
+            assert_eq!(state.events,[(0x1005,0),(0x1005,1),(0x1005,2)]);
+            assert_eq!(eax,3);
+        }
+    }
+
     struct Access {outside:Option<(u64,i32)>,stop:Stop}
     unsafe extern "C" fn check_access(uc:Handle,_kind:i32,address:u64,size:i32,_value:i64,data:*mut c_void) {
         let access=&mut *data.cast::<Access>();

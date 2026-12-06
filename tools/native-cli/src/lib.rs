@@ -6,6 +6,9 @@ pub mod executable_gaps;
 pub mod ir_probe;
 mod probe_vectors;
 mod unicorn_probe;
+#[cfg(test)]
+#[path = "../../startup_trace.rs"]
+mod startup_trace;
 pub mod probe_run;
 pub mod lua_api_evidence;
 pub mod lua_xrefs;
