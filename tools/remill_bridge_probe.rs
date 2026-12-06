@@ -15,6 +15,18 @@ struct Memory {
 }
 
 impl Memory {
+    fn read8(&self, address: u32) -> u32 {
+        u32::from(__remill_read_memory_8(self, address))
+    }
+
+    fn read16(&self, address: u32) -> u32 {
+        u32::from(__remill_read_memory_16(self, address))
+    }
+
+    fn read32(&self, address: u32) -> u32 {
+        __remill_read_memory_32(self, address)
+    }
+
     fn offset(address: u32, width: usize) -> usize {
         match address.checked_sub(BASE) {
             Some(offset) if offset as usize <= SIZE - width => offset as usize,
@@ -66,6 +78,11 @@ extern "C" fn oldframe_native_callee(regs: &mut [u32; 8], memory: &Memory) -> u3
     let return_pc = __remill_read_memory_32(memory, regs[4]);
     regs[4] = regs[4].wrapping_add(4);
     return_pc
+}
+
+#[no_mangle]
+extern "C" fn oldframe_native_leaf(pc: u32, regs: &mut [u32; 8], memory: &Memory) -> u32 {
+    native_leaf(pc, regs, memory)
 }
 
 extern "C" {

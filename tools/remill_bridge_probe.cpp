@@ -7,8 +7,6 @@
 static_assert(sizeof(void *) == 4 && sizeof(addr_t) == 4, "requires x86 host and guest");
 static_assert(sizeof(State) >= PROBE_STATE_BYTES, "state smaller than LLVM parameter contract");
 static_assert(alignof(State) >= PROBE_STATE_ALIGN, "state alignment below LLVM parameter contract");
-#include "dispatch.inc"
-
 static void write_gprs(State &state, const uint32_t *regs) {
     state.gpr.rax.dword = regs[0];
     state.gpr.rcx.dword = regs[1];
@@ -32,6 +30,21 @@ static void read_gprs(const State &state, uint32_t *regs) {
 }
 
 extern "C" uint32_t oldframe_native_callee(uint32_t *regs, Memory *memory);
+extern "C" uint32_t oldframe_native_leaf(uint32_t pc, uint32_t *regs, Memory *memory);
+
+static Memory *dispatch_native_leaf(State &state, addr_t pc, Memory *memory,
+                                    addr_t entry, addr_t expected_return) {
+    if (pc != entry) std::abort();
+    uint32_t regs[8];
+    read_gprs(state, regs);
+    uint32_t return_pc = oldframe_native_leaf(pc, regs, memory);
+    if (return_pc != expected_return) std::abort();
+    write_gprs(state, regs);
+    state.gpr.rip.dword = return_pc;
+    return memory;
+}
+
+#include "dispatch.inc"
 
 // The lifted CALL has already pushed the guest return address. Execute the
 // native Rust callee against the same state and pop that address once.

@@ -3,7 +3,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from tools.remill_bridge_probe import entry_signature, register_only, native_steps, clang_version, lift_synthetic, dispatch_source, bounded_memory_operand, xmm_words, CALL_PC, CALL_BODY, CALLEE_PC
+from tools.remill_bridge_probe import entry_signature, register_only, native_steps, clang_version, lift_synthetic, dispatch_source, bounded_memory_operand, xmm_words, CALL_PC, CALL_BODY, CALLEE_PC, leaf_function
 
 class RemillBridgeProbeTests(unittest.TestCase):
     def test_entry_signature_requires_ordinary_c_abi(self):
@@ -47,6 +47,19 @@ class RemillBridgeProbeTests(unittest.TestCase):
         self.assertIn("fn native_callee(", source)
         self.assertIn("r[0] = r[1];", source)
         self.assertIn("r[0] = !r[0];", source)
+
+    def test_leaf_admission_uses_existing_ir(self):
+        root = 0x501000
+        body = bytes.fromhex("8b4104c20400")
+        rows = [[root, 3, ["rust", "r.eax = m.read32(r.ecx.wrapping_add(0x4u32));"]],
+                [root + 3, 3, ["ret", 4]]]
+        blocks = [[root, root + len(body), "fully_supported", [], rows]]
+        leaf = leaf_function(root, blocks, body)
+        self.assertEqual(leaf["cleanup"], 4)
+        self.assertEqual(leaf["memory"], {"base": "ecx", "disp": 4})
+        self.assertIn("leaf_501000", native_steps([leaf]))
+        rows[0][2] = ["rust", "r.eax = 0;"]
+        self.assertIsNone(leaf_function(root, blocks, body))
 
     def test_synthetic_call_target(self):
         self.assertEqual(CALL_BODY[0], 0xe8)
