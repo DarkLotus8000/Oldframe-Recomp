@@ -7,7 +7,8 @@ from tempfile import TemporaryDirectory
 from capstone import Cs, CS_ARCH_X86, CS_MODE_32
 from startup_lift import translate
 
-from tools.native_ir_probe import compare, flag_mask, rust_source, run_probe, test_inputs, shift_count, shift_inputs
+from tools.native_ir_probe import (compare, flag_mask, rust_source, run_probe, test_inputs,
+                                   shift_count, shift_inputs, memory_operand, memory_inputs, MEMORY_BASE)
 
 class NativeIrProbeTests(unittest.TestCase):
     def test_comparison_preserves_modeled_flags(self):
@@ -80,6 +81,41 @@ class NativeIrProbeTests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             failures, _ = run_probe(cases, list(shift_inputs(96, 0x51)), Path(directory))
         self.assertEqual(failures, [], msg=str(failures[:1]))
+
+    def test_memory_inputs_cover_base_index_and_stack(self):
+        decoder = Cs(CS_ARCH_X86, CS_MODE_32)
+        decoder.detail = True
+        for body in ("8b448bf0", "8b048500000000", "8b0480", "8b442404", "ff742404", "c9"):
+            insn = next(decoder.disasm(bytes.fromhex(body), 0x401000))
+            spec = memory_operand(insn)
+            self.assertIsNotNone(spec)
+            case = {"mnemonic": insn.mnemonic, "memory": spec}
+            for values, _ in memory_inputs(case, list(test_inputs(40, 81))):
+                regs = dict(zip(("eax", "ecx", "edx", "ebx", "esp", "ebp", "esi", "edi"), values))
+                if spec.get("base") or spec.get("index"):
+                    address = (regs.get(spec.get("base"), 0) + regs.get(spec.get("index"), 0) *
+                               spec["scale"] + spec["disp"]) & 0xffffffff
+                    self.assertTrue(MEMORY_BASE <= address < MEMORY_BASE + 252)
+                if spec["stack"]:
+                    self.assertTrue(MEMORY_BASE + 4 <= values[4] < MEMORY_BASE + 252)
+
+    @unittest.skipUnless(shutil.which("rustc") and importlib.util.find_spec("unicorn"),
+                         "requires rustc and Unicorn")
+    def test_memory_probe_compares_actual_memory_and_registers(self):
+        decoder = Cs(CS_ARCH_X86, CS_MODE_32)
+        decoder.detail = True
+        cases = []
+        for body in ("8b448bf0", "88442404", "6601442404", "50", "58", "c9", "8d448bf0"):
+            insn = next(decoder.disasm(bytes.fromhex(body), 0x401000))
+            cases.append({"address": insn.address, "bytes": body, "mnemonic": insn.mnemonic,
+                          "form": insn.mnemonic, "lines": translate(insn), "memory": memory_operand(insn)})
+        inputs = list(test_inputs(40, 81))
+        with TemporaryDirectory() as directory:
+            failures, _ = run_probe(cases, inputs, Path(directory), memory=True)
+            self.assertEqual(failures, [], msg=str(failures[:1]))
+            wrong = {**cases[1], "lines": []}
+            failures, _ = run_probe([wrong], inputs, Path(directory), memory=True)
+        self.assertIn("memory", failures[0]["first_divergence"]["differences"])
 
 if __name__ == "__main__":
     unittest.main()

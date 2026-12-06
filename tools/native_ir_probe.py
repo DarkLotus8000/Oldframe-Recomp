@@ -11,7 +11,7 @@ from pathlib import Path
 from time import perf_counter
 
 from capstone import Cs, CS_ARCH_X86, CS_MODE_32
-from capstone.x86 import X86_OP_IMM, X86_OP_REG
+from capstone.x86 import X86_OP_IMM, X86_OP_REG, X86_OP_MEM
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -31,6 +31,10 @@ SAFE_OPS = {"mov", "movzx", "movsx", "not", "cdq", "cld", "std", "nop",
             "xor", "test", "imul", "setb", "setne", "sete", "cmovae"}
 
 SHIFT_OPS = {"shl", "shr", "sar", "shld", "shrd"}
+STACK_OPS = {"push", "pop", "leave"}
+MEMORY_OPS = SAFE_OPS | SHIFT_OPS | STACK_OPS | {"lea"}
+MEMORY_BASE = 0x20800
+MEMORY_SIZE = 256
 
 def flag_mask(mnemonic, count=None):
     if mnemonic == "imul":
@@ -47,12 +51,63 @@ def shift_count(insn):
         return "cl"
     raise ValueError(f"unsupported shift count at {insn.address:#x}")
 
+def memory_operand(insn):
+    """Select bounded 32-bit addressing; leave segment and absolute cases for later."""
+    operands = [arg for arg in insn.operands if arg.type == X86_OP_MEM]
+    if insn.mnemonic in STACK_OPS:
+        if 0x66 in insn.prefix or any(arg.size != 4 for arg in insn.operands):
+            return None
+    elif len(operands) != 1:
+        return None
+    if not operands:
+        return {"stack": True}
+    if len(operands) != 1 or operands[0].size not in (1, 2, 4):
+        return None
+    mem = operands[0].mem
+    base = insn.reg_name(mem.base) if mem.base else None
+    index = insn.reg_name(mem.index) if mem.index else None
+    if mem.segment or not (base or index) or insn.addr_size != 4:
+        return None
+    if any(reg is not None and reg not in REGISTERS for reg in (base, index)):
+        return None
+    if insn.mnemonic in STACK_OPS and (index == "esp" or base == "esp" and (index or abs(mem.disp) > 32)):
+        return None
+    return {"base": base, "index": index, "scale": mem.scale, "disp": mem.disp,
+            "stack": insn.mnemonic in STACK_OPS}
+
+def memory_inputs(case, inputs):
+    spec = case["memory"]
+    for i, (original, flags) in enumerate(inputs):
+        values = original.copy()
+        values[4] = MEMORY_BASE + 48 + i % 16
+        if case["mnemonic"] == "leave":
+            values[5] = MEMORY_BASE + 80 + i % 16
+        base, index = spec.get("base"), spec.get("index")
+        if base or index:
+            target = MEMORY_BASE + 144 + i % 16
+            displacement, scale = spec["disp"], spec["scale"]
+            if spec["stack"] and base == "esp":
+                pass  # Both stack and explicit operand stay in the same window.
+            elif base and base == index:
+                values[REGISTERS.index(base)] = ((target - displacement) // (1 + scale)) & 0xffffffff
+            elif base:
+                index_value = values[REGISTERS.index(index)] if index else 0
+                values[REGISTERS.index(base)] = (target - displacement - index_value * scale) & 0xffffffff
+            else:
+                values[REGISTERS.index(index)] = ((target - displacement) // scale) & 0xffffffff
+        yield values, flags
+
+def memory_bytes(seed):
+    if seed in (0, 1):
+        return bytes([255 * seed]) * MEMORY_SIZE
+    return bytes((offset * 37 + seed * 53) & 255 for offset in range(MEMORY_SIZE))
+
 def select_cases(image, ir, limit, per_form, group="integer"):
     base, sections = pe_sections(image)
     decoder = Cs(CS_ARCH_X86, CS_MODE_32)
     decoder.detail = True
     manifest = json.loads((ir / "manifest.json").read_text(encoding="utf-8"))
-    mnemonics = SHIFT_OPS if group == "shifts" else SAFE_OPS
+    mnemonics = SHIFT_OPS if group == "shifts" else MEMORY_OPS if group == "memory" else SAFE_OPS
     examined = set()
     forms = Counter()
     cases = []
@@ -66,7 +121,7 @@ def select_cases(image, ir, limit, per_form, group="integer"):
                     if operation[0] != "rust":
                         continue
                     lines = operation[1:]
-                    if any("m." in line or "xmm" in line or "x87_" in line for line in lines):
+                    if any("xmm" in line or "x87_" in line or (group != "memory" and "m." in line) for line in lines):
                         continue
                     rva = address - base
                     body = next((image[offset + rva - start:offset + rva - start + size]
@@ -78,15 +133,28 @@ def select_cases(image, ir, limit, per_form, group="integer"):
                     insn = next(decoder.disasm(body, address, count=1), None)
                     if insn is None or insn.size != size or insn.mnemonic not in mnemonics:
                         continue
-                    if any(arg.type not in (X86_OP_REG, X86_OP_IMM)
+                    allowed = (X86_OP_REG, X86_OP_IMM, X86_OP_MEM) if group == "memory" else (X86_OP_REG, X86_OP_IMM)
+                    if any(arg.type not in allowed
                            or arg.type == X86_OP_REG and insn.reg_name(arg.reg) not in GPR_NAMES
                            for arg in insn.operands):
                         continue
                     form = insn.mnemonic + " " + ",".join(
-                        ("reg" if arg.type == X86_OP_REG else "imm") + str(arg.size * 8)
+                        {X86_OP_REG: "reg", X86_OP_IMM: "imm", X86_OP_MEM: "mem"}[arg.type] + str(arg.size * 8)
                         for arg in insn.operands)
                     extra = {}
-                    if group == "shifts":
+                    if group == "memory":
+                        spec = memory_operand(insn)
+                        if spec is None:
+                            continue
+                        extra["memory"] = spec
+                        mode = ("base+index" if spec.get("base") and spec.get("index") else
+                                "base" if spec.get("base") else "index" if spec.get("index") else "implicit")
+                        form += " " + mode
+                        if insn.mnemonic == "pop" and insn.op_str == "esp":
+                            form += " esp"
+                        if spec["stack"] and spec.get("base") == "esp":
+                            form += " esp-base"
+                    if insn.mnemonic in SHIFT_OPS:
                         if insn.operands[0].size != 4:
                             continue
                         count = shift_count(insn)
@@ -102,14 +170,33 @@ def select_cases(image, ir, limit, per_form, group="integer"):
                         return cases
     return cases
 
-def rust_source(cases):
+def rust_source(cases, memory=False):
     fields = ", ".join(f"{reg}: u32" for reg in REGISTERS)
     flags = ", ".join(f"{flag}: bool" for flag in FLAGS)
     lines = ["// Generated from local native IR; do not edit.",
              "use std::io::{self, BufRead};",
-             f"struct Registers {{ {fields}, {flags} }}",
-             "#[allow(unused_variables, unused_mut, unused_assignments, unused_parens)]",
-             "fn execute(r: &mut Registers, id: usize) {", "match id {"]
+             f"struct Registers {{ {fields}, {flags} }}"]
+    if memory:
+        lines += ["use std::convert::TryInto;",
+                  f"struct Memory {{ bytes: [u8; {MEMORY_SIZE}] }}",
+                  "#[allow(dead_code)]",
+                  "impl Memory {",
+                  "fn new(seed: u32) -> Self {",
+                  f"Self {{ bytes: std::array::from_fn(|i| if seed < 2 {{ (seed * 255) as u8 }} else {{ (i as u32 * 37 + seed * 53) as u8 }}) }}",
+                  "}",
+                  f"fn offset(address: u32) -> usize {{ address.checked_sub({MEMORY_BASE:#x}).unwrap() as usize }}"]
+        for width in (8, 16, 32):
+            size = width // 8
+            lines += [f"fn read{width}(&self, address: u32) -> u32 {{",
+                      "let offset = Self::offset(address);",
+                      f"u{width}::from_le_bytes(self.bytes[offset..offset+{size}].try_into().unwrap()) as u32", "}",
+                      f"fn write{width}(&mut self, address: u32, value: u32) {{",
+                      "let offset = Self::offset(address);",
+                      f"self.bytes[offset..offset+{size}].copy_from_slice(&(value as u{width}).to_le_bytes());", "}"]
+        lines.append("}")
+    params = "r: &mut Registers, m: &mut Memory, id: usize" if memory else "r: &mut Registers, id: usize"
+    lines += ["#[allow(unused_variables, unused_mut, unused_assignments, unused_parens)]",
+              f"fn execute({params}) {{", "match id {"]
     for number, case in enumerate(cases):
         lines += [f"{number} => {{", *case["lines"], "},"]
     lines += ['_ => panic!("unknown test case"),', "}", "}", "fn main() {",
@@ -119,10 +206,18 @@ def rust_source(cases):
               "let flags = values[9];", "let mut r = Registers {"]
     lines += [f"{reg}: values[{i + 1}]," for i, reg in enumerate(REGISTERS)]
     lines += [f"{flag}: flags & {mask:#x} != 0," for flag, mask in FLAGS.items()]
-    lines += ["};", "execute(&mut r, values[0] as usize);",
-              "let flags = " + " | ".join(f"((r.{name} as u32) * {mask:#x})" for name, mask in FLAGS.items()) + ";",
-              'println!("{} {} {} {} {} {} {} {} {}", ' + ", ".join(f"r.{reg}" for reg in REGISTERS) + ", flags);",
-              "}", "}"]
+    lines.append("};")
+    if memory:
+        lines += ["let mut m = Memory::new(values[10]);", "execute(&mut r, &mut m, values[0] as usize);"]
+    else:
+        lines.append("execute(&mut r, values[0] as usize);")
+    lines.append("let flags = " + " | ".join(f"((r.{name} as u32) * {mask:#x})" for name, mask in FLAGS.items()) + ";")
+    printer = "print" if memory else "println"
+    lines.append(f'{printer}!("{{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}}", ' +
+                 ", ".join(f"r.{reg}" for reg in REGISTERS) + ", flags);")
+    if memory:
+        lines += ['for byte in m.bytes { print!(" {}", byte); }', 'println!();']
+    lines += ["}", "}"]
     return "\n".join(lines) + "\n"
 
 def test_inputs(count, seed):
@@ -145,8 +240,8 @@ def shift_inputs(count, seed):
         values[1] = (values[1] & ~31) | (i & 31)
         yield values, flags
 
-def original_results(case, inputs):
-    from unicorn import Uc, UC_ARCH_X86, UC_MODE_32
+def original_results(case, inputs, memory=False):
+    from unicorn import Uc, UC_ARCH_X86, UC_MODE_32, UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE
     from unicorn.x86_const import (UC_X86_REG_EAX, UC_X86_REG_ECX, UC_X86_REG_EDX, UC_X86_REG_EBX,
                                    UC_X86_REG_ESP, UC_X86_REG_EBP, UC_X86_REG_ESI, UC_X86_REG_EDI,
                                    UC_X86_REG_EFLAGS, UC_X86_REG_EIP)
@@ -158,16 +253,26 @@ def original_results(case, inputs):
     page = address & ~0xfff
     uc.mem_map(page, 0x2000)
     uc.mem_write(address, body)
+    if memory:
+        uc.mem_map(MEMORY_BASE & ~0xfff, 0x1000)
+        def check_access(_uc, _access, addr, size, _value, _data):
+            if not MEMORY_BASE <= addr < addr + size <= MEMORY_BASE + MEMORY_SIZE:
+                raise ValueError(f"reference memory access outside probe window: {addr:#x}+{size}")
+        uc.hook_add(UC_HOOK_MEM_READ | UC_HOOK_MEM_WRITE, check_access)
     results = []
-    for values, flags in inputs:
+    for i, (values, flags) in enumerate(inputs):
+        if memory:
+            uc.mem_write(MEMORY_BASE, memory_bytes(i))
         for reg, value in zip(registers, values, strict=True):
             uc.reg_write(reg, value)
         uc.reg_write(UC_X86_REG_EFLAGS, flags | 2)
         uc.emu_start(address, address + len(body), count=1)
         if uc.reg_read(UC_X86_REG_EIP) != address + len(body):
             raise ValueError(f"unexpected original next PC at {address:#x}")
-        results.append([uc.reg_read(reg) for reg in registers] +
-                       [uc.reg_read(UC_X86_REG_EFLAGS) & MODELED_FLAGS])
+        result = [uc.reg_read(reg) for reg in registers] + [uc.reg_read(UC_X86_REG_EFLAGS) & MODELED_FLAGS]
+        if memory:
+            result.extend(uc.mem_read(MEMORY_BASE, MEMORY_SIZE))
+        results.append(result)
     return results
 
 def compare(case, expected, actual, initial_registers=None):
@@ -179,13 +284,15 @@ def compare(case, expected, actual, initial_registers=None):
                    if left != right]
     differences += [name for name, bit in FLAGS.items()
                     if mask & bit and (expected[8] ^ actual[8]) & bit]
+    if expected[9:] != actual[9:]:
+        differences.append("memory")
     return differences
 
-def run_probe(cases, inputs, directory):
+def run_probe(cases, inputs, directory, memory=False):
     directory.mkdir(parents=True, exist_ok=True)
     source = directory / "probe.rs"
     binary = directory / ("probe.exe" if sys.platform == "win32" else "probe")
-    rendered = rust_source(cases)
+    rendered = rust_source(cases, memory)
     compiler = subprocess.check_output(["rustc", "--version", "--verbose"], text=True)
     key = content_digest([rendered, compiler, "-O"])
     stamp = directory / "probe.sha256"
@@ -193,11 +300,12 @@ def run_probe(cases, inputs, directory):
         source.write_text(rendered, encoding="utf-8")
         subprocess.run(["rustc", "-O", str(source), "-o", str(binary)], check=True)
         stamp.write_text(key + "\n")
-    data = "".join(" ".join(map(str, [i, *values, flags])) + "\n"
-                   for i in range(len(cases)) for values, flags in inputs)
+    batches = [list(memory_inputs(case, inputs)) if memory else inputs for case in cases]
+    data = "".join(" ".join(map(str, [i, *values, flags, *([j] if memory else [])])) + "\n"
+                   for i, batch in enumerate(batches) for j, (values, flags) in enumerate(batch))
     completed = subprocess.run([str(binary.resolve())], input=data, capture_output=True, text=True, check=True)
     actual = [[int(value) for value in line.split()] for line in completed.stdout.splitlines()]
-    if len(actual) != len(cases) * len(inputs) or any(len(row) != 9 for row in actual):
+    if len(actual) != len(cases) * len(inputs) or any(len(row) != 9 + (MEMORY_SIZE if memory else 0) for row in actual):
         raise ValueError("unexpected Rust probe output")
     failures = []
     by_form = defaultdict(lambda: {"instructions": 0, "cases": 0, "failed_cases": 0})
@@ -205,16 +313,22 @@ def run_probe(cases, inputs, directory):
         stats = by_form[case["form"]]
         stats["instructions"] += 1
         stats["cases"] += len(inputs)
-        expected = original_results(case, inputs)
+        batch = batches[i]
+        expected = original_results(case, batch, memory)
         first = None
         failed = 0
         for j, (want, got) in enumerate(zip(expected, actual[i * len(inputs):(i + 1) * len(inputs)], strict=True)):
-            differences = compare(case, want, got, inputs[j][0])
+            differences = compare(case, want, got, batch[j][0])
             if differences:
                 failed += 1
                 if first is None:
-                    first = {"initial_registers": inputs[j][0], "initial_flags": inputs[j][1],
-                             "expected": want, "actual": got, "differences": differences}
+                    first = {"initial_registers": batch[j][0], "initial_flags": batch[j][1],
+                             "expected": want[:9], "actual": got[:9], "differences": differences}
+                    if memory:
+                        first["initial_memory"] = memory_bytes(j).hex()
+                        first["memory_differences"] = [[MEMORY_BASE + offset, a, b]
+                                                       for offset, (a, b) in enumerate(zip(want[9:], got[9:]))
+                                                       if a != b]
         if first:
             failures.append({**case, "failed_cases": failed, "first_divergence": first})
             stats["failed_cases"] += failed
@@ -226,7 +340,7 @@ def main(argv=None):
     parser.add_argument("--ir", type=Path, default=Path("target/translation-ir"))
     parser.add_argument("--analysis-index", type=Path, default=Path("target/ida-analysis.json"))
     parser.add_argument("--output", type=Path)
-    parser.add_argument("--group", choices=("integer", "shifts"), default="integer")
+    parser.add_argument("--group", choices=("integer", "shifts", "memory"), default="integer")
     parser.add_argument("--limit", type=int, default=256)
     parser.add_argument("--per-form", type=int, default=4)
     parser.add_argument("--cases", type=int, default=40)
@@ -236,7 +350,7 @@ def main(argv=None):
         parser.error("limits and case count must be positive")
     started = perf_counter()
     if args.output is None:
-        args.output = Path("target/native-ir-probe" + ("-shifts" if args.group == "shifts" else ""))
+        args.output = Path("target/native-ir-probe" + ("-" + args.group if args.group != "integer" else ""))
     image = (args.installation / "Warframe.exe").read_bytes()
     sha = hashlib.sha256(image).hexdigest()
     load_index(args.analysis_index, sha)
@@ -244,15 +358,17 @@ def main(argv=None):
     if not cases:
         parser.error("no eligible integer IR instructions")
     inputs = list((shift_inputs if args.group == "shifts" else test_inputs)(args.cases, args.seed))
-    failures, forms = run_probe(cases, inputs, args.output)
+    failures, forms = run_probe(cases, inputs, args.output, args.group == "memory")
     total = len(cases) * len(inputs)
     failed = sum(row["failed_cases"] for row in failures)
     summary = {"selected_instruction_addresses": len(cases), "instruction_forms": len(forms),
                "executed_cases": total, "passed_cases": total - failed, "failed_cases": failed,
                "addresses_with_divergences": len(failures),
                "failing_forms": {form: stats for form, stats in forms.items() if stats["failed_cases"]}}
-    payload = {"status": "bounded_register_integer_differential_probe", "executable_sha256": sha,
+    payload = {"status": "bounded_native_ir_differential_probe", "executable_sha256": sha,
                "group": args.group, "seed": args.seed, "modeled_flags": FLAGS, "register_order": REGISTERS,
+               "memory_base": MEMORY_BASE if args.group == "memory" else None,
+               "memory_size": MEMORY_SIZE if args.group == "memory" else 0,
                "summary": summary, "forms": forms, "selected_addresses": [row["address"] for row in cases],
                "divergences": failures}
     (args.output / "report.json").write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
