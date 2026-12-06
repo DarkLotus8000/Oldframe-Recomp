@@ -6,7 +6,7 @@
 static_assert(sizeof(void *) == 4 && sizeof(addr_t) == 4, "requires x86 host and guest");
 static_assert(sizeof(State) >= PROBE_STATE_BYTES, "state smaller than LLVM parameter contract");
 static_assert(alignof(State) >= PROBE_STATE_ALIGN, "state alignment below LLVM parameter contract");
-extern "C" Memory *PROBE_ENTRY(State &, addr_t, Memory *);
+#include "dispatch.inc"
 
 extern "C" uint32_t oldframe_remill_step(uint32_t *regs, uint32_t *flags,
                                         uint32_t pc, Memory *memory) {
@@ -29,7 +29,7 @@ extern "C" uint32_t oldframe_remill_step(uint32_t *regs, uint32_t *flags,
     state.aflag.sf = (*flags & 128) != 0;
     state.aflag.df = (*flags & 1024) != 0;
     state.aflag.of = (*flags & 2048) != 0;
-    if (PROBE_ENTRY(state, pc, memory) != memory) return 0;
+    if (dispatch(state, pc, memory) != memory) return 0;
     regs[0] = state.gpr.rax.dword;
     regs[1] = state.gpr.rcx.dword;
     regs[2] = state.gpr.rdx.dword;

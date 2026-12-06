@@ -3,7 +3,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from tools.remill_bridge_probe import entry_signature, register_only, native_steps, clang_version, lift_synthetic
+from tools.remill_bridge_probe import entry_signature, register_only, native_steps, clang_version, lift_synthetic, dispatch_source, bounded_memory_operand
 
 class RemillBridgeProbeTests(unittest.TestCase):
     def test_entry_signature_requires_ordinary_c_abi(self):
@@ -44,6 +44,21 @@ class RemillBridgeProbeTests(unittest.TestCase):
         source = native_steps()
         self.assertIn("r[3] = !r[3];", source)
         self.assertIn("r[6] = r[0];", source)
+
+    def test_dispatch_source_uses_unique_guest_addresses(self):
+        blocks = [{"start": 0x401000, "name": "sub_401000"},
+                  {"start": 0x401010, "name": "sub_401010"}]
+        source = dispatch_source(blocks)
+        self.assertIn("case 0x401010: return sub_401010(state, pc, memory);", source)
+        self.assertIn("default: return nullptr;", source)
+        with self.assertRaises(ValueError):
+            dispatch_source([blocks[0], blocks[0]])
+
+    def test_bounded_memory_operand(self):
+        self.assertEqual(bounded_memory_operand(bytes.fromhex("8b4304"), 0x401000),
+                         {"base": "ebx", "disp": 4})
+        for body in ("a100100000", "8b048b", "648b00", "8a00", "8b0090"):
+            self.assertIsNone(bounded_memory_operand(bytes.fromhex(body), 0x401000))
 
     def test_existing_candidate_rejects_control_flow_and_memory(self):
         self.assertTrue(register_only(bytes.fromhex("0fc8918d440804"), 0x401000))

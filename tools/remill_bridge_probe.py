@@ -147,20 +147,51 @@ def register_only(body, start):
             return False
     return True
 
-def choose_existing(image, objects, audit, object_dir, bitcode_dir):
+def bounded_memory_operand(body, start):
+    # A single MOV with one dword memory operand has an address that can
+    # be initialized independently of preceding guest instructions.
+    decoder = Cs(CS_ARCH_X86, CS_MODE_32)
+    decoder.detail = True
+    instructions = list(decoder.disasm(body, start))
+    if len(instructions) != 1 or instructions[0].size != len(body):
+        return None
+    insn = instructions[0]
+    if insn.mnemonic != "mov" or insn.addr_size != 4:
+        return None
+    memory = [arg for arg in insn.operands if arg.type == X86_OP_MEM]
+    if len(memory) != 1 or memory[0].size != 4:
+        return None
+    if any(arg.type not in (X86_OP_REG, X86_OP_IMM, X86_OP_MEM) or
+           arg.type == X86_OP_REG and insn.reg_name(arg.reg) not in GPR_NAMES
+           for arg in insn.operands):
+        return None
+    mem = memory[0].mem
+    base = insn.reg_name(mem.base) if mem.base else None
+    if mem.segment or mem.index or base not in REGISTERS:
+        return None
+    return {"base": base, "disp": mem.disp}
+
+def choose_existing(image, objects, audit, object_dir, bitcode_dir, limit):
     base, mappings = pe_sections(image)
     evidence = {(row["start"], row["end"]): row for row in audit["entries"]}
+    selected, definitions, addresses, bodies = [], set(), {SYNTHETIC_PC}, set()
     for row in sorted(objects["entries"], key=lambda r: (r["end"] - r["start"], r["start"])):
         if row["status"] not in {"compiled", "reused"} or row["object_format"] != "COFF-x86":
             continue
         name = f"sub_{row['start']:x}"
         if "_" + name not in row["defined_symbols"]:
             continue
-        if not {"___remill_missing_block"} <= set(row["undefined_symbols"]) <= {
-                "___remill_missing_block", "__fltused"}:
+        if not {"___remill_missing_block"} <= set(row["undefined_symbols"]) <= HELPERS:
+            continue
+        symbols = set(row["defined_symbols"])
+        if row["start"] in addresses or symbols & definitions:
             continue
         body = image_slice(image, mappings, base, row["start"], row["end"])
-        if not body or not register_only(body, row["start"]):
+        if not body or body in bodies:
+            continue
+        memory = bounded_memory_operand(body, row["start"])
+        if memory is None and (not register_only(body, row["start"]) or
+                               set(row["undefined_symbols"]) - {"___remill_missing_block", "__fltused"}):
             continue
         proof = evidence.get((row["start"], row["end"]), {})
         if proof.get("llvm_status") != "verified":
@@ -168,9 +199,14 @@ def choose_existing(image, objects, audit, object_dir, bitcode_dir):
         obj, bitcode = object_dir / row["object"], bitcode_dir / proof["bitcode"]
         if digest(obj.read_bytes()) != row["object_sha256"] or digest(bitcode.read_bytes()) != proof["artifact_sha256"]:
             raise ValueError("selected compiled or audited artifact changed")
-        return {"kind": "existing", "start": row["start"], "end": row["end"], "name": name,
-                "body": body, "object": obj, "bitcode": bitcode}
-    return None
+        selected.append({"kind": "existing", "start": row["start"], "end": row["end"], "name": name,
+                         "body": body, "object": obj, "bitcode": bitcode, "memory_operand": memory})
+        definitions.update(symbols)
+        addresses.add(row["start"])
+        bodies.add(body)
+        if len(selected) == limit:
+            break
+    return selected
 
 def native_steps():
     decoder = Cs(CS_ARCH_X86, CS_MODE_32)
@@ -187,7 +223,7 @@ def native_steps():
                          "\n".join(f"    {line}" for line in lines) + "\n}")
     return "\n\n".join(functions) + "\n"
 
-def compare_block(binary, block, count):
+def probe_inputs(block, count):
     from unicorn import Uc, UC_ARCH_X86, UC_MODE_32
     from unicorn import x86_const
     regs = [getattr(x86_const, "UC_X86_REG_" + reg.upper()) for reg in REGISTERS]
@@ -204,6 +240,12 @@ def compare_block(binary, block, count):
         flags = (flags | ((i & 1) << 4)) & FLAGS
         if block["kind"] == "synthetic":
             values[1], values[2] = BASE + 16 + i % 16, BASE + 128 + i % 16
+        elif block.get("memory_operand"):
+            memory = block["memory_operand"]
+            base = memory["base"]
+            value = (BASE + 128 + i % 16 - memory["disp"]) & 0xffffffff
+            # The native prefix executes NOT EBX before Remill.
+            values[REGISTERS.index(base)] = value ^ (0xffffffff if base == "ebx" else 0)
         initial = bytes((offset * 37 + i * 53) & 255 for offset in range(SIZE))
         uc.mem_write(BASE, initial)
         for reg, value in zip(regs, values):
@@ -218,16 +260,35 @@ def compare_block(binary, block, count):
         expected.append([uc.reg_read(reg) for reg in regs] +
                         [uc.reg_read(x86_const.UC_X86_REG_EFLAGS) & FLAGS, pc, *uc.mem_read(BASE, SIZE)])
         inputs.append([*values, flags, block["start"], i])
-    output = run([binary], input="".join(" ".join(map(str, row)) + "\n" for row in inputs))
-    actual = [[int(value) for value in row.split()] for row in output.splitlines()]
-    if len(actual) != count:
-        raise ValueError("unexpected number of native results")
-    mismatches = [{"input": inputs[i], "expected": want, "actual": got}
-                  for i, (want, got) in enumerate(zip(expected, actual)) if want != got]
-    return {"cases": count, "passed": count - len(mismatches), "failed": len(mismatches),
-            "first_divergence": mismatches[0] if mismatches else None}
+    return inputs, expected
 
-def build_and_run(block, args, dis, nm, clang):
+def compare_batch(binary, blocks, count):
+    batches = [probe_inputs(block, count) for block in blocks]
+    output = run([binary], input="".join(" ".join(map(str, row)) + "\n"
+                                         for inputs, _ in batches for row in inputs))
+    actual = [[int(value) for value in row.split()] for row in output.splitlines()]
+    if len(actual) != count * len(blocks) or any(len(row) != 10 + SIZE for row in actual):
+        raise ValueError("unexpected native results")
+    results = []
+    for index, (inputs, expected) in enumerate(batches):
+        mismatches = [{"input": inputs[i], "expected": want, "actual": got}
+                      for i, (want, got) in enumerate(zip(expected, actual[index * count:(index + 1) * count], strict=True))
+                      if want != got]
+        results.append({"cases": count, "passed": count - len(mismatches), "failed": len(mismatches),
+                        "first_divergence": mismatches[0] if mismatches else None})
+    return results
+
+def dispatch_source(blocks):
+    names = {block["start"]: block["name"] for block in blocks}
+    if len(names) != len(blocks):
+        raise ValueError("duplicate guest entry address")
+    lines = [f'extern "C" Memory *{name}(State &, addr_t, Memory *);' for name in names.values()]
+    lines += ["", "static Memory *dispatch(State &state, addr_t pc, Memory *memory) {", "    switch (pc) {"]
+    lines += [f"    case {pc:#x}: return {name}(state, pc, memory);" for pc, name in sorted(names.items())]
+    lines += ["    default: return nullptr;", "    }", "}"]
+    return "\n".join(lines) + "\n"
+
+def inspect_block(block, dis, nm):
     name = block["name"]
     signature = check_module(dis, block["bitcode"], name)
     obj = block["object"]
@@ -241,17 +302,31 @@ def build_and_run(block, args, dis, nm, clang):
     for helper in ("___remill_read_memory_32", "___remill_write_memory_32"):
         if helper in undefined and helper[1:] not in signature["memory_signatures"]:
             raise ValueError(f"missing LLVM declaration for {helper}")
-    directory = args.output / block["kind"]
+    return {"kind": block["kind"], "start": hex(block["start"]), "end": hex(block["end"]),
+            "object": str(obj), "entry": name, "undefined_symbols": undefined,
+            "native_before": NATIVE_BEFORE.hex(), "native_after": NATIVE_AFTER.hex(),
+            "body": block["body"].hex(), **signature}
+
+def build_and_run(blocks, args, dis, nm, clang):
+    evidence = [inspect_block(block, dis, nm) for block in blocks]
+    layouts = {(row["target_triple"], row["data_layout"]) for row in evidence}
+    if len(layouts) != 1:
+        raise ValueError("incompatible bitcode targets in batch")
+    # Use the maximum alignment/size contract declared by any selected entry.
+    sizes, alignments = [1], [1]
+    for row in evidence:
+        state_param = row["entry_signature"].split("@", 1)[1].split(",", 1)[0]
+        sizes.extend(map(int, re.findall(r"\bdereferenceable\((\d+)\)", state_param)))
+        alignments.extend(map(int, re.findall(r"\balign (\d+)", state_param)))
+    directory = args.output / "batch"
     directory.mkdir(parents=True, exist_ok=True)
     shim = directory / "bridge.obj"
     binary = directory / "bridge.exe"
-    state_param = signature["entry_signature"].split("@", 1)[1].split(",", 1)[0]
-    state_size = re.search(r"\bdereferenceable\((\d+)\)", state_param)
-    state_align = re.search(r"\balign (\d+)", state_param)
+    (directory / "dispatch.inc").write_text(dispatch_source(blocks), encoding="utf-8")
     run([clang, "--target=" + TARGET, "-std=c++17", "-O2",
-         "-DADDRESS_SIZE_BITS=32", "-DREMILL_DISABLE_INT128", "-DPROBE_ENTRY=" + name,
-         "-DPROBE_STATE_BYTES=" + (state_size[1] if state_size else "1"),
-         "-DPROBE_STATE_ALIGN=" + (state_align[1] if state_align else "1"),
+         "-DADDRESS_SIZE_BITS=32", "-DREMILL_DISABLE_INT128",
+         "-DPROBE_STATE_BYTES=" + str(max(sizes)),
+         "-DPROBE_STATE_ALIGN=" + str(max(alignments)), "-I", directory.resolve(),
          "-I", args.remill_root / "install/include", "-I", args.remill_root / "include",
          "-c", ROOT / "tools/remill_bridge_probe.cpp", "-o", shim])
     if object_format(shim.read_bytes()) != "COFF-x86":
@@ -260,17 +335,15 @@ def build_and_run(block, args, dis, nm, clang):
     native.write_text(native_steps(), encoding="utf-8")
     run(["rustc", "--edition=2021", "--target", TARGET, "-O",
          ROOT / "tools/remill_bridge_probe.rs", "-C", f"link-arg={shim.resolve()}",
-         "-C", f"link-arg={obj.resolve()}", "-o", binary],
+         *[f"-Clink-arg={block['object'].resolve()}" for block in blocks], "-o", binary],
         env={**os.environ, "OLDFRAME_NATIVE_PROBE": str(native.resolve())})
     # Inspect the linked executable itself, not just its build target.
     from struct import unpack_from
     pe = binary.read_bytes()
     if pe[:2] != b"MZ" or unpack_from("<H", pe, unpack_from("<I", pe, 60)[0] + 4)[0] != 0x14c:
         raise ValueError("linked executable is not x86 PE")
-    return {"kind": block["kind"], "start": hex(block["start"]), "end": hex(block["end"]),
-            "object": str(obj), "entry": name, "undefined_symbols": undefined,
-            "native_before": NATIVE_BEFORE.hex(), "native_after": NATIVE_AFTER.hex(), **signature,
-            **compare_block(binary.resolve(), block, args.cases)}
+    return [{**row, **comparison} for row, comparison in
+            zip(evidence, compare_batch(binary.resolve(), blocks, args.cases), strict=True)]
 
 def lift_synthetic(lifter, llc, dis, directory):
     directory.mkdir(parents=True, exist_ok=True)
@@ -303,9 +376,10 @@ def main(argv=None):
     parser.add_argument("--output", type=Path, default=Path("target/remill-bridge-probe"))
     parser.add_argument("--clang", type=Path)
     parser.add_argument("--cases", type=int, default=64)
+    parser.add_argument("--limit", type=int, default=32, help="maximum existing artifacts; 0 selects all eligible")
     args = parser.parse_args(argv)
-    if args.cases < 1:
-        parser.error("--cases must be positive")
+    if args.cases < 1 or args.limit < 0:
+        parser.error("--cases must be positive and --limit nonnegative")
     started = perf_counter()
     image = (args.installation / "Warframe.exe").read_bytes()
     objects, audit = read_json(args.objects), read_json(args.audit)
@@ -322,21 +396,20 @@ def main(argv=None):
     print(f"Bridge compiler: {clang} ({compiler_version})", flush=True)
     lifter = args.remill_root / "install/bin/remill-lift-17.exe"
     synthetic = lift_synthetic(lifter, llc, dis, args.output / "synthetic")
-    existing = choose_existing(image, objects, audit, args.objects.parent, args.bitcode_dir)
-    results = []
-    for block in (synthetic, existing):
-        if block is None:
-            continue
-        print(f"Testing {block['kind']} block {block['start']:#x}: {block['bitcode']}", flush=True)
-        result = build_and_run(block, args, dis, nm, clang)
-        results.append(result)
-        print(json.dumps(result, indent=2), flush=True)
+    existing = choose_existing(image, objects, audit, args.objects.parent, args.bitcode_dir, args.limit)
+    blocks = [synthetic, *existing]
+    print(f"Linking {len(blocks)} entries ({len(existing)} existing artifacts) in one x86 executable", flush=True)
+    results = build_and_run(blocks, args, dis, nm, clang)
     report = {"status": "bounded_x86_ffi_execution_probe", "target": TARGET,
               "bridge_compiler": str(clang), "bridge_compiler_version": compiler_version,
-              "existing_candidate_found": existing is not None, "results": results,
+              "existing_candidate_found": bool(existing), "existing_artifacts": len(existing), "results": results,
               "elapsed_seconds": round(perf_counter() - started, 3)}
     (args.output / "report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-    print(json.dumps({"existing_candidate_found": existing is not None,
+    print(json.dumps({"existing_candidate_found": bool(existing), "existing_artifacts": len(existing),
+                      "existing_instruction_bytes": sum(len(block["body"]) for block in existing),
+                      "first_divergences": [{"start": row["start"], "failed": row["failed"],
+                                             "first_divergence": row["first_divergence"]}
+                                            for row in results if row["failed"]][:3],
                       "passed": sum(row["passed"] for row in results),
                       "failed": sum(row["failed"] for row in results),
                       "elapsed_seconds": report["elapsed_seconds"]}, indent=2))
