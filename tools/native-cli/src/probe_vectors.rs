@@ -1,0 +1,220 @@
+//! Reproducible differential-probe inputs and source generation.
+use crate::ir_probe::{REGISTERS,XMM_REGISTERS,FLAGS,MODELED_FLAGS,MEMORY_BASE,MEMORY_SIZE};
+use serde_json::Value;
+
+#[derive(Clone,Debug)]
+pub(crate) struct Input {
+    pub registers:[u32;8],
+    pub flags:u32,
+}
+
+// Match Python's integer-seeded MT19937 and getrandbits word order.
+struct Random { state:[u32;624], cursor:usize }
+
+impl Random {
+    fn new(seed:u64)->Self {
+        let key=[seed as u32,(seed>>32) as u32];
+        let key=&key[..if key[1]==0 {1}else{2}];
+        let mut state=[0u32;624];
+        state[0]=19650218;
+        for i in 1..624 {state[i]=1812433253u32.wrapping_mul(state[i-1]^(state[i-1]>>30)).wrapping_add(i as u32);}
+        let (mut i,mut j)=(1usize,0usize);
+        for _ in 0..624 {
+            state[i]=(state[i]^((state[i-1]^(state[i-1]>>30)).wrapping_mul(1664525)))
+                .wrapping_add(key[j]).wrapping_add(j as u32);
+            i+=1;j+=1;
+            if i>=624 {state[0]=state[623];i=1;}
+            if j>=key.len(){j=0;}
+        }
+        for _ in 0..623 {
+            state[i]=(state[i]^((state[i-1]^(state[i-1]>>30)).wrapping_mul(1566083941))).wrapping_sub(i as u32);
+            i+=1;
+            if i>=624 {state[0]=state[623];i=1;}
+        }
+        state[0]=0x80000000;
+        Self{state,cursor:624}
+    }
+
+    fn word(&mut self)->u32 {
+        if self.cursor==624 {
+            for i in 0..624 {
+                let v=(self.state[i]&0x80000000)|(self.state[(i+1)%624]&0x7fffffff);
+                self.state[i]=self.state[(i+397)%624]^(v>>1)^if v&1!=0 {0x9908b0df}else{0};
+            }
+            self.cursor=0;
+        }
+        let mut y=self.state[self.cursor];
+        self.cursor+=1;
+        y^=y>>11;
+        y^=(y<<7)&0x9d2c5680;
+        y^=(y<<15)&0xefc60000;
+        y^(y>>18)
+    }
+
+    fn wide(&mut self)->u128 {
+        (0..4).fold(0,|v,i|v|(u128::from(self.word())<<(i*32)))
+    }
+}
+
+pub(crate) fn inputs(count:usize,seed:u64,shifts:bool)->Vec<Input> {
+    let mut random=Random::new(seed);
+    let edges=[0,1,0x7f,0x80,0xff,0x100,0x7fff,0x8000,0xffff,0x10000,0x7fffffff,0x80000000,0xffffffff];
+    (0..count).map(|i|{
+        let mut registers=if i<edges.len(){[edges[i];8]}
+            else if i<2*edges.len(){std::array::from_fn(|j|edges[(i+j)%edges.len()])}
+            else {std::array::from_fn(|_|random.word())};
+        let flags=(random.word()>>20)&MODELED_FLAGS;
+        if shifts {registers[1]=(registers[1]&!31)|(i as u32&31);}
+        Input{registers,flags}
+    }).collect()
+}
+
+pub(crate) fn xmm_inputs(index:usize)->[u128;8] {
+    let mut random=Random::new(0x51+index as u64);
+    std::array::from_fn(|_|random.wide())
+}
+
+pub(crate) fn memory_bytes(seed:usize)->[u8;MEMORY_SIZE] {
+    if seed<2 {[255*seed as u8;MEMORY_SIZE]}
+    else {std::array::from_fn(|offset|(offset.wrapping_mul(37).wrapping_add(seed.wrapping_mul(53))) as u8)}
+}
+
+pub(crate) fn memory_input(case:&Value,input:&Input,i:usize)->Input {
+    let mut result=input.clone();
+    let values=&mut result.registers;
+    let spec=&case["memory"];
+    let base=spec["base"].as_str().and_then(|v|REGISTERS.iter().position(|&reg|reg==v));
+    let index=spec["index"].as_str().and_then(|v|REGISTERS.iter().position(|&reg|reg==v));
+    values[4]=MEMORY_BASE+48+(i%16) as u32;
+    if case["mnemonic"]=="leave" {values[5]=MEMORY_BASE+80+(i%16) as u32;}
+    if base.is_some() || index.is_some() {
+        let target=i64::from(MEMORY_BASE)+144+if spec["aligned"]==true {16*(i%3) as i64}else{(i%16) as i64};
+        let disp=spec["disp"].as_i64().unwrap();
+        let scale=spec["scale"].as_i64().unwrap();
+        match (base,index) {
+            (Some(4),_) if spec["stack"]==true=>{}
+            (Some(base),Some(index)) if base==index=>values[base]=(target-disp).div_euclid(1+scale) as u32,
+            (Some(base),index)=>values[base]=(target-disp-index.map_or(0,|i|i64::from(values[i]))*scale) as u32,
+            (None,Some(index))=>values[index]=(target-disp).div_euclid(scale) as u32,
+            _=>{}
+        }
+    }
+    result
+}
+
+pub(crate) fn flag_mask(op:&str,count:Option<u32>)->u32 {
+    if op=="imul" {0xc01}
+    else if crate::ir_probe::shift(op) && count.is_some_and(|count|count&31>1) {MODELED_FLAGS&!0x800}
+    else {MODELED_FLAGS}
+}
+
+pub(crate) fn differences(case:&Value,expected:&[u128],actual:&[u128],initial:&Input)->Vec<&'static str> {
+    let count=if case["shift_count"]=="cl" {Some(initial.registers[1]&31)}
+        else {case["shift_count"].as_u64().map(|n|n as u32)};
+    let mask=flag_mask(case["mnemonic"].as_str().unwrap(),count);
+    let mut result=Vec::new();
+    for (i,reg) in REGISTERS.into_iter().enumerate() {if expected[i]!=actual[i] {result.push(reg);}}
+    for (flag,bit) in FLAGS {if mask&bit!=0 && (expected[8]^actual[8])&u128::from(bit)!=0 {result.push(flag);}}
+    let mut offset=9;
+    if case["sse"]==true {
+        for (i,reg) in XMM_REGISTERS.into_iter().enumerate() {if expected[offset+i]!=actual[offset+i] {result.push(reg);}}
+        offset+=8;
+    }
+    if expected[offset..]!=actual[offset..] {result.push("memory");}
+    result
+}
+
+pub(crate) fn rust_source(cases:&[Value],memory:bool)->String {
+    let simd=cases.iter().any(|case|case["sse"]==true);
+    let mut fields=REGISTERS.iter().map(|reg|format!("{reg}: u32")).collect::<Vec<_>>();
+    if simd {fields.extend(XMM_REGISTERS.iter().map(|reg|format!("{reg}: u128")));}
+    fields.extend(FLAGS.iter().map(|(flag,_)|format!("{flag}: bool")));
+    let mut lines=vec!["// Generated from local native IR; do not edit.".to_owned(),"use std::io::{self, BufRead};".to_owned(),
+        format!("struct Registers {{ {} }}",fields.join(", "))];
+    macro_rules! add {($($s:expr),* $(,)?)=>{lines.extend([$($s.to_string()),*]);}}
+    if memory {
+        add!("use std::convert::TryInto;",format!("struct Memory {{ bytes: [u8; {MEMORY_SIZE}] }}"),"#[allow(dead_code)]","impl Memory {","fn new(seed: u32) -> Self {",
+            "Self { bytes: std::array::from_fn(|i| if seed < 2 { (seed * 255) as u8 } else { (i as u32 * 37 + seed * 53) as u8 }) }","}",
+            format!("fn offset(address: u32) -> usize {{ address.checked_sub({MEMORY_BASE:#x}).unwrap() as usize }}"));
+        let widths:&[u32]=if simd {&[8,16,32,64,128]}else{&[8,16,32]};
+        for &width in widths {
+            let size=width/8;
+            let ty=format!("u{}",width.max(32));
+            add!(format!("fn read{width}(&self, address: u32) -> {ty} {{"),"let offset = Self::offset(address);",
+                format!("u{width}::from_le_bytes(self.bytes[offset..offset+{size}].try_into().unwrap()) as {ty}"),"}",
+                format!("fn write{width}(&mut self, address: u32, value: {ty}) {{"),"let offset = Self::offset(address);",
+                format!("self.bytes[offset..offset+{size}].copy_from_slice(&(value as u{width}).to_le_bytes());"),"}");
+        }
+        add!("}");
+    }
+    let params=if memory {"r: &mut Registers, m: &mut Memory, id: usize"}else{"r: &mut Registers, id: usize"};
+    add!("#[allow(unused_variables, unused_mut, unused_assignments, unused_parens)]",format!("fn execute({params}) {{"),"match id {");
+    for (i,case) in cases.iter().enumerate() {
+        add!(format!("{i} => {{"));
+        lines.extend(case["lines"].as_array().unwrap().iter().map(|v|v.as_str().unwrap().to_owned()));
+        add!("},");
+    }
+    add!("_ => panic!(\"unknown test case\"),","}","}","fn main() {","for line in io::stdin().lock().lines() {","let line = line.unwrap();",
+        format!("let values: Vec<{}> = line.split_whitespace().map(|n| n.parse().unwrap()).collect();",if simd {"u128"}else{"u32"}),
+        "let flags = values[9];","let mut r = Registers {");
+    for (i,reg) in REGISTERS.iter().enumerate() {add!(format!("{reg}: values[{}] as u32,",i+1));}
+    for (flag,mask) in FLAGS {add!(format!("{flag}: flags & {mask:#x} != 0,"));}
+    if simd {for (i,reg) in XMM_REGISTERS.iter().enumerate() {add!(format!("{reg}: values[{}],",i+11));}}
+    add!("};");
+    if memory {add!("let mut m = Memory::new(values[10] as u32);","execute(&mut r, &mut m, values[0] as usize);");}
+    else {add!("execute(&mut r, values[0] as usize);");}
+    let flags=FLAGS.iter().map(|(name,mask)|format!("((r.{name} as u32) * {mask:#x})")).collect::<Vec<_>>().join(" | ");
+    add!(format!("let flags = {flags};"));
+    let printer=if memory {"print"}else{"println"};
+    let registers=REGISTERS.iter().map(|reg|format!("r.{reg}")).collect::<Vec<_>>().join(", ");
+    add!(format!("{printer}!(\"{}\", {registers}, flags);",["{}";9].join(" ")));
+    if simd {for reg in XMM_REGISTERS {add!(format!("print!(\" {{}}\", r.{reg});"));}}
+    if memory {add!("for byte in m.bytes { print!(\" {}\", byte); }","println!();");}
+    add!("}","}");
+    lines.join("\n")+"\n"
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn seeded_vectors_match_reference_random_word_order() {
+        let data=inputs(40,81,false);
+        assert_eq!(data[..5].iter().map(|row|row.flags).collect::<Vec<_>>(),[0x800,0xc45,0x440,0x440,0x8c5]);
+        assert_eq!(data[26].registers,[567958590,2591013689,323561766,909282916,2207307976,3222715813,1279504969,3759047201]);
+        assert_eq!(data[26].flags,0x845);
+        assert_eq!(xmm_inputs(0)[..3],[0x0568cec2b740a7798d6f1813481854f8a,0x07a9abd2a625c4cbc88126eb08ed72d0d,0x0261b0d4028cf032c047128afd5a32d77]);
+        assert_eq!(inputs(64,81,true).iter().map(|v|v.registers[1]&31).collect::<std::collections::BTreeSet<_>>().len(),32);
+    }
+
+    #[test]
+    fn bounded_memory_and_defined_flags() {
+        let input=Input{registers:[u32::MAX;8],flags:0};
+        let case=json!({"mnemonic":"mov","memory":{"base":"eax","index":"eax","scale":4,"disp":-16,"stack":false,"aligned":false}});
+        let adjusted=memory_input(&case,&input,0);
+        let addr=adjusted.registers[0].wrapping_mul(5).wrapping_sub(16);
+        assert!((MEMORY_BASE..MEMORY_BASE+252).contains(&addr));
+        assert_eq!(memory_bytes(1),[255;256]);
+        assert_eq!(flag_mask("imul",None),0xc01);
+        assert_eq!(flag_mask("shl",Some(2))&0x800,0);
+        assert_ne!(flag_mask("shl",Some(1))&0x800,0);
+        let case=json!({"mnemonic":"shl","shift_count":"cl"});
+        let mut actual=[0u128;9];
+        actual[8]=0x800;
+        let mut input=input;
+        input.registers[1]=2;
+        assert!(differences(&case,&[0;9],&actual,&input).is_empty());
+        input.registers[1]=1;
+        assert_eq!(differences(&case,&[0;9],&actual,&input),vec!["overflow"]);
+    }
+
+    #[test]
+    fn source_uses_generated_ir_without_retranslation() {
+        let source=rust_source(&[json!({"lines":["r.eax = r.eax.wrapping_add(1);"]})],false);
+        assert!(source.contains("0 => {\nr.eax = r.eax.wrapping_add(1);"));
+        assert!(source.contains("execute(&mut r, values[0] as usize);"));
+        assert!(source.contains("direction: flags & 0x400 != 0,"));
+    }
+}

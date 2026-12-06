@@ -4,6 +4,7 @@ pub mod cross_version_match;
 pub mod discovery_frontier;
 pub mod executable_gaps;
 pub mod ir_probe;
+mod probe_vectors;
 pub mod lua_api_evidence;
 pub mod lua_xrefs;
 pub mod normalized_donor_match;
