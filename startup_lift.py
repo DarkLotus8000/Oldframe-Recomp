@@ -1284,27 +1284,6 @@ def fixture_startup_code(image, indirect_targets, auto_roots):
                     auto_function_roots=tuple(root for root in auto_roots
                                               if root not in PRODUCTION_ONLY_ROOTS))
 
-def indexed_returning_functions(image, index):
-    """Use indexed instruction boundaries to identify functions with a decoded RET tail."""
-    from analysis_index import decode_address_deltas
-    base, sections = lift.pe_sections(image)
-    decoder = lift.Cs(lift.CS_ARCH_X86, lift.CS_MODE_32)
-    returning = set()
-    for function in index['functions']:
-        addresses = decode_address_deltas(function['instruction_deltas'], function['start'])
-        for pc in reversed(addresses[-16:]):
-            section = next((part for part in sections if part[0] <= pc-base < part[0]+part[1]), None)
-            if section is None:
-                continue
-            rva, size, offset = section
-            file_offset = offset + pc-base-rva
-            body = image[file_offset:file_offset+min(15, rva+size-(pc-base))]
-            insn = next(decoder.disasm(body, pc, count=1), None)
-            if insn is not None and insn.mnemonic in ('ret', 'retf'):
-                returning.add(function['start'])
-                break
-    return returning
-
 @lru_cache(maxsize=1)
 def prepare_native_startup_tools():
     root = Path(__file__).resolve().parent
@@ -1376,35 +1355,19 @@ def generate_startup(image, report=None, analysis_index_path=None, analysis_expa
     returning_targets = set()
     function_ends = {}
     if analysis_index_path:
-        index = None
         if not executable_path:
-            from analysis_index import cached_worklist, dependency_worklist, load_index
-            index = load_index(analysis_index_path, hashlib.sha256(image).hexdigest())
-        metadata = native_startup_metadata(executable_path, analysis_index_path) if executable_path else None
-        returning_targets = (set(metadata['returning_functions']) if metadata
-                             else indexed_returning_functions(image, index))
-        function_ends = (dict(metadata['function_ends']) if metadata else
-                         {function['start']: function['end'] for function in index['functions']})
+            raise ValueError('indexed startup generation requires the executable path')
+        metadata = native_startup_metadata(executable_path, analysis_index_path)
+        returning_targets = set(metadata['returning_functions'])
+        function_ends = dict(metadata['function_ends'])
         seeds = list(PRODUCTION_ONLY_ROOTS)
         excluded = (set(IMPORTS) | set(startup_stops(image))) - set(seeds)
-        if executable_path:
-            plan = native_dependency_worklist(executable_path, analysis_index_path,
-                                              analysis_cache_path, seeds, excluded,
-                                              analysis_expand or None)
-            work, cycles, missing = plan['work'], plan['cycles'], plan['missing']
-            cache_hit = plan.get('cache_hit', False)
-        elif analysis_cache_path:
-            work, cycles, missing, cache_hit = cached_worklist(
-                analysis_cache_path, index, hashlib.sha256(image).hexdigest(),
-                seeds, excluded, analysis_expand or None)
-        else:
-            work, cycles, missing = dependency_worklist(
-                index, seeds, excluded=excluded, limit=analysis_expand or None)
-            cache_hit = False
-        sites = (metadata['indirect_sites'] if metadata else
-                 ((site['address'], site['resolved_targets'])
-                  for function in index['functions'] for site in function.get('indirect_sites', ())
-                  if isinstance(site, dict) and site.get('resolved_targets')))
+        plan = native_dependency_worklist(executable_path, analysis_index_path,
+                                          analysis_cache_path, seeds, excluded,
+                                          analysis_expand or None)
+        work, cycles, missing = plan['work'], plan['cycles'], plan['missing']
+        cache_hit = plan.get('cache_hit', False)
+        sites = metadata['indirect_sites']
         for address, targets in sites:
             indirect_targets.setdefault(address, tuple(targets))
         if analysis_expand:
@@ -1432,11 +1395,7 @@ def generate_startup(image, report=None, analysis_index_path=None, analysis_expa
         report['discovered_instructions'] = report['translated_instructions'] = len(code)
     if analysis_index_path and report is not None:
         failures = report.get('automatic_scan_errors', ())
-        if executable_path:
-            ranking = native_unsupported_ranking(executable_path, analysis_index_path, failures)
-        else:
-            from analysis_index import rank_unsupported
-            ranking = rank_unsupported(failures, index['functions'])
+        ranking = native_unsupported_ranking(executable_path, analysis_index_path, failures)
         report['analysis_index']['unsupported_ranking'] = ranking
     used = {'esp'}
     for insn in code.values():

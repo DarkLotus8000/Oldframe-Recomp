@@ -5,7 +5,6 @@ from unittest.mock import patch
 from capstone import Cs, CS_ARCH_X86, CS_MODE_32
 
 from tools.native_lower import as_ir, classify_batch, decode_address_deltas, lower_batch
-from analysis_index import decode_address_deltas as reference_deltas
 from tools.export_ida_analysis import encode_address_deltas
 import lift
 from startup_lift import translate
@@ -249,7 +248,7 @@ class NativeLowerTests(unittest.TestCase):
                                 (0, [0, 0xffffffff, 0, 0x80000000]),
                                 (0x400000, [randomizer.randrange(1 << 32) for _ in range(5000)])):
             encoded = encode_address_deltas(addresses, base)
-            self.assertEqual(decode_address_deltas(encoded, base), reference_deltas(encoded, base))
+            self.assertEqual(decode_address_deltas(encoded, base), addresses)
         with self.assertRaisesRegex(ValueError, "truncated"):
             decode_address_deltas("gA==", 0)
 

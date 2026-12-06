@@ -146,7 +146,7 @@ Deterministic startup checkpoints retain the existing ctype fixture at `00F25852
 
 ## Discovery and scaling
 
-`startup_lift.py`: bounded root scanning. Indexed RET tails support discovery of possible caller continuations without claiming complete callees; indexed function bounds admit local cleanup calls. Production and deterministic fixture discovery remain separate. `analysis_index.py`: BFS/SCC dependency planning. `tools/export_ida_analysis.py`: signed-delta exact addresses, calls and CFG successors (44,130 functions, 3,956,350 instruction instances, 592,360 blocks). Earlier census of unique decoded addresses: 4,096,960. These are analysis estimates, not boot readiness.
+`startup_lift.py`: bounded root scanning. Indexed RET tails support discovery of possible caller continuations without claiming complete callees; indexed function bounds admit local cleanup calls. Production and deterministic fixture discovery remain separate. `oldframe-worklist`: native BFS/SCC dependency planning. `tools/export_ida_analysis.py`: signed-delta exact addresses, calls and CFG successors (44,130 functions, 3,956,350 instruction instances, 592,360 blocks). Earlier census of unique decoded addresses: 4,096,960. These are analysis estimates, not boot readiness.
 
 `oldframe-bulk-translation`: parallel exact-address semantic census, per-function content cache. `oldframe-translation-ir`: unverified IR, address-sharded under `target/translation-ir`; all indexed functions by default, optional dependency roots/bounds. Reuses unchanged shards. Detailed coverage, blocker rankings and timings belong in `target/bulk-translation-report.json` and the IR manifest, not here. Previous cold/warm census: 31.598s/2.661s; modular compilation and targeted replay substantially reduced earlier overhead.
 
@@ -189,6 +189,6 @@ Indexed startup generation now obtains its dependency plan and persistent conten
 
 `oldframe-startup-index` now supplies that remaining static metadata. It matched Python exactly for 44,130 function ends, 12,207 resolved indirect sites and 42,032 functions with a decoded RET/RETF in their last 16 indexed instructions. The production `lift.py` path uses this report and still preserves all 371 generated hashes; Python retains a metadata fallback only for direct in-memory tests.
 
-Unsupported-form ranking also moved into `oldframe-startup-index` and matched the real Python report exactly (`call`: two blocked functions/836 potential instructions; `int3`: one/123). The executable-backed generator no longer loads `analysis_index.py`; its first run after the native binary changed correctly missed the content cache without changing generated output.
+Unsupported-form ranking also moved into `oldframe-startup-index` and matched the real Python report exactly (`call`: two blocked functions/836 potential instructions; `int3`: one/123). The legacy Python index planner is retired; its first run after the native binary changed correctly missed the content cache without changing generated output.
 
 The production CRT integration now includes the `00F22C87`/`00F22CB6` FLS call edges, `TlsGetValue`, `SetLastError` and a shared guest memset implementation. Codex reported reaching `00F196D0` and admitted that root; updated fixture/independent reference coverage and the next production boundary still need local validation.

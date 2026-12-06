@@ -44,11 +44,7 @@ def encoded_image(image):
     return base64.b64encode(image).decode("ascii")
 
 def decode_address_deltas(encoded, base):
-    try:
-        return request("decode", encoded=encoded, base=base)
-    except NativeLowerError:
-        from analysis_index import decode_address_deltas as reference
-        return reference(encoded, base)
+    return request("decode", encoded=encoded, base=base)
 
 def summarize_blocks(root, blocks, addresses, kinds, unsupported_at):
     if not blocks:
