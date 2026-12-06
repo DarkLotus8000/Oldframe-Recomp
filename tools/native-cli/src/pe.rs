@@ -239,18 +239,19 @@ pub fn import_slots(data: &[u8]) -> Result<BTreeSet<u64>> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn put(data: &mut [u8], offset: usize, value: u32) {
         data[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
     }
 
-    fn fixture() -> Vec<u8> {
+    pub(crate) fn fixture() -> Vec<u8> {
         let mut data = vec![0; 0x400];
         data[..2].copy_from_slice(b"MZ");
         put(&mut data, 0x3c, 0x80);
         data[0x80..0x84].copy_from_slice(b"PE\0\0");
+        data[0x84..0x86].copy_from_slice(&0x14cu16.to_le_bytes());
         data[0x86] = 1;
         data[0x94] = 0xe0;
         data[0x98..0x9a].copy_from_slice(&0x10bu16.to_le_bytes());

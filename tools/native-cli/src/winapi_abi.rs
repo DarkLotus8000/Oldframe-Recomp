@@ -112,7 +112,7 @@ pub fn sdk_libraries(dirs: &[PathBuf], extra: &[PathBuf]) -> Result<Vec<PathBuf>
 
 pub(crate) fn library_name(path: &Path) -> String {
     // Match pathlib's normalized Windows path spelling, including separators.
-    let normalized: PathBuf = path.components().collect();
+    let normalized: PathBuf = path.components().map(|component| component.as_os_str()).collect();
     let text = normalized.to_string_lossy();
     if cfg!(windows) { text.replace('/', "\\") } else { text.into_owned() }
 }

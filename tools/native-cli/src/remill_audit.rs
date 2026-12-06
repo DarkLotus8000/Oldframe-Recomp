@@ -254,4 +254,32 @@ mod tests {
         changed["inspections"]["b"]["defined_functions"] = json!(["g"]);
         assert_ne!(comparable(make("a",true)).unwrap(),comparable(changed).unwrap());
     }
+
+    #[test]
+    fn checks_input_key_and_actual_bitcode_header() {
+        let mut image = crate::pe::tests::fixture();
+        image[0x200] = 0xc3;
+        let mapped = FileMappings::new(&image).unwrap();
+        let start = 0x401000u64;
+        let tool = b"tool";
+        let mut hash = Sha256::new();
+        hash.update(tool);
+        hash.update(start.to_le_bytes());
+        hash.update([0xc3]);
+        let mut row = json!({"start":start,"end":start+1,"status":"generated","bitcode":"block.bc",
+            "sha256":format!("{:x}",hash.finalize())});
+        let directory = std::env::temp_dir().join(format!("oldframe-audit-test-{}",std::process::id()));
+        fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("block.bc");
+        let _ = fs::remove_file(&path);
+        let check = |row: &Value| audit_one(row,&mapped,tool,&directory,None,&Map::new(),"").unwrap();
+        assert_eq!(check(&row)["artifact_status"],"missing_artifact");
+        fs::write(&path,b"not bitcode").unwrap();
+        assert_eq!(check(&row)["artifact_status"],"invalid_bitcode_header");
+        fs::write(&path,b"BC\xc0\xde").unwrap();
+        assert_eq!(check(&row)["llvm_status"],"not_checked");
+        row["sha256"] = json!("wrong");
+        assert_eq!(check(&row)["artifact_status"],"input_key_mismatch");
+        fs::remove_dir_all(directory).unwrap();
+    }
 }
