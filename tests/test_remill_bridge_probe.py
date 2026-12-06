@@ -1,6 +1,9 @@
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
-from tools.remill_bridge_probe import entry_signature, register_only, native_steps, clang_version
+from tools.remill_bridge_probe import entry_signature, register_only, native_steps, clang_version, lift_synthetic
 
 class RemillBridgeProbeTests(unittest.TestCase):
     def test_entry_signature_requires_ordinary_c_abi(self):
@@ -19,6 +22,23 @@ class RemillBridgeProbeTests(unittest.TestCase):
         self.assertEqual(clang_version("clang version 21.1.0 (build)"), (21, 1, 0))
         self.assertGreater(clang_version("clang version 20.0.0"), clang_version("clang version 17.0.6"))
         self.assertEqual(clang_version("unknown compiler"), (0, 0, 0))
+
+    def test_synthetic_lift_rejects_empty_output_before_compilation(self):
+        with TemporaryDirectory() as root:
+            directory = Path(root)
+            for name in ("lifted.bc", "lifted.obj", "lifted.tmp"):
+                (directory / name).write_bytes(b"stale")
+            def fake_run(command):
+                self.assertEqual(command[0], "lifter")
+                path = Path(next(arg.split("=", 1)[1] for arg in command if arg.startswith("--bc_out=")))
+                self.assertFalse(path.exists())
+                path.write_bytes(b"")
+            with patch("tools.remill_bridge_probe.run", side_effect=fake_run) as execute:
+                with self.assertRaisesRegex(ValueError, "invalid bitcode: .*lifted.tmp.*0 bytes"):
+                    lift_synthetic("lifter", "llc", "dis", directory)
+                self.assertEqual(execute.call_count, 1)
+            self.assertFalse((directory / "lifted.bc").exists())
+            self.assertFalse((directory / "lifted.obj").exists())
 
     def test_native_steps_reuse_existing_lowering(self):
         source = native_steps()

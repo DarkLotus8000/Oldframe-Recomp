@@ -99,7 +99,14 @@ def entry_signature(ir, name, kind="define", result_type="ptr", parameter_types=
         raise ValueError(f"unsupported ABI attributes for {name}")
     return line[0]
 
+def check_bitcode(path):
+    body = path.read_bytes()
+    if len(body) < 16 or not body.startswith((b"BC\xc0\xde", b"\xde\xc0\x17\x0b")):
+        raise ValueError(f"invalid bitcode: {path.resolve()} ({len(body)} bytes)")
+    return body
+
 def check_module(dis, bitcode, name):
+    check_bitcode(bitcode)
     ir = run([dis, bitcode, "-o", "-"])
     triple = re.search(r'^target triple = "([^"]+)"', ir, re.M)
     layout = re.search(r'^target datalayout = "([^"]+)"', ir, re.M)
@@ -265,6 +272,27 @@ def build_and_run(block, args, dis, nm, clang):
             "native_before": NATIVE_BEFORE.hex(), "native_after": NATIVE_AFTER.hex(), **signature,
             **compare_block(binary.resolve(), block, args.cases)}
 
+def lift_synthetic(lifter, llc, dis, directory):
+    directory.mkdir(parents=True, exist_ok=True)
+    bitcode, obj = directory / "lifted.bc", directory / "lifted.obj"
+    # Remill frontier generation uses a fresh temporary output path.
+    temporary = directory / "lifted.tmp"
+    temporary.unlink(missing_ok=True)
+    bitcode.unlink(missing_ok=True)
+    obj.unlink(missing_ok=True)
+    run([lifter, "--arch=x86", "--os=windows", f"--address={SYNTHETIC_PC}",
+         f"--entry_address={SYNTHETIC_PC}", f"--bytes={SYNTHETIC_BODY.hex()}",
+         f"--bc_out={temporary.resolve()}", "--logtostderr"])
+    body = check_bitcode(temporary)
+    name = f"sub_{SYNTHETIC_PC:x}"
+    check_module(dis, temporary, name)
+    temporary.replace(bitcode)
+    print(f"Synthetic bitcode: {bitcode.resolve()} ({len(body)} bytes)", flush=True)
+    run([llc, "-O2", "-filetype=obj", bitcode, "-o", obj])
+    return {"kind": "synthetic", "start": SYNTHETIC_PC,
+            "end": SYNTHETIC_PC + len(SYNTHETIC_BODY), "name": name,
+            "body": SYNTHETIC_BODY, "bitcode": bitcode, "object": obj}
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("installation", type=Path)
@@ -293,21 +321,13 @@ def main(argv=None):
     compiler_version = run([clang, "--version"]).splitlines()[0]
     print(f"Bridge compiler: {clang} ({compiler_version})", flush=True)
     lifter = args.remill_root / "install/bin/remill-lift-17.exe"
-    directory = args.output / "synthetic"
-    directory.mkdir(parents=True, exist_ok=True)
-    bitcode, obj = directory / "lifted.bc", directory / "lifted.obj"
-    run([lifter, "--arch=x86", "--os=windows", f"--address={SYNTHETIC_PC}",
-         f"--entry_address={SYNTHETIC_PC}", f"--bytes={SYNTHETIC_BODY.hex()}",
-         f"--bc_out={bitcode}", "--logtostderr"])
-    run([llc, "-O2", "-filetype=obj", bitcode, "-o", obj])
-    synthetic = {"kind": "synthetic", "start": SYNTHETIC_PC,
-                 "end": SYNTHETIC_PC + len(SYNTHETIC_BODY), "name": f"sub_{SYNTHETIC_PC:x}",
-                 "body": SYNTHETIC_BODY, "bitcode": bitcode, "object": obj}
+    synthetic = lift_synthetic(lifter, llc, dis, args.output / "synthetic")
     existing = choose_existing(image, objects, audit, args.objects.parent, args.bitcode_dir)
     results = []
     for block in (synthetic, existing):
         if block is None:
             continue
+        print(f"Testing {block['kind']} block {block['start']:#x}: {block['bitcode']}", flush=True)
         result = build_and_run(block, args, dis, nm, clang)
         results.append(result)
         print(json.dumps(result, indent=2), flush=True)
