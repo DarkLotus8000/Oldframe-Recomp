@@ -1,5 +1,6 @@
 import random
 import unittest
+from unittest.mock import patch
 
 from capstone import Cs, CS_ARCH_X86, CS_MODE_32
 
@@ -230,10 +231,39 @@ class NativeLowerTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "truncated"):
             decode_address_deltas("gA==", 0)
 
+    def test_absolute_memory_imports_and_register_control_match_reference(self):
+        decoder = Cs(CS_ARCH_X86, CS_MODE_32)
+        decoder.detail = True
+        slot = 0x12345678
+        bodies = [bytes.fromhex(code) for code in (
+            "8b0578563412", "8b042578563412", "890578563412", "8d0578563412",
+            "a078563412", "a178563412", "a278563412", "a378563412",
+            "803d785634127f", "668b0578563412", "f30f100578563412",
+            "0f2f0578563412", "d90578563412", "ff1578563412", "ff2578563412",
+            "ffd0", "ffd7", "ffe0", "ffe7",
+        )]
+        for slots in ((), (slot,)):
+            for body in bodies:
+                instruction = next(decoder.disasm(body, 0x401000, count=1))
+                row = lower_batch(body, 0x400000, [(0x1000, len(body), 0)],
+                                  [0x401000], slots)[0]
+                kinds = classify_batch(body, 0x400000, [(0x1000, len(body), 0)],
+                                       [0x401000], slots)
+                self.assertEqual(kinds, bytes([row.kind]))
+                with patch("tools.generate_translation_ir._IMPORT_SLOTS", set(slots)):
+                    if slots and instruction.mnemonic not in ("call", "jmp"):
+                        self.assertEqual(row.kind, 0, body.hex())
+                    elif not slots and body[:2] in (b"\xff\x15", b"\xff\x25"):
+                        self.assertEqual(row.kind, 0, body.hex())
+                    else:
+                        self.assertNotEqual(row.kind, 0, body.hex())
+                        self.assertEqual(row.size, instruction.size, body.hex())
+                        self.assertEqual(as_ir(row), lower_instruction(instruction), body.hex())
+
     def test_unsupported_and_truncated_encodings_fall_back(self):
         for body in (b"", b"\x89", b"\xb8\x01", b"\xc2\x00",
-                     bytes.fromhex("6650"), bytes.fromhex("8b0578563412"),
-                     bytes.fromhex("8b042578563412"), bytes.fromhex("0fa2"),
+                     bytes.fromhex("6650"), bytes.fromhex("8b05"),
+                     bytes.fromhex("8b044d78563412"), bytes.fromhex("0fa2"),
                      bytes.fromhex("e800000080"), bytes.fromhex("7000"),
                      bytes.fromhex("6683c0ff"), bytes.fromhex("66b8ffff"),
                      bytes.fromhex("d1c0"), bytes.fromhex("648a00")):

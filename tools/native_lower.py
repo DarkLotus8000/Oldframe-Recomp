@@ -24,6 +24,7 @@ def library():
     lib.lower_batch.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint64,
                                 ctypes.POINTER(Section), ctypes.c_size_t,
                                 ctypes.POINTER(ctypes.c_uint64), ctypes.c_size_t,
+                                ctypes.POINTER(ctypes.c_uint32), ctypes.c_size_t,
                                 ctypes.POINTER(Lowered)]
     lib.lower_batch.restype = None
     lib.classify_batch.argtypes = [*lib.lower_batch.argtypes[:-1], ctypes.POINTER(ctypes.c_uint8)]
@@ -46,25 +47,30 @@ def decode_address_deltas(encoded, base):
         return reference(encoded, base)
     return output[:count]
 
-def batch(image, base, mappings, addresses, classification=False):
+@lru_cache(maxsize=8)
+def import_array(slots):
+    return (ctypes.c_uint32 * len(slots))(*sorted(slots))
+
+def batch(image, base, mappings, addresses, classification=False, import_slots=()):
     if not addresses:
         return ()
     values = array("Q", addresses)
     inputs = (ctypes.c_uint64 * len(values)).from_buffer(values)
     sections = (Section * len(mappings))(*(Section(*row) for row in mappings))
+    imports = import_array(tuple(import_slots))
     lib = library()
     output_type = ctypes.c_uint8 if classification else Lowered
     output = (output_type * len(values))()
     call = lib.classify_batch if classification else lib.lower_batch
     call(ctypes.c_char_p(image), len(image), base, sections, len(sections),
-         inputs, len(inputs), output)
+         inputs, len(inputs), imports, len(imports), output)
     return bytes(output) if classification else output
 
-def lower_batch(image, base, mappings, addresses):
-    return batch(image, base, mappings, addresses)
+def lower_batch(image, base, mappings, addresses, import_slots=()):
+    return batch(image, base, mappings, addresses, import_slots=import_slots)
 
-def classify_batch(image, base, mappings, addresses):
-    return batch(image, base, mappings, addresses, classification=True)
+def classify_batch(image, base, mappings, addresses, import_slots=()):
+    return batch(image, base, mappings, addresses, classification=True, import_slots=import_slots)
 
 def as_ir(row):
     if row.kind == 1:
@@ -76,4 +82,8 @@ def as_ir(row):
     if row.kind == 4:
         mnemonic, target = row.text.decode("ascii").split()
         return [mnemonic, int(target)]
+    if row.kind in (5, 6):
+        return ["import", "call" if row.kind == 5 else "jmp", int(row.text)]
+    if row.kind in (7, 8):
+        return ["unresolved", "call" if row.kind == 7 else "jmp", row.text.decode("ascii")]
     raise ValueError("no native lowering")

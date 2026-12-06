@@ -63,7 +63,7 @@ def _lower_function(task):
     function_start = function["start"]
     addresses = decode_address_deltas(function["instruction_deltas"], function_start)
     native = lower_batch(bulk_translation._IMAGE, bulk_translation._IMAGE_BASE,
-                         bulk_translation._MAPPINGS, addresses)
+                         bulk_translation._MAPPINGS, addresses, _IMPORT_SLOTS)
     blocks = []
     for block, status in zip(function.get("basic_blocks", ()), statuses, strict=True):
         start_delta, end_delta, successor_deltas = block

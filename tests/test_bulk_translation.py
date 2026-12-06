@@ -39,8 +39,35 @@ class BulkTranslationTests(unittest.TestCase):
               patch("tools.bulk_translation._IAT", {slot: {}})):
             result = _classify(function)
         self.assertEqual(result["supported"], 1)
+        self.assertEqual(result["native_lowered"], 1)
+        self.assertEqual(result["import_refs"], {slot: {"references": 1, "calls": 1,
+                                                       "jumps": 0, "sample": 0x401000}})
         self.assertEqual(result["unresolved_control"], {})
         self.assertEqual(result["block_statuses"], ["fully_supported"])
+
+    def test_native_import_thunk_and_non_control_reference_accounting(self):
+        slot = 0x10a7000
+        start = 0x401000
+        for code, thunk, refs, unresolved, native in (
+            ("ff2500700a01", slot, {slot: {"references": 1, "calls": 0, "jumps": 1, "sample": start}}, {}, 1),
+            ("a100700a01", None, {slot: {"references": 1, "calls": 0, "jumps": 0, "sample": start}}, {}, 0),
+            ("ffd0", None, {}, {"call reg:4": 1}, 1),
+            ("ffe7", None, {}, {"jmp reg:4": 1}, 1),
+        ):
+            body = bytes.fromhex(code)
+            function = {"start": start, "instruction_count": 1,
+                        "instruction_deltas": encode_address_deltas([start], start),
+                        "basic_blocks": [[0, len(body), []]]}
+            with (patch("tools.bulk_translation._IMAGE", body),
+                  patch("tools.bulk_translation._IMAGE_BASE", 0x400000),
+                  patch("tools.bulk_translation._MAPPINGS", [(0x1000, len(body), 0)]),
+                  patch("tools.bulk_translation._IAT", {slot: {}})):
+                result = _classify(function)
+            self.assertEqual(result["native_lowered"], native, code)
+            self.assertEqual(result["import_refs"], refs, code)
+            self.assertEqual(result["import_thunk"], thunk, code)
+            self.assertEqual(result["unresolved_control"], unresolved, code)
+            self.assertEqual(result["supported"], 0 if unresolved else 1, code)
 
     def test_signed_greater_branches_use_shared_control_semantics(self):
         # jg +2; jle +0

@@ -1,4 +1,4 @@
-//! Shared fast lowering for exact x86 integer encodings.
+//! Shared fast lowering for exact x86 encodings.
 //! All other encodings are delegated to the reference translator.
 const REGS: [&str; 8] = ["eax", "ecx", "edx", "ebx", "esp", "ebp", "esi", "edi"];
 
@@ -29,9 +29,9 @@ fn reg(index: u8) -> String {
     format!("r.{}", REGS[index as usize])
 }
 
-// Decode only ModRM/SIB operands with a real GPR base. Absolute memory
-// operands remain with Python so import-slot accounting cannot be bypassed.
-fn operand(code: &[u8]) -> Option<(usize, String, bool)> {
+// Absolute references to known IAT slots remain on the reference path
+// unless explicitly handled as import control flow below.
+fn operand(code: &[u8], imports: &[u32]) -> Option<(usize, String, bool)> {
     let modrm = *code.first()?;
     let mode = modrm >> 6;
     let rm = modrm & 7;
@@ -47,7 +47,14 @@ fn operand(code: &[u8]) -> Option<(usize, String, bool)> {
         (rm, 4, 1)
     };
     if mode == 0 && base == 5 {
-        return None;
+        if index != 4 {
+            return None;
+        }
+        let address = u32::from_le_bytes(code.get(size..size + 4)?.try_into().ok()?);
+        if imports.binary_search(&address).is_ok() {
+            return None;
+        }
+        return Some((size + 4, format!("{address:#x}u32"), true));
     }
     let mut addr = reg(base);
     if index != 4 {
@@ -81,8 +88,8 @@ fn narrow_register(index: u8, bits: u32) -> String {
     if bits == 8 { BYTE_REGS[index as usize].into() } else { reg(index) }
 }
 
-fn narrow_operand(code: &[u8], bits: u32) -> Option<(usize, String, bool)> {
-    let (size, arg, memory) = operand(code)?;
+fn narrow_operand(code: &[u8], bits: u32, imports: &[u32]) -> Option<(usize, String, bool)> {
+    let (size, arg, memory) = operand(code, imports)?;
     let arg = if memory { arg } else { narrow_register(code[0] & 7, bits) };
     Some((size, arg, memory))
 }
@@ -237,14 +244,14 @@ fn narrow_immediate(code: &[u8], bits: u32, short: bool) -> Option<(usize, Strin
     Some((size, format!("{value:#x}")))
 }
 
-fn lower_narrow(code: &[u8], word: bool) -> Option<(usize, String)> {
+fn lower_narrow(code: &[u8], word: bool, imports: &[u32]) -> Option<(usize, String)> {
     let op = *code.first()?;
     let bits = if word { 16 } else { 8 };
     // Only the specific operand-size override encodings admitted below.
     let (size, text) = match op {
         0x00..=0x3b if op & 7 <= 3 && (op & 1 != 0) == word => {
             let register = narrow_register((*code.get(1)? >> 3) & 7, bits);
-            let (size, arg, memory) = narrow_operand(&code[1..], bits)?;
+            let (size, arg, memory) = narrow_operand(&code[1..], bits, imports)?;
             let name = ARITHMETIC[(op >> 3) as usize];
             let text = if op & 2 != 0 {
                 binary_width(name, &register, false, &read(&arg, memory, bits), bits)
@@ -260,7 +267,7 @@ fn lower_narrow(code: &[u8], word: bool) -> Option<(usize, String)> {
         }
         0x84 | 0x85 if (op & 1 != 0) == word => {
             let register = narrow_register((*code.get(1)? >> 3) & 7, bits);
-            let (size, arg, memory) = narrow_operand(&code[1..], bits)?;
+            let (size, arg, memory) = narrow_operand(&code[1..], bits, imports)?;
             (1 + size, binary_width("test", &arg, memory, &read(&register, false, bits), bits))
         }
         0xa8 | 0xa9 if (op & 1 != 0) == word => {
@@ -269,7 +276,7 @@ fn lower_narrow(code: &[u8], word: bool) -> Option<(usize, String)> {
         }
         0x88..=0x8b if (op & 1 != 0) == word => {
             let register = narrow_register((*code.get(1)? >> 3) & 7, bits);
-            let (size, arg, memory) = narrow_operand(&code[1..], bits)?;
+            let (size, arg, memory) = narrow_operand(&code[1..], bits, imports)?;
             let text = if !memory && arg == register {
                 String::new()
             } else if op & 2 != 0 {
@@ -286,7 +293,7 @@ fn lower_narrow(code: &[u8], word: bool) -> Option<(usize, String)> {
         0x80 | 0x81 | 0x83 | 0xc6 | 0xc7 | 0xf6 | 0xf7 | 0xfe | 0xff
             if (op & 1 != 0) == word => {
             let group = (*code.get(1)? >> 3) & 7;
-            let (size, arg, memory) = narrow_operand(&code[1..], bits)?;
+            let (size, arg, memory) = narrow_operand(&code[1..], bits, imports)?;
             let offset = 1 + size;
             match (op, group) {
                 (0x80 | 0x81 | 0x83, _) | (0xc6 | 0xc7 | 0xf6 | 0xf7, 0) => {
@@ -357,7 +364,7 @@ fn xmm(index: u8) -> String {
 
 // Preserve the reference translator's exact admitted forms. In particular,
 // do not broaden scalar register moves or x87 stack semantics here.
-fn lower_sse(code: &[u8]) -> Option<(usize, String)> {
+fn lower_sse(code: &[u8], imports: &[u32]) -> Option<(usize, String)> {
     let (prefix, offset) = match *code.first()? {
         p @ (0x66 | 0xf2 | 0xf3) => (p, 1),
         _ => (0, 0),
@@ -376,7 +383,7 @@ fn lower_sse(code: &[u8]) -> Option<(usize, String)> {
     let modrm = *code.get(offset + 2)?;
     let index = (modrm >> 3) & 7;
     let dst = xmm(index);
-    let (size, arg, memory) = operand(&code[offset + 2..])?;
+    let (size, arg, memory) = operand(&code[offset + 2..], imports)?;
     let size = offset + 2 + size;
     let src = xmm(modrm & 7);
     let value = |bits| if memory { format!("m.read{bits}({arg})") }
@@ -420,13 +427,13 @@ fn lower_sse(code: &[u8]) -> Option<(usize, String)> {
             return Some((size + 1, format!("let destination = {dst};\nlet source = {src};\n{dst} = ((destination >> {}) & 0xffffffff) | (((destination >> {}) & 0xffffffff) << 32) | (((source >> {}) & 0xffffffff) << 64) | (((source >> {}) & 0xffffffff) << 96);",
                 lanes[0] * 32, lanes[1] * 32, lanes[2] * 32, lanes[3] * 32)));
         }
-        (0, 0x2f) => format!("let lhs = f32::from_bits({dst} as u32);\nlet rhs = f32::from_bits({});\nlet unordered = lhs.is_nan() || rhs.is_nan();\nr.carry = unordered || lhs < rhs;\nr.zero = unordered || lhs == rhs;\nr.parity = unordered;\nr.overflow = false;\nr.sign = false;", value(32)),
+        (0, 0x2f) => format!("let lhs = f32::from_bits({dst} as u32);\nlet rhs = f32::from_bits({} as u32);\nlet unordered = lhs.is_nan() || rhs.is_nan();\nr.carry = unordered || lhs < rhs;\nr.zero = unordered || lhs == rhs;\nr.parity = unordered;\nr.overflow = false;\nr.sign = false;", value(32)),
         _ => return None,
     };
     Some((size, text))
 }
 
-fn lower_x87(code: &[u8]) -> Option<(usize, String)> {
+fn lower_x87(code: &[u8], imports: &[u32]) -> Option<(usize, String)> {
     let op = *code.first()?;
     let modrm = *code.get(1)?;
     match (op, modrm) {
@@ -435,7 +442,7 @@ fn lower_x87(code: &[u8]) -> Option<(usize, String)> {
         (0xde, 0xc1) => return Some((2, "r.x87_st0 = r.x87_st1 + r.x87_st0;\nr.x87_st1 = 0.0;".into())),
         _ => {}
     }
-    let (size, arg, memory) = operand(&code[1..])?;
+    let (size, arg, memory) = operand(&code[1..], imports)?;
     if !memory {
         return None;
     }
@@ -453,24 +460,44 @@ fn imul(dst: &str, lhs: &str, rhs: &str) -> String {
     format!("let product = i64::from({lhs} as i32) * i64::from({rhs} as i32);\nlet result = product as u32;\nr.overflow = product != i64::from(result as i32);\nr.carry = r.overflow;\n{dst} = result;")
 }
 
-fn lower(code: &[u8], pc: u64) -> Option<Lowered> {
+fn lower(code: &[u8], pc: u64, imports: &[u32]) -> Option<Lowered> {
     let op = *code.first()?;
     if matches!(op, 0x0f | 0x66 | 0xf2 | 0xf3) {
-        if let Some((size, text)) = lower_sse(code) {
+        if let Some((size, text)) = lower_sse(code, imports) {
             return (text.len() <= 768).then(|| Lowered::new(size, 1, &text));
         }
     }
     if matches!(op, 0xd8..=0xdf) {
-        let (size, text) = lower_x87(code)?;
+        let (size, text) = lower_x87(code, imports)?;
         return (text.len() <= 768).then(|| Lowered::new(size, 1, &text));
     }
     if op == 0x66 {
-        let (size, text) = lower_narrow(&code[1..], true)?;
+        let (size, text) = lower_narrow(&code[1..], true, imports)?;
         return (text.len() <= 768).then(|| Lowered::new(size + 1, 1, &text));
     }
     if matches!(op, 0x00..=0x3c | 0x80 | 0x84 | 0x88 | 0x8a | 0xa8 | 0xb0..=0xb7 | 0xc6 | 0xf6 | 0xfe) {
-        if let Some((size, text)) = lower_narrow(code, false) {
+        if let Some((size, text)) = lower_narrow(code, false, imports) {
             return (text.len() <= 768).then(|| Lowered::new(size, 1, &text));
+        }
+    }
+    // Admit the canonical absolute IAT call/jump only with PE-validated
+    // slot evidence. Other IAT references still go through Capstone.
+    if op == 0xff {
+        let modrm = *code.get(1)?;
+        match modrm {
+            0x15 | 0x25 => {
+                let slot = u32::from_le_bytes(code.get(2..6)?.try_into().ok()?);
+                if imports.binary_search(&slot).is_ok() {
+                    let kind = if modrm == 0x15 { 5 } else { 6 };
+                    return Some(Lowered::new(6, kind, &slot.to_string()));
+                }
+                return None;
+            }
+            0xd0..=0xd7 | 0xe0..=0xe7 => {
+                let kind = if modrm < 0xe0 { 7 } else { 8 };
+                return Some(Lowered::new(2, kind, REGS[(modrm & 7) as usize]));
+            }
+            _ => {}
         }
     }
     let (size, text) = match op {
@@ -485,19 +512,19 @@ fn lower(code: &[u8], pc: u64) -> Option<Lowered> {
                 0xb6 | 0xb7 | 0xbe | 0xbf => {
                     let bits = if second & 1 == 0 { 8 } else { 16 };
                     let dst = reg((*code.get(2)? >> 3) & 7);
-                    let (size, arg, memory) = narrow_operand(&code[2..], bits)?;
+                    let (size, arg, memory) = narrow_operand(&code[2..], bits, imports)?;
                     let rhs = read(&arg, memory, bits);
                     let rhs = if second >= 0xbe { format!("({rhs} as i{bits}) as i32 as u32") } else { rhs };
                     (2 + size, write32(&dst, false, &rhs))
                 }
                 0x92 | 0x94 | 0x95 if (*code.get(2)? >> 3) & 7 == 0 => {
-                    let (size, arg, memory) = narrow_operand(&code[2..], 8)?;
+                    let (size, arg, memory) = narrow_operand(&code[2..], 8, imports)?;
                     let flag = match second { 0x92 => "r.carry", 0x94 => "r.zero", _ => "!r.zero" };
                     (2 + size, write(&arg, memory, 8, &format!("u32::from({flag})")))
                 }
                 0xaf | 0xbd => {
                     let dst = reg((*code.get(2)? >> 3) & 7);
-                    let (size, arg, memory) = operand(&code[2..])?;
+                    let (size, arg, memory) = operand(&code[2..], imports)?;
                     let rhs = read32(&arg, memory);
                     let text = if second == 0xaf { imul(&dst, &dst, &rhs) }
                         else { format!("let value = {rhs};\nr.zero = value == 0;\nif value != 0 {{\n{dst} = 31 - value.leading_zeros();\n}}") };
@@ -505,7 +532,7 @@ fn lower(code: &[u8], pc: u64) -> Option<Lowered> {
                 }
                 0xa4 | 0xac => {
                     let rhs = reg((*code.get(2)? >> 3) & 7);
-                    let (size, arg, memory) = operand(&code[2..])?;
+                    let (size, arg, memory) = operand(&code[2..], imports)?;
                     let size = size + 2;
                     let count = u32::from(*code.get(size)? & 31);
                     let lhs = read32(&arg, memory);
@@ -520,7 +547,7 @@ fn lower(code: &[u8], pc: u64) -> Option<Lowered> {
                 }
                 0x43 => {
                     let dst = reg((*code.get(2)? >> 3) & 7);
-                    let (size, arg, memory) = operand(&code[2..])?;
+                    let (size, arg, memory) = operand(&code[2..], imports)?;
                     (2 + size, format!("if !r.carry {{ {} }}", write32(&dst, false, &read32(&arg, memory))))
                 }
                 _ => return None,
@@ -529,7 +556,7 @@ fn lower(code: &[u8], pc: u64) -> Option<Lowered> {
         0x01 | 0x03 | 0x09 | 0x0b | 0x11 | 0x13 | 0x19 | 0x1b |
         0x21 | 0x23 | 0x29 | 0x2b | 0x31 | 0x33 | 0x39 | 0x3b | 0x85 => {
             let register = reg((*code.get(1)? >> 3) & 7);
-            let (size, arg, memory) = operand(&code[1..])?;
+            let (size, arg, memory) = operand(&code[1..], imports)?;
             let name = if op == 0x85 { "test" } else { ARITHMETIC[(op >> 3) as usize] };
             let text = if op & 2 != 0 {
                 binary(name, &register, false, &read32(&arg, memory))
@@ -545,7 +572,7 @@ fn lower(code: &[u8], pc: u64) -> Option<Lowered> {
         }
         0x81 | 0x83 | 0xc7 | 0xf7 | 0xff | 0x8f => {
             let group = (*code.get(1)? >> 3) & 7;
-            let (size, arg, memory) = operand(&code[1..])?;
+            let (size, arg, memory) = operand(&code[1..], imports)?;
             let offset = 1 + size;
             match (op, group) {
                 (0x81 | 0x83, _) | (0xf7 | 0xc7, 0) => {
@@ -576,7 +603,7 @@ fn lower(code: &[u8], pc: u64) -> Option<Lowered> {
         0xc1 | 0xd1 | 0xd3 => {
             let group = (*code.get(1)? >> 3) & 7;
             let name = match group { 4 => "shl", 5 => "shr", 7 => "sar", _ => return None };
-            let (size, arg, memory) = operand(&code[1..])?;
+            let (size, arg, memory) = operand(&code[1..], imports)?;
             let offset = size + 1;
             let count = match op { 0xc1 => Some(u32::from(*code.get(offset)? & 31)), 0xd1 => Some(1), _ => None };
             (offset + (op == 0xc1) as usize, shift(name, &arg, memory, count))
@@ -584,7 +611,7 @@ fn lower(code: &[u8], pc: u64) -> Option<Lowered> {
         0x40..=0x4f => (1, inc_dec(&reg(op & 7), false, op < 0x48)),
         0x69 | 0x6b => {
             let dst = reg((*code.get(1)? >> 3) & 7);
-            let (size, arg, memory) = operand(&code[1..])?;
+            let (size, arg, memory) = operand(&code[1..], imports)?;
             let offset = 1 + size;
             let (width, rhs) = immediate(&code[offset..], op == 0x6b)?;
             (offset + width, imul(&dst, &read32(&arg, memory), &rhs))
@@ -598,7 +625,7 @@ fn lower(code: &[u8], pc: u64) -> Option<Lowered> {
         0x89 | 0x8b | 0x8d => {
             let modrm = *code.get(1)?;
             let register = reg((modrm >> 3) & 7);
-            let (size, arg, memory) = operand(&code[1..])?;
+            let (size, arg, memory) = operand(&code[1..], imports)?;
             let text = match op {
                 0x8d if memory && register == arg => String::new(),
                 0x8d if memory => format!("{register} = {arg};"),
@@ -610,6 +637,21 @@ fn lower(code: &[u8], pc: u64) -> Option<Lowered> {
                 _ => format!("{register} = {arg};"),
             };
             (1 + size, text)
+        }
+        0xa0..=0xa3 => {
+            let address = u32::from_le_bytes(code.get(1..5)?.try_into().ok()?);
+            if imports.binary_search(&address).is_ok() {
+                return None;
+            }
+            let arg = format!("{address:#x}u32");
+            let bits = if op & 1 == 0 { 8 } else { 32 };
+            let accumulator = narrow_register(0, bits);
+            let text = if op & 2 == 0 {
+                write(&accumulator, false, bits, &read(&arg, true, bits))
+            } else {
+                write(&arg, true, bits, &read(&accumulator, false, bits))
+            };
+            (5, text)
         }
         0xb8..=0xbf => {
             let value = u32::from_le_bytes(code.get(1..5)?.try_into().ok()?);
@@ -634,7 +676,7 @@ fn lower(code: &[u8], pc: u64) -> Option<Lowered> {
 }
 
 fn for_each_lowered(image: &[u8], base: u64, sections: &[Section], addresses: &[u64],
-                    mut emit: impl FnMut(usize, Option<Lowered>)) {
+                    imports: &[u32], mut emit: impl FnMut(usize, Option<Lowered>)) {
     for (i, &address) in addresses.iter().enumerate() {
         let result = address.checked_sub(base).and_then(|rva| {
             let section = sections.iter().find(|s| rva >= s.rva && rva - s.rva < s.size)?;
@@ -642,7 +684,7 @@ fn for_each_lowered(image: &[u8], base: u64, sections: &[Section], addresses: &[
             let offset = usize::try_from(section.raw.checked_add(delta)?).ok()?;
             let available = (section.size - delta).min(15) as usize;
             let bytes = image.get(offset..)?;
-            lower(&bytes[..bytes.len().min(available)], address)
+            lower(&bytes[..bytes.len().min(available)], address, imports)
         });
         emit(i, result);
     }
@@ -652,11 +694,13 @@ fn for_each_lowered(image: &[u8], base: u64, sections: &[Section], addresses: &[
 pub unsafe extern "C" fn lower_batch(
     image: *const u8, image_len: usize, base: u64,
     sections: *const Section, section_count: usize,
-    addresses: *const u64, count: usize, output: *mut Lowered,
+    addresses: *const u64, count: usize, imports: *const u32, import_count: usize,
+    output: *mut Lowered,
 ) {
     for_each_lowered(std::slice::from_raw_parts(image, image_len), base,
                      std::slice::from_raw_parts(sections, section_count),
-                     std::slice::from_raw_parts(addresses, count), |i, result| {
+                     std::slice::from_raw_parts(addresses, count),
+                     std::slice::from_raw_parts(imports, import_count), |i, result| {
         output.add(i).write(result.unwrap_or_else(|| Lowered::new(0, 0, "")));
     });
 }
@@ -665,11 +709,13 @@ pub unsafe extern "C" fn lower_batch(
 pub unsafe extern "C" fn classify_batch(
     image: *const u8, image_len: usize, base: u64,
     sections: *const Section, section_count: usize,
-    addresses: *const u64, count: usize, output: *mut u8,
+    addresses: *const u64, count: usize, imports: *const u32, import_count: usize,
+    output: *mut u8,
 ) {
     for_each_lowered(std::slice::from_raw_parts(image, image_len), base,
                      std::slice::from_raw_parts(sections, section_count),
-                     std::slice::from_raw_parts(addresses, count), |i, result| {
+                     std::slice::from_raw_parts(addresses, count),
+                     std::slice::from_raw_parts(imports, import_count), |i, result| {
         output.add(i).write(result.map_or(0, |row| row.kind));
     });
 }
@@ -711,7 +757,7 @@ mod tests {
     use super::*;
 
     fn text(code: &[u8]) -> String {
-        let row = lower(code, 0x401000).unwrap();
+        let row = lower(code, 0x401000, &[]).unwrap();
         String::from_utf8(row.text[..row.length as usize].to_vec()).unwrap()
     }
 
@@ -755,8 +801,8 @@ mod tests {
         assert_eq!(text(&[0x66, 0x0f, 0x12, 0x00]), "r.xmm0 = (r.xmm0 & (!0u128 << 64)) | u128::from(m.read64(r.eax));");
         assert!(text(&[0x0f, 0xaf, 0xc1]).starts_with("let product = i64::from(r.eax as i32) * i64::from(r.ecx as i32);"));
         assert!(text(&[0xf7, 0xf1]).contains("x86 divide by zero at 0x401000"));
-        assert!(lower(&[0xd9, 0xee], 0x401000).is_none());
-        assert!(lower(&[0x0f, 0x57, 0xc1], 0x401000).is_none());
+        assert!(lower(&[0xd9, 0xee], 0x401000, &[]).is_none());
+        assert!(lower(&[0x0f, 0x57, 0xc1], 0x401000, &[]).is_none());
     }
 
     #[test]
@@ -770,10 +816,25 @@ mod tests {
     }
 
     #[test]
+    fn absolute_memory_and_import_control() {
+        let slot = 0x12345678;
+        let mov = [0x8b, 0x05, 0x78, 0x56, 0x34, 0x12];
+        assert_eq!(text(&mov), "r.eax = m.read32(0x12345678u32);");
+        assert!(lower(&mov, 0x401000, &[slot]).is_none());
+        assert_eq!(text(&[0xa3, 0x78, 0x56, 0x34, 0x12]), "m.write32(0x12345678u32, r.eax);");
+        let call = [0xff, 0x15, 0x78, 0x56, 0x34, 0x12];
+        assert!(lower(&call, 0x401000, &[]).is_none());
+        assert_eq!(lower(&call, 0x401000, &[slot]).unwrap().kind, 5);
+        assert_eq!(lower(&[0xff, 0x25, 0x78, 0x56, 0x34, 0x12], 0x401000, &[slot]).unwrap().kind, 6);
+        assert_eq!(lower(&[0xff, 0xd0], 0x401000, &[]).unwrap().kind, 7);
+        assert_eq!(lower(&[0xff, 0xe7], 0x401000, &[]).unwrap().kind, 8);
+    }
+
+    #[test]
     fn fallback_preserves_unsupported_encodings() {
         for code in [&[0x81, 0xc0, 0x00][..], &[0x70, 0][..], &[0x66, 0x50][..],
-                     &[0xff, 0xd0][..], &[0x8b, 0x05, 0, 0, 0, 0][..]] {
-            assert!(lower(code, 0x401000).is_none());
+                     &[0xff, 0x15, 0, 0, 0, 0][..], &[0x8b, 0x04, 0x4d, 0, 0, 0, 0][..]] {
+            assert!(lower(code, 0x401000, &[]).is_none());
         }
     }
 }

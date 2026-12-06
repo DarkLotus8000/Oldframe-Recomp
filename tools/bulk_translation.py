@@ -89,13 +89,27 @@ def _classify(function):
         addresses = [item.address for item in decoder.disasm(fixture_body, start)]
     else:
         addresses = decode_address_deltas(function["instruction_deltas"], start)
-    native = classify_batch(_IMAGE, _IMAGE_BASE, _MAPPINGS, addresses) if fixture_body is None else None
+    native = classify_batch(_IMAGE, _IMAGE_BASE, _MAPPINGS, addresses, _IAT) if fixture_body is None else None
     for i, address in enumerate(addresses):
         if native is not None and native[i]:
+            kind = native[i]
             native_lowered += 1
             decoded += 1
+            if kind in (7, 8):
+                unresolved_control["call reg:4" if kind == 7 else "jmp reg:4"] += 1
+                instruction_status[address] = "unresolved"
+                continue
+            if kind in (5, 6):
+                slot = int.from_bytes(_address_bytes(address, 6)[2:6], "little")
+                ref = import_refs.setdefault(slot, {"references": 0, "calls": 0,
+                                                    "jumps": 0, "sample": address})
+                ref["references"] += 1
+                ref["calls"] += kind == 5
+                ref["jumps"] += kind == 6
+                if kind == 6 and expected == 1 and address == start:
+                    import_thunk = slot
             supported += 1
-            instruction_status[address] = "trap" if native[i] == 3 else "supported"
+            instruction_status[address] = "trap" if kind == 3 else "supported"
             continue
         body = (fixture_body[address - start:] if fixture_body is not None
                 else _address_bytes(address))
