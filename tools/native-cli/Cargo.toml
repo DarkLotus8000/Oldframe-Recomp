@@ -21,3 +21,7 @@ path = "src/bin/worklist.rs"
 [[bin]]
 name = "oldframe-executable-gaps"
 path = "src/bin/executable_gaps.rs"
+
+[[bin]]
+name = "oldframe-remill-link-dependencies"
+path = "src/bin/remill_link_dependencies.rs"
