@@ -42,7 +42,7 @@ fn span(addresses: &[u64],start:u64,end:u64) -> std::ops::Range<usize> {
     first..last
 }
 
-fn outside_addresses(addresses: &[u64],ranges: &[(u64,u64)]) -> Vec<u64> {
+pub(crate) fn outside_addresses(addresses: &[u64],ranges: &[(u64,u64)]) -> Vec<u64> {
     let mut spans: Vec<_> = ranges.iter().map(|&(start,end)| span(addresses,start,end))
         .filter(|s| !s.is_empty()).collect();
     spans.sort_by_key(|s| (s.start,s.end));

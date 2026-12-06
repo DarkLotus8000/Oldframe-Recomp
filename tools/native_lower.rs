@@ -848,7 +848,7 @@ fn json_addresses(out: &mut String, addresses: &[u64]) {
     out.push(']');
 }
 
-fn json_instruction(out: &mut String, address: u64, row: &Lowered) -> Option<()> {
+pub(crate) fn json_instruction(out: &mut String, address: u64, row: &Lowered) -> Option<()> {
     let text = std::str::from_utf8(&row.text[..row.length as usize]).ok()?;
     write!(out, "[{address},{},[", row.size).unwrap();
     match row.kind {

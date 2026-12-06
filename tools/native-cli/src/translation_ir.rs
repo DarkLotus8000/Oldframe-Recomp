@@ -1,0 +1,432 @@
+//! Generate dependency-selected IR shards and retain unresolved evidence.
+use crate::{bulk_translation,coverage::{address,decode,Index},executable_gaps::Decoder,native_lower,
+    pe::{self,FileMappings},remill_frontier::outside_addresses,semantic::{self,Instruction,OperandKind},
+    winapi_abi::library_name,worklist,write_report};
+use serde_json::{json,Map,Value};
+use sha2::{Digest,Sha256};
+use std::{collections::{BTreeMap,BTreeSet},fs,path::Path,sync::atomic::{AtomicUsize,Ordering},thread,
+    fmt::Write};
+
+type Result<T> = std::result::Result<T,Box<dyn std::error::Error>>;
+type WorkerResult<T> = std::result::Result<T,String>;
+type Task<'a> = (&'a Value,&'a [Value]);
+type Tasks<'a> = BTreeMap<u64,Vec<Task<'a>>>;
+type Counts = BTreeMap<String,usize>;
+
+fn digest(data:&[u8]) -> String {format!("{:x}",Sha256::digest(data))}
+fn content(value:&Value) -> String {digest(value.to_string().as_bytes())}
+fn number(row:&Value,key:&str) -> u64 {row[key].as_u64().unwrap_or_default()}
+fn inc(counts:&mut Counts,key:&str,value:usize) {*counts.entry(key.to_owned()).or_default()+=value;}
+
+fn read(path:&Path) -> Result<Value> {Ok(serde_json::from_slice(&fs::read(path)?)?)}
+
+fn write_bytes(path:&Path,bytes:&[u8]) -> std::io::Result<bool> {
+    if fs::read(path).ok().as_deref()==Some(bytes) {return Ok(false);}
+    fs::write(path,bytes)?;
+    Ok(true)
+}
+
+fn sidecar(path:&Path,rows:&[Value],optional:bool) -> Result<()> {
+    if optional && rows.is_empty() {
+        if path.exists() {fs::remove_file(path)?;}
+    } else {
+        let mut bytes=serde_json::to_vec(rows)?;
+        bytes.push(b'\n');
+        write_bytes(path,&bytes)?;
+    }
+    Ok(())
+}
+
+fn lower_instruction(instruction:&Instruction,pc:u64,imports:&[u32]) -> Option<Value> {
+    let op=instruction.mnemonic.as_str();
+    let operands=&instruction.operands;
+    if op=="ret" {
+        let pop=operands.first().and_then(|o|if let OperandKind::Immediate(v)=o.kind {Some(v)} else {None}).unwrap_or_default();
+        return Some(json!(["ret",pop]));
+    }
+    if op=="int3" {return Some(json!(["trap","int3"]));}
+    if semantic::control(op) {
+        if operands.len()==1 {
+            match &operands[0].kind {
+                OperandKind::Immediate(v)=>return Some(json!([op,v])),
+                OperandKind::Memory{base,index,segment,disp,..} if matches!(op,"call"|"jmp") &&
+                    base.is_empty() && index.is_empty() && segment.is_empty() && imports.binary_search(&(*disp as u32)).is_ok()=>
+                    return Some(json!(["import",op,*disp as u32])),
+                _=>{}
+            }
+        }
+        return Some(json!(["unresolved",op,instruction.operands_text]));
+    }
+    let mut result=vec![json!("rust")];
+    result.extend(semantic::translate(instruction,pc)?.into_iter().map(Value::String));
+    Some(json!(result))
+}
+
+fn block(row:&Value,root:u64) -> WorkerResult<(u64,u64,Vec<u64>)> {
+    let start=address(root,row[0].as_i64().ok_or("missing block start")?)?;
+    let end=address(root,row[1].as_i64().ok_or("missing block end")?)?;
+    let successors=row[2].as_array().ok_or("missing successors")?.iter().map(|delta|
+        address(root,delta.as_i64().ok_or("invalid successor delta")?)).collect::<WorkerResult<Vec<_>>>()?;
+    Ok((start,end,successors))
+}
+
+fn indices(addresses:&[u64],start:u64,end:u64) -> std::ops::Range<usize> {
+    let first=addresses.partition_point(|&pc|pc<start);
+    let last=first+addresses[first..].partition_point(|&pc|pc<end);
+    first..last
+}
+
+fn function_addresses(function:&Value) -> WorkerResult<Vec<u64>> {
+    decode(function["instruction_deltas"].as_str().ok_or("missing instruction deltas")?,number(function,"start"))
+}
+
+fn render_function(task:Task<'_>,mapped:&FileMappings<'_>,imports:&[u32],decoder:&mut Decoder) -> WorkerResult<(String,[usize;5])> {
+    let (function,statuses)=task;
+    let root=number(function,"start");
+    let addresses=function_addresses(function)?;
+    let blocks=function["basic_blocks"].as_array().ok_or("missing basic blocks")?;
+    if statuses.len()!=blocks.len() {return Err(format!("stale block statuses at {root:#x}"));}
+    let empty=json!([]);
+    let callees=function.get("direct_callees").unwrap_or(&empty);
+    let mut out=format!("[{root},{callees},[");
+    let mut counts=[0usize,0,0,0,1];
+    for (row,status) in blocks.iter().zip(statuses) {
+        if status=="blocked" {continue;}
+        let (start,end,successors)=block(row,root)?;
+        if counts[0]>0 {out.push(',');}
+        counts[0]+=1;
+        counts[2]+=usize::from(status=="supported_with_unresolved_exit");
+        counts[3]+=usize::from(status=="translated_trap");
+        write!(&mut out,"[{start},{end},{status},{},[",json!(successors)).unwrap();
+        for (i,&pc) in addresses[indices(&addresses,start,end)].iter().enumerate() {
+            if i>0 {out.push(',');}
+            let body=mapped.address_bytes(pc);
+            if let Some(row)=native_lower::lower(body,pc,imports) {
+                native_lower::json_instruction(&mut out,pc,&row).ok_or("invalid native IR")?;
+            } else {
+                counts[4]=0;
+                let instruction=decoder.decode_detail(body,pc)?.ok_or_else(||format!("indexed instruction no longer decodes at {pc:#x}"))?;
+                let lowered=lower_instruction(&instruction,pc,imports).ok_or_else(||format!("unsupported instruction {} at {pc:#x}",instruction.mnemonic))?;
+                write!(&mut out,"[{pc},{},{}]",instruction.size,lowered).unwrap();
+            }
+            counts[1]+=1;
+        }
+        out.push_str("]]");
+    }
+    out.push_str("]]");
+    Ok((out,counts))
+}
+
+fn emit_shard(batch:&[Task<'_>],mapped:&FileMappings<'_>,imports:&[u32],path:&Path,key:&str,decoder:&mut Decoder) -> WorkerResult<(Value,bool)> {
+    let mut counts=[0usize;5];
+    let mut bytes=vec![b'['];
+    for (i,&task) in batch.iter().enumerate() {
+        if i>0 {bytes.push(b',');}
+        let (row,n)=render_function(task,mapped,imports,decoder)?;
+        bytes.extend(row.as_bytes());
+        for (total,n) in counts.iter_mut().zip(n) {*total+=n;}
+    }
+    bytes.extend(b"]\n");
+    let changed=write_bytes(path,&bytes).map_err(|e|e.to_string())?;
+    Ok((json!({"key":key,"sha256":digest(&bytes),"functions":batch.len(),"blocks":counts[0],
+        "instructions":counts[1],"unresolved":counts[2],"traps":counts[3],"native_functions":counts[4]}),changed))
+}
+
+fn remill(path:&Path,sha:&str,field:&str) -> Result<Vec<Value>> {
+    if !path.is_file() {return Ok(vec![]);}
+    let manifest=read(path)?;
+    if manifest["executable_sha256"]!=sha {return Err("Remill manifest belongs to a different executable".into());}
+    let mut rows=Vec::new();
+    for row in manifest[field].as_array().into_iter().flatten() {
+        if row["status"]=="failed" {continue;}
+        let bitcode=path.parent().unwrap_or(Path::new(".")).join(row["bitcode"].as_str().ok_or("missing bitcode path")?);
+        if !fs::metadata(&bitcode).is_ok_and(|m|m.is_file() && m.len()>0) {
+            return Err(format!("missing Remill bitcode for {:#x}",number(row,"start")).into());
+        }
+        rows.push(json!({"start":row["start"],"end":row["end"],"blockers":row["blockers"],
+            "status":"remill_generated_unverified","bitcode":library_name(&bitcode),"cache_key":row["sha256"]}));
+    }
+    Ok(rows)
+}
+
+fn contracts(path:&Path,sha:&str) -> Result<Vec<Value>> {
+    if !path.is_file() {return Ok(vec![]);}
+    let report=read(path)?;
+    if report["warframe_sha256"]!=sha {return Err("cross-version matches belong to a different executable".into());}
+    Ok(report["matches"].as_array().into_iter().flatten().map(|row|
+        json!({"warframe_start":row["warframe_start"],"ee_name":row["ee_name"],"ee_signature":row["ee_signature"],
+            "status":"exact_byte_validated_evidence"})).collect())
+}
+
+fn bindings(path:&Path,sha:&str) -> Result<Vec<Value>> {
+    if !path.is_file() {return Ok(vec![]);}
+    let report=read(path)?;
+    if report["executable_sha256"]!=sha {return Err("WinAPI bindings belong to a different executable".into());}
+    Ok(report["bindings"].as_array().ok_or("missing bindings")?.clone())
+}
+
+fn bounds(row:&Value) -> (u64,u64) {(number(row,"start"),number(row,"end"))}
+
+fn blocked_worklist(tasks:&Tasks<'_>,remill:&[Value]) -> WorkerResult<(Vec<Value>,Value)> {
+    let available:BTreeMap<_,_>=remill.iter().map(|row|(bounds(row),row)).collect();
+    let mut rows=BTreeMap::<(u64,u64),Vec<Value>>::new();
+    for &(function,statuses) in tasks.values().flatten() {
+        if !statuses.iter().any(|status|status=="blocked") {continue;}
+        let root=number(function,"start");
+        let addresses=function_addresses(function)?;
+        for (row,status) in function["basic_blocks"].as_array().ok_or("missing basic blocks")?.iter().zip(statuses) {
+            if status!="blocked" {continue;}
+            let (start,end,successors)=block(row,root)?;
+            rows.entry((start,end)).or_default().push(json!({"function":root,"successors":successors,
+                "instruction_count":indices(&addresses,start,end).len()}));
+        }
+    }
+    let unmatched=available.keys().filter(|key|!rows.contains_key(*key)).count();
+    let mut result=Vec::new();
+    let (mut matched,mut instances,mut matched_instances,mut matched_instructions)=(0,0,0,0u64);
+    for ((start,end),mut owners) in rows {
+        owners.sort_by_key(|row|number(row,"function"));
+        instances+=owners.len();
+        let mut row=json!({"start":start,"end":end,"owners":owners,"status":"blocked"});
+        if let Some(remill)=available.get(&(start,end)) {
+            row["status"]=json!("remill_generated_unverified");
+            row["remill_cache_key"]=remill["cache_key"].clone();
+            matched+=1;
+            matched_instances+=owners.len();
+            matched_instructions+=owners.iter().map(|row|number(row,"instruction_count")).sum::<u64>();
+        }
+        result.push(row);
+    }
+    let summary=json!({"unique_blocked_ranges":result.len(),"remill_matched_block_ranges":matched,
+        "remaining_blocked_ranges":result.len()-matched,"remill_unmatched_ranges":unmatched,"blocked_block_instances":instances,
+        "remill_matched_block_instances":matched_instances,"remill_matched_instruction_instances":matched_instructions});
+    Ok((result,summary))
+}
+
+fn outside(tasks:&Tasks<'_>,mapped:&FileMappings<'_>,imports:&[u32],remill:&[Value]) -> WorkerResult<(Vec<Value>,Counts)> {
+    let available:BTreeMap<_,_>=remill.iter().map(|row|(bounds(row),row)).collect();
+    let mut decoder=Decoder::with_details()?;
+    let mut result=Vec::new();
+    let mut counts=Counts::new();
+    for &(function,_) in tasks.values().flatten() {
+        let root=number(function,"start");
+        let addresses=function_addresses(function)?;
+        let ranges=function["basic_blocks"].as_array().ok_or("missing blocks")?.iter().map(|row| {
+            let (start,end,_)=block(row,root)?;
+            Ok((start,end))
+        }).collect::<WorkerResult<Vec<_>>>()?;
+        for pc in outside_addresses(&addresses,&ranges) {
+            let mut row=json!({"function":root,"address":pc});
+            let status=if let Some(instruction)=decoder.decode_detail(mapped.address_bytes(pc),pc)? {
+                row["size"]=json!(instruction.size);
+                row["mnemonic"]=json!(instruction.mnemonic);
+                row["operands"]=json!(instruction.operands_text);
+                if let Some(lowered)=lower_instruction(&instruction,pc,imports) {
+                    let status=match lowered[0].as_str() {
+                        Some("unresolved")=>"unresolved_control",Some("trap")=>"translated_trap",_=>"generated_unverified",
+                    };
+                    row["ir"]=lowered;
+                    status
+                } else if let Some(remill)=available.get(&(pc,pc+instruction.size as u64)) {
+                    row["remill"]=(**remill).clone();
+                    "remill_generated_unverified"
+                } else {"unsupported"}
+            } else {"decode_failure"};
+            row["status"]=json!(status);
+            inc(&mut counts,status,1);
+            result.push(row);
+        }
+    }
+    result.sort_by_key(|row|(number(row,"address"),number(row,"function")));
+    Ok((result,counts))
+}
+
+pub struct Inputs<'a> {
+    pub image:&'a [u8],
+    pub index:&'a Value,
+    pub cache:&'a Value,
+    pub output:&'a Path,
+    pub remill_manifest:&'a Path,
+    pub donor_matches:&'a Path,
+    pub winapi_manifest:&'a Path,
+    pub seeds:&'a [u64],
+    pub limit:Option<usize>,
+    pub workers:usize,
+}
+
+pub fn generate(input:Inputs<'_>) -> Result<Value> {
+    let Inputs{image,index,cache,output,remill_manifest,donor_matches,winapi_manifest,seeds,limit,workers}=input;
+    let sha=digest(image);
+    let translator=bulk_translation::translator_digest();
+    if index["executable_sha256"]!=sha {return Err("analysis index belongs to a different executable".into());}
+    if cache["executable_sha256"]!=sha || cache["translator_sha256"]!=translator {
+        return Err("regenerate semantic cache with oldframe-bulk-translation".into());
+    }
+    let typed:Index=serde_json::from_value(index.clone())?;
+    let functions:BTreeMap<_,_>=index["functions"].as_array().ok_or("missing functions")?.iter().map(|row|(number(row,"start"),row)).collect();
+    let defaults:Vec<_>=functions.keys().copied().collect();
+    let plan=worklist::plan(&typed,if seeds.is_empty(){&defaults}else{seeds},&BTreeSet::new(),limit);
+    let import_slots=pe::import_slots(image)?;
+    let imports:Vec<_>=import_slots.iter().map(|&pc|pc as u32).collect();
+    let (import_dependencies,missing_dependencies):(Vec<_>,Vec<_>)=plan.missing.iter().copied().partition(|pc|import_slots.contains(pc));
+    let mut tasks=Tasks::new();
+    for &root in &plan.work {
+        let function=functions[&root];
+        let cached=&cache["functions"][root.to_string().as_str()];
+        let statuses=cached["result"]["block_statuses"].as_array().ok_or("missing cached block statuses")?;
+        if cached["content_sha256"]!=content(function) || statuses.len()!=function["basic_blocks"].as_array().ok_or("missing blocks")?.len() {
+            return Err(format!("regenerate semantic cache for {root:#x}").into());
+        }
+        tasks.entry(root>>16).or_default().push((function,statuses));
+    }
+    let remill_blocks=remill(remill_manifest,&sha,"blocks")?;
+    let remill_instructions=remill(remill_manifest,&sha,"outside_instructions")?;
+    let contracts=contracts(donor_matches,&sha)?;
+    let bindings=bindings(winapi_manifest,&sha)?;
+    let (blocked,blocked_summary)=blocked_worklist(&tasks,&remill_blocks)?;
+    let mapped=FileMappings::new(image)?;
+    let identity=content(&json!([sha,translator,include_str!("translation_ir.rs")]));
+    fs::create_dir_all(output)?;
+    let previous=read(&output.join("manifest.json")).unwrap_or_default();
+    let mut shard_inputs=Map::new();
+    let mut jobs=Vec::new();
+    let mut expected=BTreeSet::new();
+    for (shard,batch) in &tasks {
+        let name=format!("shard_{shard:04x}.json");
+        expected.insert(name.clone());
+        let key=content(&json!([identity,batch]));
+        let old=&previous["shard_inputs"][&name];
+        if old["key"]==key && fs::read(output.join(&name)).is_ok_and(|bytes|old["sha256"]==digest(&bytes)) {
+            shard_inputs.insert(name,old.clone());
+        } else {jobs.push((name,key,batch));}
+    }
+    jobs.sort_by_key(|(_,_,batch)|std::cmp::Reverse(batch.iter().map(|(function,_)|number(function,"instruction_count")).sum::<u64>()));
+    let cursor=AtomicUsize::new(0);
+    let results=thread::scope(|scope| {
+        let mut handles=Vec::new();
+        for _ in 0..workers.max(1).min(jobs.len()) {
+            let (cursor,jobs,mapped,imports)=(&cursor,&jobs,&mapped,&imports);
+            handles.push(scope.spawn(move || -> WorkerResult<Vec<(String,Value,bool)>> {
+                let mut decoder=Decoder::with_details()?;
+                let mut results=Vec::new();
+                loop {
+                    let i=cursor.fetch_add(1,Ordering::Relaxed);
+                    let Some((name,key,batch))=jobs.get(i) else {break;};
+                    let (row,changed)=emit_shard(batch,mapped,imports,&output.join(name),key,&mut decoder)?;
+                    results.push((name.clone(),row,changed));
+                }
+                Ok(results)
+            }));
+        }
+        let mut results=Vec::new();
+        for handle in handles {results.extend(handle.join().map_err(|_|"IR worker panicked")??);}
+        Ok::<_,String>(results)
+    })?;
+    let mut changed=0;
+    for (name,row,modified) in results {shard_inputs.insert(name,row);changed+=usize::from(modified);}
+    for entry in fs::read_dir(output)? {
+        let entry=entry?;
+        let name=entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with("shard_") && name.ends_with(".json") && !expected.contains(&name) {fs::remove_file(entry.path())?;}
+    }
+    let (outside,outside_counts)=outside(&tasks,&mapped,&imports,&remill_instructions)?;
+    for (name,rows,optional) in [
+        ("remill_blocks.json",&remill_blocks,true),("cross_version_contracts.json",&contracts,true),
+        ("winapi_bindings.json",&bindings,true),("blocked_blocks.json",&blocked,false),("outside_flowchart.json",&outside,false)
+    ] {sidecar(&output.join(name),rows,optional)?;}
+    let sum=|key:&str|shard_inputs.values().map(|row|number(row,key)).sum::<u64>();
+    let mut manifest=json!({"seeds":seeds,"function_limit":limit,"planned_functions":plan.work.len(),
+        "generated_functions":sum("functions"),"native_rendered_functions":sum("native_functions"),"generated_blocks":sum("blocks"),
+        "generated_instruction_instances":sum("instructions"),"generated_unresolved_exit_blocks":sum("unresolved"),"generated_trap_blocks":sum("traps"),
+        "remill_generated_unverified_blocks":remill_blocks.len(),"remaining_nonempty_blocked_ranges":blocked.iter().filter(|row|
+            row["status"]=="blocked" && number(row,"start")<number(row,"end")).count(),
+        "outside_flowchart_instruction_instances":outside.len(),"outside_flowchart_statuses":outside_counts,
+        "remill_manifest":if remill_blocks.is_empty(){None}else{Some(library_name(remill_manifest))},
+        "exact_cross_version_contracts":contracts.len(),"winapi_binding_records":bindings.len(),"dependency_cycles":plan.cycles,
+        "missing_dependencies":missing_dependencies,"import_dependencies":import_dependencies,"shards":shard_inputs.len(),"shard_inputs":shard_inputs});
+    manifest.as_object_mut().unwrap().extend(blocked_summary.as_object().unwrap().clone());
+    write_report(&output.join("manifest.json"),&manifest)?;
+    manifest["changed_shards"]=json!(changed);
+    manifest["reused_shards"]=json!(expected.len()-jobs.len());
+    Ok(manifest)
+}
+
+pub fn compare(reference:&Path,output:&Path) -> Result<()> {
+    let mut a=read(&reference.join("manifest.json"))?;
+    let mut b=read(&output.join("manifest.json"))?;
+    // Check both actual shard contents and their recorded hashes.
+    let shards=a["shard_inputs"].as_object().ok_or("missing reference shards")?.keys().cloned().collect::<Vec<_>>();
+    for name in shards {
+        let expected=fs::read(reference.join(&name))?;
+        let actual=fs::read(output.join(&name))?;
+        if a["shard_inputs"][&name]["sha256"]!=digest(&expected) || b["shard_inputs"][&name]["sha256"]!=digest(&actual) {
+            return Err(format!("shard digest mismatch: {name}").into());
+        }
+        if expected!=actual {
+            let x:Value=serde_json::from_slice(&expected)?;
+            let y:Value=serde_json::from_slice(&actual)?;
+            let x=x.as_array().ok_or("invalid reference shard")?;
+            let y=y.as_array().ok_or("invalid Rust shard")?;
+            if let Some(i)=x.iter().zip(y).position(|(a,b)|a!=b) {
+                eprintln!("First differing function in {name}: reference {:#x}, Rust {:#x}",x[i][0].as_u64().unwrap_or_default(),y[i][0].as_u64().unwrap_or_default());
+                if let (Some(a),Some(b))=(x[i][2].as_array(),y[i][2].as_array()) {
+                    if let Some(j)=a.iter().zip(b).position(|(a,b)|a!=b) {
+                        eprintln!("First differing block: reference {}, Rust {}",a[j],b[j]);
+                    }
+                }
+            }
+            return Err(format!("IR shard byte mismatch: {name}").into());
+        }
+    }
+    for manifest in [&mut a,&mut b] {
+        for row in manifest["shard_inputs"].as_object_mut().ok_or("missing shard inputs")?.values_mut() {
+            row.as_object_mut().ok_or("invalid shard row")?.remove("key");
+        }
+    }
+    if a!=b {
+        let fields:BTreeSet<_>=a.as_object().unwrap().keys().chain(b.as_object().unwrap().keys()).collect();
+        return Err(format!("IR manifest differs in {:?}",fields.into_iter().filter(|field|a[*field]!=b[*field]).collect::<Vec<_>>()).into());
+    }
+    for name in ["remill_blocks.json","cross_version_contracts.json","winapi_bindings.json","blocked_blocks.json","outside_flowchart.json"] {
+        let (a,b)=(reference.join(name),output.join(name));
+        if a.exists()!=b.exists() || (a.exists() && read(&a)?!=read(&b)?) {
+            return Err(format!("IR sidecar differs: {name}").into());
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fallback_ir_preserves_control_and_native_rendered_flag() {
+        let mut image=crate::pe::tests::fixture();
+        image[0x200..0x208].copy_from_slice(&[0x64,0xa1,0,0,0,0,0xc3,0xcc]);
+        let mapped=FileMappings::new(&image).unwrap();
+        let mut decoder=Decoder::with_details().unwrap();
+        let function=json!({"start":0x401000,"instruction_deltas":"AAwC","basic_blocks":[[0,7,[]],[7,8,[]]]});
+        let statuses=[json!("fully_supported"),json!("translated_trap")];
+        let (text,counts)=render_function((&function,&statuses),&mapped,&[],&mut decoder).unwrap();
+        let row:Value=serde_json::from_str(&text).unwrap();
+        assert_eq!(row[2][0][4][0],json!([0x401000,6,["rust","r.eax = m.read32(m.fs_base);"]]));
+        assert_eq!(row[2][1][4][0],json!([0x401007,1,["trap","int3"]]));
+        assert_eq!(counts,[2,3,0,1,0]);
+    }
+
+    #[test]
+    fn blocked_worklist_preserves_owners_and_exact_ranges() {
+        let a=json!({"start":10,"instruction_deltas":"AAI=","basic_blocks":[[0,3,[]]]});
+        let b=json!({"start":9,"instruction_deltas":"AgI=","basic_blocks":[[1,4,[]]]});
+        let statuses=[json!("blocked")];
+        let tasks=Tasks::from([(0,vec![(&a,statuses.as_slice()),(&b,statuses.as_slice())])]);
+        let remill=vec![json!({"start":10,"end":13,"cache_key":"exact"}),json!({"start":10,"end":14,"cache_key":"wrong"})];
+        let (rows,summary)=blocked_worklist(&tasks,&remill).unwrap();
+        assert_eq!(rows.len(),1);
+        assert_eq!(rows[0]["owners"][0]["function"],9);
+        assert_eq!(rows[0]["remill_cache_key"],"exact");
+        assert_eq!(summary["remill_matched_instruction_instances"],4);
+        assert_eq!(summary["remill_unmatched_ranges"],1);
+    }
+}
