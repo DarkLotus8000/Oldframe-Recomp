@@ -8,7 +8,7 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
     let installation = PathBuf::from(args.next().ok_or("missing installation directory")?);
     let mut index = PathBuf::from("target/ida-analysis.json");
     let mut evidence = PathBuf::from("target/lua-api-evidence.json");
-    let mut output = PathBuf::from("target/lua-xrefs-rust.json");
+    let mut output = PathBuf::from("target/lua-xrefs.json");
     let mut compare = None;
     while let Some(flag) = args.next() {
         let value = PathBuf::from(args.next().ok_or("missing option value")?);
@@ -24,11 +24,11 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
     let evidence: Value = serde_json::from_slice(&fs::read(evidence)?)?;
     if evidence["executable_sha256"] != index.executable_sha256 {return Err("Lua evidence belongs to a different executable".into());}
     let mut report = lua_xrefs::locate(&image,&index,evidence["script_calls"].as_array().ok_or("missing Lua script calls")?)?;
-    write_report(&output,&report)?;
     if let Some(reference) = compare {
         compare_report(&reference,&report)?;
         println!("Rust/reference Lua xrefs: MATCH");
     }
+    write_report(&output,&report)?;
     report.as_object_mut().unwrap().remove("candidates");
     report.as_object_mut().unwrap().remove("registration_candidates");
     println!("{}",serde_json::to_string_pretty(&report)?);

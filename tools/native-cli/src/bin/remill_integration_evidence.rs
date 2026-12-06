@@ -11,7 +11,7 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
     let mut audit = PathBuf::from("target/remill-audit.json");
     let mut bitcode = PathBuf::from("target/remill-frontier");
     let mut ir = PathBuf::from("target/translation-ir");
-    let mut output = PathBuf::from("target/remill-integration-evidence-rust.json");
+    let mut output = PathBuf::from("target/remill-integration-evidence.json");
     let mut dis = None;
     let mut remill_root = PathBuf::from(r"C:\Tools\remill");
     let mut dirs = Vec::new();
@@ -50,11 +50,11 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
     let dis = dis.or_else(|| remill_compile::find_tool("llvm-dis",opt)).filter(|p| p.is_file()).ok_or("llvm-dis not found")?;
     let libraries = remill_integration_evidence::library_paths(&dirs,&extra,&dis)?;
     let report = remill_integration_evidence::report(&dependencies,&objects,&audit,&bitcode,&ir,&dis,&remill_root,&libraries,workers)?;
-    write_report(&output,&report)?;
     if let Some(reference) = compare {
         compare_report(&reference,&report)?;
         println!("Rust/reference Remill integration evidence: MATCH");
     }
+    write_report(&output,&report)?;
     println!("{}",serde_json::to_string_pretty(&report["summary"])?);
     println!("Elapsed: {:.3}s",started.elapsed().as_secs_f64());
     Ok(())

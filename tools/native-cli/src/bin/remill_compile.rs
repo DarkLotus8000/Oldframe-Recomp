@@ -7,7 +7,7 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
     let mut args = env::args_os().skip(1);
     let mut manifest = PathBuf::from("target/remill-frontier/manifest.json");
     let mut audit = PathBuf::from("target/remill-audit.json");
-    let mut output = PathBuf::from("target/remill-objects-rust");
+    let mut output = PathBuf::from("target/remill-objects");
     let mut llc = None;
     let mut nm = None;
     let mut compare = None;

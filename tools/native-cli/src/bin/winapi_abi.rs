@@ -6,7 +6,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let started = Instant::now();
     let mut args = env::args_os().skip(1);
     let mut input = PathBuf::from("target/bulk-translation-report.json");
-    let mut output = PathBuf::from("target/winapi-abi-rust.json");
+    let mut output = PathBuf::from("target/winapi-abi.json");
     let mut dirs = Vec::new();
     let mut extra = Vec::new();
     let mut compare = None;
@@ -42,7 +42,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
             }
-            write_report(&output, &report)?;
             return Err(error);
         }
         println!("Rust/reference WinAPI ABI: MATCH");
