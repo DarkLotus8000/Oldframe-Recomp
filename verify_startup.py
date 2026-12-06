@@ -8,7 +8,8 @@ from pathlib import Path
 import struct
 import subprocess
 import hashlib
-from unicorn import Uc, UC_ARCH_X86, UC_MODE_32, UC_HOOK_CODE
+from unicorn import Uc, UC_ARCH_X86, UC_MODE_32
+from tools.startup_trace import configure_trace, execute_reference, prepare_trace_library
 from unicorn.x86_const import (UC_X86_REG_ESP, UC_X86_REG_EIP, UC_X86_REG_EAX,
                               UC_X86_REG_EBP, UC_X86_REG_ECX, UC_X86_REG_ESI, UC_X86_REG_FS, UC_X86_REG_GDTR,
                               UC_X86_REG_CS, UC_X86_REG_DS, UC_X86_REG_SS, UC_X86_REG_ES)
@@ -137,7 +138,6 @@ def original(image, initial, entropy, stop=CHECKPOINT, variant=0, previous=0xfff
         thunks[thunk] = (slot, name, argc)
     thunks.update({slot: (slot, name, argc) for slot, (name, argc) in FIXTURE_IMPORTS.items()})
     calls = []
-    visited = set()
     tls = {}
     locks = []
     tls_allocations = []
@@ -164,7 +164,6 @@ def original(image, initial, entropy, stop=CHECKPOINT, variant=0, previous=0xfff
     dirty_before = bytes(uc.mem_read(0, 0x1400000)) if dirty_memory else None
     def hook(uc, pc, size, _):
         nonlocal dirty_before
-        visited.add(pc)
         if dirty_memory and pc == 0x401140 and stop != 0x401140:
             dirty_before = bytes(uc.mem_read(0, 0x1400000))
         if pc == stop:
@@ -630,8 +629,11 @@ def original(image, initial, entropy, stop=CHECKPOINT, variant=0, previous=0xfff
             uc.reg_write(UC_X86_REG_EAX, result)
             uc.reg_write(UC_X86_REG_EIP, read(sp))
             uc.reg_write(UC_X86_REG_ESP, sp+4+(0 if slot in CDECL_IMPORTS else argc*4))
-    uc.hook_add(UC_HOOK_CODE, hook)
-    uc.emu_start(start, 0x1ffffff, count=ORIGINAL_X86_INSTRUCTION_BUDGET)
+    events = set(thunks) | {stop, 0x41d560}
+    if dirty_memory:
+        events.add(0x401140)
+    visited = execute_reference(uc, hook, sorted(events), start, 0x1ffffff,
+                                ORIGINAL_X86_INSTRUCTION_BUDGET)
     if uc.reg_read(UC_X86_REG_EIP) != stop:
         raise RuntimeError(f'original x86 failed to reach checkpoint within budget: eip={uc.reg_read(UC_X86_REG_EIP):#x} stop={stop:#x}')
     if stop == CHECKPOINT:
@@ -3307,15 +3309,16 @@ def validate_case_counts(counts):
         if counts[name] != total:
             raise RuntimeError(f'expected {total} {name}, got {counts[name]}')
 
-def init_reference_worker(image, dirty_selector):
+def init_reference_worker(image, dirty_selector, trace_library=None):
     global worker_image, worker_dirty_selector
     worker_image = image
     worker_dirty_selector = dirty_selector
+    configure_trace(trace_library)
 
 def verify_worker(lines):
     return verify_lines(worker_image, lines, worker_dirty_selector)
 
-def verify_batches(image, output_lines, dirty_selector, jobs):
+def verify_batches(image, output_lines, dirty_selector, jobs, trace_library=None):
     # Each checkpoint creates its own Unicorn instance and fixture state.
     # Small batches limit repeated transfer of coverage sets between processes.
     batches = [output_lines[i:i+4] for i in range(0, len(output_lines), 4)]
@@ -3331,11 +3334,15 @@ def verify_batches(image, output_lines, dirty_selector, jobs):
                 print(message, flush=True)
 
     if jobs == 1 or len(batches) <= 1:
-        merge(verify_lines(image, lines, dirty_selector) for lines in batches)
+        configure_trace(trace_library)
+        try:
+            merge(verify_lines(image, lines, dirty_selector) for lines in batches)
+        finally:
+            configure_trace(None)
     else:
         with ProcessPoolExecutor(max_workers=min(jobs, len(batches)),
                                  initializer=init_reference_worker,
-                                 initargs=(image, dirty_selector)) as pool:
+                                 initargs=(image, dirty_selector, trace_library)) as pool:
             merge(pool.map(verify_worker, batches))
     return counts, visited, worker_seconds
 
@@ -3346,6 +3353,8 @@ def main():
     parser.add_argument('--native', type=Path, default=Path('target/release/warframe-u51-decoder-recomp.exe'))
     parser.add_argument('--jobs', type=int, default=int(os.environ.get('OLDFRAME_VERIFY_JOBS', min(6, os.cpu_count() or 1))),
                         help='parallel reference workers; 1 runs serially')
+    parser.add_argument('--python-trace', action='store_true',
+                        help='use the original Python instruction hook for comparison')
     args = parser.parse_args()
     if args.jobs < 1:
         parser.error('--jobs must be positive')
@@ -3367,8 +3376,12 @@ def main():
                 f'got {len(output_lines)}')
     jobs = 1 if verify_only else min(args.jobs, max(1, (len(output_lines) + 3) // 4))
     print(f'Verifying {len(output_lines)} native output lines with {jobs} reference worker(s)', flush=True)
+    trace_start = perf_counter()
+    trace_library = None if args.python_trace else prepare_trace_library()
+    print(f'Trace backend: {"Python" if trace_library is None else "Rust"}; '
+          f'preparation {perf_counter() - trace_start:.3f}s', flush=True)
     reference_start = perf_counter()
-    counts, visited, worker_seconds = verify_batches(image, output_lines, dirty_selector, jobs)
+    counts, visited, worker_seconds = verify_batches(image, output_lines, dirty_selector, jobs, trace_library)
     print(f'Timing: reference comparisons {perf_counter() - reference_start:.3f}s wall; '
           f'{worker_seconds:.3f}s summed worker time', flush=True)
     if verify_only:

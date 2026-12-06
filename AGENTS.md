@@ -22,6 +22,7 @@ Reuse cached analysis and batch address worklists; query only relevant functions
 - Inspect the working tree and [INTERNALS.md](INTERNALS.md). Preserve existing work; no concurrent edits to the same checkout.
 - Prioritize executable integration and batched differential verification of existing IR/Remill artifacts, while continuing code discovery. Maximize verified throughput per agent usage; do not repeat lifting or manual translation where reusable artifacts suffice.
 - Track unique instruction addresses and indexed instances separately; distinguish discovered, semantic-supported, generated, executable and execution-verified coverage. Retain unresolved paths/imports/edges and regression coverage.
+- Prefer Rust for new performance-critical runtime, testing, analysis and build tooling; migrate measured Python bottlenecks incrementally while preserving differential coverage and correctness. Keep lightweight orchestration in Python where useful.
 - Generate modular code; write only changed outputs. Edit generators, not generated files. Use content-based invalidation and regenerate disposable caches instead of versions, migration or backward compatibility.
 - Separate production guest state, real Windows APIs, allocation and resource lifetimes from fixtures. Use actual process paths/arguments, original defaults and no-argument launch; inject no options.
 - Work autonomously through recoverable failures. Avoid redundant builds, replays, analysis, large outputs and Git operations; report necessary desktop checks separately.
