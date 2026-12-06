@@ -49,7 +49,7 @@ fn select_entries(manifest: &Value) -> Result<Vec<Value>> {
                 || json!([kind,row["start"],row["end"]]), |s| json!(s));
             if !seen.insert(identity.to_string()) { continue; }
             let mut blockers = row["blockers"].as_array().ok_or("missing blockers")?.iter()
-                .map(|v| v.as_str().ok_or("invalid blocker")).collect::<Result<Vec<_>>>()?;
+                .map(|v| v.as_str().ok_or_else(|| "invalid blocker".to_owned())).collect::<Result<Vec<_>>>()?;
             blockers.sort_unstable();
             let fresh = groups.insert((kind,blockers.join("\0")));
             if kind == "instruction" || fresh { first.push(row); } else { rest.push(row); }
