@@ -146,3 +146,63 @@ pub fn run(options:Options<'_>)->Result<Value> {
     write_report(&output.join("report.json"),&report)?;
     Ok(report)
 }
+
+#[cfg(all(test,windows))]
+mod tests {
+    use super::*;
+    use crate::{executable_gaps::Decoder,semantic,ir_probe};
+    use std::path::PathBuf;
+
+    fn case(body:&str,group:&str)->Value {
+        let bytes=unhex(body).unwrap();
+        let mut decoder=Decoder::with_details().unwrap();
+        let insn=decoder.decode_detail(&bytes,0x401000).unwrap().unwrap();
+        let lines=semantic::translate(&insn,0x401000).unwrap();
+        let lines:Vec<_>=lines.into_iter().map(Value::String).collect();
+        ir_probe::candidate(&insn,0x401000,&bytes,&lines,group).unwrap()
+    }
+
+    fn check(group:&str,bodies:&[&str],count:usize,wrong:Option<(usize,&str)>){
+        let Some(dll)=std::env::var_os("UNICORN_DLL") else {
+            eprintln!("Skipping Unicorn execution regression: set UNICORN_DLL");
+            return;
+        };
+        let dll=PathBuf::from(dll);
+        let output=std::env::temp_dir().join(format!("oldframe-ir-regression-{group}-{}",std::process::id()));
+        let mut cases:Vec<_>=bodies.iter().map(|body|case(body,group)).collect();
+        let execute=|cases:&[Value]| run(Options{image:&[],cases,group,count,seed:81,output:&output,unicorn:&dll}).unwrap();
+        let report=execute(&cases);
+        assert_eq!(report["summary"]["failed_cases"],0,"{}",report["divergences"]);
+        if let Some((i,difference))=wrong {
+            cases[i]["lines"]=json!([]);
+            let report=execute(&cases[i..i+1]);
+            assert!(report["divergences"][0]["first_divergence"]["differences"].as_array().unwrap().iter().any(|v|v==difference));
+        }
+        fs::remove_dir_all(output).unwrap();
+    }
+
+    #[test]
+    fn integer_execution_regression(){
+        check("integer",&["00d8","6601d8","01d8","80c0ff","83d0ff","80d4ff","18d8","6683d8ff","f6d0","f6d4","f6d8","f7d8","6639d8","6631d8","660dffff","29d8","6629d8"],80,None);
+    }
+
+    #[test]
+    fn shift_execution_regression(){
+        check("shifts",&["d1e0","d3e0","c1e020","c1e005","d1e8","d3e8","c1e81f","d1f8","d3f8","c1f801","0fa4d801","0fa4d805","0facd801","0facd81f","0facd820"],96,None);
+    }
+
+    #[test]
+    fn memory_execution_regression(){
+        check("memory",&["8b448bf0","88442404","6601442404","50","58","c9","8d448bf0"],40,Some((1,"memory")));
+    }
+
+    #[test]
+    fn stack_aliasing_execution_regression(){
+        check("stack",&["54","5c","ff3424","8f0424","8f442404","8f4424fc"],64,None);
+    }
+
+    #[test]
+    fn sse_execution_regression(){
+        check("sse",&["0f28c1","0f57c0","0fc6c11b","0f14c1","0f54c1","0f2800","0f2900","f30f1000","f30f1100","f30f7ec1","660f1200","660f124304","660f1300","f20f1000","f30f7e00"],64,Some((0,"xmm0")));
+    }
+}

@@ -35,7 +35,7 @@ fn run()->Result<(),Box<dyn std::error::Error>> {
     }
     let (image,_)=load_inputs(&installation,&index)?;
     let cases=ir_probe::select_cases(&image,&ir,limit,per_form,&group)?;
-    let output=output.unwrap_or_else(||PathBuf::from(format!("target/native-ir-probe-{group}-rust")));
+    let output=output.unwrap_or_else(||PathBuf::from(if group=="integer" {"target/native-ir-probe".to_owned()}else{format!("target/native-ir-probe-{group}")}));
     if let Some(reference)=&compare{
         if reference.canonicalize().ok()==output.join("report.json").canonicalize().ok() && reference.is_file(){
             return Err("use a separate probe output for parity verification".into());

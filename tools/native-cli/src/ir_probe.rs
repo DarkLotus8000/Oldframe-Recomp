@@ -61,7 +61,7 @@ fn hex(body:&[u8])->String {
     result
 }
 
-fn candidate(insn:&Instruction,address:u64,body:&[u8],lines:&[Value],group:&str)->Option<Value> {
+pub(crate) fn candidate(insn:&Instruction,address:u64,body:&[u8],lines:&[Value],group:&str)->Option<Value> {
     let op=insn.mnemonic.as_str();
     let simd=group=="sse";
     let memory=has_memory(group);
