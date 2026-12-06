@@ -1,8 +1,11 @@
+import random
 import unittest
 
 from capstone import Cs, CS_ARCH_X86, CS_MODE_32
 
-from tools.native_lower import as_ir, classify_batch, lower_batch
+from tools.native_lower import as_ir, classify_batch, decode_address_deltas, lower_batch
+from analysis_index import decode_address_deltas as reference_deltas
+from tools.export_ida_analysis import encode_address_deltas
 from tools.generate_translation_ir import lower_instruction
 
 class NativeLowerTests(unittest.TestCase):
@@ -157,6 +160,75 @@ class NativeLowerTests(unittest.TestCase):
                 instruction = next(decoder.disasm(body, pc, count=1))
                 self.assertEqual(row.size, instruction.size, body.hex())
                 self.assertEqual(as_ir(row), lower_instruction(instruction), body.hex())
+
+    def test_vector_float_and_remaining_integer_forms_match_reference(self):
+        decoder = Cs(CS_ARCH_X86, CS_MODE_32)
+        decoder.detail = True
+        bodies = []
+        # Check both register and representative GPR-based memory encodings.
+        for prefix, op in (
+            (0, 0x28), (0, 0x29), (0, 0x10), (0, 0x11), (0x66, 0x6f), (0x66, 0x7f),
+            (0xf3, 0x10), (0xf3, 0x11), (0xf3, 0x7e), (0x66, 0xd6),
+            (0xf2, 0x10), (0xf2, 0x11), (0x66, 0x12), (0x66, 0x13),
+            (0, 0x57), (0x66, 0x57), (0x66, 0xef), (0, 0x54),
+            (0xf2, 0x2a), (0xf2, 0x59), (0x66, 0x5a), (0xf2, 0x5a),
+            (0xf3, 0x58), (0xf3, 0x59), (0xf3, 0x5c), (0xf3, 0x5e),
+            (0, 0x58), (0, 0x59), (0, 0x5c), (0, 0x5e), (0xf3, 0x51),
+            (0, 0x14), (0, 0xc6), (0, 0x2f), (0, 0xaf), (0, 0xbd), (0, 0xa4), (0, 0xac),
+        ):
+            for modrm in range(256):
+                mode, rm = modrm >> 6, modrm & 7
+                if mode == 0 and rm == 5:
+                    continue
+                code = (bytes([prefix]) if prefix else b"") + bytes([0x0f, op, modrm])
+                code += b"\x24" if rm == 4 and mode != 3 else b""
+                code += b"\xf8" if mode == 1 else b"\xf8\xff\xff\xff" if mode == 2 else b""
+                if op in (0xc6, 0xa4, 0xac):
+                    bodies.extend(code + bytes([imm]) for imm in (0, 1, 31, 255))
+                else:
+                    bodies.append(code)
+        for op in (0x69, 0x6b, 0xf7, 0xd8, 0xd9, 0xdf, 0xde):
+            for modrm in range(256):
+                mode, rm = modrm >> 6, modrm & 7
+                if mode == 0 and rm == 5:
+                    continue
+                code = bytes([op, modrm]) + (b"\x24" if rm == 4 and mode != 3 else b"")
+                code += b"\xf8" if mode == 1 else b"\xf8\xff\xff\xff" if mode == 2 else b""
+                code += b"\xff" if op == 0x6b else b"\xff\xff\xff\xff" if op == 0x69 else b""
+                bodies.append(code)
+        bodies.extend((b"\xab", b"\xf3\xa5"))
+        admitted = 0
+        for i in range(0, len(bodies), 256):
+            subset = bodies[i:i+256]
+            image = b"".join(subset)
+            sections, addresses = [], []
+            raw = 0
+            for j, body in enumerate(subset):
+                rva = j * 16
+                sections.append((rva, len(body), raw))
+                addresses.append(0x400000 + rva)
+                raw += len(body)
+            rows = lower_batch(image, 0x400000, sections, addresses)
+            self.assertEqual(classify_batch(image, 0x400000, sections, addresses), bytes(row.kind for row in rows))
+            for body, pc, row in zip(subset, addresses, rows, strict=True):
+                if not row.kind:
+                    continue
+                instruction = next(decoder.disasm(body, pc, count=1), None)
+                self.assertIsNotNone(instruction, body.hex())
+                self.assertEqual(row.size, instruction.size, body.hex())
+                self.assertEqual(as_ir(row), lower_instruction(instruction), body.hex())
+                admitted += 1
+        self.assertGreater(admitted, 3000)
+
+    def test_native_address_delta_decoder_matches_reference(self):
+        randomizer = random.Random(51)
+        for base, addresses in ((0x401000, []), (0x401000, [0x400ff0, 0x401001, 0x401080, 0x401080]),
+                                (0, [0, 0xffffffff, 0, 0x80000000]),
+                                (0x400000, [randomizer.randrange(1 << 32) for _ in range(5000)])):
+            encoded = encode_address_deltas(addresses, base)
+            self.assertEqual(decode_address_deltas(encoded, base), reference_deltas(encoded, base))
+        with self.assertRaisesRegex(ValueError, "truncated"):
+            decode_address_deltas("gA==", 0)
 
     def test_unsupported_and_truncated_encodings_fall_back(self):
         for body in (b"", b"\x89", b"\xb8\x01", b"\xc2\x00",

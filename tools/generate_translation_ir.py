@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from analysis_index import (  # noqa: E402
-    content_digest, decode_address_deltas, dependency_worklist, load_index, read_cache,
+    content_digest, dependency_worklist, load_index, read_cache,
 )
 import lift  # noqa: E402
 from startup_lift import translate  # noqa: E402
@@ -30,7 +30,7 @@ from tools.bulk_translation import (  # noqa: E402
 from tools.pe_imports import pe_imports  # noqa: E402
 from tools.index_coverage import flowchart_gaps  # noqa: E402
 from tools import bulk_translation  # noqa: E402
-from tools.native_lower import as_ir, library as lower_library, lower_batch  # noqa: E402
+from tools.native_lower import as_ir, library as lower_library, lower_batch, decode_address_deltas  # noqa: E402
 
 _IMPORT_SLOTS = set()
 

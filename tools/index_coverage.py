@@ -9,7 +9,8 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from analysis_index import decode_address_deltas, load_index  # noqa: E402
+from analysis_index import load_index  # noqa: E402
+from tools.native_lower import decode_address_deltas  # noqa: E402
 from tools.pe_imports import pe_imports  # noqa: E402
 
 def flowchart_gaps(function, decoded):

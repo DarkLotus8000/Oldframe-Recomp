@@ -1,5 +1,6 @@
 """Shared Rust fast path for bulk classification and IR generation."""
 
+import base64
 import ctypes
 from array import array
 from functools import lru_cache
@@ -27,7 +28,23 @@ def library():
     lib.lower_batch.restype = None
     lib.classify_batch.argtypes = [*lib.lower_batch.argtypes[:-1], ctypes.POINTER(ctypes.c_uint8)]
     lib.classify_batch.restype = None
+    lib.decode_deltas.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint64,
+                                  ctypes.POINTER(ctypes.c_uint64)]
+    lib.decode_deltas.restype = ctypes.c_size_t
     return lib
+
+def decode_address_deltas(encoded, base):
+    raw = base64.b64decode(encoded)
+    if not raw:
+        return []
+    output = (ctypes.c_uint64 * len(raw))()
+    count = library().decode_deltas(ctypes.c_char_p(raw), len(raw), base, output)
+    if count > len(raw) or not 0 <= base <= 0xffffffffffffffff:
+        # Preserve the generic reference behavior for malformed/oversized
+        # inputs or synthetic addresses outside the native representation.
+        from analysis_index import decode_address_deltas as reference
+        return reference(encoded, base)
+    return output[:count]
 
 def batch(image, base, mappings, addresses, classification=False):
     if not addresses:

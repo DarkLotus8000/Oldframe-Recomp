@@ -351,8 +351,119 @@ fn shift(op: &str, dst: &str, memory: bool, count: Option<u32>) -> String {
     text
 }
 
+fn xmm(index: u8) -> String {
+    format!("r.xmm{index}")
+}
+
+// Preserve the reference translator's exact admitted forms. In particular,
+// do not broaden scalar register moves or x87 stack semantics here.
+fn lower_sse(code: &[u8]) -> Option<(usize, String)> {
+    let (prefix, offset) = match *code.first()? {
+        p @ (0x66 | 0xf2 | 0xf3) => (p, 1),
+        _ => (0, 0),
+    };
+    if *code.get(offset)? != 0x0f {
+        return None;
+    }
+    let op = *code.get(offset + 1)?;
+    if !matches!((prefix, op),
+        (0, 0x10 | 0x11 | 0x14 | 0x28 | 0x29 | 0x2f | 0x54 | 0x57 | 0x58 | 0x59 | 0x5c | 0x5e | 0xc6) |
+        (0x66, 0x12 | 0x13 | 0x57 | 0x5a | 0x6f | 0x7f | 0xd6 | 0xef) |
+        (0xf2, 0x10 | 0x11 | 0x2a | 0x59 | 0x5a) |
+        (0xf3, 0x10 | 0x11 | 0x51 | 0x58 | 0x59 | 0x5c | 0x5e | 0x7e)) {
+        return None;
+    }
+    let modrm = *code.get(offset + 2)?;
+    let index = (modrm >> 3) & 7;
+    let dst = xmm(index);
+    let (size, arg, memory) = operand(&code[offset + 2..])?;
+    let size = offset + 2 + size;
+    let src = xmm(modrm & 7);
+    let value = |bits| if memory { format!("m.read{bits}({arg})") }
+        else if bits == 128 { src.clone() } else { format!("{src} as u{bits}") };
+    let text = match (prefix, op) {
+        (0, 0x28) => format!("{dst} = {};", value(128)),
+        (0, 0x29) if memory => format!("m.write128({arg}, {dst});"),
+        (0, 0x29) => format!("{src} = {dst};"),
+        (0, 0x10) | (0x66, 0x6f) if memory && index == 0 => format!("{dst} = m.read128({arg});"),
+        (0, 0x11) | (0x66, 0x7f) if memory && index == 0 => format!("m.write128({arg}, {dst});"),
+        (0xf3, 0x10) if memory => format!("{dst} = u128::from(m.read32({arg}));"),
+        (0xf3, 0x11) if memory => format!("m.write32({arg}, {dst} as u32);"),
+        (0xf3, 0x7e) => format!("{dst} = u128::from({});", value(64)),
+        (0x66, 0xd6) if memory => format!("m.write64({arg}, {dst} as u64);"),
+        (0x66, 0xd6) => format!("{src} = u128::from({dst} as u64);"),
+        (0xf2, 0x10) if memory && index == 0 => format!("{dst} = u128::from(m.read64({arg}));"),
+        (0xf2, 0x11) if memory && index == 0 => format!("m.write64({arg}, {dst} as u64);"),
+        (0x66, 0x12) if memory && index == 0 => format!("{dst} = ({dst} & (!0u128 << 64)) | u128::from(m.read64({arg}));"),
+        (0x66, 0x13) if memory => format!("m.write64({arg}, {dst} as u64);"),
+        (0, 0x57) if memory => format!("{dst} ^= m.read128({arg});"),
+        (0 | 0x66, 0x57) if !memory && dst == src => format!("{dst} = 0;"),
+        (0x66, 0xef) if !memory && index == 0 && dst == src => format!("{dst} = 0;"),
+        (0, 0x54) => format!("{dst} &= {};", value(128)),
+        (0xf2, 0x2a) if !memory => format!("let value = f64::from({arg} as i32).to_bits();\n{dst} = ({dst} & (!0u128 << 64)) | u128::from(value);"),
+        (0xf2, 0x59) if memory => format!("let lhs = f64::from_bits({dst} as u64);\nlet rhs = f64::from_bits(m.read64({arg}));\nlet result = (lhs * rhs).to_bits();\n{dst} = ({dst} & (!0u128 << 64)) | u128::from(result);"),
+        (0x66, 0x5a) if !memory => format!("let source = {src};\nlet low = (f64::from_bits(source as u64) as f32).to_bits();\nlet high = (f64::from_bits((source >> 64) as u64) as f32).to_bits();\n{dst} = u128::from(low) | (u128::from(high) << 32);"),
+        (0xf2, 0x5a) if !memory && index == 0 && dst == src => "let value = f64::from_bits(r.xmm0 as u64) as f32;\nr.xmm0 = (r.xmm0 & (!0u128 << 32)) | u128::from(value.to_bits());".into(),
+        (0xf3, 0x58 | 0x59 | 0x5c | 0x5e) => {
+            let operator = match op { 0x58 => "+", 0x59 => "*", 0x5c => "-", _ => "/" };
+            format!("let lhs = f32::from_bits({dst} as u32);\nlet rhs = f32::from_bits({});\nlet result = (lhs {operator} rhs).to_bits();\n{dst} = ({dst} & (!0u128 << 32)) | u128::from(result);", value(32))
+        }
+        (0, 0x58 | 0x59 | 0x5c | 0x5e) => {
+            let operator = match op { 0x58 => "+", 0x59 => "*", 0x5c => "-", _ => "/" };
+            format!("let destination = {dst};\nlet source = {};\nlet mut result = 0u128;\nfor lane in 0..4 {{\n    let shift = lane * 32;\n    let lhs = f32::from_bits((destination >> shift) as u32);\n    let rhs = f32::from_bits((source >> shift) as u32);\n    result |= u128::from((lhs {operator} rhs).to_bits()) << shift;\n}}\n{dst} = result;", value(128))
+        }
+        (0xf3, 0x51) if !memory => format!("let result = f32::from_bits({src} as u32).sqrt().to_bits();\n{dst} = ({dst} & (!0u128 << 32)) | u128::from(result);"),
+        (0, 0x14) if !memory => format!("let destination = {dst};\nlet source = {src};\n{dst} = (destination & 0xffffffff) | ((source & 0xffffffff) << 32) | (((destination >> 32) & 0xffffffff) << 64) | (((source >> 32) & 0xffffffff) << 96);"),
+        (0, 0xc6) if !memory => {
+            let control = *code.get(size)?;
+            let lanes = [control & 3, (control >> 2) & 3, (control >> 4) & 3, control >> 6];
+            return Some((size + 1, format!("let destination = {dst};\nlet source = {src};\n{dst} = ((destination >> {}) & 0xffffffff) | (((destination >> {}) & 0xffffffff) << 32) | (((source >> {}) & 0xffffffff) << 64) | (((source >> {}) & 0xffffffff) << 96);",
+                lanes[0] * 32, lanes[1] * 32, lanes[2] * 32, lanes[3] * 32)));
+        }
+        (0, 0x2f) => format!("let lhs = f32::from_bits({dst} as u32);\nlet rhs = f32::from_bits({});\nlet unordered = lhs.is_nan() || rhs.is_nan();\nr.carry = unordered || lhs < rhs;\nr.zero = unordered || lhs == rhs;\nr.parity = unordered;\nr.overflow = false;\nr.sign = false;", value(32)),
+        _ => return None,
+    };
+    Some((size, text))
+}
+
+fn lower_x87(code: &[u8]) -> Option<(usize, String)> {
+    let op = *code.first()?;
+    let modrm = *code.get(1)?;
+    match (op, modrm) {
+        (0xd9, 0xfb) => return Some((2, "let (sin, cos) = r.x87_st0.sin_cos();\nr.x87_st0 = cos;\nr.x87_st1 = sin;".into())),
+        (0xd9, 0xe0) => return Some((2, "r.x87_st0 = -r.x87_st0;".into())),
+        (0xde, 0xc1) => return Some((2, "r.x87_st0 = r.x87_st1 + r.x87_st0;\nr.x87_st1 = 0.0;".into())),
+        _ => {}
+    }
+    let (size, arg, memory) = operand(&code[1..])?;
+    if !memory {
+        return None;
+    }
+    let text = match (op, (modrm >> 3) & 7) {
+        (0xd9, 0) => format!("r.x87_st1 = r.x87_st0;\nr.x87_st0 = f64::from(f32::from_bits(m.read32({arg})));"),
+        (0xd9, 3) => format!("m.write32({arg}, (r.x87_st0 as f32).to_bits());\nr.x87_st0 = r.x87_st1;\nr.x87_st1 = 0.0;"),
+        (0xdf, 5) => format!("r.x87_st1 = r.x87_st0;\nr.x87_st0 = m.read64({arg}) as i64 as f64;"),
+        (0xd8, 1) => format!("r.x87_st0 *= f64::from(f32::from_bits(m.read32({arg})));"),
+        _ => return None,
+    };
+    Some((1 + size, text))
+}
+
+fn imul(dst: &str, lhs: &str, rhs: &str) -> String {
+    format!("let product = i64::from({lhs} as i32) * i64::from({rhs} as i32);\nlet result = product as u32;\nr.overflow = product != i64::from(result as i32);\nr.carry = r.overflow;\n{dst} = result;")
+}
+
 fn lower(code: &[u8], pc: u64) -> Option<Lowered> {
     let op = *code.first()?;
+    if matches!(op, 0x0f | 0x66 | 0xf2 | 0xf3) {
+        if let Some((size, text)) = lower_sse(code) {
+            return (text.len() <= 768).then(|| Lowered::new(size, 1, &text));
+        }
+    }
+    if matches!(op, 0xd8..=0xdf) {
+        let (size, text) = lower_x87(code)?;
+        return (text.len() <= 768).then(|| Lowered::new(size, 1, &text));
+    }
     if op == 0x66 {
         let (size, text) = lower_narrow(&code[1..], true)?;
         return (text.len() <= 768).then(|| Lowered::new(size + 1, 1, &text));
@@ -383,6 +494,29 @@ fn lower(code: &[u8], pc: u64) -> Option<Lowered> {
                     let (size, arg, memory) = narrow_operand(&code[2..], 8)?;
                     let flag = match second { 0x92 => "r.carry", 0x94 => "r.zero", _ => "!r.zero" };
                     (2 + size, write(&arg, memory, 8, &format!("u32::from({flag})")))
+                }
+                0xaf | 0xbd => {
+                    let dst = reg((*code.get(2)? >> 3) & 7);
+                    let (size, arg, memory) = operand(&code[2..])?;
+                    let rhs = read32(&arg, memory);
+                    let text = if second == 0xaf { imul(&dst, &dst, &rhs) }
+                        else { format!("let value = {rhs};\nr.zero = value == 0;\nif value != 0 {{\n{dst} = 31 - value.leading_zeros();\n}}") };
+                    (2 + size, text)
+                }
+                0xa4 | 0xac => {
+                    let rhs = reg((*code.get(2)? >> 3) & 7);
+                    let (size, arg, memory) = operand(&code[2..])?;
+                    let size = size + 2;
+                    let count = u32::from(*code.get(size)? & 31);
+                    let lhs = read32(&arg, memory);
+                    let text = if count == 0 { String::new() } else {
+                        let (name, primary, secondary, bit) = if second == 0xac {
+                            ("shrd", ">>", "<<", count - 1)
+                        } else { ("shld", "<<", ">>", 32 - count) };
+                        format!("let result = ({lhs} {primary} {count}) | ({rhs} {secondary} {});\nr.carry = ({lhs} & {:#x}) != 0;\n{}\n{}",
+                                32 - count, 1u32 << bit, shift_flags(name, &lhs, Some(count)), write32(&arg, memory, "result"))
+                    };
+                    (size + 1, text)
                 }
                 0x43 => {
                     let dst = reg((*code.get(2)? >> 3) & 7);
@@ -425,6 +559,14 @@ fn lower(code: &[u8], pc: u64) -> Option<Lowered> {
                 }
                 (0xf7, 2) => (offset, write32(&arg, memory, &format!("!{}", read32(&arg, memory)))),
                 (0xf7, 3) => (offset, binary("neg", &arg, memory, "")),
+                (0xf7, 5) => {
+                    let rhs = read32(&arg, memory);
+                    (offset, format!("let product = i64::from(r.eax as i32) * i64::from({rhs} as i32);\nlet bits = product as u64;\nr.eax = bits as u32;\nr.edx = (bits >> 32) as u32;\nr.overflow = product != i64::from(r.eax as i32);\nr.carry = r.overflow;"))
+                }
+                (0xf7, 6) => {
+                    let rhs = read32(&arg, memory);
+                    (offset, format!("let divisor = u64::from({rhs});\nlet dividend = (u64::from(r.edx) << 32) | u64::from(r.eax);\nlet quotient = dividend.checked_div(divisor).ok_or(\"x86 divide by zero at {pc:#x}\")?;\nif quotient > u32::MAX as u64 {{ return Err(\"x86 divide overflow at {pc:#x}\".into()); }}\nr.eax = quotient as u32;\nr.edx = (dividend % divisor) as u32;"))
+                }
                 (0xff, 0 | 1) => (offset, inc_dec(&arg, memory, group == 0)),
                 (0xff, 6) => (offset, push(&read32(&arg, memory))),
                 (0x8f, 0) => (offset, pop(&arg, memory)),
@@ -440,6 +582,15 @@ fn lower(code: &[u8], pc: u64) -> Option<Lowered> {
             (offset + (op == 0xc1) as usize, shift(name, &arg, memory, count))
         }
         0x40..=0x4f => (1, inc_dec(&reg(op & 7), false, op < 0x48)),
+        0x69 | 0x6b => {
+            let dst = reg((*code.get(1)? >> 3) & 7);
+            let (size, arg, memory) = operand(&code[1..])?;
+            let offset = 1 + size;
+            let (width, rhs) = immediate(&code[offset..], op == 0x6b)?;
+            (offset + width, imul(&dst, &read32(&arg, memory), &rhs))
+        }
+        0xab => (1, "m.write32(r.edi, r.eax);\nif r.direction {\n    r.edi = r.edi.wrapping_sub(4);\n} else {\n    r.edi = r.edi.wrapping_add(4);\n}".into()),
+        0xf3 if *code.get(1)? == 0xa5 => (2, "let count = r.ecx;\nfor _ in 0..count {\n    let value = m.read32(r.esi);\n    m.write32(r.edi, value);\n    if r.direction {\n        r.esi = r.esi.wrapping_sub(4);\n        r.edi = r.edi.wrapping_sub(4);\n    } else {\n        r.esi = r.esi.wrapping_add(4);\n        r.edi = r.edi.wrapping_add(4);\n    }\n}\nr.ecx = 0;".into()),
         0x68 | 0x6a => {
             let (width, rhs) = immediate(&code[1..], op == 0x6a)?;
             (1 + width, push(&rhs))
@@ -523,6 +674,38 @@ pub unsafe extern "C" fn classify_batch(
     });
 }
 
+#[no_mangle]
+pub unsafe extern "C" fn decode_deltas(data: *const u8, len: usize, base: u64,
+                                        output: *mut u64) -> usize {
+    let mut address = base;
+    let mut value = 0u64;
+    let mut shift = 0;
+    let mut count = 0;
+    for &byte in std::slice::from_raw_parts(data, len) {
+        let digit = u64::from(byte & 0x7f);
+        if shift >= 64 || (shift == 63 && digit > 1) {
+            return usize::MAX;
+        }
+        value |= digit << shift;
+        if byte & 0x80 != 0 {
+            shift += 7;
+            continue;
+        }
+        let next = if value & 1 == 0 {
+            address.checked_add(value >> 1)
+        } else {
+            address.checked_sub((value >> 1) + 1)
+        };
+        let Some(next) = next else { return usize::MAX; };
+        address = next;
+        output.add(count).write(address);
+        count += 1;
+        value = 0;
+        shift = 0;
+    }
+    if shift != 0 { usize::MAX } else { count }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -563,6 +746,27 @@ mod tests {
         assert_eq!(text(&[0x0f, 0xbe, 0xc4]), "r.eax = (u32::from((r.eax >> 8) as u8) as i8) as i32 as u32;");
         assert!(text(&[0xd3, 0xf8]).contains("let count = u32::from(r.ecx as u8) & 31;"));
         assert_eq!(text(&[0xc1, 0xe0, 0x20]), "");
+    }
+
+    #[test]
+    fn vector_and_multiplication_output() {
+        assert_eq!(text(&[0x0f, 0x28, 0xc1]), "r.xmm0 = r.xmm1;");
+        assert_eq!(text(&[0xf3, 0x0f, 0x10, 0x00]), "r.xmm0 = u128::from(m.read32(r.eax));");
+        assert_eq!(text(&[0x66, 0x0f, 0x12, 0x00]), "r.xmm0 = (r.xmm0 & (!0u128 << 64)) | u128::from(m.read64(r.eax));");
+        assert!(text(&[0x0f, 0xaf, 0xc1]).starts_with("let product = i64::from(r.eax as i32) * i64::from(r.ecx as i32);"));
+        assert!(text(&[0xf7, 0xf1]).contains("x86 divide by zero at 0x401000"));
+        assert!(lower(&[0xd9, 0xee], 0x401000).is_none());
+        assert!(lower(&[0x0f, 0x57, 0xc1], 0x401000).is_none());
+    }
+
+    #[test]
+    fn signed_address_delta_decoding() {
+        let data = [0x1f, 0x22, 0xfe, 0x01, 0x00];
+        let mut output = [0u64; 5];
+        let count = unsafe { decode_deltas(data.as_ptr(), data.len(), 0x401000, output.as_mut_ptr()) };
+        assert_eq!(&output[..count], &[0x400ff0, 0x401001, 0x401080, 0x401080]);
+        let truncated = [0x80];
+        assert_eq!(unsafe { decode_deltas(truncated.as_ptr(), 1, 0, output.as_mut_ptr()) }, usize::MAX);
     }
 
     #[test]

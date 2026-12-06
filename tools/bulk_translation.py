@@ -25,12 +25,12 @@ from capstone.x86 import X86_OP_IMM, X86_OP_MEM, X86_OP_REG
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from analysis_index import content_digest, decode_address_deltas, load_index, read_cache  # noqa: E402
+from analysis_index import content_digest, load_index, read_cache  # noqa: E402
 import lift  # noqa: E402
 from lift import pe_sections  # noqa: E402
 from startup_lift import CDECL_IMPORTS, IMPORTS, translate  # noqa: E402
 from tools.pe_imports import pe_imports  # noqa: E402
-from tools.native_lower import library as lower_library, classify_batch  # noqa: E402
+from tools.native_lower import library as lower_library, classify_batch, decode_address_deltas  # noqa: E402
 
 def _form(instruction):
     kinds = {X86_OP_REG: "reg", X86_OP_IMM: "imm", X86_OP_MEM: "mem"}
