@@ -192,7 +192,10 @@ def translate(insn):
     if op in ("movq", "movlpd", "movsd"):
         dest, source = operands
         if dest.type == X86_OP_REG and insn.reg_name(dest.reg) == "xmm0" and source.type == X86_OP_MEM:
-            return [f"r.xmm0 = m.read64({address(insn, source.mem)}) as _;"]
+            loaded = f"u128::from(m.read64({address(insn, source.mem)}))"
+            if op == "movlpd":
+                loaded = f"(r.xmm0 & (!0u128 << 64)) | {loaded}"
+            return [f"r.xmm0 = {loaded};"]
         if source.type == X86_OP_REG and insn.reg_name(source.reg) == "xmm0" and dest.type == X86_OP_MEM:
             return [f"m.write64({address(insn, dest.mem)}, r.xmm0 as u64);"]
     if op in ("movaps", "movups", "movdqa"):
@@ -419,7 +422,7 @@ def generate(image):
     yield "// Derived locally from the verified U5.1 executable by lift.py."
     yield "use super::Memory;"
     yield "#[derive(Default)]"
-    yield "struct Registers { " + ", ".join(f"{reg}: u32" for reg in REGISTERS) + ", xmm0: u64, carry: bool, zero: bool, parity: bool, sign: bool, overflow: bool }"
+    yield "struct Registers { " + ", ".join(f"{reg}: u32" for reg in REGISTERS) + ", xmm0: u128, carry: bool, zero: bool, parity: bool, sign: bool, overflow: bool }"
     yield f"const LITERAL_TARGETS: [u32; {TABLE_SIZE}] = ["
     for target in jump_targets:
         yield f"    {target:#x},"

@@ -153,5 +153,21 @@ class NativeIrProbeTests(unittest.TestCase):
             failures, _ = run_probe([wrong], inputs, Path(directory), memory=True)
         self.assertIn("xmm0", failures[0]["first_divergence"]["differences"])
 
+    @unittest.skipUnless(shutil.which("rustc") and importlib.util.find_spec("unicorn"),
+                         "requires rustc and Unicorn")
+    def test_sse_low_qword_load_semantics(self):
+        decoder = Cs(CS_ARCH_X86, CS_MODE_32)
+        decoder.detail = True
+        cases = []
+        # MOVLPD preserves high lanes; memory MOVSD and MOVQ clear them.
+        for body in ("660f1200", "660f124304", "660f1300", "f20f1000", "f30f7e00"):
+            insn = next(decoder.disasm(bytes.fromhex(body), 0x401000))
+            cases.append({"address": insn.address, "bytes": body, "mnemonic": insn.mnemonic,
+                          "form": insn.mnemonic, "lines": translate(insn),
+                          "memory": memory_operand(insn, simd=True), "sse": True})
+        with TemporaryDirectory() as directory:
+            failures, _ = run_probe(cases, list(test_inputs(64, 81)), Path(directory), memory=True)
+        self.assertEqual(failures, [], msg=str(failures[:1]))
+
 if __name__ == "__main__":
     unittest.main()
