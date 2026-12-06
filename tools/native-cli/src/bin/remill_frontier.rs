@@ -1,0 +1,91 @@
+use oldframe_tools::{remill_frontier,write_report,coverage::Index};
+use serde_json::{json,Value};
+use sha2::{Digest,Sha256};
+use std::{env,fs,path::PathBuf,time::Instant};
+
+fn run() -> Result<(),Box<dyn std::error::Error>> {
+    let started=Instant::now();
+    let mut args=env::args_os().skip(1);
+    let installation=PathBuf::from(args.next().ok_or("missing installation directory")?);
+    let mut index=PathBuf::from("target/ida-analysis.json");
+    let mut cache=PathBuf::from("target/bulk-translation-cache.json");
+    let mut coverage=PathBuf::from("target/bulk-translation-report.json");
+    let mut output=PathBuf::from("target/remill-frontier");
+    let mut manifest=None;
+    let mut remill=PathBuf::from(r"C:\Tools\remill\install\bin\remill-lift-17.exe");
+    let mut limit=256;
+    let mut workers=std::thread::available_parallelism().map_or(1,usize::from).min(12);
+    let mut compare=None;
+    while let Some(flag)=args.next() {
+        let value=args.next().ok_or("missing option value")?;
+        match flag.to_str() {
+            Some("--analysis-index")=>index=value.into(),
+            Some("--semantic-cache")=>cache=value.into(),
+            Some("--coverage-report")=>coverage=value.into(),
+            Some("--output")=>output=value.into(),
+            Some("--manifest-output")=>manifest=Some(PathBuf::from(value)),
+            Some("--remill")=>remill=value.into(),
+            Some("--limit")=>limit=value.to_str().ok_or("invalid limit")?.parse()?,
+            Some("--workers")=>workers=value.to_str().ok_or("invalid workers")?.parse()?,
+            Some("--compare")=>compare=Some(PathBuf::from(value)),
+            _=>return Err(format!("unknown option: {}",flag.to_string_lossy()).into()),
+        }
+    }
+    let image=fs::read(installation.join("Warframe.exe"))?;
+    let index_bytes=fs::read(index)?;
+    let cache_bytes=fs::read(cache)?;
+    let index:Index=serde_json::from_slice(&index_bytes)?;
+    if index.executable_sha256!=format!("{:x}",Sha256::digest(&image)) {return Err("analysis index belongs to a different executable".into());}
+    let cache:Value=serde_json::from_slice(&cache_bytes)?;
+    let coverage:Value=serde_json::from_slice(&fs::read(coverage)?)?;
+    let tool=Sha256::digest(fs::read(&remill)?);
+    let key=remill_frontier::selection_key(&index_bytes,&cache_bytes,&coverage,&image,&tool,limit);
+    let manifest=manifest.unwrap_or_else(|| output.join("manifest-rust.json"));
+    let previous:Value=fs::read(&manifest).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let reused=remill_frontier::reusable(&previous,&key,&output);
+    let mut report=if reused {previous} else {
+        remill_frontier::report(&image,&index,&cache,&coverage,&remill,&output,&tool,&key,limit,workers)?
+    };
+    if let Some(reference)=compare {
+        let expected:Value=serde_json::from_slice(&fs::read(&reference)?)?;
+        let a=remill_frontier::comparable(expected)?;
+        let b=remill_frontier::comparable(report.clone())?;
+        if a!=b {
+            for field in ["blocks","outside_instructions","excluded_ranges"] {
+                let x=a[field].as_array().ok_or("missing reference rows")?;
+                let y=b[field].as_array().ok_or("missing Rust rows")?;
+                if x!=y {
+                    eprintln!("{field}: reference {} rows, Rust {} rows",x.len(),y.len());
+                    if let Some(i)=x.iter().zip(y).position(|(a,b)|a!=b) {
+                        eprintln!("First differing {field} row {i}: reference {}, Rust {}",x[i],y[i]);
+                    }
+                }
+            }
+            return Err("frontier report mismatch".into());
+        }
+        println!("Rust/reference Remill frontier: MATCH");
+    }
+    if !reused {
+        report["elapsed_seconds"]=json!((started.elapsed().as_secs_f64()*1000.0).round()/1000.0);
+        write_report(&manifest,&report)?;
+    } else {
+        for (generated,reused,selected) in [("generated_blocks","reused_blocks","selected_blocks"),
+            ("generated_outside_instructions","reused_outside_instructions","selected_outside_instructions")] {
+            report[generated]=json!(0);
+            report[reused]=report[selected].clone();
+        }
+    }
+    for field in ["blocks","outside_instructions","excluded_ranges","selection_key"] {
+        report.as_object_mut().unwrap().remove(field);
+    }
+    report["elapsed_seconds"]=json!((started.elapsed().as_secs_f64()*1000.0).round()/1000.0);
+    println!("{}",serde_json::to_string_pretty(&report)?);
+    Ok(())
+}
+
+fn main() {
+    if let Err(error)=run() {
+        eprintln!("{error}");
+        std::process::exit(1);
+    }
+}
