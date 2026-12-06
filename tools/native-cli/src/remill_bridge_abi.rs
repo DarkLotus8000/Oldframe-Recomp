@@ -84,7 +84,7 @@ pub fn check_module(dis:&Path,bitcode:&Path,name:&str)->Result<Value>{
     module_evidence(&String::from_utf8(out)?,name)
 }
 
-fn inspect(block:&Value,dis:&Path,nm:&Path)->Result<Value>{
+pub(crate) fn inspect(block:&Value,dis:&Path,nm:&Path)->Result<Value>{
     let name=block["name"].as_str().ok_or("missing entry name")?;
     let object=Path::new(block["object"].as_str().ok_or("missing object")?);
     let bitcode=Path::new(block["bitcode"].as_str().ok_or("missing bitcode")?);

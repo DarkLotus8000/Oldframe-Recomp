@@ -1,0 +1,217 @@
+//! Build the bounded x86 bridge with the independently checked native selection.
+use crate::{remill_audit::execute,remill_bridge_abi::{self,inspect},remill_bridge_sources,
+    remill_compile::{find_tool,object_format},winapi_abi::library_name};
+use serde_json::{json,Value};
+use std::{collections::BTreeSet,env,fs,path::{Path,PathBuf},process::Command};
+
+type Result<T>=std::result::Result<T,Box<dyn std::error::Error>>;
+pub const TARGET:&str="i686-pc-windows-msvc";
+
+pub(crate) fn run(command:&mut Command)->Result<String>{
+    let program=command.get_program().to_string_lossy().into_owned();
+    let (ok,out,err)=execute(command)?;
+    if !ok{
+        let stderr=String::from_utf8_lossy(&err);
+        let hint=if stderr.contains("STL1000"){"\nUse a newer standalone clang++ with the installed MSVC headers; keep Remill LLVM 17."}else{""};
+        return Err(format!("{program} failed:\n{stderr}\n{}{hint}",String::from_utf8_lossy(&out)).into());
+    }
+    Ok(String::from_utf8_lossy(&out).replace("\r\n","\n"))
+}
+
+fn clang_version(text:&str)->(u32,u32,u32){
+    let Some(rest)=text.split_once("clang version ").map(|(_,rest)|rest)else{return (0,0,0);};
+    let mut parts=rest.split(|c:char|!c.is_ascii_digit()&&c!='.').next().unwrap_or("").split('.');
+    let mut part=||parts.next().and_then(|v|v.parse().ok()).unwrap_or_default();
+    (part(),part(),part())
+}
+
+fn directories(path:&Path)->Vec<PathBuf>{
+    fs::read_dir(path).into_iter().flatten().filter_map(|row|row.ok()).filter_map(|row|row.file_type().ok().filter(|ty|ty.is_dir()).map(|_|row.path())).collect()
+}
+
+fn visual_studio_clang(root:&Path,candidates:&mut Vec<PathBuf>){
+    for directory in directories(&root.join("VC/Tools/Llvm")){
+        candidates.push(directory.join("bin/clang++.exe"));
+    }
+}
+
+pub fn bridge_compiler(llc:&Path)->Option<PathBuf>{
+    let mut candidates=Vec::new();
+    if let Some(path)=env::var_os("PATH"){candidates.extend(env::split_paths(&path).map(|p|p.join("clang++.exe")));}
+    for (variable,default) in [("ProgramFiles",r"C:\Program Files"),("ProgramFiles(x86)",r"C:\Program Files (x86)")]{
+        let root=env::var_os(variable).map(PathBuf::from).unwrap_or_else(||PathBuf::from(default));
+        candidates.push(root.join("LLVM/bin/clang++.exe"));
+        for year in directories(&root.join("Microsoft Visual Studio")){
+            for edition in directories(&year){visual_studio_clang(&edition,&mut candidates);}
+        }
+    }
+    if let Some(root)=env::var_os("VSINSTALLDIR"){visual_studio_clang(Path::new(&root),&mut candidates);}
+    visual_studio_clang(Path::new(r"D:\VS_Sucks"),&mut candidates);
+    if let Some(path)=find_tool("clang++",Some(llc)){candidates.push(path);}
+    let mut seen=BTreeSet::new();
+    let mut best=None;
+    for path in candidates.into_iter().filter(|p|p.is_file()){
+        let Ok(resolved)=path.canonicalize()else{continue;};
+        if !seen.insert(resolved){continue;}
+        let Ok(version)=run(Command::new(&path).arg("--version"))else{continue;};
+        let version=clang_version(&version);
+        if version.0!=0&&best.as_ref().is_none_or(|(old,_)|version>*old){best=Some((version,path));}
+    }
+    best.map(|(_,path)|path)
+}
+
+pub(crate) fn unhex(text:&str)->Result<Vec<u8>>{
+    if !text.is_ascii()||text.len()%2!=0{return Err("invalid instruction bytes".into());}
+    (0..text.len()).step_by(2).map(|i|Ok(u8::from_str_radix(&text[i..i+2],16)?)).collect()
+}
+
+fn fresh_output(path:&Path)->Result<()>{
+    match fs::remove_file(path){
+        Ok(())=>Ok(()),Err(e) if e.kind()==std::io::ErrorKind::NotFound=>Ok(()),Err(e)=>Err(e.into()),
+    }
+}
+
+fn lift_synthetic(block:&Value,lifter:&Path,llc:&Path,dis:&Path,directory:&Path)->Result<Value>{
+    fs::create_dir_all(directory)?;
+    let (bitcode,object,temporary)=(directory.join("lifted.bc"),directory.join("lifted.obj"),directory.join("lifted.tmp"));
+    for path in [&bitcode,&object,&temporary]{fresh_output(path)?;}
+    let pc=block["start"].as_u64().ok_or("missing synthetic address")?;
+    let body=block["body"].as_str().ok_or("missing synthetic bytes")?;
+    let bytes=unhex(body)?;
+    let name=block["name"].as_str().ok_or("missing synthetic name")?;
+    let absolute=env::current_dir()?.join(&temporary);
+    run(Command::new(lifter).args(["--arch=x86","--os=windows"])
+        .arg(format!("--address={pc}")).arg(format!("--entry_address={pc}"))
+        .arg(format!("--bytes={body}")).arg(format!("--bc_out={}",absolute.display())).arg("--logtostderr"))?;
+    remill_bridge_abi::check_module(dis,&temporary,name)?;
+    fs::rename(&temporary,&bitcode)?;
+    run(Command::new(llc).args(["-O2","-filetype=obj"]).arg(&bitcode).arg("-o").arg(&object))?;
+    if object_format(&fs::read(&object)?)!="COFF-x86"{return Err("synthetic object is not x86 COFF".into());}
+    let mut result=block.clone();
+    result["end"]=json!(pc+bytes.len() as u64);
+    result["bitcode"]=json!(library_name(&bitcode));
+    result["object"]=json!(library_name(&object));
+    Ok(result)
+}
+
+fn state_contract(evidence:&[Value])->Result<(u64,u64)>{
+    let first=evidence.first().ok_or("empty bridge evidence")?;
+    let(mut size,mut alignment)=(1,1);
+    for row in evidence{
+        if row["target_triple"]!=first["target_triple"]||row["data_layout"]!=first["data_layout"]{
+            return Err("incompatible bitcode targets in batch".into());
+        }
+        let parameter=row["entry_signature"].as_str().and_then(|s|s.split_once('@')).and_then(|(_,s)|s.split(',').next()).ok_or("missing state parameter")?;
+        for part in parameter.split("dereferenceable(").skip(1){
+            size=size.max(part.split(')').next().ok_or("invalid state size")?.parse()?);
+        }
+        for part in parameter.split("align ").skip(1){
+            alignment=alignment.max(part.split_whitespace().next().ok_or("invalid state alignment")?.parse()?);
+        }
+    }
+    Ok((size,alignment))
+}
+
+fn x86_executable(data:&[u8])->bool{
+    if !data.starts_with(b"MZ"){return false;}
+    let Some(offset)=data.get(60..64).and_then(|b|b.try_into().ok()).map(u32::from_le_bytes)else{return false;};
+    let offset=offset as usize;
+    data.get(offset..offset.saturating_add(6))==Some(&b"PE\0\0\x4c\x01"[..])
+}
+
+pub struct Inputs<'a>{
+    pub selection:&'a Value,pub remill_root:&'a Path,pub output:&'a Path,
+    pub clang:&'a Path,pub llc:&'a Path,pub dis:&'a Path,pub nm:&'a Path,
+}
+
+pub fn build(input:Inputs<'_>)->Result<Value>{
+    let Inputs{selection,remill_root,output,clang,llc,dis,nm}=input;
+    if !run(Command::new("rustup").args(["target","list","--installed"]))?.lines().any(|line|line==TARGET){
+        return Err(format!("install x86 Rust standard library: rustup target add {TARGET}").into());
+    }
+    let sources=remill_bridge_sources::plan(selection)?;
+    let lifter=remill_root.join("install/bin/remill-lift-17.exe");
+    let mut blocks=Vec::new();
+    for row in sources["synthetic_artifacts"].as_array().ok_or("missing synthetic plan")?{
+        let directory=match row["kind"].as_str(){
+            Some("synthetic")=>output.join("synthetic"),
+            Some("synthetic_call")=>output.join("synthetic-call"),
+            Some("native_leaf_call")=>output.join(format!("native-leaf-{:x}",row["leaf"]["start"].as_u64().ok_or("missing leaf address")?)),
+            _=>return Err("invalid synthetic kind".into()),
+        };
+        blocks.push(lift_synthetic(row,&lifter,llc,dis,&directory)?);
+    }
+    for field in ["existing","original_callers"]{
+        blocks.extend(selection[field].as_array().ok_or("missing selected blocks")?.iter().cloned());
+    }
+    let evidence=blocks.iter().map(|row|inspect(row,dis,nm)).collect::<Result<Vec<_>>>()?;
+    let (size,alignment)=state_contract(&evidence)?;
+    let directory=output.join("batch");
+    fs::create_dir_all(&directory)?;
+    let (shim,binary,native)=(directory.join("bridge.obj"),directory.join("bridge.exe"),directory.join("native_steps.rs"));
+    fs::write(directory.join("dispatch.inc"),sources["dispatch"].as_str().ok_or("missing dispatch source")?)?;
+    fs::write(&native,sources["native_steps"].as_str().ok_or("missing native source")?)?;
+    let root=Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let absolute=|path:&Path|->Result<PathBuf>{Ok(env::current_dir()?.join(path))};
+    fresh_output(&shim)?;
+    fresh_output(&binary)?;
+    run(Command::new(clang).arg(format!("--target={TARGET}")).args(["-std=c++17","-O2","-DADDRESS_SIZE_BITS=32","-DREMILL_DISABLE_INT128"])
+        .arg(format!("-DPROBE_STATE_BYTES={size}")).arg(format!("-DPROBE_STATE_ALIGN={alignment}"))
+        .arg("-I").arg(absolute(&directory)?).arg("-I").arg(remill_root.join("install/include"))
+        .arg("-I").arg(remill_root.join("include")).arg("-c").arg(root.join("tools/remill_bridge_probe.cpp")).arg("-o").arg(&shim))?;
+    if object_format(&fs::read(&shim)?)!="COFF-x86"{return Err("bridge object is not x86 COFF".into());}
+    let mut command=Command::new("rustc");
+    command.args(["--edition=2021","--target",TARGET,"-O"]).arg(root.join("tools/remill_bridge_probe.rs"))
+        .arg("-C").arg(format!("link-arg={}",absolute(&shim)?.display()));
+    for block in &blocks{
+        command.arg(format!("-Clink-arg={}",absolute(Path::new(block["object"].as_str().ok_or("missing object")?))?.display()));
+    }
+    run(command.arg("-o").arg(&binary).env("OLDFRAME_NATIVE_PROBE",absolute(&native)?))?;
+    if !x86_executable(&fs::read(&binary)?){return Err("linked executable is not x86 PE".into());}
+    Ok(json!({"target":TARGET,"binary":library_name(&binary),"state_bytes":size,"state_alignment":alignment,
+        "blocks":blocks,"evidence":evidence}))
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]
+    fn compiler_versions_and_x86_header(){
+        assert_eq!(clang_version("clang version 21.1.0 (build)"),(21,1,0));
+        assert!(clang_version("clang version 20.0.0")>clang_version("clang version 17.0.6"));
+        assert_eq!(clang_version("unknown compiler"),(0,0,0));
+        let mut pe=vec![0;70];
+        pe[..2].copy_from_slice(b"MZ");
+        pe[60]=64;
+        pe[64..].copy_from_slice(b"PE\0\0\x4c\x01");
+        assert!(x86_executable(&pe));
+        pe[69]=0x86;
+        assert!(!x86_executable(&pe));
+        assert!(!x86_executable(b"MZ"));
+    }
+
+    #[test]
+    fn state_contract_uses_largest_verified_layout(){
+        let a=json!({"target_triple":"i686-pc-windows-msvc","data_layout":"e","entry_signature":"define ptr @sub_1(ptr align 16 dereferenceable(3584) %state, i32 %pc, ptr %memory)"});
+        let mut b=a.clone();
+        b["entry_signature"]=json!("define ptr @sub_2(ptr align 32 dereferenceable(4096) %state, i32 %pc, ptr %memory)");
+        assert_eq!(state_contract(&[a.clone(),b.clone()]).unwrap(),(4096,32));
+        b["data_layout"]=json!("other");
+        assert!(state_contract(&[a,b]).is_err());
+    }
+
+    #[test]
+    fn fresh_output_removes_stale_artifacts(){
+        let directory=env::temp_dir().join(format!("oldframe-bridge-fresh-{}",std::process::id()));
+        fs::create_dir_all(&directory).unwrap();
+        for name in ["lifted.bc","lifted.obj","lifted.tmp"]{
+            let path=directory.join(name);
+            fs::write(&path,b"stale").unwrap();
+            fresh_output(&path).unwrap();
+            assert!(!path.exists());
+            fresh_output(&path).unwrap();
+        }
+        fs::remove_dir(directory).unwrap();
+        assert!(unhex("xx").is_err());
+    }
+}

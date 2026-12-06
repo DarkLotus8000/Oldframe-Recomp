@@ -176,3 +176,5 @@ RSDS `S:\Evolution\Code\EE.Retail.pdb`, GUID `55DB1B99-51C2-4ED4-AF9F-1AF12853A5
 `oldframe-remill-bridge-abi` independently disassembles selected bitcode, validates x86 Windows target/data layout, C calling convention and parameter/return contracts, and checks actual COFF external symbols. Compare against Python `--selection-only ... --inspect-selection ...` evidence before retiring those checks.
 
 `oldframe-remill-bridge-sources` generates existing native leaf wrappers, return-site checked C++ dispatch table and synthetic-call bytes from selected blocks. Full JSON comparison includes exact source strings and synthetic bytes. The external Remill lifter/compiler and C++ ABI bridge are unchanged pending execution migration.
+
+`remill_bridge_build` reuses the parity-verified selector, wrapper generator and ABI inspector to lift synthetic blocks, choose the compatible Clang, compile and link the existing x86 C++/Rust bridge, and validate the resulting PE machine. It retains the maximum state size/alignment contracts and rejects mixed layouts. Local end-to-end execution parity is pending.
