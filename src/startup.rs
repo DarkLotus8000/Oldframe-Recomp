@@ -1070,6 +1070,39 @@ impl Memory {
     }
 
     #[cfg(windows)]
+    fn locale_source(&self, address: u32, length: i32, width: usize) -> Result<&[u8], String> {
+        let bytes = self.bytes.get(address as usize..)
+            .filter(|_| address != 0)
+            .ok_or("invalid guest locale input pointer")?;
+        let count = if length < 0 {
+            bytes.chunks_exact(width).position(|word| word.iter().all(|&byte| byte == 0))
+                .map(|index| (index + 1) * width)
+                .ok_or("unterminated guest locale input")?
+        } else {
+            (length as usize).checked_mul(width).ok_or("guest locale input size overflow")?
+        };
+        bytes.get(..count).ok_or_else(|| "guest locale input exceeds memory".into())
+    }
+
+    #[cfg(windows)]
+    fn locale_wide_source(&self, address: u32, length: i32) -> Result<Vec<u16>, String> {
+        Ok(self.locale_source(address, length, 2)?.chunks_exact(2)
+            .map(|word| u16::from_le_bytes([word[0], word[1]])).collect())
+    }
+
+    #[cfg(windows)]
+    fn locale_output_size(&self, address: u32, length: i32, width: usize) -> Result<usize, String> {
+        if address == 0 || length <= 0 {
+            return Ok(0);
+        }
+        let count = (length as usize).checked_mul(width).ok_or("guest locale output size overflow")?;
+        if self.bytes.len().checked_sub(address as usize).is_none_or(|available| available < count) {
+            return Err("guest locale output exceeds memory".into());
+        }
+        Ok(count)
+    }
+
+    #[cfg(windows)]
     fn production_import(&mut self, slot: u32, stack: u32, _ecx: u32) -> Result<u32, String> {
         #[repr(C)]
         struct StartupInfoW {
@@ -1254,40 +1287,35 @@ impl Memory {
                 let destination_length = self.read32(stack + 20) as i32;
                 let default_address = self.read32(stack + 24);
                 let used_address = self.read32(stack + 28);
-                let word_count = if source_length < 0 {
-                    let mut count = 0usize;
-                    while self.read16(source_address + count as u32 * 2) != 0 {
-                        count += 1;
-                    }
-                    count + 1
+                let source = self.locale_wide_source(source_address, source_length)?;
+                let capacity = self.locale_output_size(destination_address, destination_length, 1)?;
+                let mut destination = vec![0u8; capacity];
+                // A code-page default character may occupy two bytes.
+                let default_character = if default_address == 0 {
+                    None
                 } else {
-                    source_length as usize
+                    let bytes = self.locale_source(default_address, 1, 1)?;
+                    Some([bytes[0], self.bytes.get(default_address as usize + 1).copied().unwrap_or(0)])
                 };
-                let source: Vec<u16> = (0..word_count)
-                    .map(|index| self.read16(source_address + index as u32 * 2) as u16)
-                    .collect();
-                let mut destination = vec![0u8; destination_length.max(0) as usize];
-                let default_character = (default_address != 0).then(|| self.read8(default_address) as u8);
+                if used_address != 0 {
+                    self.locale_output_size(used_address, 1, 4)?;
+                }
                 let mut used_default = 0i32;
                 let result = unsafe {
                     WideCharToMultiByte(
-                        code_page,
-                        flags,
-                        source.as_ptr(),
-                        source_length,
-                        if destination_address == 0 { std::ptr::null_mut() }
-                        else { destination.as_mut_ptr() },
+                        code_page, flags, source.as_ptr(), source_length,
+                        if capacity == 0 { std::ptr::null_mut() } else { destination.as_mut_ptr() },
                         destination_length,
-                        default_character.as_ref().map_or(std::ptr::null(), |value| value),
+                        default_character.as_ref().map_or(std::ptr::null(), |value| value.as_ptr()),
                         if used_address == 0 { std::ptr::null_mut() } else { &mut used_default },
                     )
                 };
-                if result > 0 && destination_address != 0 {
+                if result > 0 && capacity != 0 {
                     let count = result as usize;
                     self.bytes[destination_address as usize..destination_address as usize + count]
                         .copy_from_slice(&destination[..count]);
                 }
-                if used_address != 0 {
+                if result > 0 && used_address != 0 {
                     self.write32(used_address, used_default as u32);
                 }
                 Ok(result as u32)
@@ -1297,23 +1325,17 @@ impl Memory {
                 let source_length = self.read32(stack + 12) as i32;
                 let destination_address = self.read32(stack + 16);
                 let destination_length = self.read32(stack + 20) as i32;
-                let byte_count = if source_length < 0 {
-                    let mut count = 0usize;
-                    while self.read8(source_address + count as u32) != 0 { count += 1; }
-                    count + 1
-                } else {
-                    source_length as usize
-                };
-                let source = self.bytes[source_address as usize..source_address as usize + byte_count].to_vec();
-                let mut destination = vec![0u16; destination_length.max(0) as usize];
+                let source = self.locale_source(source_address, source_length, 1)?.to_vec();
+                let capacity = self.locale_output_size(destination_address, destination_length, 2)?;
+                let mut destination = vec![0u16; capacity / 2];
                 let result = unsafe {
                     MultiByteToWideChar(
                         self.read32(stack), self.read32(stack + 4), source.as_ptr(), source_length,
-                        if destination_address == 0 { std::ptr::null_mut() } else { destination.as_mut_ptr() },
+                        if capacity == 0 { std::ptr::null_mut() } else { destination.as_mut_ptr() },
                         destination_length,
                     )
                 };
-                if result > 0 && destination_address != 0 {
+                if result > 0 && capacity != 0 {
                     for (index, value) in destination[..result as usize].iter().enumerate() {
                         self.write16(destination_address + index as u32 * 2, u32::from(*value));
                     }
@@ -1321,30 +1343,34 @@ impl Memory {
                 Ok(result as u32)
             }
             0x10a7320 => {
+                let flags = self.read32(stack + 4);
                 let source_address = self.read32(stack + 8);
                 let source_length = self.read32(stack + 12) as i32;
                 let destination_address = self.read32(stack + 16);
                 let destination_length = self.read32(stack + 20) as i32;
-                let word_count = if source_length < 0 {
-                    let mut count = 0usize;
-                    while self.read16(source_address + count as u32 * 2) != 0 { count += 1; }
-                    count + 1
-                } else {
-                    source_length as usize
-                };
-                let source: Vec<u16> = (0..word_count)
-                    .map(|index| self.read16(source_address + index as u32 * 2) as u16).collect();
-                let mut destination = vec![0u16; destination_length.max(0) as usize];
+                let source = self.locale_wide_source(source_address, source_length)?;
+                let sort_key = flags & 0x400 != 0; // LCMAP_SORTKEY: byte count, not UTF-16 words.
+                let capacity = self.locale_output_size(destination_address, destination_length,
+                                                     if sort_key { 1 } else { 2 })?;
+                let mut destination = vec![0u16; capacity.div_ceil(2)];
                 let result = unsafe {
                     LCMapStringW(
-                        self.read32(stack), self.read32(stack + 4), source.as_ptr(), source_length,
-                        if destination_address == 0 { std::ptr::null_mut() } else { destination.as_mut_ptr() },
+                        self.read32(stack), flags, source.as_ptr(), source_length,
+                        if capacity == 0 { std::ptr::null_mut() } else { destination.as_mut_ptr() },
                         destination_length,
                     )
                 };
-                if result > 0 && destination_address != 0 {
-                    for (index, value) in destination[..result as usize].iter().enumerate() {
-                        self.write16(destination_address + index as u32 * 2, u32::from(*value));
+                if result > 0 && capacity != 0 {
+                    if sort_key {
+                        for (index, value) in destination.iter().flat_map(|word| word.to_le_bytes())
+                            .take(result as usize).enumerate()
+                        {
+                            self.write8(destination_address + index as u32, u32::from(value));
+                        }
+                    } else {
+                        for (index, value) in destination[..result as usize].iter().enumerate() {
+                            self.write16(destination_address + index as u32 * 2, u32::from(*value));
+                        }
                     }
                 }
                 Ok(result as u32)
@@ -1353,14 +1379,15 @@ impl Memory {
                 let source_address = self.read32(stack + 4);
                 let source_length = self.read32(stack + 8) as i32;
                 let destination_address = self.read32(stack + 12);
-                let source: Vec<u16> = (0..source_length.max(0) as usize)
-                    .map(|index| self.read16(source_address + index as u32 * 2) as u16).collect();
+                let source = self.locale_wide_source(source_address, source_length)?;
+                self.locale_output_size(destination_address, source.len() as i32, 2)?;
                 let mut character_types = vec![0u16; source.len()];
                 let result = unsafe {
                     GetStringTypeW(self.read32(stack), source.as_ptr(), source_length,
-                                   character_types.as_mut_ptr())
+                                   if destination_address == 0 { std::ptr::null_mut() }
+                                   else { character_types.as_mut_ptr() })
                 };
-                if result != 0 {
+                if result != 0 && destination_address != 0 {
                     for (index, value) in character_types.into_iter().enumerate() {
                         self.write16(destination_address + index as u32 * 2, u32::from(value));
                     }
@@ -4030,6 +4057,52 @@ mod tests {
                 (expected, !expected, INITIAL_STACK, count)
             );
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn production_locale_marshalling() {
+        let mut m = Memory::new(true);
+        let stack = 0x20000;
+        let source = 0x21000;
+        let destination = 0x22000;
+        fn invoke(m: &mut Memory, slot: u32, stack: u32, args: &[u32]) -> u32 {
+            for (index, &value) in args.iter().enumerate() {
+                m.write32(stack + index as u32 * 4, value);
+            }
+            m.production_import(slot, stack, 0).unwrap()
+        }
+        m.write16(source, u32::from(b'A'));
+        m.write16(source + 2, 0);
+        m.write32(destination, 0xcccccccc);
+        m.write16(destination + 4, 0xcccc);
+        assert_ne!(invoke(&mut m, 0x10a7334, stack, &[1, source, u32::MAX, destination]), 0);
+        assert_eq!(m.read16(destination) & 0x101, 0x101);
+        assert_eq!(m.read16(destination + 4), 0xcccc);
+
+        m.write8(source, u32::from(b'A'));
+        m.write8(source + 1, 0);
+        m.write32(destination, 0xcccccccc);
+        assert_eq!(invoke(&mut m, 0x10a7324, stack, &[65001, 0, source, u32::MAX, destination, 0]), 2);
+        assert_eq!(m.read32(destination), 0xcccccccc);
+        assert_eq!(invoke(&mut m, 0x10a7324, stack, &[65001, 0, source, u32::MAX, destination, 2]), 2);
+        assert_eq!(m.read32(destination), 0x41);
+
+        m.write16(source, u32::from(b'a'));
+        m.write16(source + 2, 0);
+        m.write32(destination, 0xcccccccc);
+        assert_eq!(invoke(&mut m, 0x10a72c4, stack, &[65001, 0, source, u32::MAX, destination, 0, 0, 0]), 2);
+        assert_eq!(m.read32(destination), 0xcccccccc);
+        assert_eq!(invoke(&mut m, 0x10a7320, stack, &[0x7f, 0x200, source, u32::MAX, destination, 2]), 2);
+        assert_eq!(m.read32(destination), 0x41);
+
+        m.bytes[destination as usize..destination as usize + 128].fill(0xcc);
+        let size = invoke(&mut m, 0x10a7320, stack, &[0x7f, 0x400, source, u32::MAX, destination, 0]);
+        assert!((1..128).contains(&size));
+        assert_eq!(m.read8(destination), 0xcc);
+        assert_eq!(invoke(&mut m, 0x10a7320, stack, &[0x7f, 0x400, source, u32::MAX, destination, size]), size);
+        assert_eq!(m.read8(destination + size - 1), 0);
+        assert_eq!(m.read8(destination + size), 0xcc);
     }
 
     #[test]

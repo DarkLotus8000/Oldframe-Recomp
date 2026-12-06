@@ -50,4 +50,4 @@ Run the full automation pipeline with `tools\automation.cmd "D:\Warframe 2012"` 
 
 ## Git
 
-User handles staging, commits and pushes. Do not stage, commit, branch, create worktrees or push unless explicitly requested. Never reset/rewrite history or overwrite unrelated work. Keep proprietary inputs, extracted assets, generated translations, databases and local logs out of Git.
+User handles staging, commits and pushes. Leave changes unstaged at usage limits; autonomy, continuing while AFK and milestone completion do not authorize Git writes. Do not stage, commit, branch, create worktrees or push unless the user explicitly requests that Git action. Never reset/rewrite history or overwrite unrelated work. Keep proprietary inputs, extracted assets, generated translations, databases and local logs out of Git.
