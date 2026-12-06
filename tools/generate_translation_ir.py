@@ -25,10 +25,12 @@ from analysis_index import (  # noqa: E402
 import lift  # noqa: E402
 from startup_lift import translate  # noqa: E402
 from tools.bulk_translation import (  # noqa: E402
-    _address_bytes, _initialize_worker, _translator_digest, semantic_cache_entries, worker_decoder,
+    _address_bytes, _initialize_worker, _translator_digest, semantic_cache_entries, worker_decoder, census,
 )
 from tools.pe_imports import pe_imports  # noqa: E402
 from tools.index_coverage import flowchart_gaps  # noqa: E402
+from tools import bulk_translation  # noqa: E402
+from tools.native_lower import as_ir, library as lower_library, lower_batch  # noqa: E402
 
 _IMPORT_SLOTS = set()
 
@@ -60,6 +62,8 @@ def _lower_function(task):
     decoder = worker_decoder()
     function_start = function["start"]
     addresses = decode_address_deltas(function["instruction_deltas"], function_start)
+    native = lower_batch(bulk_translation._IMAGE, bulk_translation._IMAGE_BASE,
+                         bulk_translation._MAPPINGS, addresses)
     blocks = []
     for block, status in zip(function.get("basic_blocks", ()), statuses, strict=True):
         start_delta, end_delta, successor_deltas = block
@@ -69,7 +73,12 @@ def _lower_function(task):
         first = bisect.bisect_left(addresses, start)
         last = bisect.bisect_left(addresses, end, lo=first)
         instructions = []
-        for address in addresses[first:last]:
+        for i in range(first, last):
+            address = addresses[i]
+            row = native[i]
+            if row.kind:
+                instructions.append([address, row.size, as_ir(row)])
+                continue
             instruction = next(decoder.disasm(_address_bytes(address), address, count=1), None)
             if instruction is None:
                 raise ValueError(f"indexed instruction no longer decodes at {address:#x}")
@@ -215,6 +224,9 @@ def lower_outside_flowcharts(executable, tasks, import_slots, remill_instruction
                 counts[row["status"]] += 1
     return sorted(rows, key=lambda row: (row["address"], row["function"])), dict(sorted(counts.items()))
 
+class StaleSemanticCache(ValueError):
+    pass
+
 def generate(executable, index, semantic_cache, output, seeds, function_limit, workers,
              remill_manifest=None, cross_version_matches=None, winapi_manifest=None):
     executable_sha = hashlib.sha256(executable.read_bytes()).hexdigest()
@@ -238,7 +250,7 @@ def generate(executable, index, semantic_cache, output, seeds, function_limit, w
         function = functions[address]
         if (cached.get("content_sha256") != content_digest(function)
                 or statuses is None or len(statuses) != len(function["basic_blocks"])):
-            raise ValueError(f"regenerate semantic cache with bulk_translation.py for {address:#x}")
+            raise StaleSemanticCache(f"regenerate semantic cache with bulk_translation.py for {address:#x}")
         tasks[address >> 16].append((function, statuses))
 
     blocked, blocked_summary = blocked_worklist(tasks, remill_blocks)
@@ -271,6 +283,7 @@ def generate(executable, index, semantic_cache, output, seeds, function_limit, w
             shard_inputs[name] = metadata
 
     if jobs:
+        lower_library()
         if workers == 1 or len(jobs) == 1:
             _initialize_ir_worker(executable, import_slots)
             collect(map(emit_shard, jobs))
@@ -352,9 +365,22 @@ def main(argv=None):
     seeds = args.seed
     if args.function_limit is not None and args.function_limit < 1:
         parser.error("--function-limit must be positive")
-    manifest = generate(args.installation / "Warframe.exe", index, args.semantic_cache,
-                        args.output, seeds, args.function_limit, max(1, args.workers),
-                        args.remill_manifest, args.cross_version_matches, args.winapi_manifest)
+    executable = args.installation / "Warframe.exe"
+    workers = max(1, args.workers)
+    def generate_current():
+        return generate(executable, index, args.semantic_cache, args.output, seeds,
+                        args.function_limit, workers, args.remill_manifest,
+                        args.cross_version_matches, args.winapi_manifest)
+    try:
+        manifest = generate_current()
+    except StaleSemanticCache:
+        print("Refreshing stale semantic cache before IR generation", flush=True)
+        refresh_start = perf_counter()
+        report = census(executable, index, args.semantic_cache, workers)
+        print(f"Semantic cache: {report['cache_hits']} reused, {report['cache_misses']} refreshed "
+              f"in {perf_counter() - refresh_start:.3f}s; "
+              f"{report['rust_fast_path_instruction_instances']} Rust fast-path instruction instances", flush=True)
+        manifest = generate_current()
     manifest["elapsed_seconds"] = round(perf_counter() - started, 3)
     summary = {key: value for key, value in manifest.items()
                if key not in ("dependency_cycles", "missing_dependencies", "import_dependencies", "shard_inputs")}

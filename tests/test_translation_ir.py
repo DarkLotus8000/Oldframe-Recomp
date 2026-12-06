@@ -1,4 +1,6 @@
 import hashlib
+import io
+from contextlib import redirect_stdout
 import json
 import unittest
 from pathlib import Path
@@ -11,7 +13,7 @@ from tests.test_startup_lift import pe
 from tools.bulk_translation import census
 from tools.export_ida_analysis import encode_address_deltas
 from tools.generate_translation_ir import (
-    blocked_worklist, generate, load_cross_version_contracts, load_remill_blocks, load_winapi_bindings, lower_instruction,
+    blocked_worklist, generate, load_cross_version_contracts, load_remill_blocks, load_winapi_bindings, lower_instruction, main,
 )
 
 class TranslationIrTests(unittest.TestCase):
@@ -69,6 +71,29 @@ class TranslationIrTests(unittest.TestCase):
             function["basic_blocks"][0][2] = [0]
             with self.assertRaisesRegex(ValueError, "regenerate semantic cache"):
                 generate(*args)
+
+    def test_cli_refreshes_missing_semantic_cache(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            image = pe(bytes.fromhex("89d8c3"))
+            (root / "Warframe.exe").write_bytes(image)
+            start = 0x401000
+            index = {"executable_sha256": hashlib.sha256(image).hexdigest(),
+                     "functions": [{"start": start, "instruction_count": 2,
+                                    "instruction_deltas": encode_address_deltas([start, start + 2], start),
+                                    "basic_blocks": [[0, 3, []]]}]}
+            (root / "index.json").write_text(json.dumps(index), encoding="utf-8")
+            args = [str(root), "--analysis-index", str(root / "index.json"),
+                    "--semantic-cache", str(root / "cache.json"), "--output", str(root / "ir"),
+                    "--workers", "1", "--remill-manifest", str(root / "missing-remill"),
+                    "--cross-version-matches", str(root / "missing-donor"),
+                    "--winapi-manifest", str(root / "missing-bindings")]
+            with redirect_stdout(io.StringIO()) as output:
+                main(args)
+            self.assertIn("Refreshing stale semantic cache", output.getvalue())
+            self.assertIn("2 Rust fast-path instruction instances", output.getvalue())
+            manifest = json.loads((root / "ir/manifest.json").read_text())
+            self.assertEqual(manifest["generated_instruction_instances"], 2)
 
     def test_parallel_shards_match_serial_bytes_and_metadata(self):
         with TemporaryDirectory() as directory:

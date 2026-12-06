@@ -30,6 +30,7 @@ import lift  # noqa: E402
 from lift import pe_sections  # noqa: E402
 from startup_lift import CDECL_IMPORTS, IMPORTS, translate  # noqa: E402
 from tools.pe_imports import pe_imports  # noqa: E402
+from tools.native_lower import library as lower_library, lower_batch  # noqa: E402
 
 def _form(instruction):
     kinds = {X86_OP_REG: "reg", X86_OP_IMM: "imm", X86_OP_MEM: "mem"}
@@ -76,7 +77,7 @@ def _classify(function):
         start = function["start"]
         expected = function.get("instruction_count", 0)
     decoder = worker_decoder()
-    decoded = supported = 0
+    decoded = supported = native_lowered = 0
     import_refs = {}
     import_thunk = None
     unsupported = Counter()
@@ -88,7 +89,14 @@ def _classify(function):
         addresses = [item.address for item in decoder.disasm(fixture_body, start)]
     else:
         addresses = decode_address_deltas(function["instruction_deltas"], start)
-    for address in addresses:
+    native = lower_batch(_IMAGE, _IMAGE_BASE, _MAPPINGS, addresses) if fixture_body is None else None
+    for i, address in enumerate(addresses):
+        if native is not None and native[i].kind:
+            native_lowered += 1
+            decoded += 1
+            supported += 1
+            instruction_status[address] = "trap" if native[i].kind == 3 else "supported"
+            continue
         body = (fixture_body[address - start:] if fixture_body is not None
                 else _address_bytes(address))
         instructions = list(decoder.disasm(body, address, count=1))
@@ -169,6 +177,7 @@ def _classify(function):
         "expected": expected,
         "decoded": decoded,
         "supported": supported,
+        "native_lowered": native_lowered,
         "decode_failures": expected - decoded,
         "basic_blocks": dict(block_counts),
         # Aligned with the index's basic_blocks array so later generation can
@@ -186,7 +195,8 @@ def _translator_digest():
     return content_digest([capstone_version, *(
         hashlib.sha256((ROOT / path).read_bytes()).hexdigest()
         for path in ("lift.py", "startup_lift.py", "analysis_index.py",
-                     "tools/bulk_translation.py", "tools/pe_imports.py")
+                     "tools/bulk_translation.py", "tools/pe_imports.py",
+                     "tools/native_lower.py", "tools/native_lower.rs")
     )])
 
 def semantic_cache_entries(path, executable_sha, translator):
@@ -258,6 +268,7 @@ def census(executable, index, cache_path, workers):
 
     work = [function for function, _ in tasks]
     if work:
+        lower_library()
         if workers == 1:
             _initialize_worker(executable, iat)
             results.extend(map(_classify, work))
@@ -316,6 +327,7 @@ def census(executable, index, cache_path, workers):
         "recognized_instruction_instances": index.get("recognized_function_instructions"),
         "decoded_instruction_instances": decoded,
         "translator_supported_instruction_instances": supported,
+        "rust_fast_path_instruction_instances": sum(item["native_lowered"] for item in results),
         # Differential coverage is maintained by the startup verifier and is
         # not yet mapped onto the executable-wide index.
         "execution_verified_instructions": None,
