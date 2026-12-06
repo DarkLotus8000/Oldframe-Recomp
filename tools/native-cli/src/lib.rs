@@ -12,6 +12,7 @@ pub mod lua_xrefs;
 pub mod normalized_donor_match;
 pub mod pe;
 pub mod remill_audit;
+pub mod remill_bridge_select;
 pub mod remill_compile;
 pub mod remill_frontier;
 pub mod remill_integration_evidence;

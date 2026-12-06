@@ -16,7 +16,7 @@ struct Object {
     defined_symbols: Vec<String>,
 }
 
-fn guest_address(symbol: &str) -> Option<u64> {
+pub(crate) fn guest_address(symbol: &str) -> Option<u64> {
     let name = symbol.strip_prefix("_sub_").or_else(|| symbol.strip_prefix("sub_"))?;
     if name.is_empty() || name.len() > 8 || !name.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
@@ -24,7 +24,7 @@ fn guest_address(symbol: &str) -> Option<u64> {
     u64::from_str_radix(name, 16).ok()
 }
 
-fn category(symbol: &str) -> &'static str {
+pub(crate) fn category(symbol: &str) -> &'static str {
     let name = if symbol.starts_with("___remill_") { &symbol[1..] } else { symbol };
     if let Some(helper) = name.strip_prefix("__remill_") {
         if ["read_memory_", "write_memory_", "atomic_", "barrier_"].iter().any(|&p| helper.starts_with(p)) {

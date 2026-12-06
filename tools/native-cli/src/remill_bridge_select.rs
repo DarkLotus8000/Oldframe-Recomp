@@ -1,0 +1,398 @@
+//! Select bounded bridge candidates using original bytes, exact IR and audited COFF objects.
+use crate::{executable_gaps::Decoder,ir_probe::{gpr,REGISTERS,XMM_REGISTERS},pe::FileMappings,
+    remill_link_dependencies::{guest_address,category},semantic::{self,Instruction,OperandKind},
+    winapi_abi::library_name};
+use serde_json::{json,Value};
+use sha2::{Digest,Sha256};
+use std::{collections::{BTreeMap,BTreeSet},fs,path::Path};
+
+type Result<T>=std::result::Result<T,Box<dyn std::error::Error>>;
+const SYNTHETIC:u64=0x401000;
+const CALL:u64=0x402000;
+const CALLEE:u64=0x403000;
+const MISSING:&str="___remill_missing_block";
+const RESERVED:[u64;3]=[SYNTHETIC,CALL,CALLEE];
+
+fn digest(bytes:&[u8])->String {format!("{:x}",Sha256::digest(bytes))}
+fn hex(bytes:&[u8])->String {bytes.iter().map(|b|format!("{b:02x}")).collect()}
+fn number(v:&Value,key:&str)->u64 {v[key].as_u64().unwrap()}
+fn bounds(v:&Value)->(u64,u64) {(number(v,"start"),number(v,"end"))}
+fn names(v:&Value)->BTreeSet<&str> {v.as_array().unwrap().iter().map(|v|v.as_str().unwrap()).collect()}
+fn compiled(v:&Value)->bool {matches!(v["status"].as_str(),Some("compiled"|"reused"))}
+fn helpers(name:&str)->bool {
+    if matches!(name,MISSING|"___remill_undefined_8"|"__fltused"){return true;}
+    for prefix in ["___remill_read_memory_","___remill_write_memory_"]{
+        if let Some(width)=name.strip_prefix(prefix){return matches!(width,"8"|"16"|"32"|"64");}
+    }
+    name.strip_prefix("___remill_flag_computation_").is_some_and(|v|matches!(v,"carry"|"overflow"|"sign"|"zero"))
+}
+fn sse(op:&str)->bool {
+    matches!(op,"movaps"|"movups"|"movapd"|"movupd"|"movdqa"|"movdqu"|"movd"|"movq"|
+        "movss"|"movsd"|"movlpd"|"movhpd"|"movlps"|"movhps"|"movhlps"|"movlhps"|
+        "xorps"|"xorpd"|"pxor"|"andps"|"andpd"|"pand"|"andnps"|"andnpd"|"pandn"|
+        "orps"|"orpd"|"por"|"shufps"|"shufpd"|"pshufd"|"pshuflw"|"pshufhw"|
+        "unpcklps"|"unpckhps"|"unpcklpd"|"unpckhpd"|"punpcklbw"|"punpckhbw"|
+        "punpcklwd"|"punpckhwd"|"punpckldq"|"punpckhdq"|"punpcklqdq"|"punpckhqdq"|
+        "movmskps"|"movmskpd"|"pmovmskb")
+}
+fn register_name(name:&str)->bool {gpr(name)||XMM_REGISTERS.contains(&name)}
+fn has_xmm(insn:&Instruction)->bool {
+    insn.operands.iter().any(|arg|matches!(&arg.kind,OperandKind::Register(name) if XMM_REGISTERS.contains(&name.as_str())))
+}
+fn register_instruction(insn:&Instruction)->bool {
+    let op=insn.mnemonic.as_str();
+    if insn.address_size!=4 || !(sse(op)||matches!(op,"mov"|"movzx"|"movsx"|"lea"|"not"|"xchg"|"bswap"|"nop")) {return false;}
+    if op=="bswap" && insn.operands.first().is_none_or(|v|v.size!=4){return false;}
+    if sse(op)&&!has_xmm(insn){return false;}
+    insn.operands.iter().all(|arg|match &arg.kind {
+        OperandKind::Register(name)=>register_name(name),
+        OperandKind::Immediate(_)=>true,
+        OperandKind::Memory{segment,..}=>matches!(op,"lea"|"nop")&&segment.is_empty(),
+        _=>false,
+    })
+}
+
+struct Decoded {pc:u64,instruction:Instruction,writes:Vec<String>}
+
+fn decode_all(decoder:&mut Decoder,body:&[u8],start:u64)->Result<Option<Vec<Decoded>>> {
+    if body.is_empty(){return Ok(None);}
+    let mut offset=0;
+    let mut rows=Vec::new();
+    while offset<body.len(){
+        let pc=start+offset as u64;
+        let Some(instruction)=decoder.decode_detail(&body[offset..],pc)? else{return Ok(None);};
+        offset+=instruction.size;
+        let writes=decoder.written_registers()?;
+        rows.push(Decoded{pc,instruction,writes});
+    }
+    Ok(Some(rows))
+}
+
+fn register_only(rows:&[Decoded])->bool {rows.iter().all(|row|register_instruction(&row.instruction))}
+
+fn bounded_memory(rows:&[Decoded])->Option<Value> {
+    if rows.len()!=1 {return None;}
+    let insn=&rows[0].instruction;
+    let op=insn.mnemonic.as_str();
+    if insn.address_size!=4 || !(op=="mov"||sse(op)) || sse(op)&&!has_xmm(insn){return None;}
+    let mut result=None;
+    for arg in &insn.operands{
+        match &arg.kind{
+            OperandKind::Register(name) if register_name(name)=>{},
+            OperandKind::Immediate(_)=>{},
+            OperandKind::Memory{segment,base,index,disp,..} if segment.is_empty()&&index.is_empty()
+                && REGISTERS.contains(&base.as_str())&&matches!(arg.size,1|2|4|8|16)&&result.is_none()=>{
+                result=Some(json!({"base":base,"disp":disp,"aligned":sse(op)}));
+            }
+            _=>return None,
+        }
+    }
+    result
+}
+
+fn native_leaf(root:u64,blocks:&[Value],body:&[u8],rows:&[Decoded])->Option<Value>{
+    if blocks.len()!=1||body.is_empty()||body.len()>64{return None;}
+    let block=&blocks[0];
+    let ir=block[4].as_array()?;
+    if block[0]!=root||block[1]!=root+body.len() as u64||block[2]!="fully_supported"||
+        !block[3].as_array()?.is_empty()||ir.is_empty()||rows.len()!=ir.len(){return None;}
+    let last=rows.last()?;
+    let cleanup=ir.last()?[2][1].as_u64()?;
+    if ir.last()?[2][0]!="ret"||last.instruction.mnemonic!="ret"||cleanup>32||cleanup%4!=0||
+        !matches!(body[(last.pc-root) as usize],0xc2|0xc3){return None;}
+    let mut lines=Vec::new();
+    let mut memory=Value::Null;
+    for (i,(row,ir)) in rows.iter().zip(ir).enumerate(){
+        let insn=&row.instruction;
+        if ir[0]!=row.pc||ir[1]!=insn.size{return None;}
+        if i+1==rows.len(){
+            let pop=match insn.operands.first().map(|v|&v.kind){None=>0,Some(OperandKind::Immediate(v))=>*v as u64,_=>return None};
+            if pop!=cleanup{return None;}
+            break;
+        }
+        let op=insn.mnemonic.as_str();
+        if insn.address_size!=4||ir[2][0]!="rust"||!matches!(op,"mov"|"movzx"|"movsx"|"lea"|"not"|"nop"|"cdq"){return None;}
+        if insn.operands.iter().any(|arg|matches!(&arg.kind,OperandKind::Register(name) if !gpr(name)))||
+            row.writes.iter().any(|name|matches!(name.as_str(),"esp"|"sp"|"esi"|"si"|"edi"|"di")){return None;}
+        for (position,arg) in insn.operands.iter().enumerate(){
+            let OperandKind::Memory{segment,base,index,disp,..}=&arg.kind else{continue;};
+            if op=="lea"{continue;}
+            if rows.len()!=2||position!=1||!matches!(arg.size,1|2|4)||!segment.is_empty()||!index.is_empty()||
+                !REGISTERS.contains(&base.as_str())||base=="esp"&&!(0..=96).contains(disp){return None;}
+            memory=json!({"base":base,"disp":disp});
+        }
+        let lowered=semantic::translate(insn,row.pc)?;
+        if &ir[2].as_array()?[1..]!=lowered.iter().map(|s|json!(s)).collect::<Vec<_>>().as_slice(){return None;}
+        for line in &lowered{
+            if ["m.write","m.fs_base","return "].iter().any(|token|line.contains(token)){return None;}
+            // Match the reference's r.<field> check without a regex dependency.
+            for field in line.split("r.").skip(1).map(|s|s.split(|c:char|!(c.is_ascii_alphanumeric()||c=='_')).next().unwrap()){
+                if !REGISTERS.contains(&field){return None;}
+            }
+        }
+        lines.extend(lowered);
+    }
+    Some(json!({"start":root,"body":hex(body),"lines":lines,"cleanup":cleanup,"memory":memory}))
+}
+
+fn original_call(rows:&[Decoded],leaf:&Value)->Option<u64>{
+    let mut stack=0i64;
+    let mut return_pc=None;
+    let mut written=BTreeSet::<String>::new();
+    for row in rows{
+        let insn=&row.instruction;
+        let op=insn.mnemonic.as_str();
+        let args=&insn.operands;
+        if insn.address_size!=4||insn.prefix.contains(&0x66)&&matches!(op,"call"|"push"|"pop"){return None;}
+        if op=="call"{
+            if return_pc.is_some()||args.len()!=1||insn.size!=5||
+                !matches!(args[0].kind,OperandKind::Immediate(v) if v as u64==number(leaf,"start")){return None;}
+            let mem=&leaf["memory"];
+            if let Some(base)=mem["base"].as_str(){
+                if base!="esp"&&written.contains(base){return None;}
+                if base=="esp"&&!(-48..=112).contains(&(stack-4+mem["disp"].as_i64()?)){return None;}
+            }
+            if !(-48..=112).contains(&(stack-4)){return None;}
+            return_pc=Some(row.pc+insn.size as u64);
+            stack+=leaf["cleanup"].as_i64()?;
+            continue;
+        }
+        if matches!(op,"push"|"pop"){
+            if args.len()!=1||args[0].size!=4{return None;}
+            match &args[0].kind{
+                OperandKind::Register(name) if REGISTERS.contains(&name.as_str())=>{
+                    if op=="pop"{
+                        if matches!(name.as_str(),"esp"|"esi"){return None;}
+                        written.insert(name.clone());
+                    }
+                }
+                OperandKind::Immediate(_) if op=="push"=>{},
+                _=>return None,
+            }
+            let offset=if op=="push"{stack-4}else{stack};
+            if !(-48..=112).contains(&offset){return None;}
+            stack+=if op=="push"{-4}else{4};
+            continue;
+        }
+        if !register_instruction(insn){return None;}
+        for name in &row.writes{
+            if matches!(name.as_str(),"esp"|"sp"|"esi"|"si"){return None;}
+            for full in REGISTERS{
+                if name.as_str()==full||name.as_str()==&full[1..]||matches!(full,"eax"|"ebx"|"ecx"|"edx")&&
+                    (name==&format!("{}l",&full[1..2])||name==&format!("{}h",&full[1..2])){
+                    written.insert(full.to_owned());
+                }
+            }
+        }
+    }
+    return_pc
+}
+
+fn straight_call(rows:&[Decoded],leaf:&Value)->Option<u64>{
+    let mut return_pc=None;
+    for row in rows{
+        let insn=&row.instruction;
+        let op=insn.mnemonic.as_str();
+        if insn.address_size!=4||matches!(op,"ret"|"retf"|"iret"|"loop"|"loope"|"loopne")||op.starts_with('j'){return None;}
+        if op=="call"{
+            if return_pc.is_some()||insn.operands.len()!=1||insn.size!=5||
+                !matches!(insn.operands[0].kind,OperandKind::Immediate(v) if v as u64==number(leaf,"start")){return None;}
+            return_pc=Some(row.pc+insn.size as u64);
+        }
+        for arg in &insn.operands{
+            if let OperandKind::Memory{segment,base,index,disp,..}=&arg.kind{
+                if op!="lea"&&(!segment.is_empty()||!index.is_empty()||!REGISTERS.contains(&base.as_str())||!(-96..=96).contains(disp)){return None;}
+            }
+        }
+    }
+    return_pc
+}
+
+fn flag_mask(rows:&[Decoded])->u32{
+    if rows.iter().any(|row|matches!(row.instruction.mnemonic.as_str(),"mul"|"imul")){0xc01}else{0xcd5}
+}
+
+fn leaves(mapped:&FileMappings<'_>,objects:&[Value],ir:&Path,decoder:&mut Decoder)->Result<Vec<Value>>{
+    let defined:BTreeSet<_>=objects.iter().filter(|row|compiled(row)).flat_map(|row|names(&row["defined_symbols"])).collect();
+    let mut wanted=BTreeMap::<String,BTreeSet<u64>>::new();
+    for row in objects.iter().filter(|row|compiled(row)){
+        for symbol in names(&row["undefined_symbols"]){
+            if defined.contains(symbol)||!symbol.starts_with("_sub_"){continue;}
+            if let Some(pc)=guest_address(symbol).filter(|pc|!RESERVED.contains(pc)){
+                wanted.entry(format!("shard_{:04x}.json",pc>>16)).or_default().insert(pc);
+            }
+        }
+    }
+    let manifest:Value=serde_json::from_slice(&fs::read(ir.join("manifest.json"))?)?;
+    let mut leaves=Vec::new();
+    for (shard,addresses) in wanted{
+        let Some(meta)=manifest["shard_inputs"].get(&shard) else{continue;};
+        let data=fs::read(ir.join(&shard))?;
+        if meta["sha256"]!=digest(&data){return Err(format!("IR shard content mismatch: {shard}").into());}
+        let functions:Vec<Value>=serde_json::from_slice(&data)?;
+        for function in functions{
+            let root=function[0].as_u64().ok_or("missing native function address")?;
+            let blocks=function[2].as_array().ok_or("missing native blocks")?;
+            if !addresses.contains(&root)||blocks.len()!=1||blocks[0][0]!=root{continue;}
+            let end=blocks[0][1].as_u64().ok_or("missing native block end")?;
+            if end<=root||end-root>64{continue;}
+            let Some(body)=mapped.exact_body(root,end) else{continue;};
+            let Some(rows)=decode_all(decoder,body,root)? else{continue;};
+            if let Some(leaf)=native_leaf(root,blocks,body,&rows){leaves.push(leaf);}
+        }
+    }
+    leaves.sort_by_key(|row|(row["lines"].as_array().unwrap().is_empty(),number(row,"start")));
+    Ok(leaves)
+}
+
+fn artifact(row:&Value,proof:&Value,object_dir:&Path,bitcode_dir:&Path)->Result<(String,String)>{
+    let object=object_dir.join(row["object"].as_str().ok_or("missing object")?);
+    let bitcode=bitcode_dir.join(proof["bitcode"].as_str().ok_or("missing bitcode")?);
+    if row["object_sha256"]!=digest(&fs::read(&object)?)||proof["artifact_sha256"]!=digest(&fs::read(&bitcode)?){
+        return Err("selected compiled or audited artifact changed".into());
+    }
+    Ok((library_name(&object),library_name(&bitcode)))
+}
+
+pub struct Inputs<'a>{
+    pub image:&'a [u8],pub objects:&'a Value,pub audit:&'a Value,pub object_dir:&'a Path,
+    pub bitcode_dir:&'a Path,pub ir:&'a Path,pub limit:usize,pub native_leaves:usize,pub original_callers:usize,
+}
+
+pub fn select(input:Inputs<'_>)->Result<Value>{
+    let Inputs{image,objects,audit,object_dir,bitcode_dir,ir,limit,native_leaves,original_callers}=input;
+    let sha=digest(image);
+    if objects["executable_sha256"]!=sha||audit["executable_sha256"]!=sha{return Err("reports belong to a different executable".into());}
+    let mapped=FileMappings::new(image)?;
+    let mut decoder=Decoder::with_details()?;
+    let entries=objects["entries"].as_array().ok_or("missing object entries")?;
+    let evidence:BTreeMap<_,_>=audit["entries"].as_array().ok_or("missing audit entries")?.iter().map(|row|(bounds(row),row)).collect();
+    let mut ordered:Vec<_>=entries.iter().filter(|row|compiled(row)&&row["object_format"]=="COFF-x86").collect();
+    ordered.sort_by_key(|row|{let(start,end)=bounds(row);(end.saturating_sub(start),start)});
+    let mut existing=Vec::new();
+    let mut definitions=BTreeSet::from(["_sub_403000".to_owned()]);
+    let mut addresses=BTreeSet::from(RESERVED);
+    let mut bodies=BTreeSet::new();
+    for &row in &ordered{
+        let(start,end)=bounds(row);
+        let name=format!("sub_{start:x}");
+        let symbols=names(&row["defined_symbols"]);
+        let undefined=names(&row["undefined_symbols"]);
+        if !symbols.contains(format!("_{name}").as_str())||!undefined.contains(MISSING)||!undefined.iter().all(|s|helpers(s))||
+            addresses.contains(&start)||symbols.iter().any(|s|definitions.contains(*s)){continue;}
+        let Some(body)=mapped.exact_body(start,end) else{continue;};
+        if bodies.contains(body)||body.len()>128{continue;}
+        let Some(rows)=decode_all(&mut decoder,body,start)? else{continue;};
+        let memory=bounded_memory(&rows);
+        if memory.is_none()&&(!register_only(&rows)||undefined.iter().any(|s|!matches!(*s,MISSING|"__fltused"))){continue;}
+        let Some(proof)=evidence.get(&(start,end)).filter(|proof|proof["llvm_status"]=="verified") else{continue;};
+        let (object,bitcode)=artifact(row,proof,object_dir,bitcode_dir)?;
+        existing.push(json!({"kind":"existing","start":start,"end":end,"name":name,"body":hex(body),
+            "object":object,"bitcode":bitcode,"memory_operand":memory,"defined_symbols":symbols}));
+        definitions.extend(symbols.into_iter().map(str::to_owned));
+        addresses.insert(start);
+        bodies.insert(body);
+        if limit!=0&&existing.len()==limit{break;}
+    }
+    let eligible=if native_leaves!=0||original_callers!=0{leaves(&mapped,entries,ir,&mut decoder)?}else{vec![]};
+    let by_address:BTreeMap<_,_>=eligible.iter().map(|leaf|(number(leaf,"start"),leaf)).collect();
+    for &pc in by_address.keys(){
+        definitions.insert(format!("_sub_{pc:x}"));
+        addresses.insert(pc);
+    }
+    let mut originals=Vec::new();
+    let mut counts=BTreeMap::<String,usize>::new();
+    let mut inc=|s:&str|*counts.entry(s.to_owned()).or_default()+=1;
+    if original_callers!=0{
+        for &row in &ordered{
+            let(start,end)=bounds(row);
+            let undefined=names(&row["undefined_symbols"]);
+            let guests:Vec<_>=undefined.iter().filter_map(|s|guest_address(s).map(|pc|(*s,pc))).collect();
+            let Some((_,pc))=guests.iter().find(|(_,pc)|by_address.contains_key(pc)) else{continue;};
+            inc("references_eligible_leaf");
+            if guests.len()!=1{inc("multiple_guest_targets");continue;}
+            let leaf=by_address[pc];
+            let unsupported:Vec<_>=undefined.iter().filter(|s|guest_address(s).is_none()&&!helpers(s)).collect();
+            if !unsupported.is_empty(){
+                inc("unsupported_runtime_dependencies");
+                for symbol in unsupported{inc(&format!("runtime:{}",category(symbol)));}
+                continue;
+            }
+            if !undefined.contains(MISSING){inc("no_fallthrough_helper");continue;}
+            let name=format!("sub_{start:x}");
+            let symbols=names(&row["defined_symbols"]);
+            if !symbols.contains(format!("_{name}").as_str())||addresses.contains(&start)||symbols.iter().any(|s|definitions.contains(*s)){
+                inc("symbol_collision");continue;
+            }
+            let leaf_end=*pc+leaf["body"].as_str().unwrap().len() as u64/2;
+            if start<leaf_end&&*pc<end{inc("overlapping_caller_and_callee");continue;}
+            let decoded=if let Some(body)=mapped.exact_body(start,end).filter(|b|b.len()<=128){
+                decode_all(&mut decoder,body,start)?.map(|rows|(body,rows))
+            }else{None};
+            let Some((body,rows))=decoded else{inc("outside_bounded_caller_model");continue;};
+            let Some(return_pc)=original_call(&rows,leaf).or_else(||straight_call(&rows,leaf)) else{inc("outside_bounded_caller_model");continue;};
+            let Some(proof)=evidence.get(&(start,end)).filter(|proof|proof["llvm_status"]=="verified") else{inc("not_audited");continue;};
+            let (object,bitcode)=artifact(row,proof,object_dir,bitcode_dir)?;
+            originals.push(json!({"kind":"original_leaf_call","start":start,"end":end,"name":name,"body":hex(body),
+                "object":object,"bitcode":bitcode,"leaf":leaf,"return_pc":return_pc,"flags_mask":flag_mask(&rows)}));
+            definitions.extend(symbols.into_iter().map(str::to_owned));
+            addresses.insert(start);
+            if originals.len()==original_callers{break;}
+        }
+    }
+    Ok(json!({"existing":existing,"eligible_native_leaves":eligible,"native_leaves":&eligible[..native_leaves.min(eligible.len())],
+        "original_callers":originals,"original_caller_selection":counts}))
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    fn rows(body:&[u8],start:u64)->Vec<Decoded>{
+        decode_all(&mut Decoder::with_details().unwrap(),body,start).unwrap().unwrap()
+    }
+
+    #[test]
+    fn bounded_register_and_memory_admission(){
+        assert!(register_only(&rows(&[0x0f,0xc8,0x91,0x8d,0x44,0x08,0x04],0x401000)));
+        assert!(!register_only(&rows(&[0x8b,0x00],0x401000)));
+        assert!(!register_only(&rows(&[0x0f,0x58,0xc1],0x401000)));
+        assert_eq!(bounded_memory(&rows(&[0x8b,0x43,4],0x401000)),Some(json!({"base":"ebx","disp":4,"aligned":false})));
+        assert_eq!(bounded_memory(&rows(&[0x0f,0x28,0x00],0x401000)),Some(json!({"base":"eax","disp":0,"aligned":true})));
+        assert!(bounded_memory(&rows(&[0x64,0x8b,0x00],0x401000)).is_none());
+    }
+
+    #[test]
+    fn leaf_requires_original_generated_semantics(){
+        let pc=0x501000;
+        let body=[0x8b,0x41,4,0xc2,4,0];
+        let decoded=rows(&body,pc);
+        let mut blocks=vec![json!([pc,pc+6,"fully_supported",[],[[pc,3,["rust","r.eax = m.read32(r.ecx.wrapping_add(0x4u32));"]],[pc+3,3,["ret",4]]]])];
+        let leaf=native_leaf(pc,&blocks,&body,&decoded).unwrap();
+        assert_eq!(leaf["cleanup"],4);
+        assert_eq!(leaf["memory"],json!({"base":"ecx","disp":4}));
+        blocks[0][4][0][2][1]=json!("r.eax = 0;");
+        assert!(native_leaf(pc,&blocks,&body,&decoded).is_none());
+    }
+
+    #[test]
+    fn callers_preserve_bounded_stack_and_exact_target(){
+        let root=0x501000u64;
+        let target=0x502000u64;
+        let leaf=json!({"start":target,"cleanup":4,"memory":{"base":"ecx","disp":0}});
+        let build=|prefix:&[u8],suffix:&[u8]|{
+            let mut body=prefix.to_vec();
+            body.push(0xe8);
+            body.extend(((target-root-prefix.len() as u64-5) as i32).to_le_bytes());
+            body.extend(suffix);
+            rows(&body,root)
+        };
+        assert_eq!(original_call(&build(&[0x50],&[0x90]),&leaf),Some(root+6));
+        assert!(original_call(&build(&[0x59],&[]),&leaf).is_none());
+        assert!(original_call(&build(&[0x50;13],&[]),&leaf).is_none());
+        assert!(original_call(&build(&[],&[0xc3]),&leaf).is_none());
+        let arithmetic=build(&[0x8b,0x43,4],&[0xf7,0x21,0xd1,0xea]);
+        assert_eq!(straight_call(&arithmetic,&leaf),Some(root+8));
+        assert_eq!(flag_mask(&arithmetic),0xc01);
+        assert!(straight_call(&build(&[],&[0x75,0]),&leaf).is_none());
+    }
+}

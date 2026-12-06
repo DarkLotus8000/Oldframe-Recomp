@@ -77,6 +77,21 @@ impl Decoder {
         }
     }
 
+    pub(crate) fn written_registers(&self) -> Result<Vec<String>> {
+        use capstone_sys::{cs_regs_access,cs_reg_name};
+        use std::ffi::CStr;
+        let (mut reads,mut writes)=([0u16;64],[0u16;64]);
+        let (mut read_count,mut write_count)=(0u8,0u8);
+        unsafe {
+            let error=cs_regs_access(self.handle,self.instruction,reads.as_mut_ptr(),&mut read_count,writes.as_mut_ptr(),&mut write_count);
+            if error!=cs_err::CS_ERR_OK{return Err(format!("Capstone register access failed: {error}"));}
+            Ok(writes[..usize::from(write_count)].iter().filter_map(|&reg|{
+                let ptr=cs_reg_name(self.handle,u32::from(reg));
+                (!ptr.is_null()).then(||CStr::from_ptr(ptr).to_string_lossy().into_owned())
+            }).collect())
+        }
+    }
+
     pub(crate) fn operand_references(&mut self, body: &[u8], address: u64) -> Result<Vec<(u64,u64,&'static str)>> {
         use capstone_sys::x86_op_type;
         let mut result = Vec::new();

@@ -764,6 +764,7 @@ def main(argv=None):
     parser.add_argument("--bitcode-dir", type=Path, default=Path("target/remill-frontier"))
     parser.add_argument("--output", type=Path, default=Path("target/remill-bridge-probe"))
     parser.add_argument("--clang", type=Path)
+    parser.add_argument("--selection-only", type=Path, help="write candidate evidence without compiling or executing")
     parser.add_argument("--cases", type=int, default=64)
     parser.add_argument("--ir", type=Path, default=Path("target/translation-ir"))
     parser.add_argument("--native-leaves", type=int, default=8, help="maximum synthetic callers of actual native IR")
@@ -777,6 +778,18 @@ def main(argv=None):
     objects, audit = read_json(args.objects), read_json(args.audit)
     if digest(image) != objects["executable_sha256"] or digest(image) != audit["executable_sha256"]:
         parser.error("reports belong to a different executable")
+    if args.selection_only:
+        existing = choose_existing(image, objects, audit, args.objects.parent, args.bitcode_dir, args.limit)
+        eligible = select_native_leaves(image, objects, args.ir, None) if args.native_leaves or args.original_callers else []
+        originals, counts = choose_original_callers(image, objects, audit, args.objects.parent, args.bitcode_dir,
+                                                     eligible, existing, args.original_callers) if args.original_callers else ([], {})
+        payload = {"existing": existing, "eligible_native_leaves": eligible,
+                   "native_leaves": eligible[:args.native_leaves], "original_callers": originals,
+                   "original_caller_selection": counts}
+        args.selection_only.parent.mkdir(parents=True, exist_ok=True)
+        args.selection_only.write_text(json.dumps(payload, default=lambda v: v.hex() if isinstance(v, bytes) else str(v),
+                                                  indent=2) + "\n", encoding="utf-8")
+        return
     if TARGET not in run(["rustup", "target", "list", "--installed"]).splitlines():
         parser.error(f"install the x86 Rust standard library: rustup target add {TARGET}")
     llc, nm = Path(objects["llc"]), Path(objects["llvm_nm"])
