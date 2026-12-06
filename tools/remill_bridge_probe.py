@@ -1,0 +1,291 @@
+"""Link and execute a bounded Remill block inside an x86 Rust process."""
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from time import perf_counter
+
+from capstone import Cs, CS_ARCH_X86, CS_MODE_32
+from capstone.x86 import X86_OP_IMM, X86_OP_MEM, X86_OP_REG
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from lift import pe_sections, translate  # noqa: E402
+from tools.native_ir_probe import REGISTERS, GPR_NAMES, test_inputs  # noqa: E402
+from tools.remill_compile import external_symbols, find_tool, object_format  # noqa: E402
+from tools.remill_frontier import image_slice  # noqa: E402
+
+TARGET = "i686-pc-windows-msvc"
+BASE = 0x20800
+SIZE = 256
+FLAGS = 0xcd5  # CF/PF/AF/ZF/SF/DF/OF; unchanged by the admitted instructions.
+SYNTHETIC_PC = 0x401000
+SYNTHETIC_BODY = bytes.fromhex("8b010fc88902")  # MOV EAX,[ECX]; BSWAP EAX; MOV [EDX],EAX.
+NATIVE_BEFORE = bytes.fromhex("f7d3")  # NOT EBX
+NATIVE_AFTER = bytes.fromhex("89c6")  # MOV ESI,EAX
+NATIVE_PC = 0x30000
+HELPERS = {"___remill_missing_block", "___remill_read_memory_32",
+           "___remill_write_memory_32", "__fltused"}
+REGISTER_ONLY = {"mov", "movzx", "movsx", "lea", "not", "xchg", "bswap", "nop"}
+
+def read_json(path):
+    return json.loads(path.read_text(encoding="utf-8"))
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+def run(command, **kwargs):
+    result = subprocess.run([str(x) for x in command], capture_output=True,
+                            text=True, errors="replace", timeout=180, **kwargs)
+    if result.returncode:
+        raise RuntimeError(f"{command[0]} failed ({result.returncode}):\n{result.stderr[-5000:]}\n{result.stdout[-1000:]}")
+    return result.stdout
+
+def entry_signature(ir, name, kind="define", result_type="ptr", parameter_types=("ptr", "i32", "ptr")):
+    # Require the ordinary C ABI and actual LLVM prototype. Attributes like
+    # dereferenceable(N) can occur inside opaque-pointer parameter lists.
+    line = re.search(r"^" + kind + r"\s+([^\n@]+)@" + re.escape(name) + r"\(((?:[^()\n]|\([^()\n]*\))*)\)", ir, re.M)
+    if not line:
+        raise ValueError(f"missing LLVM {kind} for {name}")
+    prefix, parameters = line.groups()
+    if not re.fullmatch(r"(?:(?:dso_local|dso_preemptable|external|ccc|noundef|nonnull|noalias|zeroext|signext)\s+)*" +
+                        re.escape(result_type) + r"\s*", prefix):
+        raise ValueError(f"unsupported return type or calling convention: {prefix}")
+    args = parameters.split(",")
+    if len(args) != len(parameter_types) or any(not re.match(r"^\s*" + ty + r"(?:\s|$)", arg)
+                                               for ty, arg in zip(parameter_types, args)):
+        raise ValueError(f"unsupported parameters for {name}: {parameters}")
+    if re.search(r"\b(?:sret|byval|byref|inalloca|preallocated|nest|swiftself|swifterror|inreg)\b", parameters):
+        raise ValueError(f"unsupported ABI attributes for {name}")
+    return line[0]
+
+def check_module(dis, bitcode, name):
+    ir = run([dis, bitcode, "-o", "-"])
+    triple = re.search(r'^target triple = "([^"]+)"', ir, re.M)
+    layout = re.search(r'^target datalayout = "([^"]+)"', ir, re.M)
+    if not triple or not re.match(r"i[3-6]86-.*(?:windows|win32)", triple[1]) or not layout:
+        raise ValueError("expected an x86 Windows bitcode target and data layout")
+    signature = entry_signature(ir, name)
+    boundary = entry_signature(ir, "__remill_missing_block", "declare")
+    memory_signatures = {}
+    for helper, result, params in (
+            ("__remill_read_memory_32", "i32", ("ptr", "i32")),
+            ("__remill_write_memory_32", "ptr", ("ptr", "i32", "i32"))):
+        if re.search(r"^declare\s+[^\n@]+@" + helper + r"\(", ir, re.M):
+            memory_signatures[helper] = entry_signature(ir, helper, "declare", result, params)
+    return {"target_triple": triple[1], "data_layout": layout[1],
+            "entry_signature": signature, "boundary_signature": boundary,
+            "memory_signatures": memory_signatures}
+
+def register_only(body, start):
+    if len(body) > 128:
+        return False
+    decoder = Cs(CS_ARCH_X86, CS_MODE_32)
+    decoder.detail = True
+    instructions = list(decoder.disasm(body, start))
+    if not instructions or sum(insn.size for insn in instructions) != len(body):
+        return False
+    for insn in instructions:
+        if insn.mnemonic not in REGISTER_ONLY or insn.addr_size != 4:
+            return False
+        if insn.mnemonic == "bswap" and insn.operands[0].size != 4:
+            return False
+        for arg in insn.operands:
+            if arg.type == X86_OP_REG and insn.reg_name(arg.reg) in GPR_NAMES:
+                continue
+            if arg.type == X86_OP_IMM:
+                continue
+            if arg.type == X86_OP_MEM and insn.mnemonic in {"lea", "nop"} and not arg.mem.segment:
+                continue
+            return False
+    return True
+
+def choose_existing(image, objects, audit, object_dir, bitcode_dir):
+    base, mappings = pe_sections(image)
+    evidence = {(row["start"], row["end"]): row for row in audit["entries"]}
+    for row in sorted(objects["entries"], key=lambda r: (r["end"] - r["start"], r["start"])):
+        if row["status"] not in {"compiled", "reused"} or row["object_format"] != "COFF-x86":
+            continue
+        name = f"sub_{row['start']:x}"
+        if "_" + name not in row["defined_symbols"]:
+            continue
+        if not {"___remill_missing_block"} <= set(row["undefined_symbols"]) <= {
+                "___remill_missing_block", "__fltused"}:
+            continue
+        body = image_slice(image, mappings, base, row["start"], row["end"])
+        if not body or not register_only(body, row["start"]):
+            continue
+        proof = evidence.get((row["start"], row["end"]), {})
+        if proof.get("llvm_status") != "verified":
+            continue
+        obj, bitcode = object_dir / row["object"], bitcode_dir / proof["bitcode"]
+        if digest(obj.read_bytes()) != row["object_sha256"] or digest(bitcode.read_bytes()) != proof["artifact_sha256"]:
+            raise ValueError("selected compiled or audited artifact changed")
+        return {"kind": "existing", "start": row["start"], "end": row["end"], "name": name,
+                "body": body, "object": obj, "bitcode": bitcode}
+    return None
+
+def native_steps():
+    decoder = Cs(CS_ARCH_X86, CS_MODE_32)
+    decoder.detail = True
+    functions = []
+    for name, body in (("native_before", NATIVE_BEFORE), ("native_after", NATIVE_AFTER)):
+        insn = next(decoder.disasm(body, NATIVE_PC))
+        lines = translate(insn)
+        # Adapt the existing register-field IR to this probe's GPR array.
+        # These two instructions do not modify flags or access memory.
+        lines = [re.sub(r"\br\.([a-z]+)\b", lambda m: f"r[{REGISTERS.index(m[1])}]", line)
+                 for line in lines]
+        functions.append(f"fn {name}(r: &mut [u32; 8]) {{\n" +
+                         "\n".join(f"    {line}" for line in lines) + "\n}")
+    return "\n\n".join(functions) + "\n"
+
+def compare_block(binary, block, count):
+    from unicorn import Uc, UC_ARCH_X86, UC_MODE_32
+    from unicorn import x86_const
+    regs = [getattr(x86_const, "UC_X86_REG_" + reg.upper()) for reg in REGISTERS]
+    uc = Uc(UC_ARCH_X86, UC_MODE_32)
+    uc.mem_map(block["start"] & ~0xfff, 0x2000)
+    uc.mem_write(block["start"], block["body"])
+    uc.mem_map(BASE & ~0xfff, 0x1000)
+    uc.mem_map(NATIVE_PC, 0x1000)
+    uc.mem_write(NATIVE_PC, NATIVE_BEFORE)
+    uc.mem_write(NATIVE_PC + 16, NATIVE_AFTER)
+    inputs, expected = [], []
+    for i, (values, flags) in enumerate(test_inputs(count, 0x51)):
+        values = values.copy()
+        flags = (flags | ((i & 1) << 4)) & FLAGS
+        if block["kind"] == "synthetic":
+            values[1], values[2] = BASE + 16 + i % 16, BASE + 128 + i % 16
+        initial = bytes((offset * 37 + i * 53) & 255 for offset in range(SIZE))
+        uc.mem_write(BASE, initial)
+        for reg, value in zip(regs, values):
+            uc.reg_write(reg, value)
+        uc.reg_write(x86_const.UC_X86_REG_EFLAGS, flags | 2)
+        uc.emu_start(NATIVE_PC, NATIVE_PC + len(NATIVE_BEFORE), count=1)
+        uc.emu_start(block["start"], block["end"], count=100)
+        pc = uc.reg_read(x86_const.UC_X86_REG_EIP)
+        if pc != block["end"]:
+            raise ValueError(f"reference did not reach fallthrough: {pc:#x}")
+        uc.emu_start(NATIVE_PC + 16, NATIVE_PC + 16 + len(NATIVE_AFTER), count=1)
+        expected.append([uc.reg_read(reg) for reg in regs] +
+                        [uc.reg_read(x86_const.UC_X86_REG_EFLAGS) & FLAGS, pc, *uc.mem_read(BASE, SIZE)])
+        inputs.append([*values, flags, block["start"], i])
+    output = run([binary], input="".join(" ".join(map(str, row)) + "\n" for row in inputs))
+    actual = [[int(value) for value in row.split()] for row in output.splitlines()]
+    if len(actual) != count:
+        raise ValueError("unexpected number of native results")
+    mismatches = [{"input": inputs[i], "expected": want, "actual": got}
+                  for i, (want, got) in enumerate(zip(expected, actual)) if want != got]
+    return {"cases": count, "passed": count - len(mismatches), "failed": len(mismatches),
+            "first_divergence": mismatches[0] if mismatches else None}
+
+def build_and_run(block, args, dis, nm, clang):
+    name = block["name"]
+    signature = check_module(dis, block["bitcode"], name)
+    obj = block["object"]
+    if object_format(obj.read_bytes()) != "COFF-x86":
+        raise ValueError("object is not x86 COFF")
+    undefined = external_symbols(nm, obj, "undefined")
+    if not {"___remill_missing_block"} <= set(undefined) <= HELPERS:
+        raise ValueError(f"unimplemented probe dependency: {undefined}")
+    if "_" + name not in external_symbols(nm, obj, "defined"):
+        raise ValueError(f"missing entry symbol {name}")
+    for helper in ("___remill_read_memory_32", "___remill_write_memory_32"):
+        if helper in undefined and helper[1:] not in signature["memory_signatures"]:
+            raise ValueError(f"missing LLVM declaration for {helper}")
+    directory = args.output / block["kind"]
+    directory.mkdir(parents=True, exist_ok=True)
+    shim = directory / "bridge.obj"
+    binary = directory / "bridge.exe"
+    state_param = signature["entry_signature"].split("@", 1)[1].split(",", 1)[0]
+    state_size = re.search(r"\bdereferenceable\((\d+)\)", state_param)
+    state_align = re.search(r"\balign (\d+)", state_param)
+    run([clang, "--target=" + TARGET, "-std=c++17", "-O2",
+         "-DADDRESS_SIZE_BITS=32", "-DREMILL_DISABLE_INT128", "-DPROBE_ENTRY=" + name,
+         "-DPROBE_STATE_BYTES=" + (state_size[1] if state_size else "1"),
+         "-DPROBE_STATE_ALIGN=" + (state_align[1] if state_align else "1"),
+         "-I", args.remill_root / "install/include", "-I", args.remill_root / "include",
+         "-c", ROOT / "tools/remill_bridge_probe.cpp", "-o", shim])
+    if object_format(shim.read_bytes()) != "COFF-x86":
+        raise ValueError("bridge object is not x86 COFF")
+    native = directory / "native_steps.rs"
+    native.write_text(native_steps(), encoding="utf-8")
+    run(["rustc", "--edition=2021", "--target", TARGET, "-O",
+         ROOT / "tools/remill_bridge_probe.rs", "-C", f"link-arg={shim.resolve()}",
+         "-C", f"link-arg={obj.resolve()}", "-o", binary],
+        env={**os.environ, "OLDFRAME_NATIVE_PROBE": str(native.resolve())})
+    # Inspect the linked executable itself, not just its build target.
+    from struct import unpack_from
+    pe = binary.read_bytes()
+    if pe[:2] != b"MZ" or unpack_from("<H", pe, unpack_from("<I", pe, 60)[0] + 4)[0] != 0x14c:
+        raise ValueError("linked executable is not x86 PE")
+    return {"kind": block["kind"], "start": hex(block["start"]), "end": hex(block["end"]),
+            "object": str(obj), "entry": name, "undefined_symbols": undefined,
+            "native_before": NATIVE_BEFORE.hex(), "native_after": NATIVE_AFTER.hex(), **signature,
+            **compare_block(binary.resolve(), block, args.cases)}
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("installation", type=Path)
+    parser.add_argument("--remill-root", type=Path, default=Path(r"C:\Tools\remill"))
+    parser.add_argument("--objects", type=Path, default=Path("target/remill-objects/manifest.json"))
+    parser.add_argument("--audit", type=Path, default=Path("target/remill-audit.json"))
+    parser.add_argument("--bitcode-dir", type=Path, default=Path("target/remill-frontier"))
+    parser.add_argument("--output", type=Path, default=Path("target/remill-bridge-probe"))
+    parser.add_argument("--clang", type=Path)
+    parser.add_argument("--cases", type=int, default=64)
+    args = parser.parse_args(argv)
+    if args.cases < 1:
+        parser.error("--cases must be positive")
+    started = perf_counter()
+    image = (args.installation / "Warframe.exe").read_bytes()
+    objects, audit = read_json(args.objects), read_json(args.audit)
+    if digest(image) != objects["executable_sha256"] or digest(image) != audit["executable_sha256"]:
+        parser.error("reports belong to a different executable")
+    if TARGET not in run(["rustup", "target", "list", "--installed"]).splitlines():
+        parser.error(f"install the x86 Rust standard library: rustup target add {TARGET}")
+    llc, nm = Path(objects["llc"]), Path(objects["llvm_nm"])
+    dis = find_tool("llvm-dis", audit["summary"].get("llvm_opt"))
+    clang = args.clang or find_tool("clang++", str(llc)) or (
+        Path(shutil.which("clang++")) if shutil.which("clang++") else None)
+    if not clang or not dis:
+        parser.error("clang++ and llvm-dis are required; supply --clang if necessary")
+    lifter = args.remill_root / "install/bin/remill-lift-17.exe"
+    directory = args.output / "synthetic"
+    directory.mkdir(parents=True, exist_ok=True)
+    bitcode, obj = directory / "lifted.bc", directory / "lifted.obj"
+    run([lifter, "--arch=x86", "--os=windows", f"--address={SYNTHETIC_PC}",
+         f"--entry_address={SYNTHETIC_PC}", f"--bytes={SYNTHETIC_BODY.hex()}",
+         f"--bc_out={bitcode}", "--logtostderr"])
+    run([llc, "-O2", "-filetype=obj", bitcode, "-o", obj])
+    synthetic = {"kind": "synthetic", "start": SYNTHETIC_PC,
+                 "end": SYNTHETIC_PC + len(SYNTHETIC_BODY), "name": f"sub_{SYNTHETIC_PC:x}",
+                 "body": SYNTHETIC_BODY, "bitcode": bitcode, "object": obj}
+    existing = choose_existing(image, objects, audit, args.objects.parent, args.bitcode_dir)
+    results = []
+    for block in (synthetic, existing):
+        if block is None:
+            continue
+        result = build_and_run(block, args, dis, nm, clang)
+        results.append(result)
+        print(json.dumps(result, indent=2), flush=True)
+    report = {"status": "bounded_x86_ffi_execution_probe", "target": TARGET,
+              "existing_candidate_found": existing is not None, "results": results,
+              "elapsed_seconds": round(perf_counter() - started, 3)}
+    (args.output / "report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    print(json.dumps({"existing_candidate_found": existing is not None,
+                      "passed": sum(row["passed"] for row in results),
+                      "failed": sum(row["failed"] for row in results),
+                      "elapsed_seconds": report["elapsed_seconds"]}, indent=2))
+    if any(row["failed"] for row in results):
+        sys.exit(1)
+
+if __name__ == "__main__":
+    main()

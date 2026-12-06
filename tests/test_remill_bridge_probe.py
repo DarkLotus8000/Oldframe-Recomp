@@ -1,0 +1,30 @@
+import unittest
+
+from tools.remill_bridge_probe import entry_signature, register_only, native_steps
+
+class RemillBridgeProbeTests(unittest.TestCase):
+    def test_entry_signature_requires_ordinary_c_abi(self):
+        ir = "define dso_local ptr @sub_401000(ptr noalias %state, i32 %pc, ptr %memory) {"
+        self.assertIn("@sub_401000", entry_signature(ir, "sub_401000"))
+        attributed = ir.replace("ptr noalias", "ptr noalias align 16 dereferenceable(3584)")
+        self.assertIn("dereferenceable(3584)", entry_signature(attributed, "sub_401000"))
+        self.assertIn("i32", entry_signature("declare i32 @read(ptr, i32)", "read",
+                                            "declare", "i32", ("ptr", "i32")))
+        for bad in (ir.replace("dso_local", "fastcc"), ir.replace("i32", "i64"),
+                    ir.replace("ptr noalias", "ptr inreg")):
+            with self.assertRaises(ValueError):
+                entry_signature(bad, "sub_401000")
+
+    def test_native_steps_reuse_existing_lowering(self):
+        source = native_steps()
+        self.assertIn("r[3] = !r[3];", source)
+        self.assertIn("r[6] = r[0];", source)
+
+    def test_existing_candidate_rejects_control_flow_and_memory(self):
+        self.assertTrue(register_only(bytes.fromhex("0fc8918d440804"), 0x401000))
+        self.assertFalse(register_only(bytes.fromhex("8b00"), 0x401000))
+        self.assertFalse(register_only(bytes.fromhex("c3"), 0x401000))
+        self.assertFalse(register_only(bytes.fromhex("0f"), 0x401000))
+
+if __name__ == "__main__":
+    unittest.main()
