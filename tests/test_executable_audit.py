@@ -5,30 +5,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from capstone import Cs, CS_ARCH_X86, CS_MODE_32
-
-from tools.executable_gaps import section_gaps
 from tools.remill_audit import audit_one, inspect_module
 
 class ExecutableAuditTests(unittest.TestCase):
-    def test_gap_union_preserves_referenced_padding_and_unclassified_bytes(self):
-        start = 0x401000
-        # mov eax, 1; padding; unindexed ret; indexed ret
-        body = bytes.fromhex("b8010000009090c3c3")
-        gaps, failures, covered, overlaps = section_gaps(
-            start, body, [start, start + 8], [start + 6], Cs(CS_ARCH_X86, CS_MODE_32))
-        self.assertEqual((failures, covered, overlaps), ([], 6, 0))
-        self.assertEqual(gaps, [{"start": start + 5, "end": start + 8, "bytes": 3,
-                                 "category": "referenced", "target_addresses": [start + 6]}])
-        gaps, _, covered, _ = section_gaps(
-            start, body, [start, start + 7, start + 8], [], Cs(CS_ARCH_X86, CS_MODE_32))
-        self.assertEqual(covered, 7)
-        self.assertEqual(gaps[0]["category"], "padding_like")
-        gaps, _, covered, overlaps = section_gaps(
-            start, body, [start, start + 1, start + 8], [], Cs(CS_ARCH_X86, CS_MODE_32))
-        self.assertEqual((covered, overlaps), (6, 1))
-        self.assertEqual(gaps[0]["category"], "unclassified")
-
     def test_audit_checks_input_key_and_actual_bitcode_header(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)

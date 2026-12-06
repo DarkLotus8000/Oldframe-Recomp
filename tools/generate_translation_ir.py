@@ -28,7 +28,7 @@ from tools.bulk_translation import (  # noqa: E402
     _address_bytes, _initialize_worker, _translator_digest, semantic_cache_entries, worker_decoder, census,
 )
 from tools.pe_imports import pe_imports  # noqa: E402
-from tools.index_coverage import flowchart_gaps  # noqa: E402
+from tools.flowchart_gaps import flowchart_gaps  # noqa: E402
 from tools import bulk_translation  # noqa: E402
 from tools.native_lower import as_ir, library as lower_library, lower_batch, decode_address_deltas, render_ir_function  # noqa: E402
 

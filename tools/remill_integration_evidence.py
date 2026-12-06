@@ -225,7 +225,7 @@ def main(argv=None):
     if any(report["executable_sha256"] != sha for report in (objects, audit)):
         parser.error("input reports belong to different executables")
     if dependencies["source_sha256"]["objects"] != digest(args.objects.read_bytes()):
-        parser.error("refresh remill_link_dependencies.py for the current object report")
+        parser.error("refresh oldframe-remill-link-dependencies for the current object report")
     categories = dependencies["categories"]
     helpers = {row["symbol"] for category, rows in categories.items() if category.startswith("remill_")
                for row in rows if row["availability"] == "not_defined_in_batch"}

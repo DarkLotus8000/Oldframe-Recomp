@@ -23,7 +23,7 @@ from analysis_index import decode_address_deltas, load_index  # noqa: E402
 import lift  # noqa: E402
 from startup_lift import translate  # noqa: E402
 from tools.bulk_translation import _form  # noqa: E402
-from tools.index_coverage import flowchart_gaps  # noqa: E402
+from tools.flowchart_gaps import flowchart_gaps  # noqa: E402
 
 DEFAULT_REMILL = Path(r"C:\Tools\remill\install\bin\remill-lift-17.exe")
 
@@ -193,7 +193,7 @@ def main(argv=None):
         hashlib.sha256(args.semantic_cache.read_bytes()).digest(),
         frontier_rank_digest(report),
         hashlib.sha256(Path(__file__).read_bytes()).digest(),
-        hashlib.sha256((ROOT / "tools/index_coverage.py").read_bytes()).digest(),
+        hashlib.sha256((ROOT / "tools/flowchart_gaps.py").read_bytes()).digest(),
         bytes.fromhex(executable_sha), tool_digest, args.limit.to_bytes(8, "little"),
     ))).hexdigest()
     manifest = args.output / "manifest.json"

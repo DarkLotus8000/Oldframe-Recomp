@@ -10,7 +10,7 @@ cargo run --release --manifest-path tools\native-cli\Cargo.toml --target-dir tar
 if not defined REMILL_LIMIT set "REMILL_LIMIT=0"
 py tools\remill_frontier.py "%GAME_ROOT%" --limit "%REMILL_LIMIT%" || exit /b 1
 py tools\cross_version_match.py "%GAME_ROOT%" || exit /b 1
-py tools\normalized_donor_match.py "%GAME_ROOT%" || exit /b 1
+cargo run --release --manifest-path tools\native-cli\Cargo.toml --target-dir target\native-cli --bin oldframe-normalized-donor-match -- "%GAME_ROOT%" --output target\normalized-donor-matches.json || exit /b 1
 dotnet run --project tools\winmd-export -- target\win32metadata\71.0.45-preview\Windows.Win32.winmd target\win32metadata\win32-api.json || exit /b 1
 py tools\winapi_abi.py --lib-dir "D:\Windows Kits\10\Lib\10.0.28000.0\um\x86" --lib-dir "D:\Windows Kits\10\Lib\10.0.28000.0\ucrt\x86" || exit /b 1
 py tools\generate_winapi_bindings.py --installation "%GAME_ROOT%" || exit /b 1
