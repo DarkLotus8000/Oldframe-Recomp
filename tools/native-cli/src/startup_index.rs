@@ -1,5 +1,5 @@
 //! Startup-specific metadata derived once from the executable-wide index.
-use crate::{coverage::{decode,Index},executable_gaps::Decoder,pe};
+use crate::{coverage::{decode,Index},executable_gaps::Decoder,pe::FileMappings};
 use serde_json::{json,Value};
 use std::collections::BTreeMap;
 
@@ -7,6 +7,7 @@ type Result<T>=std::result::Result<T,String>;
 
 pub fn metadata(image:&[u8],index:&Index)->Result<Value>{
     let mut decoder=Decoder::with_details()?;
+    let mapped=FileMappings::new(image).ok();
     let mut returning=Vec::new();
     let mut ends=Vec::with_capacity(index.functions.len());
     let mut indirect=Vec::new();
@@ -17,7 +18,8 @@ pub fn metadata(image:&[u8],index:&Index)->Result<Value>{
         }
         let addresses=decode(&function.instruction_deltas,function.start)?;
         for &pc in addresses.iter().rev().take(16){
-            let Ok(body)=pe::mapped_bytes(image,pc)else{continue;};
+            let Some(mapped)=&mapped else{continue;};
+            let body=mapped.address_bytes(pc);
             let Some(instruction)=decoder.decode_detail(body,pc)?else{continue;};
             if matches!(instruction.mnemonic.as_str(),"ret"|"retf"){
                 returning.push(function.start);
@@ -26,6 +28,32 @@ pub fn metadata(image:&[u8],index:&Index)->Result<Value>{
         }
     }
     Ok(json!({"function_ends":ends,"indirect_sites":indirect,"returning_functions":returning}))
+}
+
+/// Report the actual indexed instructions of one function, without admitting any new code.
+pub fn function_evidence(image:&[u8],index:&Index,root:u64)->Result<Value>{
+    let function=index.functions.iter().find(|f|f.start==root).ok_or_else(||format!("no indexed function at {root:#x}"))?;
+    let mapped=FileMappings::new(image)?;
+    let mut decoder=Decoder::with_details()?;
+    let mut instructions=Vec::new();
+    for pc in decode(&function.instruction_deltas,root)?{
+        let body=mapped.address_bytes(pc);
+        let mut row=json!({"address":format!("{pc:#010x}")});
+        if let Some(insn)=decoder.decode_detail(body,pc)?{
+            let bytes=body[..insn.size].iter().map(|b|format!("{b:02x}")).collect::<String>();
+            row["bytes"]=json!(bytes);
+            row["mnemonic"]=json!(insn.mnemonic);
+            row["operands"]=json!(insn.operands_text);
+        }else{
+            row["status"]=json!("decode_failure");
+        }
+        instructions.push(row);
+    }
+    let indirect_sites:Vec<_>=function.indirect_sites.iter().map(|site|
+        json!({"address":format!("{:#010x}",site.address),"resolved_targets":site.resolved_targets.iter().map(|pc|format!("{pc:#010x}")).collect::<Vec<_>>()})).collect();
+    Ok(json!({"start":format!("{root:#010x}"),"end":format!("{:#010x}",function.end),
+        "indexed_instruction_count":function.instruction_count,"direct_callees":function.direct_callees.iter().map(|pc|format!("{pc:#010x}")).collect::<Vec<_>>(),
+        "indirect_sites":indirect_sites,"instructions":instructions}))
 }
 
 fn normalized_form(text:&str)->String{
@@ -70,6 +98,22 @@ mod tests{
             "start":1,"end":2,"instruction_deltas":"AA==","basic_blocks":[]
         }]})).unwrap();
         assert_eq!(metadata(&[],&index).unwrap()["returning_functions"],json!([]));
+    }
+
+    #[test]
+    fn indexed_evidence_preserves_bytes_and_indirect_targets(){
+        let mut image=crate::pe::tests::fixture();
+        image[0x200..0x203].copy_from_slice(&[0x31,0xc0,0xc3]);
+        let index:Index=serde_json::from_value(json!({"executable_sha256":"x","functions":[{
+            "start":0x401000,"end":0x401003,"instruction_count":2,"instruction_deltas":"AAQ=","basic_blocks":[],
+            "direct_callees":[0x402000],"indirect_sites":[{"address":0x401000,"resolved_targets":[0x403000]}]
+        }]})).unwrap();
+        let report=function_evidence(&image,&index,0x401000).unwrap();
+        assert_eq!(report["instructions"][0]["bytes"],"31c0");
+        assert_eq!(report["instructions"][1]["mnemonic"],"ret");
+        assert_eq!(report["indirect_sites"][0]["resolved_targets"][0],"0x00403000");
+        assert_eq!(metadata(&image,&index).unwrap()["returning_functions"],json!([0x401000]));
+        assert!(function_evidence(&image,&index,0x401001).is_err());
     }
 
     #[test]

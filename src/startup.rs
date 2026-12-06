@@ -33,6 +33,7 @@ struct Memory {
     heap_next: u32,
     game_allocations: Vec<(u32, u32)>,
     thread_value: u32,
+    tls_thread_value: Option<u32>,
     thread_set_success: bool,
     allocation_fail_at: usize,
     stdio_variant: u32,
@@ -78,6 +79,7 @@ impl Memory {
             heap_next: 0x80000,
             game_allocations: Vec::new(),
             thread_value: 0,
+            tls_thread_value: None,
             thread_set_success: true,
             allocation_fail_at: usize::MAX,
             stdio_variant: 0,
@@ -405,7 +407,7 @@ impl Memory {
             0x10a72ec => {
                 let index = self.read32(stack);
                 let value = if index == 8 {
-                    self.thread_value
+                    self.tls_thread_value.unwrap_or(0)
                 } else if index == self.tls_index {
                     self.tls_value
                 } else {
@@ -417,7 +419,7 @@ impl Memory {
             0x10a72f0 => {
                 if self.read32(stack) == 8 {
                     if self.thread_set_success {
-                        self.thread_value = self.read32(stack + 4);
+                        self.tls_thread_value = Some(self.read32(stack + 4));
                     }
                     return Ok(u32::from(self.thread_set_success));
                 }
@@ -3977,7 +3979,7 @@ fn run_runtime_checkpoints() -> Result<(), String> {
             m.read32(0x1310ef0),
             m.heap_next,
             m.allocation_calls as u32,
-            m.thread_value,
+            m.tls_thread_value.unwrap_or(m.thread_value),
             m.read32(m.fs_base),
             m.read32(0x1359ca0),
             m.read32(0x1359c88),
@@ -4118,10 +4120,11 @@ mod tests {
         assert_eq!(invoke(&mut m, 0x50010, &[9]), 0x81000);
         assert_eq!(invoke(&mut m, 0x10a72f0, &[7, 0x83000]), 1);
         assert_eq!(invoke(&mut m, 0x10a72ec, &[7]), 0x83000);
-        assert_eq!(invoke(&mut m, 0x10a72ec, &[8]), 0x81000);
+        assert_eq!(invoke(&mut m, 0x10a72ec, &[8]), 0);
         m.thread_set_success = true;
         assert_eq!(invoke(&mut m, 0x10a72f0, &[8, 0x84000]), 1);
         assert_eq!(invoke(&mut m, 0x10a72ec, &[8]), 0x84000);
+        assert_eq!(invoke(&mut m, 0x50010, &[9]), 0x81000);
         assert_eq!(invoke(&mut m, 0x10a72ec, &[7]), 0x83000);
         m.write32(stack, 0xffffffff);
         assert!(m.import(0x10a72ec, stack, 0).is_err());
@@ -4142,6 +4145,35 @@ mod tests {
         assert_eq!(m.guest_memset(stack).unwrap(), u32::MAX);
         m.write32(stack + 8, 1);
         assert!(m.guest_memset(stack).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn production_thread_slots_and_last_error() {
+        let mut m = Memory::new(true);
+        let stack = INITIAL_STACK;
+        let invoke = |m: &mut Memory, slot, args: &[u32]| {
+            for (i, &value) in args.iter().enumerate() {
+                m.write32(stack + i as u32 * 4, value);
+            }
+            m.import(slot, stack, 0).unwrap()
+        };
+        let tls = invoke(&mut m, 0x10a7088, &[]);
+        let fls = invoke(&mut m, 0x50000, &[0]);
+        assert_ne!(tls, u32::MAX);
+        assert_ne!(fls, u32::MAX);
+        assert_eq!(invoke(&mut m, 0x10a70e0, &[123]), 0);
+        assert_eq!(invoke(&mut m, 0x10a70dc, &[]), 123);
+        assert_eq!(invoke(&mut m, 0x10a72ec, &[tls]), 0);
+        assert_eq!(invoke(&mut m, 0x10a70dc, &[]), 0);
+        assert_ne!(invoke(&mut m, 0x10a72f0, &[tls, 0x81000]), 0);
+        assert_ne!(invoke(&mut m, 0x50020, &[fls, 0x82000]), 0);
+        assert_eq!(invoke(&mut m, 0x10a72ec, &[tls]), 0x81000);
+        assert_eq!(invoke(&mut m, 0x50010, &[fls]), 0x82000);
+        assert_ne!(invoke(&mut m, 0x10a72f4, &[tls]), 0);
+        assert_ne!(invoke(&mut m, 0x50030, &[fls]), 0);
+        assert!(m.production_tls_indices.is_empty());
+        assert!(m.production_fls_indices.is_empty());
     }
 
     #[cfg(windows)]
