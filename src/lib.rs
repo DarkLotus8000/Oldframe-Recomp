@@ -1,6 +1,7 @@
 //! A callable build of the U5.1 x86 cache decoder and stream routines.
 
 pub mod archive;
+pub mod guest;
 pub mod runtime;
 pub mod startup;
 mod lifted;

@@ -12,7 +12,7 @@ Earlier detailed evidence, including constructor ranges, fixture values and REA 
 
 PE32 base `00400000`, entry RVA `00B17D46` / VA `00F17D46`, build `2012.12.31.16.20`, SHA-256 `614c08f25b531d590c5aa6d9cf35b1e406e83d35fbd50e61188f19247fb176ae`. Addresses below are VAs.
 
-`lift.py` validates cache ranges/jump table; `startup_lift.py` validates full hash/entry. Capstone → Rust preserves guest registers, flags, memory, stack and control flow. Generated files: `src/lifted.rs`, `src/startup_lifted.rs` with 16 KiB guest-address modules, `src/startup_data.bin` (non-executable PE data). Bounded CPU model: XMM0–7, DF-aware REP MOVSD, two x87 slots; restricted flag provenance.
+`lift.py` validates cache ranges/jump table; `startup_lift.py` validates full hash/entry. Capstone → Rust preserves guest registers, flags, memory, stack and control flow. Generated files: `src/lifted.rs`, `src/startup_lifted.rs` with 16 KiB guest-address modules, `src/startup_data.bin` (non-executable PE data). Native modules now use the shared `guest::CpuState` rather than a generator-private register structure, providing one state boundary for Rust IR and future compiled Remill dispatch. The complete `oldframe-game` crate builds for `i686-pc-windows-msvc`, matching the compiled Remill objects. Bounded CPU model: XMM0–7, DF-aware REP MOVSD, two x87 slots; restricted flag provenance.
 
 ## Cache and asset path
 

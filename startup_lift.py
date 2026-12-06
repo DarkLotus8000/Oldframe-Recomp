@@ -1419,13 +1419,12 @@ def generate_startup(image, report=None, analysis_index_path=None, analysis_expa
     for pc, insn in sorted(code.items()):
         buckets.setdefault(pc >> 14, []).append((pc, insn))
     module_names = {bucket: f'chunk_{bucket:06x}' for bucket in buckets}
-    lines = ['// Generated locally by lift.py; do not edit.', 'use super::Memory;']
+    lines = ['// Generated locally by lift.py; do not edit.',
+             'use super::Memory;', 'use crate::guest::CpuState as Registers;']
     lines += [f'#[path = "startup_lifted/{name}.rs"] mod {name};' for name in module_names.values()]
     lines += [
              '// Bounded startup x87 model: only the verified ST0/ST1 operations are admitted;',
              '// discovery must reject any instruction requiring a deeper or fuller x87 stack.',
-             '#[derive(Default)]',
-             'struct Registers { ' + ', '.join(f'{r}: u32' for r in lift.REGISTERS if r in used) + ', xmm0: u128, xmm1: u128, xmm2: u128, xmm3: u128, xmm4: u128, xmm5: u128, xmm6: u128, xmm7: u128, x87_st0: f64, x87_st1: f64, carry: bool, zero: bool, parity: bool, sign: bool, overflow: bool, direction: bool }',
              'enum Dispatch { Miss, Continue, Complete }',
              f'pub(super) fn run(m: &mut Memory, stop: u32) -> Result<(), String> {{ run_from(m, {ENTRY:#x}, stop) }}',
              'pub(super) fn run_from(m: &mut Memory, start: u32, stop: u32) -> Result<(), String> {',
