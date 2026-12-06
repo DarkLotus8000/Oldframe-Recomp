@@ -45,3 +45,7 @@ path = "src/bin/normalized_donor_match.rs"
 [[bin]]
 name = "oldframe-winapi-abi"
 path = "src/bin/winapi_abi.rs"
+
+[[bin]]
+name = "oldframe-lua-api-evidence"
+path = "src/bin/lua_api_evidence.rs"
