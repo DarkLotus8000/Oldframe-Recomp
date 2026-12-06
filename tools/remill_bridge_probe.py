@@ -30,6 +30,11 @@ SYNTHETIC_BODY = bytes.fromhex("8b010fc889020f57c1f30f10d0")
 NATIVE_BEFORE = bytes.fromhex("f7d3")  # NOT EBX
 NATIVE_AFTER = bytes.fromhex("89c6")  # MOV ESI,EAX
 NATIVE_PC = 0x30000
+CALL_PC = 0x402000
+CALLEE_PC = 0x403000
+CALLEE_BODY = bytes.fromhex("89c8f7d0c3")  # MOV EAX,ECX; NOT EAX; RET.
+CALL_BODY = b"\xe8" + (CALLEE_PC - CALL_PC - 5).to_bytes(4, "little") + bytes.fromhex("89c7")
+CALLEE_NAME = f"sub_{CALLEE_PC:x}"
 MEMORY_HELPERS = {f"___remill_{op}_memory_{width}" for op in ("read", "write")
                   for width in (8, 16, 32, 64)}
 HELPERS = {"___remill_missing_block", "__fltused"} | MEMORY_HELPERS
@@ -132,9 +137,12 @@ def check_module(dis, bitcode, name):
             helper = f"__remill_{op}_memory_{width}"
             if re.search(r"^declare\s+[^\n@]+@" + helper + r"\(", ir, re.M):
                 memory_signatures[helper] = entry_signature(ir, helper, "declare", result, params)
+    guest_signatures = {}
+    if name == f"sub_{CALL_PC:x}":
+        guest_signatures[CALLEE_NAME] = entry_signature(ir, CALLEE_NAME, "declare")
     return {"target_triple": triple[1], "data_layout": layout[1],
             "entry_signature": signature, "boundary_signature": boundary,
-            "memory_signatures": memory_signatures}
+            "memory_signatures": memory_signatures, "guest_signatures": guest_signatures}
 
 def register_only(body, start):
     if len(body) > 128:
@@ -192,7 +200,7 @@ def bounded_memory_operand(body, start):
 def choose_existing(image, objects, audit, object_dir, bitcode_dir, limit):
     base, mappings = pe_sections(image)
     evidence = {(row["start"], row["end"]): row for row in audit["entries"]}
-    selected, definitions, addresses, bodies = [], set(), {SYNTHETIC_PC}, set()
+    selected, definitions, addresses, bodies = [], {"_" + CALLEE_NAME}, {SYNTHETIC_PC, CALL_PC, CALLEE_PC}, set()
     for row in sorted(objects["entries"], key=lambda r: (r["end"] - r["start"], r["start"])):
         if row["status"] not in {"compiled", "reused"} or row["object_format"] != "COFF-x86":
             continue
@@ -230,11 +238,12 @@ def native_steps():
     decoder = Cs(CS_ARCH_X86, CS_MODE_32)
     decoder.detail = True
     functions = []
-    for name, body in (("native_before", NATIVE_BEFORE), ("native_after", NATIVE_AFTER)):
-        insn = next(decoder.disasm(body, NATIVE_PC))
-        lines = translate(insn)
+    for name, body in (("native_before", NATIVE_BEFORE), ("native_after", NATIVE_AFTER),
+                       ("native_callee", CALLEE_BODY[:-1])):
+        instructions = list(decoder.disasm(body, NATIVE_PC))
+        lines = [line for insn in instructions for line in translate(insn)]
         # Adapt the existing register-field IR to this probe's GPR array.
-        # These two instructions do not modify flags or access memory.
+        # These instructions do not modify flags or access memory.
         lines = [re.sub(r"\br\.([a-z]+)\b", lambda m: f"r[{REGISTERS.index(m[1])}]", line)
                  for line in lines]
         functions.append(f"fn {name}(r: &mut [u32; 8]) {{\n" +
@@ -252,6 +261,8 @@ def probe_inputs(block, count):
     uc = Uc(UC_ARCH_X86, UC_MODE_32)
     uc.mem_map(block["start"] & ~0xfff, 0x2000)
     uc.mem_write(block["start"], block["body"])
+    if block["kind"] == "synthetic_call":
+        uc.mem_write(CALLEE_PC, CALLEE_BODY)
     uc.mem_map(BASE & ~0xfff, 0x1000)
     uc.mem_map(NATIVE_PC, 0x1000)
     uc.mem_write(NATIVE_PC, NATIVE_BEFORE)
@@ -262,6 +273,8 @@ def probe_inputs(block, count):
         flags = (flags | ((i & 1) << 4)) & FLAGS
         if block["kind"] == "synthetic":
             values[1], values[2] = BASE + 16 + i % 16, BASE + 128 + i % 16
+        elif block["kind"] == "synthetic_call":
+            values[4] = BASE + 64 + i % 16
         elif block.get("memory_operand"):
             memory = block["memory_operand"]
             base = memory["base"]
@@ -324,8 +337,11 @@ def inspect_block(block, dis, nm):
     if object_format(obj.read_bytes()) != "COFF-x86":
         raise ValueError("object is not x86 COFF")
     undefined = external_symbols(nm, obj, "undefined")
-    if not {"___remill_missing_block"} <= set(undefined) <= HELPERS:
-        raise ValueError(f"unimplemented probe dependency: {undefined}")
+    required = {"___remill_missing_block"}
+    if block["kind"] == "synthetic_call":
+        required.add("_" + CALLEE_NAME)
+    if not required <= set(undefined) <= HELPERS | required:
+        raise ValueError(f"unimplemented or missing probe dependency: {undefined}")
     if "_" + name not in external_symbols(nm, obj, "defined"):
         raise ValueError(f"missing entry symbol {name}")
     for helper in MEMORY_HELPERS:
@@ -374,7 +390,8 @@ def build_and_run(blocks, args, dis, nm, clang):
     return [{**row, **comparison} for row, comparison in
             zip(evidence, compare_batch(binary.resolve(), blocks, args.cases), strict=True)]
 
-def lift_synthetic(lifter, llc, dis, directory):
+def lift_synthetic(lifter, llc, dis, directory, pc=SYNTHETIC_PC, source=SYNTHETIC_BODY,
+                   kind="synthetic"):
     directory.mkdir(parents=True, exist_ok=True)
     bitcode, obj = directory / "lifted.bc", directory / "lifted.obj"
     # Remill frontier generation uses a fresh temporary output path.
@@ -382,18 +399,17 @@ def lift_synthetic(lifter, llc, dis, directory):
     temporary.unlink(missing_ok=True)
     bitcode.unlink(missing_ok=True)
     obj.unlink(missing_ok=True)
-    run([lifter, "--arch=x86", "--os=windows", f"--address={SYNTHETIC_PC}",
-         f"--entry_address={SYNTHETIC_PC}", f"--bytes={SYNTHETIC_BODY.hex()}",
+    run([lifter, "--arch=x86", "--os=windows", f"--address={pc}",
+         f"--entry_address={pc}", f"--bytes={source.hex()}",
          f"--bc_out={temporary.resolve()}", "--logtostderr"])
     body = check_bitcode(temporary)
-    name = f"sub_{SYNTHETIC_PC:x}"
+    name = f"sub_{pc:x}"
     check_module(dis, temporary, name)
     temporary.replace(bitcode)
     print(f"Synthetic bitcode: {bitcode.resolve()} ({len(body)} bytes)", flush=True)
     run([llc, "-O2", "-filetype=obj", bitcode, "-o", obj])
-    return {"kind": "synthetic", "start": SYNTHETIC_PC,
-            "end": SYNTHETIC_PC + len(SYNTHETIC_BODY), "name": name,
-            "body": SYNTHETIC_BODY, "bitcode": bitcode, "object": obj}
+    return {"kind": kind, "start": pc, "end": pc + len(source), "name": name,
+            "body": source, "bitcode": bitcode, "object": obj}
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
@@ -425,8 +441,10 @@ def main(argv=None):
     print(f"Bridge compiler: {clang} ({compiler_version})", flush=True)
     lifter = args.remill_root / "install/bin/remill-lift-17.exe"
     synthetic = lift_synthetic(lifter, llc, dis, args.output / "synthetic")
+    call = lift_synthetic(lifter, llc, dis, args.output / "synthetic-call",
+                          CALL_PC, CALL_BODY, "synthetic_call")
     existing = choose_existing(image, objects, audit, args.objects.parent, args.bitcode_dir, args.limit)
-    blocks = [synthetic, *existing]
+    blocks = [synthetic, call, *existing]
     print(f"Linking {len(blocks)} entries ({len(existing)} existing artifacts) in one x86 executable", flush=True)
     results = build_and_run(blocks, args, dis, nm, clang)
     report = {"status": "bounded_x86_ffi_execution_probe", "target": TARGET,
@@ -436,6 +454,8 @@ def main(argv=None):
     (args.output / "report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     print(json.dumps({"existing_candidate_found": bool(existing), "existing_artifacts": len(existing),
                       "existing_instruction_bytes": sum(len(block["body"]) for block in existing),
+                      "native_callee_cases": results[1]["cases"],
+                      "native_callee_passed": results[1]["passed"],
                       "first_divergences": [{"start": row["start"], "failed": row["failed"],
                                              "first_divergence": row["first_divergence"]}
                                             for row in results if row["failed"]][:3],

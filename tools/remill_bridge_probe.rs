@@ -60,6 +60,14 @@ extern "C" fn __remill_missing_block(
     memory
 }
 
+#[no_mangle]
+extern "C" fn oldframe_native_callee(regs: &mut [u32; 8], memory: &Memory) -> u32 {
+    native_callee(regs);
+    let return_pc = __remill_read_memory_32(memory, regs[4]);
+    regs[4] = regs[4].wrapping_add(4);
+    return_pc
+}
+
 extern "C" {
     fn oldframe_remill_step(
         regs: *mut u32, flags: *mut u32, pc: u32, memory: *mut Memory, xmm: *mut u32,

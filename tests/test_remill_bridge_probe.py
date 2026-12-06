@@ -3,7 +3,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from tools.remill_bridge_probe import entry_signature, register_only, native_steps, clang_version, lift_synthetic, dispatch_source, bounded_memory_operand, xmm_words
+from tools.remill_bridge_probe import entry_signature, register_only, native_steps, clang_version, lift_synthetic, dispatch_source, bounded_memory_operand, xmm_words, CALL_PC, CALL_BODY, CALLEE_PC
 
 class RemillBridgeProbeTests(unittest.TestCase):
     def test_entry_signature_requires_ordinary_c_abi(self):
@@ -44,6 +44,14 @@ class RemillBridgeProbeTests(unittest.TestCase):
         source = native_steps()
         self.assertIn("r[3] = !r[3];", source)
         self.assertIn("r[6] = r[0];", source)
+        self.assertIn("fn native_callee(", source)
+        self.assertIn("r[0] = r[1];", source)
+        self.assertIn("r[0] = !r[0];", source)
+
+    def test_synthetic_call_target(self):
+        self.assertEqual(CALL_BODY[0], 0xe8)
+        self.assertEqual(CALL_PC + 5 + int.from_bytes(CALL_BODY[1:5], "little", signed=True),
+                         CALLEE_PC)
 
     def test_dispatch_source_uses_unique_guest_addresses(self):
         blocks = [{"start": 0x401000, "name": "sub_401000"},
