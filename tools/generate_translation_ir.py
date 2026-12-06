@@ -88,6 +88,21 @@ def write_if_changed(path, content):
     path.write_text(content, encoding="utf-8", newline="\n")
     return True
 
+def emit_shard(task):
+    output, name, key, batch = task
+    rows = []
+    counts = dict.fromkeys(("functions", "blocks", "instructions", "unresolved", "traps"), 0)
+    for function_start, direct_callees, blocks in map(_lower_function, batch):
+        counts["functions"] += 1
+        counts["blocks"] += len(blocks)
+        counts["instructions"] += sum(len(block[4]) for block in blocks)
+        counts["unresolved"] += sum(block[2] == "supported_with_unresolved_exit" for block in blocks)
+        counts["traps"] += sum(block[2] == "translated_trap" for block in blocks)
+        rows.append([function_start, direct_callees, blocks])
+    content = json.dumps(rows, separators=(",", ":")) + "\n"
+    changed = write_if_changed(output / name, content)
+    return name, changed, {"key": key, "sha256": hashlib.sha256(content.encode()).hexdigest(), **counts}
+
 def load_remill_blocks(manifest_path, executable_sha, field="blocks"):
     if manifest_path is None or not manifest_path.is_file():
         return []
@@ -243,34 +258,26 @@ def generate(executable, index, semantic_cache, output, seeds, function_limit, w
         else:
             pending.append((name, key, batch))
 
-    def emit(mapper):
-        changed = 0
-        for name, key, batch in pending:
-            rows = []
-            counts = dict.fromkeys(("functions", "blocks", "instructions", "unresolved", "traps"), 0)
-            for function_start, direct_callees, blocks in mapper(_lower_function, batch):
-                counts["functions"] += 1
-                counts["blocks"] += len(blocks)
-                counts["instructions"] += sum(len(block[4]) for block in blocks)
-                counts["unresolved"] += sum(block[2] == "supported_with_unresolved_exit"
-                                            for block in blocks)
-                counts["traps"] += sum(block[2] == "translated_trap" for block in blocks)
-                rows.append([function_start, direct_callees, blocks])
-            content = json.dumps(rows, separators=(",", ":")) + "\n"
-            changed += write_if_changed(output / name, content)
-            shard_inputs[name] = {"key": key, "sha256": hashlib.sha256(content.encode()).hexdigest(),
-                                  **counts}
-        return changed
-
+    # Schedule complete independent shards, largest first, and return only
+    # their metadata rather than millions of generated instructions over IPC.
+    jobs = [(output, name, key, batch) for name, key, batch in pending]
+    jobs.sort(key=lambda job: -sum(function.get("instruction_count", 0) for function, _ in job[3]))
     changed = 0
-    if pending:
-        if workers == 1:
+
+    def collect(results):
+        nonlocal changed
+        for name, modified, metadata in results:
+            changed += modified
+            shard_inputs[name] = metadata
+
+    if jobs:
+        if workers == 1 or len(jobs) == 1:
             _initialize_ir_worker(executable, import_slots)
-            changed = emit(map)
+            collect(map(emit_shard, jobs))
         else:
-            with ProcessPoolExecutor(max_workers=workers, initializer=_initialize_ir_worker,
+            with ProcessPoolExecutor(max_workers=min(workers, len(jobs)), initializer=_initialize_ir_worker,
                                      initargs=(executable, import_slots)) as pool:
-                changed = emit(lambda fn, batch: pool.map(fn, batch, chunksize=16))
+                collect(pool.map(emit_shard, jobs))
     for stale in output.glob("shard_*.json"):
         if stale.name not in expected:
             stale.unlink()

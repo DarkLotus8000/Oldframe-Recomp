@@ -38,14 +38,22 @@ def decode_lengths(body, start, addresses, decoder):
     inputs = (ctypes.c_uint64 * len(values)).from_buffer(values)
     lengths = (ctypes.c_uint8 * len(values))()
     # Read the layout from the installed Python binding, not assumed offsets.
-    error = library().decode_lengths(
-        ctypes.c_char_p(body), len(body), start, inputs, len(inputs), lengths,
-        decoder.csh, ctypes.cast(_cs.cs_disasm, ctypes.c_void_p),
-        ctypes.cast(_cs.cs_free, ctypes.c_void_p), ctypes.cast(_cs.cs_errno, ctypes.c_void_p),
-        _cs_insn.address.offset, _cs_insn.size.offset)
-    if error:
-        raise CsError(error)
-    return bytes(lengths)
+    _cs.cs_malloc.argtypes = [ctypes.c_size_t]
+    _cs.cs_malloc.restype = ctypes.c_void_p
+    instruction = _cs.cs_malloc(decoder.csh)
+    if not instruction:
+        raise MemoryError("Capstone instruction allocation failed")
+    try:
+        error = library().decode_lengths(
+            ctypes.c_char_p(body), len(body), start, inputs, len(inputs), lengths,
+            decoder.csh, instruction, ctypes.cast(_cs.cs_disasm_iter, ctypes.c_void_p),
+            ctypes.cast(_cs.cs_errno, ctypes.c_void_p),
+            _cs_insn.address.offset, _cs_insn.size.offset)
+        if error:
+            raise CsError(error)
+        return bytes(lengths)
+    finally:
+        _cs.cs_free(instruction, 1)
 
 def scan_pointers(body, targets):
     if len(body) < 4 or not targets:

@@ -3,15 +3,14 @@ use std::collections::HashSet;
 use std::ffi::c_void;
 use std::ptr;
 
-type Disasm = unsafe extern "C" fn(usize, *const u8, usize, u64, usize, *mut *mut c_void) -> usize;
-type Free = unsafe extern "C" fn(*mut c_void, usize);
+type DisasmIter = unsafe extern "C" fn(usize, *mut *const u8, *mut usize, *mut u64, *mut c_void) -> bool;
 type Errno = unsafe extern "C" fn(usize) -> i32;
 
 #[no_mangle]
 pub unsafe extern "C" fn decode_lengths(
     body: *const u8, len: usize, start: u64,
     addresses: *const u64, count: usize, lengths: *mut u8,
-    handle: usize, disasm: Disasm, free: Free, errno: Errno,
+    handle: usize, instruction: *mut c_void, disasm: DisasmIter, errno: Errno,
     address_offset: usize, size_offset: usize,
 ) -> i32 {
     let addresses = std::slice::from_raw_parts(addresses, count);
@@ -24,9 +23,10 @@ pub unsafe extern "C" fn decode_lengths(
         if offset >= len {
             continue;
         }
-        let mut instruction = ptr::null_mut();
-        let decoded = disasm(handle, body.add(offset), (len - offset).min(15), address, 1, &mut instruction);
-        if decoded == 0 {
+        let mut code = body.add(offset);
+        let mut remaining = (len - offset).min(15);
+        let mut pc = address;
+        if !disasm(handle, &mut code, &mut remaining, &mut pc, instruction) {
             let error = errno(handle);
             if error != 0 {
                 return error;
@@ -36,7 +36,6 @@ pub unsafe extern "C" fn decode_lengths(
         let bytes = instruction.cast::<u8>();
         let decoded_address = ptr::read_unaligned(bytes.add(address_offset).cast::<u64>());
         let size = usize::from(ptr::read_unaligned(bytes.add(size_offset).cast::<u16>()));
-        free(instruction, decoded);
         if decoded_address == address && size != 0 && size <= 15 && size <= len - offset {
             *length = size as u8;
         }

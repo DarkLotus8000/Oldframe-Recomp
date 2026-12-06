@@ -70,6 +70,32 @@ class TranslationIrTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "regenerate semantic cache"):
                 generate(*args)
 
+    def test_parallel_shards_match_serial_bytes_and_metadata(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            executable = root / "Warframe.exe"
+            image = pe(b"\x89\xd8\xc3" + bytes(0xf000 - 3) + b"\x99\xc3")
+            executable.write_bytes(image)
+            functions = [
+                {"start": 0x401000, "instruction_count": 2,
+                 "instruction_deltas": encode_address_deltas([0x401000, 0x401002], 0x401000),
+                 "basic_blocks": [[0, 3, []]]},
+                {"start": 0x410000, "instruction_count": 2,
+                 "instruction_deltas": encode_address_deltas([0x410000, 0x410001], 0x410000),
+                 "basic_blocks": [[0, 2, []]]},
+            ]
+            index = {"executable_sha256": hashlib.sha256(image).hexdigest(), "functions": functions}
+            cache = root / "cache.json"
+            census(executable, index, cache, 1)
+            serial = generate(executable, index, cache, root / "serial", [], None, 1)
+            parallel = generate(executable, index, cache, root / "parallel", [], None, 2)
+            self.assertEqual(serial, parallel)
+            self.assertEqual(serial["shards"], 2)
+            self.assertEqual(serial["generated_instruction_instances"], 4)
+            for name in serial["shard_inputs"]:
+                self.assertEqual((root / "serial" / name).read_bytes(),
+                                 (root / "parallel" / name).read_bytes())
+
     def test_supported_instruction_contains_generated_rust(self):
         lowered = self.lower("99")
         self.assertEqual(lowered[0], "rust")
