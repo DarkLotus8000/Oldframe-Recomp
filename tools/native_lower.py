@@ -15,7 +15,7 @@ class Section(ctypes.Structure):
 
 class Lowered(ctypes.Structure):
     _fields_ = [("size", ctypes.c_uint8), ("kind", ctypes.c_uint8),
-                ("length", ctypes.c_uint16), ("text", ctypes.c_char * 256)]
+                ("length", ctypes.c_uint16), ("text", ctypes.c_char * 768)]
 
 @lru_cache(maxsize=1)
 def library():
@@ -25,18 +25,29 @@ def library():
                                 ctypes.POINTER(ctypes.c_uint64), ctypes.c_size_t,
                                 ctypes.POINTER(Lowered)]
     lib.lower_batch.restype = None
+    lib.classify_batch.argtypes = [*lib.lower_batch.argtypes[:-1], ctypes.POINTER(ctypes.c_uint8)]
+    lib.classify_batch.restype = None
     return lib
 
-def lower_batch(image, base, mappings, addresses):
+def batch(image, base, mappings, addresses, classification=False):
     if not addresses:
         return ()
     values = array("Q", addresses)
     inputs = (ctypes.c_uint64 * len(values)).from_buffer(values)
     sections = (Section * len(mappings))(*(Section(*row) for row in mappings))
-    output = (Lowered * len(values))()
-    library().lower_batch(ctypes.c_char_p(image), len(image), base, sections, len(sections),
-                          inputs, len(inputs), output)
-    return output
+    lib = library()
+    output_type = ctypes.c_uint8 if classification else Lowered
+    output = (output_type * len(values))()
+    call = lib.classify_batch if classification else lib.lower_batch
+    call(ctypes.c_char_p(image), len(image), base, sections, len(sections),
+         inputs, len(inputs), output)
+    return bytes(output) if classification else output
+
+def lower_batch(image, base, mappings, addresses):
+    return batch(image, base, mappings, addresses)
+
+def classify_batch(image, base, mappings, addresses):
+    return batch(image, base, mappings, addresses, classification=True)
 
 def as_ir(row):
     if row.kind == 1:
@@ -45,4 +56,7 @@ def as_ir(row):
         return ["ret", int(row.text)]
     if row.kind == 3:
         return ["trap", "int3"]
+    if row.kind == 4:
+        mnemonic, target = row.text.decode("ascii").split()
+        return [mnemonic, int(target)]
     raise ValueError("no native lowering")

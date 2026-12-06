@@ -30,7 +30,7 @@ import lift  # noqa: E402
 from lift import pe_sections  # noqa: E402
 from startup_lift import CDECL_IMPORTS, IMPORTS, translate  # noqa: E402
 from tools.pe_imports import pe_imports  # noqa: E402
-from tools.native_lower import library as lower_library, lower_batch  # noqa: E402
+from tools.native_lower import library as lower_library, classify_batch  # noqa: E402
 
 def _form(instruction):
     kinds = {X86_OP_REG: "reg", X86_OP_IMM: "imm", X86_OP_MEM: "mem"}
@@ -89,13 +89,13 @@ def _classify(function):
         addresses = [item.address for item in decoder.disasm(fixture_body, start)]
     else:
         addresses = decode_address_deltas(function["instruction_deltas"], start)
-    native = lower_batch(_IMAGE, _IMAGE_BASE, _MAPPINGS, addresses) if fixture_body is None else None
+    native = classify_batch(_IMAGE, _IMAGE_BASE, _MAPPINGS, addresses) if fixture_body is None else None
     for i, address in enumerate(addresses):
-        if native is not None and native[i].kind:
+        if native is not None and native[i]:
             native_lowered += 1
             decoded += 1
             supported += 1
-            instruction_status[address] = "trap" if native[i].kind == 3 else "supported"
+            instruction_status[address] = "trap" if native[i] == 3 else "supported"
             continue
         body = (fixture_body[address - start:] if fixture_body is not None
                 else _address_bytes(address))
