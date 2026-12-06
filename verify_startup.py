@@ -1,5 +1,8 @@
 """Compare native translated startup with original x86 under identical API fixtures."""
 import argparse
+from collections import Counter
+from concurrent.futures import ProcessPoolExecutor
+from time import perf_counter
 import os
 from pathlib import Path
 import struct
@@ -1259,20 +1262,10 @@ def original(image, initial, entropy, stop=CHECKPOINT, variant=0, previous=0xfff
     return (uc.reg_read(UC_X86_REG_ESP), uc.reg_read(UC_X86_REG_EBP), read(0x10000),
             bytes(uc.mem_read(0x1ff70, 0x90)).hex(), calls), visited
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('executable', type=Path)
-    parser.add_argument('--native', type=Path, default=Path('target/release/warframe-u51-decoder-recomp.exe'))
-    args = parser.parse_args()
-    image = args.executable.read_bytes()
-    dirty_selector = os.environ.get('OLDFRAME_VERIFY_DIRTY_CHECKPOINT', '0')
+def verify_lines(image, output_lines, dirty_selector):
+    started = perf_counter()
     dirty_checkpoint = int(dirty_selector) if dirty_selector.isdecimal() else 0
-    verify_only = os.environ.get('OLDFRAME_VERIFY_ONLY_CHECKPOINT')
-    if hashlib.sha256(image).hexdigest() != DIGEST:
-        raise RuntimeError('reference executable hash mismatch')
-    output = subprocess.check_output([str(args.native.resolve()), '.', '--startup'], text=True)
-    cases, frame_cases, runtime_cases, allocator_cases, locale_cases, environment_cases, argv_cases, envp_cases, cinit_cases, preinitializer_cases, atexit_cases, constructor_cases, constructor_two_cases, constructor_three_cases, constructor_four_cases, constructor_eight_cases, constructor_nine_cases, constructor_twelve_cases, constructor_twenty_two_cases, constructor_twenty_four_cases, constructor_twenty_five_cases, constructor_thirty_two_cases, constructor_thirty_three_cases, constructor_thirty_seven_cases, constructor_forty_one_cases, constructor_forty_three_cases, constructor_forty_four_cases, constructor_forty_five_cases, constructor_forty_six_cases, constructor_forty_seven_cases, constructor_forty_eight_cases, constructor_forty_nine_cases, constructor_fifty_cases, constructor_fifty_one_cases, constructor_fifty_two_cases, constructor_fifty_three_cases, constructor_fifty_five_cases, constructor_fifty_six_cases, constructor_fifty_seven_cases, constructor_fifty_eight_cases, constructor_fifty_nine_cases, constructor_sixty_cases, constructor_sixty_one_cases, constructor_sixty_two_cases, constructor_sixty_five_cases, constructor_seventy_three_cases, constructor_seventy_four_cases, constructor_eighty_seven_cases, constructor_ninety_one_cases, constructor_ninety_two_cases, constructor_one_hundred_two_cases, constructor_one_hundred_ten_cases, constructor_one_hundred_eleven_cases, constructor_one_hundred_sixteen_cases, constructor_one_hundred_seventeen_cases, constructor_one_hundred_twenty_eight_cases, constructor_one_hundred_twenty_nine_cases, constructor_one_hundred_thirty_cases, constructor_one_hundred_thirty_one_cases, constructor_one_hundred_thirty_seven_cases, constructor_one_hundred_forty_three_cases, constructor_one_hundred_forty_four_cases, constructor_one_hundred_forty_five_cases, constructor_one_hundred_forty_six_cases, constructor_one_hundred_forty_seven_cases, constructor_one_hundred_forty_eight_cases, constructor_one_hundred_fifty_cases, constructor_one_hundred_fifty_four_cases, constructor_one_hundred_fifty_six_cases, constructor_one_hundred_sixty_four_cases, constructor_one_hundred_sixty_eight_cases, constructor_one_hundred_seventy_eight_cases, constructor_one_hundred_eighty_five_cases, constructor_one_hundred_eighty_seven_cases, constructor_two_hundred_twenty_nine_cases, constructor_two_hundred_thirty_three_cases, constructor_two_hundred_sixty_seven_cases, constructor_two_hundred_sixty_eight_cases, constructor_two_hundred_eighty_four_cases, constructor_three_hundred_five_cases, constructor_three_hundred_twenty_one_cases, constructor_three_hundred_twenty_six_cases, constructor_three_hundred_thirty_six_cases, constructor_three_hundred_forty_cases, constructor_three_hundred_forty_five_cases, constructor_three_hundred_fifty_four_cases, constructor_three_hundred_eighty_eight_cases, constructor_four_hundred_cases, constructor_four_hundred_one_cases, constructor_four_hundred_sixteen_cases, constructor_four_hundred_fifty_four_cases, constructor_four_hundred_fifty_five_cases, constructor_four_hundred_fifty_six_cases, constructor_four_hundred_fifty_seven_cases, constructor_four_hundred_fifty_eight_cases, constructor_four_hundred_fifty_nine_cases, constructor_four_hundred_sixty_cases, constructor_four_hundred_sixty_five_cases, constructor_four_hundred_sixty_six_cases, constructor_four_hundred_seventy_one_cases, visited = 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, set()
-    batched_constructor_cases = 0
+    counts, visited, messages = Counter(), set(), []
     def verify_continuous_checkpoint(line, selector, description):
         fields = dict(item.split('=') for item in line.split()[1:])
         stop = int(fields['stop'], 16)
@@ -1355,14 +1348,6 @@ def main():
                 f'actual={got} original={wanted}')
         return trace
 
-    output_lines = output.splitlines()
-    if verify_only:
-        output_lines = [line for line in output_lines
-                        if line.startswith(verify_only + ' ')]
-        if len(output_lines) != 1:
-            raise RuntimeError(
-                f'expected exactly one native checkpoint named {verify_only}, '
-                f'got {len(output_lines)}')
     for line in output_lines:
         if line.startswith('STARTUP_WINMAIN_CA9110_ENTERED '):
             visited.update(verify_global_checkpoint(
@@ -1370,7 +1355,7 @@ def main():
                 'WinMain 00CA9110 entry',
                 WINMAIN_REGISTRATION_GLOBALS,
                 register_fields=('ecx',)))
-            print('STARTUP_WINMAIN_CA9110_ENTERED original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_CA9110_ENTERED original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_CA9110_READY '):
             visited.update(verify_global_checkpoint(
@@ -1378,7 +1363,7 @@ def main():
                 'WinMain 00CA9110 return',
                 WINMAIN_REGISTRATION_GLOBALS,
                 register_fields=('ecx',), eax_size=0x130))
-            print('STARTUP_WINMAIN_CA9110_READY original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_CA9110_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_VIRTUAL_SETUP_ENTERED '):
             visited.update(verify_global_checkpoint(
@@ -1387,7 +1372,7 @@ def main():
                 WINMAIN_REGISTRATION_GLOBALS,
                 stack_ranges=((0, 16),), stack_fields=('args',),
                 register_fields=('ecx',)))
-            print('STARTUP_WINMAIN_VIRTUAL_SETUP_ENTERED original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_VIRTUAL_SETUP_ENTERED original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_VIRTUAL_SETUP_CALL_ENTERED '):
             visited.update(verify_global_checkpoint(
@@ -1396,7 +1381,7 @@ def main():
                 WINMAIN_REGISTRATION_GLOBALS,
                 stack_ranges=((0, 16),), stack_fields=('args',),
                 register_fields=('ecx',)))
-            print('STARTUP_WINMAIN_VIRTUAL_SETUP_CALL_ENTERED original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_VIRTUAL_SETUP_CALL_ENTERED original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_SEMAPHORE_READY '):
             visited.update(verify_global_checkpoint(
@@ -1404,7 +1389,7 @@ def main():
                 'WinMain setup semaphore ready',
                 WINMAIN_REGISTRATION_GLOBALS,
                 register_fields=('esi',)))
-            print('STARTUP_WINMAIN_SEMAPHORE_READY original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_SEMAPHORE_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_OLE_READY '):
             visited.update(verify_global_checkpoint(
@@ -1412,7 +1397,7 @@ def main():
                 'WinMain OLE initialization return',
                 WINMAIN_REGISTRATION_GLOBALS,
                 register_fields=('esi',)))
-            print('STARTUP_WINMAIN_OLE_READY original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_OLE_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_COMMON_CONTROLS_ENTERED '):
             visited.update(verify_global_checkpoint(
@@ -1421,7 +1406,7 @@ def main():
                 WINMAIN_REGISTRATION_GLOBALS,
                 stack_ranges=((0, 16),), stack_fields=('args',),
                 register_fields=('esi',)))
-            print('STARTUP_WINMAIN_COMMON_CONTROLS_ENTERED original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_COMMON_CONTROLS_ENTERED original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_ACTIVATION_CONTEXT_ENTERED '):
             visited.update(verify_global_checkpoint(
@@ -1430,7 +1415,7 @@ def main():
                 WINMAIN_REGISTRATION_GLOBALS,
                 stack_ranges=((0, 16),), stack_fields=('args',),
                 register_fields=('esi',)))
-            print('STARTUP_WINMAIN_ACTIVATION_CONTEXT_ENTERED original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_ACTIVATION_CONTEXT_ENTERED original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_ACTIVATION_CREATE_ENTERED '):
             visited.update(verify_global_checkpoint(
@@ -1439,7 +1424,7 @@ def main():
                 WINMAIN_REGISTRATION_GLOBALS,
                 stack_ranges=((0, 16),), stack_fields=('args',),
                 register_fields=('esi',)))
-            print('STARTUP_WINMAIN_ACTIVATION_CREATE_ENTERED original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_ACTIVATION_CREATE_ENTERED original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_ACTIVATION_RESOLVE_ENTERED '):
             visited.update(verify_global_checkpoint(
@@ -1448,7 +1433,7 @@ def main():
                 WINMAIN_REGISTRATION_GLOBALS,
                 stack_ranges=((0, 16),), stack_fields=('args',),
                 register_fields=('esi',)))
-            print('STARTUP_WINMAIN_ACTIVATION_RESOLVE_ENTERED original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_ACTIVATION_RESOLVE_ENTERED original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_KERNEL32_READY '):
             visited.update(verify_global_checkpoint(
@@ -1457,7 +1442,7 @@ def main():
                 WINMAIN_REGISTRATION_GLOBALS,
                 stack_ranges=((0, 16),), stack_fields=('args',),
                 register_fields=('esi',)))
-            print('STARTUP_WINMAIN_KERNEL32_READY original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_KERNEL32_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_QUERY_ACTCTX_RESOLVED '):
             visited.update(verify_global_checkpoint(
@@ -1466,7 +1451,7 @@ def main():
                 WINMAIN_REGISTRATION_GLOBALS,
                 stack_ranges=((0, 16),), stack_fields=('args',),
                 register_fields=('esi',)))
-            print('STARTUP_WINMAIN_QUERY_ACTCTX_RESOLVED original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_QUERY_ACTCTX_RESOLVED original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_QUERY_ACTCTX_READY '):
             visited.update(verify_global_checkpoint(
@@ -1475,7 +1460,7 @@ def main():
                 WINMAIN_REGISTRATION_GLOBALS,
                 stack_ranges=((0, 16),), stack_fields=('args',),
                 register_fields=('esi',)))
-            print('STARTUP_WINMAIN_QUERY_ACTCTX_READY original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_QUERY_ACTCTX_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_ACTCTX_ADDREF_ENTERED '):
             visited.update(verify_global_checkpoint(
@@ -1484,7 +1469,7 @@ def main():
                 WINMAIN_REGISTRATION_GLOBALS,
                 stack_ranges=((0, 16),), stack_fields=('args',),
                 register_fields=('esi',)))
-            print('STARTUP_WINMAIN_ACTCTX_ADDREF_ENTERED original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_ACTCTX_ADDREF_ENTERED original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_ACTCTX_ACTIVATE_ENTERED '):
             visited.update(verify_global_checkpoint(
@@ -1493,7 +1478,7 @@ def main():
                 WINMAIN_REGISTRATION_GLOBALS,
                 stack_ranges=((0, 16),), stack_fields=('args',),
                 register_fields=('esi',)))
-            print('STARTUP_WINMAIN_ACTCTX_ACTIVATE_ENTERED original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_ACTCTX_ACTIVATE_ENTERED original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_ACTCTX_ACTIVATED '):
             visited.update(verify_global_checkpoint(
@@ -1502,7 +1487,7 @@ def main():
                 WINMAIN_REGISTRATION_GLOBALS,
                 stack_ranges=((0, 16),), stack_fields=('args',),
                 register_fields=('esi',)))
-            print('STARTUP_WINMAIN_ACTCTX_ACTIVATED original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_ACTCTX_ACTIVATED original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_ACTCTX_DLL_PATH_ENTERED '):
             visited.update(verify_global_checkpoint(
@@ -1511,7 +1496,7 @@ def main():
                 WINMAIN_REGISTRATION_GLOBALS,
                 stack_ranges=((0, 16),), stack_fields=('args',),
                 register_fields=('esi',)))
-            print('STARTUP_WINMAIN_ACTCTX_DLL_PATH_ENTERED original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_ACTCTX_DLL_PATH_ENTERED original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_ACTCTX_FIND_ENTERED '):
             visited.update(verify_global_checkpoint(
@@ -1520,7 +1505,7 @@ def main():
                 WINMAIN_REGISTRATION_GLOBALS,
                 stack_ranges=((0, 16),), stack_fields=('args',),
                 register_fields=('esi',)))
-            print('STARTUP_WINMAIN_ACTCTX_FIND_ENTERED original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_ACTCTX_FIND_ENTERED original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_ACTCTX_FIND_READY '):
             visited.update(verify_global_checkpoint(
@@ -1529,7 +1514,7 @@ def main():
                 WINMAIN_REGISTRATION_GLOBALS,
                 stack_ranges=((0, 16),), stack_fields=('args',),
                 register_fields=('esi',)))
-            print('STARTUP_WINMAIN_ACTCTX_FIND_READY original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_ACTCTX_FIND_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_ACTCTX_CLEANUP_ENTERED '):
             visited.update(verify_global_checkpoint(
@@ -1538,7 +1523,7 @@ def main():
                 WINMAIN_REGISTRATION_GLOBALS,
                 stack_ranges=((0, 16),), stack_fields=('args',),
                 register_fields=('esi',)))
-            print('STARTUP_WINMAIN_ACTCTX_CLEANUP_ENTERED original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_ACTCTX_CLEANUP_ENTERED original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_ACTCTX_DEACTIVATE_ENTERED '):
             visited.update(verify_global_checkpoint(
@@ -1547,7 +1532,7 @@ def main():
                 WINMAIN_REGISTRATION_GLOBALS,
                 stack_ranges=((0, 16),), stack_fields=('args',),
                 register_fields=('esi',)))
-            print('STARTUP_WINMAIN_ACTCTX_DEACTIVATE_ENTERED original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_ACTCTX_DEACTIVATE_ENTERED original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_ACTCTX_DEACTIVATE_CALL_ENTERED '):
             visited.update(verify_global_checkpoint(
@@ -1556,7 +1541,7 @@ def main():
                 WINMAIN_REGISTRATION_GLOBALS,
                 stack_ranges=((0, 16),), stack_fields=('args',),
                 register_fields=('esi',)))
-            print('STARTUP_WINMAIN_ACTCTX_DEACTIVATE_CALL_ENTERED original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_ACTCTX_DEACTIVATE_CALL_ENTERED original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_ACTCTX_DEACTIVATED '):
             visited.update(verify_global_checkpoint(
@@ -1565,7 +1550,7 @@ def main():
                 WINMAIN_REGISTRATION_GLOBALS,
                 stack_ranges=((0, 16),), stack_fields=('args',),
                 register_fields=('esi',)))
-            print('STARTUP_WINMAIN_ACTCTX_DEACTIVATED original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_ACTCTX_DEACTIVATED original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_ACTCTX_INITIALIZED '):
             visited.update(verify_global_checkpoint(
@@ -1574,7 +1559,7 @@ def main():
                 WINMAIN_REGISTRATION_GLOBALS,
                 stack_ranges=((0, 16),), stack_fields=('args',),
                 register_fields=('esi',)))
-            print('STARTUP_WINMAIN_ACTCTX_INITIALIZED original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_ACTCTX_INITIALIZED original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_ACTCTX_WRAPPER_READY '):
             visited.update(verify_global_checkpoint(
@@ -1583,7 +1568,7 @@ def main():
                 WINMAIN_REGISTRATION_GLOBALS,
                 stack_ranges=((0, 16),), stack_fields=('args',),
                 register_fields=('esi',)))
-            print('STARTUP_WINMAIN_ACTCTX_WRAPPER_READY original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_ACTCTX_WRAPPER_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_COMMON_CONTROLS_RESOLVE_ENTERED '):
             visited.update(verify_global_checkpoint(
@@ -1592,7 +1577,7 @@ def main():
                 WINMAIN_REGISTRATION_GLOBALS,
                 stack_ranges=((0, 16),), stack_fields=('args',),
                 register_fields=('esi',)))
-            print('STARTUP_WINMAIN_COMMON_CONTROLS_RESOLVE_ENTERED original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_COMMON_CONTROLS_RESOLVE_ENTERED original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_COMMON_CONTROLS_RESOLVED '):
             visited.update(verify_global_checkpoint(
@@ -1601,7 +1586,7 @@ def main():
                 WINMAIN_REGISTRATION_GLOBALS,
                 stack_ranges=((0, 16),), stack_fields=('args',),
                 register_fields=('esi',)))
-            print('STARTUP_WINMAIN_COMMON_CONTROLS_RESOLVED original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_COMMON_CONTROLS_RESOLVED original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_COMMON_CONTROLS_INITIALIZED '):
             visited.update(verify_global_checkpoint(
@@ -1610,7 +1595,7 @@ def main():
                 WINMAIN_REGISTRATION_GLOBALS,
                 stack_ranges=((0, 16),), stack_fields=('args',),
                 register_fields=('esi',)))
-            print('STARTUP_WINMAIN_COMMON_CONTROLS_INITIALIZED original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_COMMON_CONTROLS_INITIALIZED original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_COMMON_CONTROLS_READY '):
             visited.update(verify_global_checkpoint(
@@ -1619,7 +1604,7 @@ def main():
                 WINMAIN_REGISTRATION_GLOBALS,
                 stack_ranges=((0, 16),), stack_fields=('args',),
                 register_fields=('esi',)))
-            print('STARTUP_WINMAIN_COMMON_CONTROLS_READY original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_COMMON_CONTROLS_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_RICHEDIT_READY '):
             visited.update(verify_global_checkpoint(
@@ -1628,7 +1613,7 @@ def main():
                 WINMAIN_REGISTRATION_GLOBALS,
                 stack_ranges=((0, 16),), stack_fields=('args',),
                 register_fields=('esi',)))
-            print('STARTUP_WINMAIN_RICHEDIT_READY original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_RICHEDIT_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_ENGINE_SETUP_ENTERED '):
             visited.update(verify_global_checkpoint(
@@ -1637,7 +1622,7 @@ def main():
                 WINMAIN_REGISTRATION_GLOBALS,
                 stack_ranges=((0, 16),), stack_fields=('args',),
                 register_fields=('ecx',)))
-            print('STARTUP_WINMAIN_ENGINE_SETUP_ENTERED original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_ENGINE_SETUP_ENTERED original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_ENGINE_CORE_ENTERED '):
             visited.update(verify_global_checkpoint(
@@ -1646,7 +1631,7 @@ def main():
                 WINMAIN_REGISTRATION_GLOBALS,
                 stack_ranges=((0, 16),), stack_fields=('args',),
                 register_fields=('ecx',)))
-            print('STARTUP_WINMAIN_ENGINE_CORE_ENTERED original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_ENGINE_CORE_ENTERED original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_ENGINE_PATH_ENTERED '):
             visited.update(verify_global_checkpoint(
@@ -1654,7 +1639,7 @@ def main():
                 'WinMain engine path initialization entry',
                 WINMAIN_REGISTRATION_GLOBALS,
                 stack_ranges=((0, 16),), stack_fields=('args',)))
-            print('STARTUP_WINMAIN_ENGINE_PATH_ENTERED original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_ENGINE_PATH_ENTERED original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_ENGINE_PATH_BOOTSTRAP_ENTERED '):
             visited.update(verify_global_checkpoint(
@@ -1662,7 +1647,7 @@ def main():
                 'WinMain engine path bootstrap entry',
                 WINMAIN_REGISTRATION_GLOBALS,
                 stack_ranges=((0, 16),), stack_fields=('args',)))
-            print('STARTUP_WINMAIN_ENGINE_PATH_BOOTSTRAP_ENTERED original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_ENGINE_PATH_BOOTSTRAP_ENTERED original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_CONCRT_PATH_ENTERED '):
             visited.update(verify_global_checkpoint(
@@ -1670,7 +1655,7 @@ def main():
                 'WinMain ConCRT path initialization entry',
                 WINMAIN_REGISTRATION_GLOBALS,
                 stack_ranges=((0, 16),), stack_fields=('args',)))
-            print('STARTUP_WINMAIN_CONCRT_PATH_ENTERED original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_CONCRT_PATH_ENTERED original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_MODULE_FILENAME_READY '):
             visited.update(verify_global_checkpoint(
@@ -1678,7 +1663,7 @@ def main():
                 'WinMain module filename query return',
                 WINMAIN_REGISTRATION_GLOBALS,
                 stack_ranges=((0, 16),), stack_fields=('args',)))
-            print('STARTUP_WINMAIN_MODULE_FILENAME_READY original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_MODULE_FILENAME_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_FULL_PATH_READY '):
             visited.update(verify_global_checkpoint(
@@ -1686,7 +1671,7 @@ def main():
                 'WinMain full path query return',
                 WINMAIN_REGISTRATION_GLOBALS,
                 stack_ranges=((0, 16),), stack_fields=('args',)))
-            print('STARTUP_WINMAIN_FULL_PATH_READY original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_FULL_PATH_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_LONG_PATH_READY '):
             visited.update(verify_global_checkpoint(
@@ -1694,7 +1679,7 @@ def main():
                 'WinMain long path query return',
                 WINMAIN_REGISTRATION_GLOBALS,
                 stack_ranges=((0, 16),), stack_fields=('args',)))
-            print('STARTUP_WINMAIN_LONG_PATH_READY original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_LONG_PATH_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_EXECUTABLE_DIRECTORY_READY '):
             visited.update(verify_global_checkpoint(
@@ -1702,7 +1687,7 @@ def main():
                 'WinMain executable directory extraction return',
                 WINMAIN_REGISTRATION_GLOBALS,
                 stack_ranges=((0, 16),), stack_fields=('args',)))
-            print('STARTUP_WINMAIN_EXECUTABLE_DIRECTORY_READY original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_EXECUTABLE_DIRECTORY_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_PATH_STRING_ENTERED '):
             visited.update(verify_global_checkpoint(
@@ -1711,7 +1696,7 @@ def main():
                 WINMAIN_REGISTRATION_GLOBALS,
                 stack_ranges=((0, 16),), stack_fields=('args',),
                 register_fields=('ecx',)))
-            print('STARTUP_WINMAIN_PATH_STRING_ENTERED original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_PATH_STRING_ENTERED original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_PATH_STRING_READY '):
             visited.update(verify_global_checkpoint(
@@ -1720,7 +1705,7 @@ def main():
                 WINMAIN_REGISTRATION_GLOBALS,
                 stack_ranges=((0, 16),), stack_fields=('args',),
                 register_fields=('ecx',)))
-            print('STARTUP_WINMAIN_PATH_STRING_READY original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_PATH_STRING_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_PATH_GLOBAL_READY '):
             visited.update(verify_global_checkpoint(
@@ -1729,7 +1714,7 @@ def main():
                 WINMAIN_REGISTRATION_GLOBALS,
                 stack_ranges=((0, 16),), stack_fields=('args',),
                 register_fields=('ecx',)))
-            print('STARTUP_WINMAIN_PATH_GLOBAL_READY original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_PATH_GLOBAL_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_PATH_NORMALIZED '):
             visited.update(verify_global_checkpoint(
@@ -1737,7 +1722,7 @@ def main():
                 'WinMain executable path slash and drive normalization',
                 WINMAIN_REGISTRATION_GLOBALS,
                 stack_ranges=((0, 16),), stack_fields=('args',)))
-            print('STARTUP_WINMAIN_PATH_NORMALIZED original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_PATH_NORMALIZED original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_PATH_TOOLS_REMOVED '):
             visited.update(verify_global_checkpoint(
@@ -1745,7 +1730,7 @@ def main():
                 'WinMain executable path tools-suffix removal',
                 WINMAIN_REGISTRATION_GLOBALS,
                 stack_ranges=((0, 16),), stack_fields=('args',)))
-            print('STARTUP_WINMAIN_PATH_TOOLS_REMOVED original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_PATH_TOOLS_REMOVED original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_PATH_INITIALIZED '):
             visited.update(verify_global_checkpoint(
@@ -1753,7 +1738,7 @@ def main():
                 'WinMain executable path initializer return',
                 WINMAIN_REGISTRATION_GLOBALS,
                 stack_ranges=((0, 16),), stack_fields=('args',)))
-            print('STARTUP_WINMAIN_PATH_INITIALIZED original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_PATH_INITIALIZED original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_ENGINE_PATH_SOURCE_READY '):
             visited.update(verify_global_checkpoint(
@@ -1761,7 +1746,7 @@ def main():
                 'WinMain engine path source return',
                 WINMAIN_REGISTRATION_GLOBALS,
                 stack_ranges=((0, 16),), stack_fields=('args',)))
-            print('STARTUP_WINMAIN_ENGINE_PATH_SOURCE_READY original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_ENGINE_PATH_SOURCE_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_ENGINE_PATH_COPY_READY '):
             visited.update(verify_global_checkpoint(
@@ -1769,7 +1754,7 @@ def main():
                 'WinMain engine path global copy',
                 WINMAIN_REGISTRATION_GLOBALS,
                 stack_ranges=((0, 16),), stack_fields=('args',)))
-            print('STARTUP_WINMAIN_ENGINE_PATH_COPY_READY original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_ENGINE_PATH_COPY_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_ENGINE_PATH_ASSEMBLED '):
             visited.update(verify_global_checkpoint(
@@ -1777,7 +1762,7 @@ def main():
                 'WinMain engine code path assembly',
                 WINMAIN_REGISTRATION_GLOBALS,
                 stack_ranges=((0, 16),), stack_fields=('args',)))
-            print('STARTUP_WINMAIN_ENGINE_PATH_ASSEMBLED original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_ENGINE_PATH_ASSEMBLED original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_ENGINE_PATH_READY '):
             visited.update(verify_global_checkpoint(
@@ -1785,7 +1770,7 @@ def main():
                 'WinMain engine code path initializer return',
                 WINMAIN_REGISTRATION_GLOBALS,
                 stack_ranges=((0, 16),), stack_fields=('args',)))
-            print('STARTUP_WINMAIN_ENGINE_PATH_READY original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_ENGINE_PATH_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_ENGINE_PATH_COMPLETE '):
             visited.update(verify_global_checkpoint(
@@ -1793,7 +1778,7 @@ def main():
                 'WinMain engine code path return to engine initializer',
                 WINMAIN_REGISTRATION_GLOBALS,
                 stack_ranges=((0, 16),), stack_fields=('args',)))
-            print('STARTUP_WINMAIN_ENGINE_PATH_COMPLETE original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_ENGINE_PATH_COMPLETE original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_ENGINE_MUTEX_CREATED '):
             visited.update(verify_global_checkpoint(
@@ -1801,7 +1786,7 @@ def main():
                 'WinMain engine instance mutex creation',
                 WINMAIN_REGISTRATION_GLOBALS,
                 stack_ranges=((0, 16),), stack_fields=('args',)))
-            print('STARTUP_WINMAIN_ENGINE_MUTEX_CREATED original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_ENGINE_MUTEX_CREATED original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_ENGINE_MUTEX_READY '):
             visited.update(verify_global_checkpoint(
@@ -1809,7 +1794,7 @@ def main():
                 'WinMain engine instance mutex decision',
                 WINMAIN_REGISTRATION_GLOBALS,
                 stack_ranges=((0, 16),), stack_fields=('args',)))
-            print('STARTUP_WINMAIN_ENGINE_MUTEX_READY original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_ENGINE_MUTEX_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_ENGINE_TLS_READY '):
             visited.update(verify_global_checkpoint(
@@ -1817,7 +1802,7 @@ def main():
                 'WinMain engine TLS error-state setup',
                 WINMAIN_REGISTRATION_GLOBALS,
                 stack_ranges=((0, 16),), stack_fields=('args',)))
-            print('STARTUP_WINMAIN_ENGINE_TLS_READY original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_ENGINE_TLS_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_ENGINE_THREAD_NAMED '):
             visited.update(verify_global_checkpoint(
@@ -1825,7 +1810,7 @@ def main():
                 'WinMain engine main-thread naming',
                 WINMAIN_REGISTRATION_GLOBALS,
                 stack_ranges=((0, 16),), stack_fields=('args',)))
-            print('STARTUP_WINMAIN_ENGINE_THREAD_NAMED original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_ENGINE_THREAD_NAMED original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_ENGINE_COMMAND_SETUP_ENTERED '):
             visited.update(verify_global_checkpoint(
@@ -1833,14 +1818,14 @@ def main():
                 'WinMain engine command-line setup entry',
                 WINMAIN_REGISTRATION_GLOBALS,
                 stack_ranges=((0, 16),), stack_fields=('args',)))
-            print('STARTUP_WINMAIN_ENGINE_COMMAND_SETUP_ENTERED original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_ENGINE_COMMAND_SETUP_ENTERED original-x86=MATCH')
         if line.startswith('STARTUP_WINMAIN_COMMAND_PARSER_ENTERED '):
             visited.update(verify_global_checkpoint(
                 line, 'winmain-command-parser-entered',
                 'WinMain command-line parser entry',
                 WINMAIN_REGISTRATION_GLOBALS,
                 stack_ranges=((0, 16),), stack_fields=('args',)))
-            print('STARTUP_WINMAIN_COMMAND_PARSER_ENTERED original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_COMMAND_PARSER_ENTERED original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_COMMAND_ISSPACE_ENTERED '):
             visited.update(verify_global_checkpoint(
@@ -1848,7 +1833,7 @@ def main():
                 'WinMain command-line whitespace classifier entry',
                 WINMAIN_REGISTRATION_GLOBALS,
                 stack_ranges=((0, 16),), stack_fields=('args',)))
-            print('STARTUP_WINMAIN_COMMAND_ISSPACE_ENTERED original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_COMMAND_ISSPACE_ENTERED original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_COMMAND_ISSPACE_READY '):
             visited.update(verify_global_checkpoint(
@@ -1856,7 +1841,7 @@ def main():
                 'WinMain command-line whitespace classifier return',
                 WINMAIN_REGISTRATION_GLOBALS,
                 stack_ranges=((0, 16),), stack_fields=('args',)))
-            print('STARTUP_WINMAIN_COMMAND_ISSPACE_READY original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_COMMAND_ISSPACE_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_COMMAND_TOKEN_TRIM_ENTERED '):
             visited.update(verify_global_checkpoint(
@@ -1864,7 +1849,7 @@ def main():
                 'WinMain command token trimming entry',
                 WINMAIN_REGISTRATION_GLOBALS,
                 stack_ranges=((0, 16),), stack_fields=('args',)))
-            print('STARTUP_WINMAIN_COMMAND_TOKEN_TRIM_ENTERED original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_COMMAND_TOKEN_TRIM_ENTERED original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_COMMAND_PATH_PROBE_ENTERED '):
             visited.update(verify_global_checkpoint(
@@ -1872,7 +1857,7 @@ def main():
                 'WinMain command path writability probe entry',
                 WINMAIN_REGISTRATION_GLOBALS,
                 stack_ranges=((0, 16),), stack_fields=('args',)))
-            print('STARTUP_WINMAIN_COMMAND_PATH_PROBE_ENTERED original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_COMMAND_PATH_PROBE_ENTERED original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_COMMAND_PATH_PROBE_RETURNED '):
             visited.update(verify_global_checkpoint(
@@ -1880,7 +1865,7 @@ def main():
                 'WinMain command path probe initialized-state return',
                 WINMAIN_REGISTRATION_GLOBALS,
                 stack_ranges=((0, 16),), stack_fields=('args',)))
-            print('STARTUP_WINMAIN_COMMAND_PATH_PROBE_RETURNED original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_COMMAND_PATH_PROBE_RETURNED original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_COMMAND_STRSTR_ONE_BYTE '):
             visited.update(verify_global_checkpoint(
@@ -1888,7 +1873,7 @@ def main():
                 'WinMain command one-byte substring path',
                 WINMAIN_REGISTRATION_GLOBALS,
                 stack_ranges=((0, 16),), stack_fields=('args',)))
-            print('STARTUP_WINMAIN_COMMAND_STRSTR_ONE_BYTE original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_COMMAND_STRSTR_ONE_BYTE original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_COMMAND_STRCHR_OPTIMIZED_ENTERED '):
             visited.update(verify_global_checkpoint(
@@ -1896,7 +1881,7 @@ def main():
                 'WinMain command optimized character search entry',
                 WINMAIN_REGISTRATION_GLOBALS,
                 stack_ranges=((0, 16),), stack_fields=('args',)))
-            print('STARTUP_WINMAIN_COMMAND_STRCHR_OPTIMIZED_ENTERED original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_COMMAND_STRCHR_OPTIMIZED_ENTERED original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_COMMAND_STRSTR_READY '):
             visited.update(verify_global_checkpoint(
@@ -1904,7 +1889,7 @@ def main():
                 'WinMain command substring search return',
                 WINMAIN_REGISTRATION_GLOBALS,
                 stack_ranges=((0, 16),), stack_fields=('args',)))
-            print('STARTUP_WINMAIN_COMMAND_STRSTR_READY original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_COMMAND_STRSTR_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_COMMAND_INSERT_RETURNED '):
             visited.update(verify_global_checkpoint(
@@ -1912,7 +1897,7 @@ def main():
                 'WinMain command token insertion early return',
                 WINMAIN_REGISTRATION_GLOBALS,
                 stack_ranges=((0, 16),), stack_fields=('args',)))
-            print('STARTUP_WINMAIN_COMMAND_INSERT_RETURNED original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_COMMAND_INSERT_RETURNED original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_COMMAND_INSERT_ENTERED '):
             visited.update(verify_global_checkpoint(
@@ -1920,7 +1905,7 @@ def main():
                 'WinMain command token insertion entry',
                 WINMAIN_REGISTRATION_GLOBALS,
                 stack_ranges=((0, 16),), stack_fields=('args',)))
-            print('STARTUP_WINMAIN_COMMAND_INSERT_ENTERED original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_COMMAND_INSERT_ENTERED original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_COMMAND_STRICMP_ENTERED '):
             visited.update(verify_global_checkpoint(
@@ -1928,7 +1913,7 @@ def main():
                 'WinMain command token case-insensitive comparison entry',
                 WINMAIN_REGISTRATION_GLOBALS,
                 stack_ranges=((0, 16),), stack_fields=('args',)))
-            print('STARTUP_WINMAIN_COMMAND_STRICMP_ENTERED original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_COMMAND_STRICMP_ENTERED original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_COMMAND_ASCII_COMPARE_ENTERED '):
             visited.update(verify_global_checkpoint(
@@ -1936,7 +1921,7 @@ def main():
                 'WinMain command token ASCII comparison entry',
                 WINMAIN_REGISTRATION_GLOBALS,
                 stack_ranges=((0, 16),), stack_fields=('args',)))
-            print('STARTUP_WINMAIN_COMMAND_ASCII_COMPARE_ENTERED original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_COMMAND_ASCII_COMPARE_ENTERED original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_COMMAND_ASCII_COMPARE_READY '):
             visited.update(verify_global_checkpoint(
@@ -1944,161 +1929,161 @@ def main():
                 'WinMain command token ASCII comparison return',
                 WINMAIN_REGISTRATION_GLOBALS,
                 stack_ranges=((0, 16),), stack_fields=('args',)))
-            print('STARTUP_WINMAIN_COMMAND_ASCII_COMPARE_READY original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_COMMAND_ASCII_COMPARE_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_SUBSYSTEM_TABLE_READY '):
             visited.update(verify_global_checkpoint(
                 line, 'winmain-subsystem-table-ready',
                 'WinMain subsystem-table return',
                 WINMAIN_REGISTRATION_GLOBALS))
-            print('STARTUP_WINMAIN_SUBSYSTEM_TABLE_READY original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_SUBSYSTEM_TABLE_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_NINTH_SUBSYSTEM_READY '):
             visited.update(verify_global_checkpoint(
                 line, 'winmain-ninth-subsystem-ready',
                 'WinMain ninth subsystem return',
                 WINMAIN_REGISTRATION_GLOBALS))
-            print('STARTUP_WINMAIN_NINTH_SUBSYSTEM_READY original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_NINTH_SUBSYSTEM_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_NINTH_SUBSYSTEM_ENTERED '):
             visited.update(verify_pointer_checkpoint(
                 line, 'winmain-ninth-subsystem',
                 'WinMain ninth subsystem entry',
                 WINMAIN_REGISTRATION_GLOBALS[:38], ((4, 0x40),)))
-            print('STARTUP_WINMAIN_NINTH_SUBSYSTEM_ENTERED original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_NINTH_SUBSYSTEM_ENTERED original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_EIGHTH_SUBSYSTEM_READY '):
             visited.update(verify_global_checkpoint(
                 line, 'winmain-eighth-subsystem-ready',
                 'WinMain eighth subsystem return',
                 WINMAIN_REGISTRATION_GLOBALS))
-            print('STARTUP_WINMAIN_EIGHTH_SUBSYSTEM_READY original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_EIGHTH_SUBSYSTEM_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_EIGHTH_SUBSYSTEM_ENTERED '):
             visited.update(verify_pointer_checkpoint(
                 line, 'winmain-eighth-subsystem',
                 'WinMain eighth subsystem entry',
                 WINMAIN_REGISTRATION_GLOBALS[:37], ((4, 0x40),)))
-            print('STARTUP_WINMAIN_EIGHTH_SUBSYSTEM_ENTERED original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_EIGHTH_SUBSYSTEM_ENTERED original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_SEVENTH_SUBSYSTEM_READY '):
             visited.update(verify_global_checkpoint(
                 line, 'winmain-seventh-subsystem-ready',
                 'WinMain seventh subsystem return',
                 WINMAIN_REGISTRATION_GLOBALS))
-            print('STARTUP_WINMAIN_SEVENTH_SUBSYSTEM_READY original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_SEVENTH_SUBSYSTEM_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_SEVENTH_SUBSYSTEM_ENTERED '):
             visited.update(verify_pointer_checkpoint(
                 line, 'winmain-seventh-subsystem',
                 'WinMain seventh subsystem entry',
                 WINMAIN_REGISTRATION_GLOBALS[:36], ((4, 0x40),)))
-            print('STARTUP_WINMAIN_SEVENTH_SUBSYSTEM_ENTERED original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_SEVENTH_SUBSYSTEM_ENTERED original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_SIXTH_SUBSYSTEM_READY '):
             visited.update(verify_global_checkpoint(
                 line, 'winmain-sixth-subsystem-ready',
                 'WinMain sixth subsystem return',
                 WINMAIN_REGISTRATION_GLOBALS))
-            print('STARTUP_WINMAIN_SIXTH_SUBSYSTEM_READY original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_SIXTH_SUBSYSTEM_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_SIXTH_SUBSYSTEM_ENTERED '):
             visited.update(verify_pointer_checkpoint(
                 line, 'winmain-sixth-subsystem',
                 'WinMain sixth subsystem entry',
                 WINMAIN_REGISTRATION_GLOBALS[:34], ((4, 0x40),)))
-            print('STARTUP_WINMAIN_SIXTH_SUBSYSTEM_ENTERED original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_SIXTH_SUBSYSTEM_ENTERED original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_FIFTH_SUBSYSTEM_READY '):
             visited.update(verify_global_checkpoint(
                 line, 'winmain-fifth-subsystem-ready',
                 'WinMain fifth subsystem return',
                 WINMAIN_REGISTRATION_GLOBALS))
-            print('STARTUP_WINMAIN_FIFTH_SUBSYSTEM_READY original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_FIFTH_SUBSYSTEM_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_FIFTH_SUBSYSTEM_ENTERED '):
             visited.update(verify_pointer_checkpoint(
                 line, 'winmain-fifth-subsystem',
                 'WinMain fifth subsystem entry',
                 WINMAIN_REGISTRATION_GLOBALS[:33], ((4, 0x40),)))
-            print('STARTUP_WINMAIN_FIFTH_SUBSYSTEM_ENTERED original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_FIFTH_SUBSYSTEM_ENTERED original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_FOURTH_SUBSYSTEM_READY '):
             visited.update(verify_global_checkpoint(
                 line, 'winmain-fourth-subsystem-ready',
                 'WinMain fourth subsystem return',
                 WINMAIN_REGISTRATION_GLOBALS))
-            print('STARTUP_WINMAIN_FOURTH_SUBSYSTEM_READY original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_FOURTH_SUBSYSTEM_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_FOURTH_SUBSYSTEM_ENTERED '):
             visited.update(verify_pointer_checkpoint(
                 line, 'winmain-fourth-subsystem',
                 'WinMain fourth subsystem entry',
                 WINMAIN_REGISTRATION_GLOBALS[:32], ((4, 0x40),)))
-            print('STARTUP_WINMAIN_FOURTH_SUBSYSTEM_ENTERED original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_FOURTH_SUBSYSTEM_ENTERED original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_THIRD_SUBSYSTEM_READY '):
             visited.update(verify_global_checkpoint(
                 line, 'winmain-third-subsystem-ready',
                 'WinMain third subsystem return',
                 WINMAIN_REGISTRATION_GLOBALS))
-            print('STARTUP_WINMAIN_THIRD_SUBSYSTEM_READY original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_THIRD_SUBSYSTEM_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_THIRD_SUBSYSTEM_ENTERED '):
             visited.update(verify_pointer_checkpoint(
                 line, 'winmain-third-subsystem',
                 'WinMain third subsystem entry',
                 WINMAIN_REGISTRATION_GLOBALS[:31], ((4, 0x40),)))
-            print('STARTUP_WINMAIN_THIRD_SUBSYSTEM_ENTERED original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_THIRD_SUBSYSTEM_ENTERED original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_SECOND_SUBSYSTEM_READY '):
             visited.update(verify_global_checkpoint(
                 line, 'winmain-second-subsystem-ready',
                 'WinMain second subsystem return',
                 WINMAIN_REGISTRATION_GLOBALS))
-            print('STARTUP_WINMAIN_SECOND_SUBSYSTEM_READY original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_SECOND_SUBSYSTEM_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_SECOND_SUBSYSTEM_ENTERED '):
             visited.update(verify_pointer_checkpoint(
                 line, 'winmain-second-subsystem',
                 'WinMain second subsystem entry',
                 WINMAIN_REGISTRATION_GLOBALS[:30], ((4, 0x40),)))
-            print('STARTUP_WINMAIN_SECOND_SUBSYSTEM_ENTERED original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_SECOND_SUBSYSTEM_ENTERED original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_FIRST_SUBSYSTEM_READY '):
             visited.update(verify_global_checkpoint(
                 line, 'winmain-first-subsystem-ready',
                 'WinMain first subsystem registration return',
                 WINMAIN_REGISTRATION_GLOBALS))
-            print('STARTUP_WINMAIN_FIRST_SUBSYSTEM_READY original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_FIRST_SUBSYSTEM_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_FOURTH_REGISTRATION_GROUP_READY '):
             visited.update(verify_global_checkpoint(
                 line, 'winmain-fourth-registration-group-ready',
                 'WinMain fourth registration-group return',
                 WINMAIN_REGISTRATION_GLOBALS))
-            print('STARTUP_WINMAIN_FOURTH_REGISTRATION_GROUP_READY original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_FOURTH_REGISTRATION_GROUP_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_FOURTH_REGISTRATION_GROUP_ENTERED '):
             visited.update(verify_pointer_checkpoint(
                 line, 'winmain-fourth-registration-group',
                 'WinMain fourth registration-group entry',
                 WINMAIN_REGISTRATION_GLOBALS[:28], ((4, 0x40),)))
-            print('STARTUP_WINMAIN_FOURTH_REGISTRATION_GROUP_ENTERED original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_FOURTH_REGISTRATION_GROUP_ENTERED original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_THIRD_REGISTRATION_GROUP_READY '):
             visited.update(verify_global_checkpoint(
                 line, 'winmain-third-registration-group-ready',
                 'WinMain third registration-group return',
                 WINMAIN_REGISTRATION_GLOBALS[:28]))
-            print('STARTUP_WINMAIN_THIRD_REGISTRATION_GROUP_READY original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_THIRD_REGISTRATION_GROUP_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_THIRD_REGISTRATION_GROUP_ENTERED '):
             visited.update(verify_pointer_checkpoint(
                 line, 'winmain-third-registration-group',
                 'WinMain third registration-group entry',
                 WINMAIN_REGISTRATION_GLOBALS[:26], ((4, 0x40),)))
-            print('STARTUP_WINMAIN_THIRD_REGISTRATION_GROUP_ENTERED original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_THIRD_REGISTRATION_GROUP_ENTERED original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_SECOND_REGISTRATION_GROUP_READY '):
             globals_ = (0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048,
@@ -2110,7 +2095,7 @@ def main():
             visited.update(verify_global_checkpoint(
                 line, 'winmain-second-registration-group-ready',
                 'WinMain second registration-group return', globals_))
-            print('STARTUP_WINMAIN_SECOND_REGISTRATION_GROUP_READY original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_SECOND_REGISTRATION_GROUP_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_SECOND_REGISTRATION_GROUP_ENTERED '):
             globals_ = (0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048,
@@ -2121,7 +2106,7 @@ def main():
             visited.update(verify_pointer_checkpoint(
                 line, 'winmain-second-registration-group',
                 'WinMain second registration-group entry', globals_, ((4, 0x40),)))
-            print('STARTUP_WINMAIN_SECOND_REGISTRATION_GROUP_ENTERED original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_SECOND_REGISTRATION_GROUP_ENTERED original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_FIRST_REGISTRATION_GROUP_READY '):
             globals_ = (0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048,
@@ -2132,7 +2117,7 @@ def main():
             visited.update(verify_global_checkpoint(
                 line, 'winmain-first-registration-group-ready',
                 'WinMain first registration group return', globals_))
-            print('STARTUP_WINMAIN_FIRST_REGISTRATION_GROUP_READY original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_FIRST_REGISTRATION_GROUP_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_NAMED_REGISTRATION_BATCH_READY '):
             globals_ = (0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048,
@@ -2143,7 +2128,7 @@ def main():
             visited.update(verify_global_checkpoint(
                 line, 'winmain-named-registration-batch',
                 'WinMain named registration batch', globals_))
-            print('STARTUP_WINMAIN_NAMED_REGISTRATION_BATCH_READY original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_NAMED_REGISTRATION_BATCH_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_TENTH_REGISTRATION_BATCH_READY '):
             globals_ = (0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048,
@@ -2154,7 +2139,7 @@ def main():
             visited.update(verify_global_checkpoint(
                 line, 'winmain-tenth-registration-batch',
                 'WinMain tenth registration batch', globals_))
-            print('STARTUP_WINMAIN_TENTH_REGISTRATION_BATCH_READY original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_TENTH_REGISTRATION_BATCH_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_TENTH_REGISTRATION_GROUP_ENTERED '):
             globals_ = (0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048,
@@ -2165,7 +2150,7 @@ def main():
             visited.update(verify_global_checkpoint(
                 line, 'winmain-tenth-registration-group',
                 'WinMain tenth registration group entry', globals_))
-            print('STARTUP_WINMAIN_TENTH_REGISTRATION_GROUP_ENTERED original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_TENTH_REGISTRATION_GROUP_ENTERED original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_NINTH_REGISTRATION_BATCH_READY '):
             globals_ = (0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048,
@@ -2176,7 +2161,7 @@ def main():
             visited.update(verify_pointer_checkpoint(
                 line, 'winmain-ninth-registration-batch',
                 'WinMain ninth registration batch', globals_, ((4, 0x40),)))
-            print('STARTUP_WINMAIN_NINTH_REGISTRATION_BATCH_READY original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_NINTH_REGISTRATION_BATCH_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_NINTH_REGISTRATION_GROUP_ENTERED '):
             globals_ = (0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048,
@@ -2187,7 +2172,7 @@ def main():
             visited.update(verify_pointer_checkpoint(
                 line, 'winmain-ninth-registration-group',
                 'WinMain ninth registration group entry', globals_, ((4, 0x40),)))
-            print('STARTUP_WINMAIN_NINTH_REGISTRATION_GROUP_ENTERED original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_NINTH_REGISTRATION_GROUP_ENTERED original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_EIGHTH_REGISTRATION_BATCH_READY '):
             globals_ = (0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048,
@@ -2198,7 +2183,7 @@ def main():
             visited.update(verify_pointer_checkpoint(
                 line, 'winmain-eighth-registration-batch',
                 'WinMain eighth registration batch', globals_, ((4, 0x40),)))
-            print('STARTUP_WINMAIN_EIGHTH_REGISTRATION_BATCH_READY original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_EIGHTH_REGISTRATION_BATCH_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_EIGHTH_DESCRIPTOR_BATCH_READY '):
             globals_ = (0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048,
@@ -2209,7 +2194,7 @@ def main():
             visited.update(verify_global_checkpoint(
                 line, 'winmain-eighth-descriptor-batch',
                 'WinMain eighth descriptor batch', globals_))
-            print('STARTUP_WINMAIN_EIGHTH_DESCRIPTOR_BATCH_READY original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_EIGHTH_DESCRIPTOR_BATCH_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_EIGHTH_REGISTRATION_GROUP_ENTERED '):
             globals_ = (0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048,
@@ -2220,7 +2205,7 @@ def main():
             visited.update(verify_pointer_checkpoint(
                 line, 'winmain-eighth-registration-group',
                 'WinMain eighth registration group entry', globals_, ((4, 0x40),)))
-            print('STARTUP_WINMAIN_EIGHTH_REGISTRATION_GROUP_ENTERED original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_EIGHTH_REGISTRATION_GROUP_ENTERED original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_SEVENTH_REGISTRATION_BATCH_READY '):
             globals_ = (0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048,
@@ -2231,7 +2216,7 @@ def main():
             visited.update(verify_pointer_checkpoint(
                 line, 'winmain-seventh-registration-batch',
                 'WinMain seventh registration batch', globals_, ((4, 0x40),)))
-            print('STARTUP_WINMAIN_SEVENTH_REGISTRATION_BATCH_READY original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_SEVENTH_REGISTRATION_BATCH_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_LINKED_VECTOR_GROWTH_READY '):
             globals_ = (0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048,
@@ -2242,7 +2227,7 @@ def main():
             visited.update(verify_global_checkpoint(
                 line, 'winmain-linked-vector-growth-ready',
                 'WinMain linked-vector growth result', globals_))
-            print('STARTUP_WINMAIN_LINKED_VECTOR_GROWTH_READY original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_LINKED_VECTOR_GROWTH_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_LINKED_VECTOR_GROWTH_ENTERED '):
             globals_ = (0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048,
@@ -2253,7 +2238,7 @@ def main():
             visited.update(verify_global_checkpoint(
                 line, 'winmain-linked-vector-growth',
                 'WinMain linked-vector growth entry', globals_))
-            print('STARTUP_WINMAIN_LINKED_VECTOR_GROWTH_ENTERED original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_LINKED_VECTOR_GROWTH_ENTERED original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_JOB_VECTORS_READY '):
             globals_ = (0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048,
@@ -2263,7 +2248,7 @@ def main():
                         0x131c7b0, 0x131c7b4, 0x131c7b8)
             visited.update(verify_global_checkpoint(
                 line, 'winmain-job-vectors', 'WinMain job vectors', globals_))
-            print('STARTUP_WINMAIN_JOB_VECTORS_READY original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_JOB_VECTORS_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_JOB_VECTOR_GROWTH_ENTERED '):
             globals_ = (0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048,
@@ -2275,7 +2260,7 @@ def main():
                 line, 'winmain-job-vector-growth',
                 'WinMain job-vector growth entry', globals_,
                 ((0, 0x10),), ('args',)))
-            print('STARTUP_WINMAIN_JOB_VECTOR_GROWTH_ENTERED original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_JOB_VECTOR_GROWTH_ENTERED original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_SIXTH_REGISTRATION_BATCH_READY '):
             globals_ = (0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048,
@@ -2285,7 +2270,7 @@ def main():
             visited.update(verify_pointer_checkpoint(
                 line, 'winmain-sixth-registration-batch',
                 'WinMain sixth registration batch', globals_, ((4, 0x40),)))
-            print('STARTUP_WINMAIN_SIXTH_REGISTRATION_BATCH_READY original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_SIXTH_REGISTRATION_BATCH_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_FIFTH_REGISTRATION_BATCH_READY '):
             globals_ = (0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048,
@@ -2295,7 +2280,7 @@ def main():
             visited.update(verify_pointer_checkpoint(
                 line, 'winmain-fifth-registration-batch',
                 'WinMain fifth registration batch', globals_, ((4, 0x40),)))
-            print('STARTUP_WINMAIN_FIFTH_REGISTRATION_BATCH_READY original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_FIFTH_REGISTRATION_BATCH_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_PAIRED_VECTOR_GROWTH_ENTERED '):
             globals_ = (0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048,
@@ -2306,7 +2291,7 @@ def main():
                 line, 'winmain-paired-vector-growth',
                 'WinMain paired-vector growth entry', globals_,
                 ((0, 0x10),), ('args',)))
-            print('STARTUP_WINMAIN_PAIRED_VECTOR_GROWTH_ENTERED original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_PAIRED_VECTOR_GROWTH_ENTERED original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_FOURTH_DESCRIPTOR_BATCH_READY '):
             globals_ = (0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048,
@@ -2316,7 +2301,7 @@ def main():
             visited.update(verify_pointer_checkpoint(
                 line, 'winmain-fourth-descriptor-batch',
                 'WinMain fourth descriptor batch', globals_, ((4, 0x40),)))
-            print('STARTUP_WINMAIN_FOURTH_DESCRIPTOR_BATCH_READY original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_FOURTH_DESCRIPTOR_BATCH_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_THIRD_DESCRIPTOR_BATCH_READY '):
             globals_ = (0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048,
@@ -2326,7 +2311,7 @@ def main():
             visited.update(verify_pointer_checkpoint(
                 line, 'winmain-third-descriptor-batch',
                 'WinMain third descriptor batch', globals_, ((4, 0x40),)))
-            print('STARTUP_WINMAIN_THIRD_DESCRIPTOR_BATCH_READY original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_THIRD_DESCRIPTOR_BATCH_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_SECOND_DESCRIPTOR_BATCH_READY '):
             globals_ = (0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048,
@@ -2336,7 +2321,7 @@ def main():
             visited.update(verify_pointer_checkpoint(
                 line, 'winmain-second-descriptor-batch',
                 'WinMain second descriptor batch', globals_, ((4, 0x40),)))
-            print('STARTUP_WINMAIN_SECOND_DESCRIPTOR_BATCH_READY original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_SECOND_DESCRIPTOR_BATCH_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_FIRST_DESCRIPTOR_BATCH_READY '):
             globals_ = (0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048,
@@ -2346,7 +2331,7 @@ def main():
             visited.update(verify_global_checkpoint(
                 line, 'winmain-first-descriptor-batch',
                 'WinMain first descriptor batch', globals_))
-            print('STARTUP_WINMAIN_FIRST_DESCRIPTOR_BATCH_READY original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_FIRST_DESCRIPTOR_BATCH_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_SECOND_DESCRIPTOR_ENTERED '):
             globals_ = (0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048,
@@ -2355,7 +2340,7 @@ def main():
                         0x131a908)
             visited.update(verify_global_checkpoint(
                 line, 'winmain-second-descriptor', 'WinMain second descriptor entry', globals_))
-            print('STARTUP_WINMAIN_SECOND_DESCRIPTOR_ENTERED original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_SECOND_DESCRIPTOR_ENTERED original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_REGISTRY_GROWTH_ENTERED '):
             globals_ = (0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048,
@@ -2365,7 +2350,7 @@ def main():
             visited.update(verify_global_checkpoint(
                 line, 'winmain-registry-growth', 'WinMain registry growth entry',
                 globals_, ((0, 0x10),), ('args',)))
-            print('STARTUP_WINMAIN_REGISTRY_GROWTH_ENTERED original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_REGISTRY_GROWTH_ENTERED original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_FIRST_DESCRIPTOR_REGISTERED '):
             globals_ = (0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048,
@@ -2376,7 +2361,7 @@ def main():
                 line, 'winmain-first-descriptor-register',
                 'WinMain first descriptor registration', globals_,
                 ((0, 0x10),), ('args',)))
-            print('STARTUP_WINMAIN_FIRST_DESCRIPTOR_REGISTERED original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_FIRST_DESCRIPTOR_REGISTERED original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_FIRST_DESCRIPTOR_ENTERED '):
             globals_ = (0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048,
@@ -2385,7 +2370,7 @@ def main():
                         0x131a908)
             visited.update(verify_global_checkpoint(
                 line, 'winmain-first-descriptor', 'WinMain first descriptor entry', globals_))
-            print('STARTUP_WINMAIN_FIRST_DESCRIPTOR_ENTERED original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_FIRST_DESCRIPTOR_ENTERED original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_REGISTRY_LIST_ENTERED '):
             globals_ = (0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048,
@@ -2394,7 +2379,7 @@ def main():
                         0x131a908)
             visited.update(verify_global_checkpoint(
                 line, 'winmain-registry-list', 'WinMain registry-list entry', globals_))
-            print('STARTUP_WINMAIN_REGISTRY_LIST_ENTERED original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_REGISTRY_LIST_ENTERED original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_REGISTRY_HELPER_ENTERED '):
             globals_ = (0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048,
@@ -2403,7 +2388,7 @@ def main():
             visited.update(verify_pointer_checkpoint(
                 line, 'winmain-registry-helper', 'WinMain registry-helper entry',
                 globals_, ((4, 0x40),)))
-            print('STARTUP_WINMAIN_REGISTRY_HELPER_ENTERED original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_REGISTRY_HELPER_ENTERED original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_FIRST_REGISTRATION_CHILD_ENTERED '):
             globals_ = (0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048,
@@ -2412,7 +2397,7 @@ def main():
             visited.update(verify_pointer_checkpoint(
                 line, 'winmain-first-registration-child',
                 'WinMain first registration-child entry', globals_, ((4, 0x40),)))
-            print('STARTUP_WINMAIN_FIRST_REGISTRATION_CHILD_ENTERED original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_FIRST_REGISTRATION_CHILD_ENTERED original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_FIRST_REGISTRATION_GROUP_ENTERED '):
             globals_ = (0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048,
@@ -2421,7 +2406,7 @@ def main():
             visited.update(verify_pointer_checkpoint(
                 line, 'winmain-first-registration-group',
                 'WinMain first registration-group entry', globals_, ((4, 0x40),)))
-            print('STARTUP_WINMAIN_FIRST_REGISTRATION_GROUP_ENTERED original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_FIRST_REGISTRATION_GROUP_ENTERED original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_FIRST_SUBSYSTEM_ENTERED '):
             globals_ = (0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048,
@@ -2430,7 +2415,7 @@ def main():
             visited.update(verify_pointer_checkpoint(
                 line, 'winmain-first-subsystem', 'WinMain first-subsystem entry',
                 globals_, ((4, 0x40),)))
-            print('STARTUP_WINMAIN_FIRST_SUBSYSTEM_ENTERED original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_FIRST_SUBSYSTEM_ENTERED original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_SUBSYSTEM_TABLE_ENTERED '):
             globals_ = (0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048,
@@ -2438,7 +2423,7 @@ def main():
             visited.update(verify_pointer_checkpoint(
                 line, 'winmain-subsystem-table', 'WinMain subsystem-table entry',
                 globals_, ((4, 0x40),)))
-            print('STARTUP_WINMAIN_SUBSYSTEM_TABLE_ENTERED original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_SUBSYSTEM_TABLE_ENTERED original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_COMMAND_LINE_READY '):
             globals_ = (0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048,
@@ -2446,43 +2431,43 @@ def main():
             visited.update(verify_global_checkpoint(
                 line, 'winmain-command-line', 'WinMain command-line string initialization', globals_,
                 ((0x54, 0x20),), ('local54',)))
-            print('STARTUP_WINMAIN_COMMAND_LINE_READY original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_COMMAND_LINE_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_CLOCK_READY '):
             globals_ = (0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048,
                         0x128d438, 0x1317f08, 0x1316960, 0x1316964, 0x1316968, 0x128cb34)
             visited.update(verify_global_checkpoint(
                 line, 'winmain-clock', 'WinMain clock initialization', globals_))
-            print('STARTUP_WINMAIN_CLOCK_READY original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_CLOCK_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_TIMER_READY '):
             globals_ = (0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048, 0x128d438, 0x1317f08)
             visited.update(verify_global_checkpoint(
                 line, 'winmain-timer', 'WinMain timer initialization', globals_))
-            print('STARTUP_WINMAIN_TIMER_READY original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_TIMER_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_HANDLERS_READY '):
             globals_ = (0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048, 0x128d438, 0x1317f08)
             visited.update(verify_global_checkpoint(
                 line, 'winmain-handlers', 'WinMain handler initialization', globals_))
-            print('STARTUP_WINMAIN_HANDLERS_READY original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_HANDLERS_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_MODULE_READY '):
             visited.update(verify_global_checkpoint(
                 line, 'winmain-module', 'WinMain module-handle initialization', (0x134e354,)))
-            print('STARTUP_WINMAIN_MODULE_READY original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_MODULE_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINMAIN_ENTERED '):
             visited.update(verify_continuous_checkpoint(line, 'winmain', 'WinMain entry'))
-            print('STARTUP_WINMAIN_ENTERED original-x86=MATCH')
+            messages.append('STARTUP_WINMAIN_ENTERED original-x86=MATCH')
             continue
         if line.startswith('STARTUP_WINCMDLN_RETURNED '):
             visited.update(verify_continuous_checkpoint(line, 'wincmdln', '__wincmdln'))
-            print('STARTUP_WINCMDLN_RETURNED original-x86=MATCH')
+            messages.append('STARTUP_WINCMDLN_RETURNED original-x86=MATCH')
             continue
         if line.startswith('STARTUP_CINIT_RETURNED '):
             visited.update(verify_continuous_checkpoint(line, 'post-cinit', 'post-__cinit'))
-            print('STARTUP_CINIT_RETURNED original-x86=MATCH')
+            messages.append('STARTUP_CINIT_RETURNED original-x86=MATCH')
             continue
         if (line.startswith('STARTUP_CONSTRUCTOR_') and '_READY ' in line
                 and int(line.split('_')[2]) in BATCHED_CONSTRUCTOR_CHECKPOINTS):
@@ -2529,308 +2514,308 @@ def main():
                         raise RuntimeError(f'constructor batch {number} first divergence: {name}[{offset}] actual={actual_item} original={expected_item}')
                     raise RuntimeError(f'constructor batch {number} first divergence: {name} actual={actual_value} original={expected_value}')
                 raise RuntimeError(f'constructor batch {number} mismatch')
-            visited.update(trace); batched_constructor_cases += 1; print(f'STARTUP_CONSTRUCTOR_{number:03}_READY original-x86=MATCH'); continue
+            visited.update(trace); counts['batched_constructor_cases'] += 1; messages.append(f'STARTUP_CONSTRUCTOR_{number:03}_READY original-x86=MATCH'); continue
         if line.startswith('STARTUP_CONSTRUCTOR_455_READY '):
             fields = dict(item.split('=') for item in line.split()[1:]); stop = int(fields['stop'], 16)
             expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, constructor_four_hundred_fifty_five_case=True)
             actual = tuple(int(fields[key],16) for key in ('stack','frame','eax','next')) + (fields['state'], fields['heap'], fields['callbacks'], [int(x,16) for x in fields['calls'].split(',') if x])
             if actual != expected: raise RuntimeError(f'constructor four-hundred-fifty-five mismatch: actual={actual}; original={expected}')
-            visited.update(trace); constructor_four_hundred_fifty_five_cases += 1; print('STARTUP_CONSTRUCTOR_455_READY original-x86=MATCH'); continue
+            visited.update(trace); counts['constructor_four_hundred_fifty_five_cases'] += 1; messages.append('STARTUP_CONSTRUCTOR_455_READY original-x86=MATCH'); continue
         if line.startswith('STARTUP_CONSTRUCTOR_454_READY '):
             fields = dict(item.split('=') for item in line.split()[1:]); stop = int(fields['stop'], 16)
             expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, constructor_four_hundred_fifty_four_case=True)
             actual = tuple(int(fields[key],16) for key in ('stack','frame','eax','next')) + (fields['state'], fields['heap'], fields['callbacks'], [int(x,16) for x in fields['calls'].split(',') if x])
             if actual != expected: raise RuntimeError(f'constructor four-hundred-fifty-four mismatch: actual={actual}; original={expected}')
-            visited.update(trace); constructor_four_hundred_fifty_four_cases += 1; print('STARTUP_CONSTRUCTOR_454_READY original-x86=MATCH'); continue
+            visited.update(trace); counts['constructor_four_hundred_fifty_four_cases'] += 1; messages.append('STARTUP_CONSTRUCTOR_454_READY original-x86=MATCH'); continue
         if line.startswith('STARTUP_CONSTRUCTOR_416_READY '):
             fields = dict(item.split('=') for item in line.split()[1:]); stop = int(fields['stop'], 16)
             expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, constructor_four_hundred_sixteen_case=True)
             actual = tuple(int(fields[key],16) for key in ('stack','frame','eax','next')) + (fields['state'], fields['heap'], fields['callbacks'], [int(x,16) for x in fields['calls'].split(',') if x])
             if actual != expected: raise RuntimeError(f'constructor four-hundred-sixteen mismatch: actual={actual}; original={expected}')
-            visited.update(trace); constructor_four_hundred_sixteen_cases += 1; print('STARTUP_CONSTRUCTOR_416_READY original-x86=MATCH'); continue
+            visited.update(trace); counts['constructor_four_hundred_sixteen_cases'] += 1; messages.append('STARTUP_CONSTRUCTOR_416_READY original-x86=MATCH'); continue
         if line.startswith('STARTUP_CONSTRUCTOR_401_READY '):
             fields = dict(item.split('=') for item in line.split()[1:]); stop = int(fields['stop'], 16)
             expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, constructor_four_hundred_one_case=True)
             actual = tuple(int(fields[key],16) for key in ('stack','frame','eax','next')) + (fields['state'], fields['heap'], fields['callbacks'], [int(x,16) for x in fields['calls'].split(',') if x])
             if actual != expected: raise RuntimeError(f'constructor four-hundred-one mismatch: actual={actual}; original={expected}')
-            visited.update(trace); constructor_four_hundred_one_cases += 1; print('STARTUP_CONSTRUCTOR_401_READY original-x86=MATCH'); continue
+            visited.update(trace); counts['constructor_four_hundred_one_cases'] += 1; messages.append('STARTUP_CONSTRUCTOR_401_READY original-x86=MATCH'); continue
         if line.startswith('STARTUP_CONSTRUCTOR_400_READY '):
             fields = dict(item.split('=') for item in line.split()[1:]); stop = int(fields['stop'], 16)
             expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, constructor_four_hundred_case=True)
             actual = tuple(int(fields[key],16) for key in ('stack','frame','eax','next')) + (fields['state'], fields['heap'], fields['callbacks'], [int(x,16) for x in fields['calls'].split(',') if x])
             if actual != expected: raise RuntimeError(f'constructor four-hundred mismatch: actual={actual}; original={expected}')
-            visited.update(trace); constructor_four_hundred_cases += 1; print('STARTUP_CONSTRUCTOR_400_READY original-x86=MATCH'); continue
+            visited.update(trace); counts['constructor_four_hundred_cases'] += 1; messages.append('STARTUP_CONSTRUCTOR_400_READY original-x86=MATCH'); continue
         if line.startswith('STARTUP_CONSTRUCTOR_388_READY '):
             fields = dict(item.split('=') for item in line.split()[1:]); stop = int(fields['stop'], 16)
             expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, constructor_three_hundred_eighty_eight_case=True)
             actual = tuple(int(fields[key],16) for key in ('stack','frame','eax','next')) + (fields['state'], fields['heap'], fields['callbacks'], [int(x,16) for x in fields['calls'].split(',') if x])
             if actual != expected: raise RuntimeError(f'constructor three-hundred-eighty-eight mismatch: actual={actual}; original={expected}')
-            visited.update(trace); constructor_three_hundred_eighty_eight_cases += 1; print('STARTUP_CONSTRUCTOR_388_READY original-x86=MATCH'); continue
+            visited.update(trace); counts['constructor_three_hundred_eighty_eight_cases'] += 1; messages.append('STARTUP_CONSTRUCTOR_388_READY original-x86=MATCH'); continue
         if line.startswith('STARTUP_CONSTRUCTOR_354_READY '):
             fields = dict(item.split('=') for item in line.split()[1:]); stop = int(fields['stop'], 16)
             expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, constructor_three_hundred_fifty_four_case=True)
             actual = tuple(int(fields[key],16) for key in ('stack','frame','eax','next')) + (fields['state'], fields['heap'], fields['callbacks'], [int(x,16) for x in fields['calls'].split(',') if x])
             if actual != expected: raise RuntimeError(f'constructor three-hundred-fifty-four mismatch: actual={actual}; original={expected}')
-            visited.update(trace); constructor_three_hundred_fifty_four_cases += 1; print('STARTUP_CONSTRUCTOR_354_READY original-x86=MATCH'); continue
+            visited.update(trace); counts['constructor_three_hundred_fifty_four_cases'] += 1; messages.append('STARTUP_CONSTRUCTOR_354_READY original-x86=MATCH'); continue
         if line.startswith('STARTUP_CONSTRUCTOR_345_READY '):
             fields = dict(item.split('=') for item in line.split()[1:]); stop = int(fields['stop'], 16)
             expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, constructor_three_hundred_forty_five_case=True)
             actual = tuple(int(fields[key],16) for key in ('stack','frame','eax','next')) + (fields['state'], fields['heap'], fields['callbacks'], [int(x,16) for x in fields['calls'].split(',') if x])
             if actual != expected: raise RuntimeError(f'constructor three-hundred-forty-five mismatch: actual={actual}; original={expected}')
-            visited.update(trace); constructor_three_hundred_forty_five_cases += 1; print('STARTUP_CONSTRUCTOR_345_READY original-x86=MATCH'); continue
+            visited.update(trace); counts['constructor_three_hundred_forty_five_cases'] += 1; messages.append('STARTUP_CONSTRUCTOR_345_READY original-x86=MATCH'); continue
         if line.startswith('STARTUP_CONSTRUCTOR_340_READY '):
             fields = dict(item.split('=') for item in line.split()[1:]); stop = int(fields['stop'], 16)
             expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, constructor_three_hundred_forty_case=True)
             actual = tuple(int(fields[key],16) for key in ('stack','frame','eax','next')) + (fields['state'], fields['heap'], fields['callbacks'], [int(x,16) for x in fields['calls'].split(',') if x])
             if actual != expected: raise RuntimeError(f'constructor three-hundred-forty mismatch: actual={actual}; original={expected}')
-            visited.update(trace); constructor_three_hundred_forty_cases += 1; print('STARTUP_CONSTRUCTOR_340_READY original-x86=MATCH'); continue
+            visited.update(trace); counts['constructor_three_hundred_forty_cases'] += 1; messages.append('STARTUP_CONSTRUCTOR_340_READY original-x86=MATCH'); continue
         if line.startswith('STARTUP_CONSTRUCTOR_336_READY '):
             fields = dict(item.split('=') for item in line.split()[1:]); stop = int(fields['stop'], 16)
             expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, constructor_three_hundred_thirty_six_case=True)
             actual = tuple(int(fields[key],16) for key in ('stack','frame','eax','next')) + (fields['state'], fields['heap'], fields['callbacks'], [int(x,16) for x in fields['calls'].split(',') if x])
             if actual != expected: raise RuntimeError(f'constructor three-hundred-thirty-six mismatch: actual={actual}; original={expected}')
-            visited.update(trace); constructor_three_hundred_thirty_six_cases += 1; print('STARTUP_CONSTRUCTOR_336_READY original-x86=MATCH'); continue
+            visited.update(trace); counts['constructor_three_hundred_thirty_six_cases'] += 1; messages.append('STARTUP_CONSTRUCTOR_336_READY original-x86=MATCH'); continue
         if line.startswith('STARTUP_CONSTRUCTOR_326_READY '):
             fields = dict(item.split('=') for item in line.split()[1:]); stop = int(fields['stop'], 16)
             expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, constructor_three_hundred_twenty_six_case=True)
             actual = tuple(int(fields[key],16) for key in ('stack','frame','eax')) + (fields['state'], fields['callbacks'], [int(x,16) for x in fields['calls'].split(',') if x])
             if actual != expected: raise RuntimeError(f'constructor three-hundred-twenty-six mismatch: actual={actual}; original={expected}')
-            visited.update(trace); constructor_three_hundred_twenty_six_cases += 1; print('STARTUP_CONSTRUCTOR_326_READY original-x86=MATCH'); continue
+            visited.update(trace); counts['constructor_three_hundred_twenty_six_cases'] += 1; messages.append('STARTUP_CONSTRUCTOR_326_READY original-x86=MATCH'); continue
         if line.startswith('STARTUP_CONSTRUCTOR_321_READY '):
             fields = dict(item.split('=') for item in line.split()[1:]); stop = int(fields['stop'], 16)
             expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, constructor_three_hundred_twenty_one_case=True)
             actual = tuple(int(fields[key],16) for key in ('stack','frame','eax','next')) + (fields['state'], fields['heap'], fields['callbacks'], [int(x,16) for x in fields['calls'].split(',') if x])
             if actual != expected: raise RuntimeError(f'constructor three-hundred-twenty-one mismatch: actual={actual}; original={expected}')
-            visited.update(trace); constructor_three_hundred_twenty_one_cases += 1; print('STARTUP_CONSTRUCTOR_321_READY original-x86=MATCH'); continue
+            visited.update(trace); counts['constructor_three_hundred_twenty_one_cases'] += 1; messages.append('STARTUP_CONSTRUCTOR_321_READY original-x86=MATCH'); continue
         if line.startswith('STARTUP_CONSTRUCTOR_305_READY '):
             fields = dict(item.split('=') for item in line.split()[1:]); stop = int(fields['stop'], 16)
             expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, constructor_three_hundred_five_case=True)
             actual = tuple(int(fields[key],16) for key in ('stack','frame','eax','next')) + (fields['state'], fields['heap'], fields['callbacks'], [int(x,16) for x in fields['calls'].split(',') if x])
             if actual != expected: raise RuntimeError(f'constructor three-hundred-five mismatch: actual={actual}; original={expected}')
-            visited.update(trace); constructor_three_hundred_five_cases += 1; print('STARTUP_CONSTRUCTOR_305_READY original-x86=MATCH'); continue
+            visited.update(trace); counts['constructor_three_hundred_five_cases'] += 1; messages.append('STARTUP_CONSTRUCTOR_305_READY original-x86=MATCH'); continue
         if line.startswith('STARTUP_CONSTRUCTOR_284_READY '):
             fields = dict(item.split('=') for item in line.split()[1:]); stop = int(fields['stop'], 16)
             expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, constructor_two_hundred_eighty_four_case=True)
             actual = tuple(int(fields[key],16) for key in ('stack','frame','eax','next','registry_object')) + ([int(x,16) for x in fields['registry'].split(',')], fields['registry_data'], fields['state'], fields['heap'], fields['callbacks'], [int(x,16) for x in fields['calls'].split(',') if x])
             if actual != expected: raise RuntimeError(f'constructor two-hundred-eighty-four mismatch: actual={actual}; original={expected}')
-            visited.update(trace); constructor_two_hundred_eighty_four_cases += 1; print('STARTUP_CONSTRUCTOR_284_READY original-x86=MATCH'); continue
+            visited.update(trace); counts['constructor_two_hundred_eighty_four_cases'] += 1; messages.append('STARTUP_CONSTRUCTOR_284_READY original-x86=MATCH'); continue
         if line.startswith('STARTUP_CONSTRUCTOR_268_READY '):
             fields = dict(item.split('=') for item in line.split()[1:]); stop = int(fields['stop'], 16)
             expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, constructor_two_hundred_sixty_eight_case=True)
             actual = tuple(int(fields[key],16) for key in ('stack','frame','eax','next')) + ([int(x,16) for x in fields['registry'].split(',')], fields['state'], fields['heap'], fields['callbacks'], [int(x,16) for x in fields['calls'].split(',') if x])
             if actual != expected: raise RuntimeError(f'constructor two-hundred-sixty-eight mismatch: actual={actual}; original={expected}')
-            visited.update(trace); constructor_two_hundred_sixty_eight_cases += 1; print('STARTUP_CONSTRUCTOR_268_READY original-x86=MATCH'); continue
+            visited.update(trace); counts['constructor_two_hundred_sixty_eight_cases'] += 1; messages.append('STARTUP_CONSTRUCTOR_268_READY original-x86=MATCH'); continue
         if line.startswith('STARTUP_CONSTRUCTOR_267_READY '):
             fields = dict(item.split('=') for item in line.split()[1:]); stop = int(fields['stop'], 16)
             expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, constructor_two_hundred_sixty_seven_case=True)
             actual = tuple(int(fields[key],16) for key in ('stack','frame','eax')) + (fields['state'], fields['callbacks'], [int(x,16) for x in fields['calls'].split(',') if x])
             if actual != expected: raise RuntimeError(f'constructor two-hundred-sixty-seven mismatch: actual={actual}; original={expected}')
-            visited.update(trace); constructor_two_hundred_sixty_seven_cases += 1; print('STARTUP_CONSTRUCTOR_267_READY original-x86=MATCH'); continue
+            visited.update(trace); counts['constructor_two_hundred_sixty_seven_cases'] += 1; messages.append('STARTUP_CONSTRUCTOR_267_READY original-x86=MATCH'); continue
         if line.startswith('STARTUP_CONSTRUCTOR_233_READY '):
             fields = dict(item.split('=') for item in line.split()[1:]); stop = int(fields['stop'], 16)
             expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, constructor_two_hundred_thirty_three_case=True)
             actual = tuple(int(fields[key],16) for key in ('stack','frame','eax')) + (fields['state'], fields['callbacks'], [int(x,16) for x in fields['calls'].split(',') if x])
             if actual != expected: raise RuntimeError(f'constructor two-hundred-thirty-three mismatch: actual={actual}; original={expected}')
-            visited.update(trace); constructor_two_hundred_thirty_three_cases += 1; print('STARTUP_CONSTRUCTOR_233_READY original-x86=MATCH'); continue
+            visited.update(trace); counts['constructor_two_hundred_thirty_three_cases'] += 1; messages.append('STARTUP_CONSTRUCTOR_233_READY original-x86=MATCH'); continue
         if line.startswith('STARTUP_CONSTRUCTOR_229_READY '):
             fields = dict(item.split('=') for item in line.split()[1:]); stop = int(fields['stop'], 16)
             expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, constructor_two_hundred_twenty_nine_case=True)
             actual = tuple(int(fields[key],16) for key in ('stack','frame','eax')) + (fields['state'], fields['callbacks'], [int(x,16) for x in fields['calls'].split(',') if x])
             if actual != expected: raise RuntimeError(f'constructor two-hundred-twenty-nine mismatch: actual={actual}; original={expected}')
-            visited.update(trace); constructor_two_hundred_twenty_nine_cases += 1; print('STARTUP_CONSTRUCTOR_229_READY original-x86=MATCH'); continue
+            visited.update(trace); counts['constructor_two_hundred_twenty_nine_cases'] += 1; messages.append('STARTUP_CONSTRUCTOR_229_READY original-x86=MATCH'); continue
         if line.startswith('STARTUP_CONSTRUCTOR_187_READY '):
             fields = dict(item.split('=') for item in line.split()[1:]); stop = int(fields['stop'], 16)
             expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, constructor_one_hundred_eighty_seven_case=True)
             actual = tuple(int(fields[key],16) for key in ('stack','frame','eax')) + (fields['state'], fields['callbacks'], [int(x,16) for x in fields['calls'].split(',') if x])
             if actual != expected: raise RuntimeError(f'constructor one-hundred-eighty-seven mismatch: actual={actual}; original={expected}')
-            visited.update(trace); constructor_one_hundred_eighty_seven_cases += 1; print('STARTUP_CONSTRUCTOR_187_READY original-x86=MATCH'); continue
+            visited.update(trace); counts['constructor_one_hundred_eighty_seven_cases'] += 1; messages.append('STARTUP_CONSTRUCTOR_187_READY original-x86=MATCH'); continue
         if line.startswith('STARTUP_CONSTRUCTOR_185_READY '):
             fields = dict(item.split('=') for item in line.split()[1:]); stop = int(fields['stop'], 16)
             expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, constructor_one_hundred_eighty_five_case=True)
             actual = tuple(int(fields[key],16) for key in ('stack','frame','eax','next')) + (fields['state'], fields['heap'], fields['callbacks'], [int(x,16) for x in fields['calls'].split(',') if x])
             if actual != expected: raise RuntimeError(f'constructor one-hundred-eighty-five mismatch: actual={actual}; original={expected}')
-            visited.update(trace); constructor_one_hundred_eighty_five_cases += 1; print('STARTUP_CONSTRUCTOR_185_READY original-x86=MATCH'); continue
+            visited.update(trace); counts['constructor_one_hundred_eighty_five_cases'] += 1; messages.append('STARTUP_CONSTRUCTOR_185_READY original-x86=MATCH'); continue
         if line.startswith('STARTUP_CONSTRUCTOR_178_READY '):
             fields = dict(item.split('=') for item in line.split()[1:]); stop = int(fields['stop'], 16)
             expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, constructor_one_hundred_seventy_eight_case=True)
             actual = tuple(int(fields[key],16) for key in ('stack','frame','eax')) + (fields['state'], fields['callbacks'], [int(x,16) for x in fields['calls'].split(',') if x])
             if actual != expected: raise RuntimeError(f'constructor one-hundred-seventy-eight mismatch: actual={actual}; original={expected}')
-            visited.update(trace); constructor_one_hundred_seventy_eight_cases += 1; print('STARTUP_CONSTRUCTOR_178_READY original-x86=MATCH'); continue
+            visited.update(trace); counts['constructor_one_hundred_seventy_eight_cases'] += 1; messages.append('STARTUP_CONSTRUCTOR_178_READY original-x86=MATCH'); continue
         if line.startswith('STARTUP_CONSTRUCTOR_168_READY '):
             fields = dict(item.split('=') for item in line.split()[1:]); stop = int(fields['stop'], 16)
             expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, constructor_one_hundred_sixty_eight_case=True)
             actual = tuple(int(fields[key],16) for key in ('stack','frame','eax','next')) + (fields['state'], fields['heap'], fields['callbacks'], [int(x,16) for x in fields['calls'].split(',') if x])
             if actual != expected: raise RuntimeError(f'constructor one-hundred-sixty-eight mismatch: actual={actual}; original={expected}')
-            visited.update(trace); constructor_one_hundred_sixty_eight_cases += 1; print('STARTUP_CONSTRUCTOR_168_READY original-x86=MATCH'); continue
+            visited.update(trace); counts['constructor_one_hundred_sixty_eight_cases'] += 1; messages.append('STARTUP_CONSTRUCTOR_168_READY original-x86=MATCH'); continue
         if line.startswith('STARTUP_CONSTRUCTOR_164_READY '):
             fields = dict(item.split('=') for item in line.split()[1:]); stop = int(fields['stop'], 16)
             expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, constructor_one_hundred_sixty_four_case=True)
             actual = tuple(int(fields[key],16) for key in ('stack','frame','eax')) + (fields['state'], fields['callbacks'], [int(x,16) for x in fields['calls'].split(',') if x])
             if actual != expected: raise RuntimeError(f'constructor one-hundred-sixty-four mismatch: actual={actual}; original={expected}')
-            visited.update(trace); constructor_one_hundred_sixty_four_cases += 1; print('STARTUP_CONSTRUCTOR_164_READY original-x86=MATCH'); continue
+            visited.update(trace); counts['constructor_one_hundred_sixty_four_cases'] += 1; messages.append('STARTUP_CONSTRUCTOR_164_READY original-x86=MATCH'); continue
         if line.startswith('STARTUP_CONSTRUCTOR_156_READY '):
             fields = dict(item.split('=') for item in line.split()[1:]); stop = int(fields['stop'], 16)
             expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, constructor_one_hundred_fifty_six_case=True)
             actual = tuple(int(fields[key],16) for key in ('stack','frame','eax','next')) + (fields['state'], fields['heap'], fields['callbacks'], [int(x,16) for x in fields['calls'].split(',') if x])
             if actual != expected: raise RuntimeError(f'constructor one-hundred-fifty-six mismatch: actual={actual}; original={expected}')
-            visited.update(trace); constructor_one_hundred_fifty_six_cases += 1; print('STARTUP_CONSTRUCTOR_156_READY original-x86=MATCH'); continue
+            visited.update(trace); counts['constructor_one_hundred_fifty_six_cases'] += 1; messages.append('STARTUP_CONSTRUCTOR_156_READY original-x86=MATCH'); continue
         if line.startswith('STARTUP_CONSTRUCTOR_154_READY '):
             fields = dict(item.split('=') for item in line.split()[1:]); stop = int(fields['stop'], 16)
             expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, constructor_one_hundred_fifty_four_case=True)
             actual = tuple(int(fields[key],16) for key in ('stack','frame','eax')) + (fields['state'], fields['callbacks'], [int(x,16) for x in fields['calls'].split(',') if x])
             if actual != expected: raise RuntimeError(f'constructor one-hundred-fifty-four mismatch: actual={actual}; original={expected}')
-            visited.update(trace); constructor_one_hundred_fifty_four_cases += 1; print('STARTUP_CONSTRUCTOR_154_READY original-x86=MATCH'); continue
+            visited.update(trace); counts['constructor_one_hundred_fifty_four_cases'] += 1; messages.append('STARTUP_CONSTRUCTOR_154_READY original-x86=MATCH'); continue
         if line.startswith('STARTUP_CONSTRUCTOR_150_READY '):
             fields = dict(item.split('=') for item in line.split()[1:]); stop = int(fields['stop'], 16); variant = int(fields['variant'])
             expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, constructor_one_hundred_fifty_case=variant+1)
             actual = tuple(int(fields[key],16) for key in ('stack','frame','eax','next')) + (fields['state'], fields['callbacks'], [int(x,16) for x in fields['calls'].split(',') if x])
             if actual != expected: raise RuntimeError(f'constructor one-hundred-fifty mismatch: actual={actual}; original={expected}')
-            visited.update(trace); constructor_one_hundred_fifty_cases += 1; print('STARTUP_CONSTRUCTOR_150_READY original-x86=MATCH'); continue
+            visited.update(trace); counts['constructor_one_hundred_fifty_cases'] += 1; messages.append('STARTUP_CONSTRUCTOR_150_READY original-x86=MATCH'); continue
         if line.startswith('STARTUP_CONSTRUCTOR_148_READY '):
             fields = dict(item.split('=') for item in line.split()[1:]); stop = int(fields['stop'], 16)
             expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, constructor_one_hundred_forty_eight_case=True)
             actual = tuple(int(fields[key],16) for key in ('stack','frame','eax','value')) + ([int(x,16) for x in fields['calls'].split(',') if x],)
             if actual != expected: raise RuntimeError(f'constructor one-hundred-forty-eight mismatch: actual={actual}; original={expected}')
-            visited.update(trace); constructor_one_hundred_forty_eight_cases += 1; print('STARTUP_CONSTRUCTOR_148_READY original-x86=MATCH'); continue
+            visited.update(trace); counts['constructor_one_hundred_forty_eight_cases'] += 1; messages.append('STARTUP_CONSTRUCTOR_148_READY original-x86=MATCH'); continue
         if line.startswith('STARTUP_CONSTRUCTOR_147_READY '):
             fields = dict(item.split('=') for item in line.split()[1:]); stop = int(fields['stop'], 16)
             expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, constructor_one_hundred_forty_seven_case=True)
             actual = tuple(int(fields[key],16) for key in ('stack','frame','eax','next')) + (fields['state'], fields['heap'], [int(x,16) for x in fields['calls'].split(',') if x])
             if actual != expected: raise RuntimeError(f'constructor one-hundred-forty-seven mismatch: actual={actual}; original={expected}')
-            visited.update(trace); constructor_one_hundred_forty_seven_cases += 1; print('STARTUP_CONSTRUCTOR_147_READY original-x86=MATCH'); continue
+            visited.update(trace); counts['constructor_one_hundred_forty_seven_cases'] += 1; messages.append('STARTUP_CONSTRUCTOR_147_READY original-x86=MATCH'); continue
         if line.startswith('STARTUP_CONSTRUCTOR_146_READY '):
             fields = dict(item.split('=') for item in line.split()[1:]); stop = int(fields['stop'], 16)
             expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, constructor_one_hundred_forty_six_case=True)
             actual = tuple(int(fields[key],16) for key in ('stack','frame','eax','next')) + (fields['state'], fields['heap'], [int(x,16) for x in fields['calls'].split(',') if x])
             if actual != expected: raise RuntimeError(f'constructor one-hundred-forty-six mismatch: actual={actual}; original={expected}')
-            visited.update(trace); constructor_one_hundred_forty_six_cases += 1; print('STARTUP_CONSTRUCTOR_146_READY original-x86=MATCH'); continue
+            visited.update(trace); counts['constructor_one_hundred_forty_six_cases'] += 1; messages.append('STARTUP_CONSTRUCTOR_146_READY original-x86=MATCH'); continue
         if line.startswith('STARTUP_CONSTRUCTOR_145_READY '):
             fields = dict(item.split('=') for item in line.split()[1:]); stop = int(fields['stop'], 16)
             expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, constructor_one_hundred_forty_five_case=True)
             actual = tuple(int(fields[key],16) for key in ('stack','frame','eax')) + (fields['state'], [int(x,16) for x in fields['calls'].split(',') if x])
             if actual != expected: raise RuntimeError(f'constructor one-hundred-forty-five mismatch: actual={actual}; original={expected}')
-            visited.update(trace); constructor_one_hundred_forty_five_cases += 1; print('STARTUP_CONSTRUCTOR_145_READY original-x86=MATCH'); continue
+            visited.update(trace); counts['constructor_one_hundred_forty_five_cases'] += 1; messages.append('STARTUP_CONSTRUCTOR_145_READY original-x86=MATCH'); continue
         if line.startswith('STARTUP_CONSTRUCTOR_144_READY '):
             fields = dict(item.split('=') for item in line.split()[1:]); stop = int(fields['stop'], 16); variant = int(fields['variant'])
             expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, constructor_one_hundred_forty_four_case=variant+1)
             actual = tuple(int(fields[key],16) for key in ('stack','frame','eax','next')) + (fields['state'], fields['callbacks'], [int(x,16) for x in fields['calls'].split(',') if x])
             if actual != expected: raise RuntimeError(f'constructor one-hundred-forty-four mismatch: actual={actual}; original={expected}')
-            visited.update(trace); constructor_one_hundred_forty_four_cases += 1; print('STARTUP_CONSTRUCTOR_144_READY original-x86=MATCH'); continue
+            visited.update(trace); counts['constructor_one_hundred_forty_four_cases'] += 1; messages.append('STARTUP_CONSTRUCTOR_144_READY original-x86=MATCH'); continue
         if line.startswith('STARTUP_CONSTRUCTOR_143_READY '):
             fields = dict(item.split('=') for item in line.split()[1:]); stop = int(fields['stop'], 16); variant = int(fields['variant'])
             expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, constructor_one_hundred_forty_three_case=variant+1)
             actual = tuple(int(fields[key],16) for key in ('stack','frame','eax','next')) + (fields['state'], fields['callbacks'], [int(x,16) for x in fields['calls'].split(',') if x])
             if actual != expected: raise RuntimeError(f'constructor one-hundred-forty-three mismatch: actual={actual}; original={expected}')
-            visited.update(trace); constructor_one_hundred_forty_three_cases += 1; print('STARTUP_CONSTRUCTOR_143_READY original-x86=MATCH'); continue
+            visited.update(trace); counts['constructor_one_hundred_forty_three_cases'] += 1; messages.append('STARTUP_CONSTRUCTOR_143_READY original-x86=MATCH'); continue
         if line.startswith('STARTUP_CONSTRUCTOR_137_READY '):
             fields = dict(item.split('=') for item in line.split()[1:]); stop = int(fields['stop'], 16); variant = int(fields['variant'])
             expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, constructor_one_hundred_thirty_seven_case=variant+1)
             actual = tuple(int(fields[key],16) for key in ('stack','frame','eax','next')) + (fields['state'], fields['callbacks'], [int(x,16) for x in fields['calls'].split(',') if x])
             if actual != expected: raise RuntimeError(f'constructor one-hundred-thirty-seven mismatch: actual={actual}; original={expected}')
-            visited.update(trace); constructor_one_hundred_thirty_seven_cases += 1; print('STARTUP_CONSTRUCTOR_137_READY original-x86=MATCH'); continue
+            visited.update(trace); counts['constructor_one_hundred_thirty_seven_cases'] += 1; messages.append('STARTUP_CONSTRUCTOR_137_READY original-x86=MATCH'); continue
         if line.startswith('STARTUP_CONSTRUCTOR_131_READY '):
             fields = dict(item.split('=') for item in line.split()[1:]); stop = int(fields['stop'], 16)
             variant = int(fields['variant'])
             expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, constructor_one_hundred_thirty_one_case=variant+1)
             actual = tuple(int(fields[key],16) for key in ('stack','frame','eax','next')) + (fields['object'], fields['callback'], fields['callbacks'], [int(x,16) for x in fields['calls'].split(',') if x])
             if actual != expected: raise RuntimeError(f'constructor one-hundred-thirty-one mismatch: actual={actual}; original={expected}')
-            visited.update(trace); constructor_one_hundred_thirty_one_cases += 1; print('STARTUP_CONSTRUCTOR_131_READY original-x86=MATCH'); continue
+            visited.update(trace); counts['constructor_one_hundred_thirty_one_cases'] += 1; messages.append('STARTUP_CONSTRUCTOR_131_READY original-x86=MATCH'); continue
         if line.startswith('STARTUP_CONSTRUCTOR_130_READY '):
             fields = dict(item.split('=') for item in line.split()[1:]); stop = int(fields['stop'], 16)
             expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, constructor_one_hundred_thirty_case=True)
             actual = tuple(int(fields[key],16) for key in ('stack','frame','eax','next')) + (fields['object'], fields['string'], fields['callbacks'], [int(x,16) for x in fields['calls'].split(',') if x])
             if actual != expected: raise RuntimeError(f'constructor one-hundred-thirty mismatch: actual={actual}; original={expected}')
-            visited.update(trace); constructor_one_hundred_thirty_cases += 1; print('STARTUP_CONSTRUCTOR_130_READY original-x86=MATCH'); continue
+            visited.update(trace); counts['constructor_one_hundred_thirty_cases'] += 1; messages.append('STARTUP_CONSTRUCTOR_130_READY original-x86=MATCH'); continue
         if line.startswith('STARTUP_CONSTRUCTOR_129_READY '):
             fields = dict(item.split('=') for item in line.split()[1:]); stop = int(fields['stop'], 16)
             expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, constructor_one_hundred_twenty_nine_case=True)
             actual = tuple(int(fields[key],16) for key in ('stack','frame','eax','next')) + (fields['object'], fields['string'], fields['callbacks'], [int(x,16) for x in fields['calls'].split(',') if x])
             if actual != expected: raise RuntimeError(f'constructor one-hundred-twenty-nine mismatch: actual={actual}; original={expected}')
-            visited.update(trace); constructor_one_hundred_twenty_nine_cases += 1; print('STARTUP_CONSTRUCTOR_129_READY original-x86=MATCH'); continue
+            visited.update(trace); counts['constructor_one_hundred_twenty_nine_cases'] += 1; messages.append('STARTUP_CONSTRUCTOR_129_READY original-x86=MATCH'); continue
         if line.startswith('STARTUP_CONSTRUCTOR_128_READY '):
             fields = dict(item.split('=') for item in line.split()[1:]); stop = int(fields['stop'], 16)
             expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, constructor_one_hundred_twenty_eight_case=True)
             actual = tuple(int(fields[key],16) for key in ('stack','frame','eax')) + (fields['state'], fields['callbacks'], [int(x,16) for x in fields['calls'].split(',') if x])
             if actual != expected: raise RuntimeError(f'constructor one-hundred-twenty-eight mismatch: actual={actual}; original={expected}')
-            visited.update(trace); constructor_one_hundred_twenty_eight_cases += 1; print('STARTUP_CONSTRUCTOR_128_READY original-x86=MATCH'); continue
+            visited.update(trace); counts['constructor_one_hundred_twenty_eight_cases'] += 1; messages.append('STARTUP_CONSTRUCTOR_128_READY original-x86=MATCH'); continue
         if line.startswith('STARTUP_CONSTRUCTOR_117_READY '):
             fields = dict(item.split('=') for item in line.split()[1:]); stop = int(fields['stop'], 16)
             expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, constructor_one_hundred_seventeen_case=True)
             actual = tuple(int(fields[key],16) for key in ('stack','frame','eax','next','tail_start')) + (fields['object'], fields['heap_tail'], [int(x,16) for x in fields['calls'].split(',') if x])
             if actual != expected: raise RuntimeError(f'constructor one-hundred-seventeen mismatch: actual={actual}; original={expected}')
-            visited.update(trace); constructor_one_hundred_seventeen_cases += 1; print('STARTUP_CONSTRUCTOR_117_READY original-x86=MATCH'); continue
+            visited.update(trace); counts['constructor_one_hundred_seventeen_cases'] += 1; messages.append('STARTUP_CONSTRUCTOR_117_READY original-x86=MATCH'); continue
         if line.startswith('STARTUP_CONSTRUCTOR_116_READY '):
             fields = dict(item.split('=') for item in line.split()[1:]); stop = int(fields['stop'], 16)
             expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, constructor_one_hundred_sixteen_case=True)
             actual = tuple(int(fields[key],16) for key in ('stack','frame','eax')) + (fields['state'], fields['callbacks'], [int(x,16) for x in fields['calls'].split(',') if x])
             if actual != expected: raise RuntimeError(f'constructor one-hundred-sixteen mismatch: actual={actual}; original={expected}')
-            visited.update(trace); constructor_one_hundred_sixteen_cases += 1; print('STARTUP_CONSTRUCTOR_116_READY original-x86=MATCH'); continue
+            visited.update(trace); counts['constructor_one_hundred_sixteen_cases'] += 1; messages.append('STARTUP_CONSTRUCTOR_116_READY original-x86=MATCH'); continue
         if line.startswith('STARTUP_CONSTRUCTOR_111_READY '):
             fields = dict(item.split('=') for item in line.split()[1:]); stop = int(fields['stop'], 16)
             expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, constructor_one_hundred_eleven_case=True)
             actual = tuple(int(fields[key],16) for key in ('stack','frame','eax','next')) + (fields['state'], fields['string'], fields['callbacks'], [int(x,16) for x in fields['calls'].split(',') if x])
             if actual != expected: raise RuntimeError(f'constructor one-hundred-eleven mismatch: actual={actual}; original={expected}')
-            visited.update(trace); constructor_one_hundred_eleven_cases += 1; print('STARTUP_CONSTRUCTOR_111_READY original-x86=MATCH'); continue
+            visited.update(trace); counts['constructor_one_hundred_eleven_cases'] += 1; messages.append('STARTUP_CONSTRUCTOR_111_READY original-x86=MATCH'); continue
         if line.startswith('STARTUP_CONSTRUCTOR_110_READY '):
             fields = dict(item.split('=') for item in line.split()[1:]); stop = int(fields['stop'], 16)
             expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, constructor_one_hundred_ten_case=True)
             actual = tuple(int(fields[key],16) for key in ('stack','frame','eax','next')) + (fields['state'], fields['globals'], fields['object'], fields['callbacks'], [int(x,16) for x in fields['calls'].split(',') if x])
             if actual != expected: raise RuntimeError(f'constructor one-hundred-ten mismatch: actual={actual}; original={expected}')
-            visited.update(trace); constructor_one_hundred_ten_cases += 1; print('STARTUP_CONSTRUCTOR_110_READY original-x86=MATCH'); continue
+            visited.update(trace); counts['constructor_one_hundred_ten_cases'] += 1; messages.append('STARTUP_CONSTRUCTOR_110_READY original-x86=MATCH'); continue
         if line.startswith('STARTUP_CONSTRUCTOR_102_READY '):
             fields = dict(item.split('=') for item in line.split()[1:]); stop = int(fields['stop'], 16)
             expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, constructor_one_hundred_two_case=True)
             actual = tuple(int(fields[key],16) for key in ('stack','frame','eax','next')) + (fields['state'], fields['string'], fields['callbacks'], [int(x,16) for x in fields['calls'].split(',') if x])
             if actual != expected: raise RuntimeError(f'constructor one-hundred-two mismatch: actual={actual}; original={expected}')
-            visited.update(trace); constructor_one_hundred_two_cases += 1; print('STARTUP_CONSTRUCTOR_102_READY original-x86=MATCH'); continue
+            visited.update(trace); counts['constructor_one_hundred_two_cases'] += 1; messages.append('STARTUP_CONSTRUCTOR_102_READY original-x86=MATCH'); continue
         if line.startswith('STARTUP_CONSTRUCTOR_092_READY '):
             fields = dict(item.split('=') for item in line.split()[1:]); stop = int(fields['stop'], 16)
             expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, constructor_ninety_two_case=True)
             actual = tuple(int(fields[key],16) for key in ('stack','frame','eax','next','counter')) + (fields['object'], fields['items'], fields['callbacks'], [int(x,16) for x in fields['calls'].split(',') if x])
             if actual != expected: raise RuntimeError(f'constructor ninety-two mismatch: actual={actual}; original={expected}')
-            visited.update(trace); constructor_ninety_two_cases += 1; print('STARTUP_CONSTRUCTOR_092_READY original-x86=MATCH'); continue
+            visited.update(trace); counts['constructor_ninety_two_cases'] += 1; messages.append('STARTUP_CONSTRUCTOR_092_READY original-x86=MATCH'); continue
         if line.startswith('STARTUP_CONSTRUCTOR_091_READY '):
             fields = dict(item.split('=') for item in line.split()[1:]); stop = int(fields['stop'], 16)
             expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, constructor_ninety_one_case=True)
             actual = tuple(int(fields[key],16) for key in ('stack','frame','eax')) + (fields['state'], fields['callbacks'], [int(x,16) for x in fields['calls'].split(',') if x])
             if actual != expected: raise RuntimeError(f'constructor ninety-one mismatch: actual={actual}; original={expected}')
-            visited.update(trace); constructor_ninety_one_cases += 1; print('STARTUP_CONSTRUCTOR_091_READY original-x86=MATCH'); continue
+            visited.update(trace); counts['constructor_ninety_one_cases'] += 1; messages.append('STARTUP_CONSTRUCTOR_091_READY original-x86=MATCH'); continue
         if line.startswith('STARTUP_CONSTRUCTOR_087_READY '):
             fields = dict(item.split('=') for item in line.split()[1:]); stop = int(fields['stop'], 16)
             expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, constructor_eighty_seven_case=True)
             actual = tuple(int(fields[key],16) for key in ('stack','frame','eax','next','counter')) + (fields['state'], fields['string'], fields['callbacks'], [int(x,16) for x in fields['calls'].split(',') if x])
             if actual != expected: raise RuntimeError(f'constructor eighty-seven mismatch: actual={actual}; original={expected}')
-            visited.update(trace); constructor_eighty_seven_cases += 1; print('STARTUP_CONSTRUCTOR_087_READY original-x86=MATCH'); continue
+            visited.update(trace); counts['constructor_eighty_seven_cases'] += 1; messages.append('STARTUP_CONSTRUCTOR_087_READY original-x86=MATCH'); continue
         if line.startswith('STARTUP_CONSTRUCTOR_074_READY '):
             fields = dict(item.split('=') for item in line.split()[1:]); stop = int(fields['stop'], 16)
             expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, constructor_seventy_four_case=True)
             actual = tuple(int(fields[key],16) for key in ('stack','frame','eax','count_a','count_b')) + (fields['object'], fields['callbacks'], [int(x,16) for x in fields['calls'].split(',') if x])
             if actual != expected: raise RuntimeError(f'constructor seventy-four mismatch: actual={actual}; original={expected}')
-            visited.update(trace); constructor_seventy_four_cases += 1; print('STARTUP_CONSTRUCTOR_074_READY original-x86=MATCH'); continue
+            visited.update(trace); counts['constructor_seventy_four_cases'] += 1; messages.append('STARTUP_CONSTRUCTOR_074_READY original-x86=MATCH'); continue
         if line.startswith('STARTUP_CONSTRUCTOR_073_READY '):
             fields = dict(item.split('=') for item in line.split()[1:]); stop = int(fields['stop'], 16)
             expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, constructor_seventy_three_case=True)
             actual = tuple(int(fields[key],16) for key in ('stack','frame','eax')) + (fields['objects'], fields['callbacks'], [int(x,16) for x in fields['calls'].split(',') if x])
             if actual != expected: raise RuntimeError(f'constructor seventy-three mismatch: actual={actual}; original={expected}')
-            visited.update(trace); constructor_seventy_three_cases += 1; print('STARTUP_CONSTRUCTOR_073_READY original-x86=MATCH'); continue
+            visited.update(trace); counts['constructor_seventy_three_cases'] += 1; messages.append('STARTUP_CONSTRUCTOR_073_READY original-x86=MATCH'); continue
         if line.startswith('STARTUP_CONSTRUCTOR_065_READY '):
             fields = dict(item.split('=') for item in line.split()[1:]); stop = int(fields['stop'], 16)
             expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, constructor_sixty_five_case=True)
             actual = tuple(int(fields[key],16) for key in ('stack','frame','eax')) + (fields['objects'], fields['callbacks'], [int(x,16) for x in fields['calls'].split(',') if x])
             if actual != expected: raise RuntimeError(f'constructor sixty-five mismatch: actual={actual}; original={expected}')
-            visited.update(trace); constructor_sixty_five_cases += 1; print('STARTUP_CONSTRUCTOR_065_READY original-x86=MATCH'); continue
+            visited.update(trace); counts['constructor_sixty_five_cases'] += 1; messages.append('STARTUP_CONSTRUCTOR_065_READY original-x86=MATCH'); continue
         if line.startswith('STARTUP_CONSTRUCTOR_062_READY '):
             fields = dict(item.split('=') for item in line.split()[1:]); stop = int(fields['stop'], 16)
             expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, constructor_sixty_two_case=True)
             actual = tuple(int(fields[key],16) for key in ('stack','frame','eax')) + (fields['object'], fields['callbacks'], [int(x,16) for x in fields['calls'].split(',') if x])
             if actual != expected: raise RuntimeError(f'constructor sixty-two mismatch: actual={actual}; original={expected}')
-            visited.update(trace); constructor_sixty_two_cases += 1; print('STARTUP_CONSTRUCTOR_062_READY original-x86=MATCH'); continue
+            visited.update(trace); counts['constructor_sixty_two_cases'] += 1; messages.append('STARTUP_CONSTRUCTOR_062_READY original-x86=MATCH'); continue
         if line.startswith('STARTUP_CONSTRUCTOR_061_READY '):
             fields = dict(item.split('=') for item in line.split()[1:]); stop = int(fields['stop'], 16)
             expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, constructor_sixty_one_case=True)
             actual = tuple(int(fields[key],16) for key in ('stack','frame','eax')) + (fields['object'], fields['callbacks'], [int(x,16) for x in fields['calls'].split(',') if x])
             if actual != expected: raise RuntimeError(f'constructor sixty-one mismatch: actual={actual}; original={expected}')
-            visited.update(trace); constructor_sixty_one_cases += 1; print('STARTUP_CONSTRUCTOR_061_READY original-x86=MATCH'); continue
+            visited.update(trace); counts['constructor_sixty_one_cases'] += 1; messages.append('STARTUP_CONSTRUCTOR_061_READY original-x86=MATCH'); continue
         if line.startswith('STARTUP_CONSTRUCTOR_060_READY '):
             fields = dict(item.split('=') for item in line.split()[1:])
             stop = int(fields['stop'], 16)
@@ -2838,8 +2823,8 @@ def main():
             expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, constructor_sixty_case=variant+1)
             actual = tuple(int(fields[key],16) for key in ('stack','frame','eax','next','object')) + (fields['singleton'], fields['items'], [int(x,16) for x in fields['calls'].split(',') if x])
             if actual != expected: raise RuntimeError(f'constructor sixty mismatch: actual={actual}; original={expected}')
-            visited.update(trace); constructor_sixty_cases += 1
-            print('STARTUP_CONSTRUCTOR_060_READY original-x86=MATCH')
+            visited.update(trace); counts['constructor_sixty_cases'] += 1
+            messages.append('STARTUP_CONSTRUCTOR_060_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_CONSTRUCTOR_059_READY '):
             fields = dict(item.split('=') for item in line.split()[1:])
@@ -2847,8 +2832,8 @@ def main():
             expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, constructor_fifty_nine_case=True)
             actual = tuple(int(fields[key],16) for key in ('stack','frame','eax')) + (fields['object'], [int(x,16) for x in fields['calls'].split(',') if x])
             if actual != expected: raise RuntimeError(f'constructor fifty-nine mismatch: actual={actual}; original={expected}')
-            visited.update(trace); constructor_fifty_nine_cases += 1
-            print('STARTUP_CONSTRUCTOR_059_READY original-x86=MATCH')
+            visited.update(trace); counts['constructor_fifty_nine_cases'] += 1
+            messages.append('STARTUP_CONSTRUCTOR_059_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_CONSTRUCTOR_058_READY '):
             fields = dict(item.split('=') for item in line.split()[1:])
@@ -2856,8 +2841,8 @@ def main():
             expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, constructor_fifty_eight_case=True)
             actual = tuple(int(fields[key],16) for key in ('stack','frame','eax','value')) + ([int(x,16) for x in fields['calls'].split(',') if x],)
             if actual != expected: raise RuntimeError(f'constructor fifty-eight mismatch: actual={actual}; original={expected}')
-            visited.update(trace); constructor_fifty_eight_cases += 1
-            print('STARTUP_CONSTRUCTOR_058_READY original-x86=MATCH')
+            visited.update(trace); counts['constructor_fifty_eight_cases'] += 1
+            messages.append('STARTUP_CONSTRUCTOR_058_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_CONSTRUCTOR_057_READY '):
             fields = dict(item.split('=') for item in line.split()[1:])
@@ -2866,8 +2851,8 @@ def main():
             expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, constructor_fifty_seven_case=variant+1)
             actual = tuple(int(fields[key],16) for key in ('stack','frame','eax','next','item')) + (fields['singleton'], fields['callbacks'], [int(x,16) for x in fields['calls'].split(',') if x])
             if actual != expected: raise RuntimeError(f'constructor fifty-seven mismatch: actual={actual}; original={expected}')
-            visited.update(trace); constructor_fifty_seven_cases += 1
-            print('STARTUP_CONSTRUCTOR_057_READY original-x86=MATCH')
+            visited.update(trace); counts['constructor_fifty_seven_cases'] += 1
+            messages.append('STARTUP_CONSTRUCTOR_057_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_CONSTRUCTOR_056_READY '):
             fields = dict(item.split('=') for item in line.split()[1:])
@@ -2875,8 +2860,8 @@ def main():
             expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, constructor_fifty_six_case=True)
             actual = tuple(int(fields[key],16) for key in ('stack','frame','eax','object','counter')) + (fields['callbacks'], [int(x,16) for x in fields['calls'].split(',') if x])
             if actual != expected: raise RuntimeError(f'constructor fifty-six mismatch: actual={actual}; original={expected}')
-            visited.update(trace); constructor_fifty_six_cases += 1
-            print('STARTUP_CONSTRUCTOR_056_READY original-x86=MATCH')
+            visited.update(trace); counts['constructor_fifty_six_cases'] += 1
+            messages.append('STARTUP_CONSTRUCTOR_056_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_CONSTRUCTOR_055_READY '):
             fields = dict(item.split('=') for item in line.split()[1:])
@@ -2884,8 +2869,8 @@ def main():
             expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, constructor_fifty_five_case=True)
             actual = tuple(int(fields[key],16) for key in ('stack','frame','eax')) + (fields['callbacks'], [int(x,16) for x in fields['calls'].split(',') if x])
             if actual != expected: raise RuntimeError(f'constructor fifty-five mismatch: actual={actual}; original={expected}')
-            visited.update(trace); constructor_fifty_five_cases += 1
-            print('STARTUP_CONSTRUCTOR_055_READY original-x86=MATCH')
+            visited.update(trace); counts['constructor_fifty_five_cases'] += 1
+            messages.append('STARTUP_CONSTRUCTOR_055_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_CONSTRUCTOR_053_READY '):
             fields = dict(item.split('=') for item in line.split()[1:])
@@ -2893,8 +2878,8 @@ def main():
             expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, constructor_fifty_three_case=True)
             actual = tuple(int(fields[key],16) for key in ('stack','frame','eax','module','function')) + (fields['callbacks'], [int(x,16) for x in fields['calls'].split(',') if x])
             if actual != expected: raise RuntimeError(f'constructor fifty-three mismatch: actual={actual}; original={expected}')
-            visited.update(trace); constructor_fifty_three_cases += 1
-            print('STARTUP_CONSTRUCTOR_053_READY original-x86=MATCH')
+            visited.update(trace); counts['constructor_fifty_three_cases'] += 1
+            messages.append('STARTUP_CONSTRUCTOR_053_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_CONSTRUCTOR_052_READY '):
             fields = dict(item.split('=') for item in line.split()[1:])
@@ -2902,8 +2887,8 @@ def main():
             expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, constructor_fifty_two_case=True)
             actual = tuple(int(fields[key],16) for key in ('stack','frame','eax')) + (fields['object'], fields['callbacks'], [int(x,16) for x in fields['calls'].split(',') if x])
             if actual != expected: raise RuntimeError(f'constructor fifty-two mismatch: actual={actual}; original={expected}')
-            visited.update(trace); constructor_fifty_two_cases += 1
-            print('STARTUP_CONSTRUCTOR_052_READY original-x86=MATCH')
+            visited.update(trace); counts['constructor_fifty_two_cases'] += 1
+            messages.append('STARTUP_CONSTRUCTOR_052_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_CONSTRUCTOR_051_READY '):
             fields = dict(item.split('=') for item in line.split()[1:])
@@ -2911,8 +2896,8 @@ def main():
             expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, constructor_fifty_one_case=True)
             actual = tuple(int(fields[key],16) for key in ('stack','frame','eax','next')) + (fields['vector'], fields['callbacks'], [int(x,16) for x in fields['calls'].split(',') if x])
             if actual != expected: raise RuntimeError(f'constructor fifty-one mismatch: actual={actual}; original={expected}')
-            visited.update(trace); constructor_fifty_one_cases += 1
-            print('STARTUP_CONSTRUCTOR_051_READY original-x86=MATCH')
+            visited.update(trace); counts['constructor_fifty_one_cases'] += 1
+            messages.append('STARTUP_CONSTRUCTOR_051_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_CONSTRUCTOR_050_READY '):
             fields = dict(item.split('=') for item in line.split()[1:])
@@ -2920,8 +2905,8 @@ def main():
             expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, constructor_fifty_case=True)
             actual = tuple(int(fields[key],16) for key in ('stack','frame','eax','shared','next')) + (fields['object'], fields['manager'], fields['callbacks'], [int(x,16) for x in fields['calls'].split(',') if x])
             if actual != expected: raise RuntimeError(f'constructor fifty mismatch: actual={actual}; original={expected}')
-            visited.update(trace); constructor_fifty_cases += 1
-            print('STARTUP_CONSTRUCTOR_050_READY original-x86=MATCH')
+            visited.update(trace); counts['constructor_fifty_cases'] += 1
+            messages.append('STARTUP_CONSTRUCTOR_050_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_CONSTRUCTOR_049_READY '):
             fields = dict(item.split('=') for item in line.split()[1:])
@@ -2929,8 +2914,8 @@ def main():
             expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, constructor_forty_nine_case=True)
             actual = tuple(int(fields[key],16) for key in ('stack','frame','eax','shared','next')) + (fields['object'], fields['manager'], fields['callbacks'], [int(x,16) for x in fields['calls'].split(',') if x])
             if actual != expected: raise RuntimeError(f'constructor forty-nine mismatch: actual={actual}; original={expected}')
-            visited.update(trace); constructor_forty_nine_cases += 1
-            print('STARTUP_CONSTRUCTOR_049_READY original-x86=MATCH')
+            visited.update(trace); counts['constructor_forty_nine_cases'] += 1
+            messages.append('STARTUP_CONSTRUCTOR_049_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_CONSTRUCTOR_048_READY '):
             fields = dict(item.split('=') for item in line.split()[1:])
@@ -2938,8 +2923,8 @@ def main():
             expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, constructor_forty_eight_case=True)
             actual = tuple(int(fields[key],16) for key in ('stack','frame','eax','shared','next')) + (fields['object'], fields['manager'], fields['callbacks'], [int(x,16) for x in fields['calls'].split(',') if x])
             if actual != expected: raise RuntimeError(f'constructor forty-eight mismatch: actual={actual}; original={expected}')
-            visited.update(trace); constructor_forty_eight_cases += 1
-            print('STARTUP_CONSTRUCTOR_048_READY original-x86=MATCH')
+            visited.update(trace); counts['constructor_forty_eight_cases'] += 1
+            messages.append('STARTUP_CONSTRUCTOR_048_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_CONSTRUCTOR_047_READY '):
             fields = dict(item.split('=') for item in line.split()[1:])
@@ -2947,8 +2932,8 @@ def main():
             expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, constructor_forty_seven_case=True)
             actual = tuple(int(fields[key],16) for key in ('stack','frame','eax','shared','next')) + (fields['object'], fields['manager'], fields['callbacks'], [int(x,16) for x in fields['calls'].split(',') if x])
             if actual != expected: raise RuntimeError(f'constructor forty-seven mismatch: actual={actual}; original={expected}')
-            visited.update(trace); constructor_forty_seven_cases += 1
-            print('STARTUP_CONSTRUCTOR_047_READY original-x86=MATCH')
+            visited.update(trace); counts['constructor_forty_seven_cases'] += 1
+            messages.append('STARTUP_CONSTRUCTOR_047_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_CONSTRUCTOR_046_READY '):
             fields = dict(item.split('=') for item in line.split()[1:])
@@ -2956,8 +2941,8 @@ def main():
             expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, constructor_forty_six_case=True)
             actual = tuple(int(fields[key],16) for key in ('stack','frame','eax','pointer')) + (fields['object'], fields['callbacks'], [int(x,16) for x in fields['calls'].split(',') if x])
             if actual != expected: raise RuntimeError(f'constructor forty-six mismatch: actual={actual}; original={expected}')
-            visited.update(trace); constructor_forty_six_cases += 1
-            print('STARTUP_CONSTRUCTOR_046_READY original-x86=MATCH')
+            visited.update(trace); counts['constructor_forty_six_cases'] += 1
+            messages.append('STARTUP_CONSTRUCTOR_046_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_CONSTRUCTOR_045_READY '):
             fields = dict(item.split('=') for item in line.split()[1:])
@@ -2966,8 +2951,8 @@ def main():
             expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, constructor_forty_five_case=variant + 1)
             actual = tuple(int(fields[key],16) for key in ('stack','frame','eax','source')) + (fields['object'], [int(x,16) for x in fields['calls'].split(',') if x])
             if actual != expected: raise RuntimeError(f'constructor forty-five mismatch: actual={actual}; original={expected}')
-            visited.update(trace); constructor_forty_five_cases += 1
-            print('STARTUP_CONSTRUCTOR_045_READY original-x86=MATCH')
+            visited.update(trace); counts['constructor_forty_five_cases'] += 1
+            messages.append('STARTUP_CONSTRUCTOR_045_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_CONSTRUCTOR_044_READY '):
             fields = dict(item.split('=') for item in line.split()[1:])
@@ -2975,8 +2960,8 @@ def main():
             expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, constructor_forty_four_case=True)
             actual = tuple(int(fields[key],16) for key in ('stack','frame','eax')) + (fields['object'], fields['callbacks'], [int(x,16) for x in fields['calls'].split(',') if x])
             if actual != expected: raise RuntimeError(f'constructor forty-four mismatch: actual={actual}; original={expected}')
-            visited.update(trace); constructor_forty_four_cases += 1
-            print('STARTUP_CONSTRUCTOR_044_READY original-x86=MATCH')
+            visited.update(trace); counts['constructor_forty_four_cases'] += 1
+            messages.append('STARTUP_CONSTRUCTOR_044_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_CONSTRUCTOR_043_READY '):
             fields = dict(item.split('=') for item in line.split()[1:])
@@ -2984,8 +2969,8 @@ def main():
             expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, constructor_forty_three_case=True)
             actual = tuple(int(fields[key],16) for key in ('stack','frame','eax','counter')) + (fields['callbacks'], [int(x,16) for x in fields['calls'].split(',') if x])
             if actual != expected: raise RuntimeError(f'constructor forty-three mismatch: actual={actual}; original={expected}')
-            visited.update(trace); constructor_forty_three_cases += 1
-            print('STARTUP_CONSTRUCTOR_043_READY original-x86=MATCH')
+            visited.update(trace); counts['constructor_forty_three_cases'] += 1
+            messages.append('STARTUP_CONSTRUCTOR_043_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_CONSTRUCTOR_041_READY '):
             fields = dict(item.split('=') for item in line.split()[1:])
@@ -2993,8 +2978,8 @@ def main():
             expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, constructor_forty_one_case=True)
             actual = tuple(int(fields[key],16) for key in ('stack','frame','eax')) + (fields['objects'], fields['scalars'], fields['callbacks'], [int(x,16) for x in fields['calls'].split(',') if x])
             if actual != expected: raise RuntimeError(f'constructor forty-one mismatch: actual={actual}; original={expected}')
-            visited.update(trace); constructor_forty_one_cases += 1
-            print('STARTUP_CONSTRUCTOR_041_READY original-x86=MATCH')
+            visited.update(trace); counts['constructor_forty_one_cases'] += 1
+            messages.append('STARTUP_CONSTRUCTOR_041_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_CONSTRUCTOR_037_READY '):
             fields = dict(item.split('=') for item in line.split()[1:])
@@ -3002,8 +2987,8 @@ def main():
             expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, constructor_thirty_seven_case=True)
             actual = tuple(int(fields[key],16) for key in ('stack','frame','eax')) + (fields['digest'],) + tuple(int(fields[key],16) for key in ('scalar','pool','interned')) + (fields['callbacks'], [int(x,16) for x in fields['calls'].split(',') if x])
             if actual != expected: raise RuntimeError(f'constructor thirty-seven mismatch: actual={actual}; original={expected}')
-            visited.update(trace); constructor_thirty_seven_cases += 1
-            print('STARTUP_CONSTRUCTOR_037_READY original-x86=MATCH')
+            visited.update(trace); counts['constructor_thirty_seven_cases'] += 1
+            messages.append('STARTUP_CONSTRUCTOR_037_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_CONSTRUCTOR_033_READY '):
             fields = dict(item.split('=') for item in line.split()[1:])
@@ -3012,8 +2997,8 @@ def main():
             timer = fields['timer']
             actual = tuple(int(fields[key],16) for key in ('stack','frame','eax')) + (int(timer[:8],16), int(timer[8:],16), [int(x,16) for x in fields['calls'].split(',') if x])
             if actual != expected: raise RuntimeError(f'constructor thirty-three mismatch: actual={actual}; original={expected}')
-            visited.update(trace); constructor_thirty_three_cases += 1
-            print('STARTUP_CONSTRUCTOR_033_READY original-x86=MATCH')
+            visited.update(trace); counts['constructor_thirty_three_cases'] += 1
+            messages.append('STARTUP_CONSTRUCTOR_033_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_CONSTRUCTOR_032_READY '):
             fields = dict(item.split('=') for item in line.split()[1:])
@@ -3021,8 +3006,8 @@ def main():
             expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, constructor_thirty_two_case=True)
             actual = tuple(int(fields[key],16) for key in ('stack','frame','eax')) + (fields['globals'], fields['callbacks'], [int(x,16) for x in fields['calls'].split(',') if x])
             if actual != expected: raise RuntimeError(f'constructor thirty-two mismatch: actual={actual}; original={expected}')
-            visited.update(trace); constructor_thirty_two_cases += 1
-            print('STARTUP_CONSTRUCTOR_032_READY original-x86=MATCH')
+            visited.update(trace); counts['constructor_thirty_two_cases'] += 1
+            messages.append('STARTUP_CONSTRUCTOR_032_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_CONSTRUCTOR_025_READY '):
             fields = dict(item.split('=') for item in line.split()[1:])
@@ -3030,8 +3015,8 @@ def main():
             expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, constructor_twenty_five_case=True)
             actual = tuple(int(fields[key],16) for key in ('stack','frame','eax')) + (fields['object'], fields['callbacks'], [int(x,16) for x in fields['calls'].split(',') if x])
             if actual != expected: raise RuntimeError(f'constructor twenty-five mismatch: actual={actual}; original={expected}')
-            visited.update(trace); constructor_twenty_five_cases += 1
-            print('STARTUP_CONSTRUCTOR_025_READY original-x86=MATCH')
+            visited.update(trace); counts['constructor_twenty_five_cases'] += 1
+            messages.append('STARTUP_CONSTRUCTOR_025_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_CONSTRUCTOR_024_READY '):
             fields = dict(item.split('=') for item in line.split()[1:])
@@ -3039,8 +3024,8 @@ def main():
             expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, constructor_twenty_four_case=True)
             actual = tuple(int(fields[key],16) for key in ('stack','frame','eax')) + (fields['callbacks'], [int(x,16) for x in fields['calls'].split(',') if x])
             if actual != expected: raise RuntimeError(f'constructor twenty-four mismatch: actual={actual}; original={expected}')
-            visited.update(trace); constructor_twenty_four_cases += 1
-            print('STARTUP_CONSTRUCTOR_024_READY original-x86=MATCH')
+            visited.update(trace); counts['constructor_twenty_four_cases'] += 1
+            messages.append('STARTUP_CONSTRUCTOR_024_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_CONSTRUCTOR_022_READY '):
             fields = dict(item.split('=') for item in line.split()[1:])
@@ -3049,8 +3034,8 @@ def main():
             expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, constructor_twenty_two_case=True, constructor_twenty_two_seed=variant)
             actual = tuple(int(fields[key],16) for key in ('stack','frame','eax','head')) + (fields['objects'], fields['callbacks'], [int(x,16) for x in fields['calls'].split(',') if x])
             if actual != expected: raise RuntimeError(f'constructor twenty-two mismatch: actual={actual}; original={expected}')
-            visited.update(trace); constructor_twenty_two_cases += 1
-            print('STARTUP_CONSTRUCTOR_022_READY original-x86=MATCH')
+            visited.update(trace); counts['constructor_twenty_two_cases'] += 1
+            messages.append('STARTUP_CONSTRUCTOR_022_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_CONSTRUCTOR_012_READY '):
             fields = dict(item.split('=') for item in line.split()[1:])
@@ -3058,8 +3043,8 @@ def main():
             expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, constructor_twelve_case=True)
             actual = tuple(int(fields[key],16) for key in ('stack','frame','eax')) + (fields['objects'], fields['callbacks'], [int(x,16) for x in fields['calls'].split(',') if x])
             if actual != expected: raise RuntimeError(f'constructor twelve mismatch: actual={actual}; original={expected}')
-            visited.update(trace); constructor_twelve_cases += 1
-            print('STARTUP_CONSTRUCTOR_012_READY original-x86=MATCH')
+            visited.update(trace); counts['constructor_twelve_cases'] += 1
+            messages.append('STARTUP_CONSTRUCTOR_012_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_CONSTRUCTOR_009_READY '):
             fields = dict(item.split('=') for item in line.split()[1:])
@@ -3067,8 +3052,8 @@ def main():
             expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, constructor_nine_case=True)
             actual = tuple(int(fields[key],16) for key in ('stack','frame','eax')) + (fields['object'], [int(x,16) for x in fields['calls'].split(',') if x])
             if actual != expected: raise RuntimeError(f'constructor nine mismatch: actual={actual}; original={expected}')
-            visited.update(trace); constructor_nine_cases += 1
-            print('STARTUP_CONSTRUCTOR_009_READY original-x86=MATCH')
+            visited.update(trace); counts['constructor_nine_cases'] += 1
+            messages.append('STARTUP_CONSTRUCTOR_009_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_CONSTRUCTOR_008_READY '):
             fields = dict(item.split('=') for item in line.split()[1:])
@@ -3076,8 +3061,8 @@ def main():
             expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, constructor_eight_case=True)
             actual = tuple(int(fields[key],16) for key in ('stack','frame','eax')) + (fields['objects'], fields['callbacks'], [int(x,16) for x in fields['calls'].split(',') if x])
             if actual != expected: raise RuntimeError(f'constructor eight mismatch: actual={actual}; original={expected}')
-            visited.update(trace); constructor_eight_cases += 1
-            print('STARTUP_CONSTRUCTOR_008_READY original-x86=MATCH')
+            visited.update(trace); counts['constructor_eight_cases'] += 1
+            messages.append('STARTUP_CONSTRUCTOR_008_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_CONSTRUCTOR_004_READY '):
             fields = dict(item.split('=') for item in line.split()[1:])
@@ -3085,8 +3070,8 @@ def main():
             expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, constructor_four_case=True)
             actual = tuple(int(fields[key],16) for key in ('stack','frame','eax','pool')) + (fields['object'], fields['callbacks'], [int(x,16) for x in fields['calls'].split(',') if x])
             if actual != expected: raise RuntimeError(f'constructor four mismatch: actual={actual}; original={expected}')
-            visited.update(trace); constructor_four_cases += 1
-            print('STARTUP_CONSTRUCTOR_004_READY original-x86=MATCH')
+            visited.update(trace); counts['constructor_four_cases'] += 1
+            messages.append('STARTUP_CONSTRUCTOR_004_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_CONSTRUCTOR_003_READY '):
             fields = dict(item.split('=') for item in line.split()[1:])
@@ -3094,8 +3079,8 @@ def main():
             expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, constructor_three_case=True)
             actual = tuple(int(fields[key],16) for key in ('stack','frame','eax')) + (fields['object'], fields['callbacks'], [int(x,16) for x in fields['calls'].split(',') if x])
             if actual != expected: raise RuntimeError(f'constructor three mismatch: actual={actual}; original={expected}')
-            visited.update(trace); constructor_three_cases += 1
-            print('STARTUP_CONSTRUCTOR_003_READY original-x86=MATCH')
+            visited.update(trace); counts['constructor_three_cases'] += 1
+            messages.append('STARTUP_CONSTRUCTOR_003_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_CONSTRUCTOR_002_READY '):
             fields = dict(item.split('=') for item in line.split()[1:])
@@ -3103,8 +3088,8 @@ def main():
             expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, constructor_two_case=True)
             actual = tuple(int(fields[key],16) for key in ('stack','frame','eax')) + (fields['object'], fields['callbacks'], [int(x,16) for x in fields['calls'].split(',') if x])
             if actual != expected: raise RuntimeError(f'constructor two mismatch: actual={actual}; original={expected}')
-            visited.update(trace); constructor_two_cases += 1
-            print('STARTUP_CONSTRUCTOR_002_READY original-x86=MATCH')
+            visited.update(trace); counts['constructor_two_cases'] += 1
+            messages.append('STARTUP_CONSTRUCTOR_002_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_CONSTRUCTOR_001_READY '):
             fields = dict(item.split('=') for item in line.split()[1:])
@@ -3112,8 +3097,8 @@ def main():
             expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, constructor_case=True)
             actual = tuple(int(fields[key],16) for key in ('stack','frame','eax','lhs','rhs','result')) + ([int(x,16) for x in fields['calls'].split(',') if x],)
             if actual != expected: raise RuntimeError(f'constructor mismatch: actual={actual}; original={expected}')
-            visited.update(trace); constructor_cases += 1
-            print('STARTUP_CONSTRUCTOR_001_READY original-x86=MATCH')
+            visited.update(trace); counts['constructor_cases'] += 1
+            messages.append('STARTUP_CONSTRUCTOR_001_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_ATEXIT_READY '):
             fields = dict(item.split('=') for item in line.split()[1:])
@@ -3121,8 +3106,8 @@ def main():
             expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, atexit_case=True)
             actual = tuple(int(fields[key],16) for key in ('stack','frame','eax','begin','end','encoded_begin','encoded_end')) + (fields['data'], [int(x,16) for x in fields['calls'].split(',') if x])
             if actual != expected: raise RuntimeError(f'atexit mismatch: actual={actual}; original={expected}')
-            visited.update(trace); atexit_cases += 1
-            print('STARTUP_ATEXIT_READY original-x86=MATCH')
+            visited.update(trace); counts['atexit_cases'] += 1
+            messages.append('STARTUP_ATEXIT_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_PREINITIALIZERS_READY '):
             fields = dict(item.split('=') for item in line.split()[1:])
@@ -3130,8 +3115,8 @@ def main():
             expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, preinitializer_case=True)
             actual = tuple(int(fields[key],16) for key in ('stack','frame','eax','next')) + ([int(x,16) for x in fields['fields'].split(',') if x], fields['data'], [int(x,16) for x in fields['calls'].split(',') if x])
             if actual != expected: raise RuntimeError(f'preinitializer mismatch: actual={actual}; original={expected}')
-            visited.update(trace); preinitializer_cases += 1
-            print('STARTUP_PREINITIALIZERS_READY original-x86=MATCH')
+            visited.update(trace); counts['preinitializer_cases'] += 1
+            messages.append('STARTUP_PREINITIALIZERS_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_CINIT_POINTERS_READY '):
             fields = dict(item.split('=') for item in line.split()[1:])
@@ -3139,8 +3124,8 @@ def main():
             expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, cinit_case=True)
             actual = tuple(int(fields[key],16) for key in ('stack','frame','eax')) + ([int(x,16) for x in fields['pointers'].split(',') if x], [int(x,16) for x in fields['calls'].split(',') if x])
             if actual != expected: raise RuntimeError(f'cinit pointer mismatch: actual={actual}; original={expected}')
-            visited.update(trace); cinit_cases += 1
-            print('STARTUP_CINIT_POINTERS_READY original-x86=MATCH')
+            visited.update(trace); counts['cinit_cases'] += 1
+            messages.append('STARTUP_CINIT_POINTERS_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_ENVP_READY '):
             fields = dict(item.split('=') for item in line.split()[1:])
@@ -3148,8 +3133,8 @@ def main():
             expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, envp_case=True)
             actual = tuple(int(fields[key],16) for key in ('stack','frame','eax','envp','initialized','next')) + ([int(x,16) for x in fields['pointers'].split(',') if x], fields['data'], [int(x,16) for x in fields['calls'].split(',') if x])
             if actual != expected: raise RuntimeError(f'envp mismatch: actual={actual}; original={expected}')
-            visited.update(trace); envp_cases += 1
-            print(f'STARTUP_ENVP_READY envp={actual[3]:08x} original-x86=MATCH')
+            visited.update(trace); counts['envp_cases'] += 1
+            messages.append(f'STARTUP_ENVP_READY envp={actual[3]:08x} original-x86=MATCH')
             continue
         if line.startswith('STARTUP_ARGV_READY '):
             fields = dict(item.split('=') for item in line.split()[1:])
@@ -3157,8 +3142,8 @@ def main():
             expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, argv_case=True)
             actual = tuple(int(fields[key],16) for key in ('stack','frame','eax','argc','argv','next')) + ([int(x,16) for x in fields['pointers'].split(',') if x], fields['data'], [int(x,16) for x in fields['calls'].split(',') if x])
             if actual != expected: raise RuntimeError(f'argv mismatch: actual={actual}; original={expected}')
-            visited.update(trace); argv_cases += 1
-            print(f'STARTUP_ARGV_READY argc={actual[3]} argv={actual[4]:08x} original-x86=MATCH')
+            visited.update(trace); counts['argv_cases'] += 1
+            messages.append(f'STARTUP_ARGV_READY argc={actual[3]} argv={actual[4]:08x} original-x86=MATCH')
             continue
         if line.startswith('STARTUP_ENVIRONMENT_READY '):
             fields = dict(item.split('=') for item in line.split()[1:])
@@ -3167,16 +3152,16 @@ def main():
             expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, environment_variant=variant)
             actual = tuple(int(fields[key], 16) for key in ('stack','frame','eax','command','environment','next')) + (fields['data'], [int(x,16) for x in fields['calls'].split(',') if x])
             if actual != expected: raise RuntimeError(f'environment mismatch variant={variant}; actual={actual}; original={expected}')
-            visited.update(trace); environment_cases += 1
-            print(f'STARTUP_ENVIRONMENT_READY variant={variant} environment={actual[4]:08x} original-x86=MATCH')
+            visited.update(trace); counts['environment_cases'] += 1
+            messages.append(f'STARTUP_ENVIRONMENT_READY variant={variant} environment={actual[4]:08x} original-x86=MATCH')
             continue
         if line.startswith('STARTUP_LOCALE_READY '):
             fields = dict(item.split('=') for item in line.split()[1:])
             expected, trace = original(image, 0xbb40e64e, 0x12345678, locale_case=True)
             actual = (int(fields['eax'],16), int(fields['stack'],16), fields['data'], [int(x,16) for x in fields['calls'].split(',') if x])
             if actual != expected: raise RuntimeError(f'locale mismatch: actual={actual}; original={expected}')
-            visited.update(trace); locale_cases += 1
-            print('STARTUP_LOCALE_READY original-x86=MATCH')
+            visited.update(trace); counts['locale_cases'] += 1
+            messages.append('STARTUP_LOCALE_READY original-x86=MATCH')
             continue
         if line.startswith('STARTUP_ALLOCATOR_READY '):
             fields = dict(item.split('=') for item in line.split()[1:])
@@ -3185,8 +3170,8 @@ def main():
             actual = tuple(int(fields[key], 16) for key in ('eax', 'stack', 'error', 'next')) + (int(fields['attempts']), fields['heap'], [int(x,16) for x in fields['calls'].split(',') if x])
             if actual != expected: raise RuntimeError(f'allocator mismatch variant={variant}; actual={actual}; original={expected}')
             visited.update(trace)
-            allocator_cases += 1
-            print(f'STARTUP_ALLOCATOR_READY variant={variant} eax={actual[0]:08x} attempts={actual[4]} original-x86=MATCH')
+            counts['allocator_cases'] += 1
+            messages.append(f'STARTUP_ALLOCATOR_READY variant={variant} eax={actual[0]:08x} attempts={actual[4]} original-x86=MATCH')
             continue
         if line.startswith('STARTUP_RUNTIME_READY '):
             fields = dict(item.split('=') for item in line.split()[1:])
@@ -3195,8 +3180,8 @@ def main():
             actual = tuple(int(fields[key], 16) for key in ('stack', 'frame')) + tuple([int(x,16) for x in fields[key].split(',') if x] for key in ('state', 'calls')) + (fields['locks'], fields['thread'], fields['files'])
             if actual != expected: raise RuntimeError(f'runtime mismatch: {line}; original={expected}')
             visited.update(trace)
-            runtime_cases += 1
-            print(f'STARTUP_RUNTIME_READY variant={variant} stop={stop:08x} eax={actual[2][0]:08x} calls={len(actual[3])} original-x86=MATCH')
+            counts['runtime_cases'] += 1
+            messages.append(f'STARTUP_RUNTIME_READY variant={variant} stop={stop:08x} eax={actual[2][0]:08x} calls={len(actual[3])} original-x86=MATCH')
             continue
         if line.startswith('STARTUP_FRAME_READY '):
             fields = dict(item.split('=') for item in line.split()[1:])
@@ -3206,8 +3191,8 @@ def main():
             if actual != expected:
                 raise RuntimeError(f'frame mismatch: {line}; original={expected}')
             visited.update(trace)
-            frame_cases += 1
-            print(f'STARTUP_FRAME_READY stop={stop:08x} variant={variant} stack={actual[0]:08x} frame={actual[1]:08x} head={actual[2]:08x} original-x86=MATCH')
+            counts['frame_cases'] += 1
+            messages.append(f'STARTUP_FRAME_READY stop={stop:08x} variant={variant} stack={actual[0]:08x} frame={actual[1]:08x} head={actual[2]:08x} original-x86=MATCH')
             continue
         if not line.startswith('STARTUP_COOKIE_READY '):
             continue
@@ -3218,108 +3203,181 @@ def main():
         actual = tuple(int(fields[key], 16) for key in ('cookie', 'complement', 'stack')) + ([int(x, 16) for x in fields['calls'].split(',') if x],)
         if actual != expected:
             raise RuntimeError(f'x86 mismatch: {line}; original={expected}')
-        cases += 1
-        print(line + ' original-x86=MATCH')
+        counts['cases'] += 1
+        messages.append(line + ' original-x86=MATCH')
+    return counts, visited, messages, perf_counter() - started
+
+def validate_case_counts(counts):
+    expected = {
+        'cases': 6,
+        'frame_cases': 12,
+        'runtime_cases': 34,
+        'allocator_cases': 6,
+        'locale_cases': 1,
+        'environment_cases': 2,
+        'argv_cases': 1,
+        'envp_cases': 1,
+        'cinit_cases': 1,
+        'preinitializer_cases': 1,
+        'atexit_cases': 1,
+        'constructor_cases': 1,
+        'constructor_two_cases': 1,
+        'constructor_three_cases': 1,
+        'constructor_four_cases': 1,
+        'constructor_eight_cases': 1,
+        'constructor_nine_cases': 1,
+        'constructor_twelve_cases': 1,
+        'constructor_twenty_two_cases': 3,
+        'constructor_twenty_four_cases': 1,
+        'constructor_twenty_five_cases': 1,
+        'constructor_thirty_two_cases': 1,
+        'constructor_thirty_three_cases': 1,
+        'constructor_thirty_seven_cases': 1,
+        'constructor_forty_one_cases': 1,
+        'constructor_forty_three_cases': 1,
+        'constructor_forty_four_cases': 1,
+        'constructor_forty_five_cases': 2,
+        'constructor_forty_six_cases': 1,
+        'constructor_forty_seven_cases': 1,
+        'constructor_forty_eight_cases': 1,
+        'constructor_forty_nine_cases': 1,
+        'constructor_fifty_cases': 1,
+        'constructor_fifty_one_cases': 1,
+        'constructor_fifty_two_cases': 1,
+        'constructor_fifty_three_cases': 1,
+        'constructor_fifty_five_cases': 1,
+        'constructor_fifty_six_cases': 1,
+        'constructor_fifty_seven_cases': 2,
+        'constructor_fifty_eight_cases': 1,
+        'constructor_fifty_nine_cases': 1,
+        'constructor_sixty_cases': 2,
+        'constructor_sixty_one_cases': 1,
+        'constructor_sixty_two_cases': 1,
+        'constructor_sixty_five_cases': 1,
+        'constructor_seventy_three_cases': 1,
+        'constructor_seventy_four_cases': 1,
+        'constructor_eighty_seven_cases': 1,
+        'constructor_ninety_one_cases': 1,
+        'constructor_ninety_two_cases': 1,
+        'constructor_one_hundred_two_cases': 1,
+        'constructor_one_hundred_ten_cases': 1,
+        'constructor_one_hundred_eleven_cases': 1,
+        'constructor_one_hundred_sixteen_cases': 1,
+        'constructor_one_hundred_seventeen_cases': 1,
+        'constructor_one_hundred_twenty_eight_cases': 1,
+        'constructor_one_hundred_twenty_nine_cases': 1,
+        'constructor_one_hundred_thirty_cases': 1,
+        'constructor_one_hundred_thirty_one_cases': 2,
+        'constructor_one_hundred_thirty_seven_cases': 2,
+        'constructor_one_hundred_forty_three_cases': 2,
+        'constructor_one_hundred_forty_four_cases': 2,
+        'constructor_one_hundred_forty_five_cases': 1,
+        'constructor_one_hundred_forty_six_cases': 1,
+        'constructor_one_hundred_forty_seven_cases': 1,
+        'constructor_one_hundred_forty_eight_cases': 1,
+        'constructor_one_hundred_fifty_cases': 2,
+        'constructor_one_hundred_fifty_four_cases': 1,
+        'constructor_one_hundred_fifty_six_cases': 1,
+        'constructor_one_hundred_sixty_four_cases': 1,
+        'constructor_one_hundred_sixty_eight_cases': 1,
+        'constructor_one_hundred_seventy_eight_cases': 1,
+        'constructor_one_hundred_eighty_five_cases': 1,
+        'constructor_one_hundred_eighty_seven_cases': 1,
+        'constructor_two_hundred_twenty_nine_cases': 1,
+        'constructor_two_hundred_thirty_three_cases': 1,
+        'constructor_two_hundred_sixty_seven_cases': 1,
+        'constructor_two_hundred_sixty_eight_cases': 1,
+        'constructor_two_hundred_eighty_four_cases': 1,
+        'constructor_three_hundred_five_cases': 1,
+        'constructor_three_hundred_twenty_one_cases': 1,
+        'constructor_three_hundred_twenty_six_cases': 1,
+        'constructor_three_hundred_thirty_six_cases': 1,
+        'constructor_three_hundred_forty_cases': 1,
+        'constructor_three_hundred_forty_five_cases': 1,
+        'constructor_three_hundred_fifty_four_cases': 1,
+        'constructor_three_hundred_eighty_eight_cases': 1,
+        'constructor_four_hundred_cases': 1,
+        'constructor_four_hundred_one_cases': 1,
+        'constructor_four_hundred_sixteen_cases': 1,
+        'constructor_four_hundred_fifty_four_cases': 1,
+        'constructor_four_hundred_fifty_five_cases': 1,
+        'batched_constructor_cases': len(BATCHED_CONSTRUCTOR_CHECKPOINTS),
+    }
+    for name, total in expected.items():
+        if counts[name] != total:
+            raise RuntimeError(f'expected {total} {name}, got {counts[name]}')
+
+def init_reference_worker(image, dirty_selector):
+    global worker_image, worker_dirty_selector
+    worker_image = image
+    worker_dirty_selector = dirty_selector
+
+def verify_worker(lines):
+    return verify_lines(worker_image, lines, worker_dirty_selector)
+
+def verify_batches(image, output_lines, dirty_selector, jobs):
+    # Each checkpoint creates its own Unicorn instance and fixture state.
+    # Small batches limit repeated transfer of coverage sets between processes.
+    batches = [output_lines[i:i+4] for i in range(0, len(output_lines), 4)]
+    counts, visited, worker_seconds = Counter(), set(), 0.0
+
+    def merge(results):
+        nonlocal worker_seconds
+        for batch_counts, trace, messages, seconds in results:
+            counts.update(batch_counts)
+            visited.update(trace)
+            worker_seconds += seconds
+            for message in messages:
+                print(message, flush=True)
+
+    if jobs == 1 or len(batches) <= 1:
+        merge(verify_lines(image, lines, dirty_selector) for lines in batches)
+    else:
+        with ProcessPoolExecutor(max_workers=min(jobs, len(batches)),
+                                 initializer=init_reference_worker,
+                                 initargs=(image, dirty_selector)) as pool:
+            merge(pool.map(verify_worker, batches))
+    return counts, visited, worker_seconds
+
+def main():
+    started = perf_counter()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('executable', type=Path)
+    parser.add_argument('--native', type=Path, default=Path('target/release/warframe-u51-decoder-recomp.exe'))
+    parser.add_argument('--jobs', type=int, default=int(os.environ.get('OLDFRAME_VERIFY_JOBS', min(6, os.cpu_count() or 1))),
+                        help='parallel reference workers; 1 runs serially')
+    args = parser.parse_args()
+    if args.jobs < 1:
+        parser.error('--jobs must be positive')
+    image = args.executable.read_bytes()
+    dirty_selector = os.environ.get('OLDFRAME_VERIFY_DIRTY_CHECKPOINT', '0')
+    verify_only = os.environ.get('OLDFRAME_VERIFY_ONLY_CHECKPOINT')
+    if hashlib.sha256(image).hexdigest() != DIGEST:
+        raise RuntimeError('reference executable hash mismatch')
+    native_start = perf_counter()
+    output = subprocess.check_output([str(args.native.resolve()), '.', '--startup'], text=True)
+    print(f'Timing: native startup checkpoints {perf_counter() - native_start:.3f}s', flush=True)
+    output_lines = output.splitlines()
+    if verify_only:
+        output_lines = [line for line in output_lines
+                        if line.startswith(verify_only + ' ')]
+        if len(output_lines) != 1:
+            raise RuntimeError(
+                f'expected exactly one native checkpoint named {verify_only}, '
+                f'got {len(output_lines)}')
+    jobs = 1 if verify_only else min(args.jobs, max(1, (len(output_lines) + 3) // 4))
+    print(f'Verifying {len(output_lines)} native output lines with {jobs} reference worker(s)', flush=True)
+    reference_start = perf_counter()
+    counts, visited, worker_seconds = verify_batches(image, output_lines, dirty_selector, jobs)
+    print(f'Timing: reference comparisons {perf_counter() - reference_start:.3f}s wall; '
+          f'{worker_seconds:.3f}s summed worker time', flush=True)
     if verify_only:
         print(f'PASS: targeted original-x86 comparison for {verify_only}')
         return
-    if cases != 6:
-        raise RuntimeError(f'expected six comparison cases, got {cases}')
-    if frame_cases != 12:
-        raise RuntimeError(f'expected twelve frame cases, got {frame_cases}')
-    if runtime_cases != 34: raise RuntimeError(f'expected 34 runtime cases, got {runtime_cases}')
-    if allocator_cases != 6: raise RuntimeError(f'expected six allocator cases, got {allocator_cases}')
-    if locale_cases != 1: raise RuntimeError(f'expected one locale case, got {locale_cases}')
-    if environment_cases != 2: raise RuntimeError(f'expected two environment cases, got {environment_cases}')
-    if argv_cases != 1: raise RuntimeError(f'expected one argv case, got {argv_cases}')
-    if envp_cases != 1: raise RuntimeError(f'expected one envp case, got {envp_cases}')
-    if cinit_cases != 1: raise RuntimeError(f'expected one cinit case, got {cinit_cases}')
-    if preinitializer_cases != 1: raise RuntimeError(f'expected one preinitializer case, got {preinitializer_cases}')
-    if atexit_cases != 1: raise RuntimeError(f'expected one atexit case, got {atexit_cases}')
-    if constructor_cases != 1: raise RuntimeError(f'expected one constructor case, got {constructor_cases}')
-    if constructor_two_cases != 1: raise RuntimeError(f'expected one constructor two case, got {constructor_two_cases}')
-    if constructor_three_cases != 1: raise RuntimeError(f'expected one constructor three case, got {constructor_three_cases}')
-    if constructor_four_cases != 1: raise RuntimeError(f'expected one constructor four case, got {constructor_four_cases}')
-    if constructor_eight_cases != 1: raise RuntimeError(f'expected one constructor eight case, got {constructor_eight_cases}')
-    if constructor_nine_cases != 1: raise RuntimeError(f'expected one constructor nine case, got {constructor_nine_cases}')
-    if constructor_twelve_cases != 1: raise RuntimeError(f'expected one constructor twelve case, got {constructor_twelve_cases}')
-    if constructor_twenty_two_cases != 3: raise RuntimeError(f'expected three constructor twenty-two cases, got {constructor_twenty_two_cases}')
-    if constructor_twenty_four_cases != 1: raise RuntimeError(f'expected one constructor twenty-four case, got {constructor_twenty_four_cases}')
-    if constructor_twenty_five_cases != 1: raise RuntimeError(f'expected one constructor twenty-five case, got {constructor_twenty_five_cases}')
-    if constructor_thirty_two_cases != 1: raise RuntimeError(f'expected one constructor thirty-two case, got {constructor_thirty_two_cases}')
-    if constructor_thirty_three_cases != 1: raise RuntimeError(f'expected one constructor thirty-three case, got {constructor_thirty_three_cases}')
-    if constructor_thirty_seven_cases != 1: raise RuntimeError(f'expected one constructor thirty-seven case, got {constructor_thirty_seven_cases}')
-    if constructor_forty_one_cases != 1: raise RuntimeError(f'expected one constructor forty-one case, got {constructor_forty_one_cases}')
-    if constructor_forty_three_cases != 1: raise RuntimeError(f'expected one constructor forty-three case, got {constructor_forty_three_cases}')
-    if constructor_forty_four_cases != 1: raise RuntimeError(f'expected one constructor forty-four case, got {constructor_forty_four_cases}')
-    if constructor_forty_five_cases != 2: raise RuntimeError(f'expected two constructor forty-five cases, got {constructor_forty_five_cases}')
-    if constructor_forty_six_cases != 1: raise RuntimeError(f'expected one constructor forty-six case, got {constructor_forty_six_cases}')
-    if constructor_forty_seven_cases != 1: raise RuntimeError(f'expected one constructor forty-seven case, got {constructor_forty_seven_cases}')
-    if constructor_forty_eight_cases != 1: raise RuntimeError(f'expected one constructor forty-eight case, got {constructor_forty_eight_cases}')
-    if constructor_forty_nine_cases != 1: raise RuntimeError(f'expected one constructor forty-nine case, got {constructor_forty_nine_cases}')
-    if constructor_fifty_cases != 1: raise RuntimeError(f'expected one constructor fifty case, got {constructor_fifty_cases}')
-    if constructor_fifty_one_cases != 1: raise RuntimeError(f'expected one constructor fifty-one case, got {constructor_fifty_one_cases}')
-    if constructor_fifty_two_cases != 1: raise RuntimeError(f'expected one constructor fifty-two case, got {constructor_fifty_two_cases}')
-    if constructor_fifty_three_cases != 1: raise RuntimeError(f'expected one constructor fifty-three case, got {constructor_fifty_three_cases}')
-    if constructor_fifty_five_cases != 1: raise RuntimeError(f'expected one constructor fifty-five case, got {constructor_fifty_five_cases}')
-    if constructor_fifty_six_cases != 1: raise RuntimeError(f'expected one constructor fifty-six case, got {constructor_fifty_six_cases}')
-    if constructor_fifty_seven_cases != 2: raise RuntimeError(f'expected two constructor fifty-seven cases, got {constructor_fifty_seven_cases}')
-    if constructor_fifty_eight_cases != 1: raise RuntimeError(f'expected one constructor fifty-eight case, got {constructor_fifty_eight_cases}')
-    if constructor_fifty_nine_cases != 1: raise RuntimeError(f'expected one constructor fifty-nine case, got {constructor_fifty_nine_cases}')
-    if constructor_sixty_cases != 2: raise RuntimeError(f'expected two constructor sixty cases, got {constructor_sixty_cases}')
-    if constructor_sixty_one_cases != 1: raise RuntimeError(f'expected one constructor sixty-one case, got {constructor_sixty_one_cases}')
-    if constructor_sixty_two_cases != 1: raise RuntimeError(f'expected one constructor sixty-two case, got {constructor_sixty_two_cases}')
-    if constructor_sixty_five_cases != 1: raise RuntimeError(f'expected one constructor sixty-five case, got {constructor_sixty_five_cases}')
-    if constructor_seventy_three_cases != 1: raise RuntimeError(f'expected one constructor seventy-three case, got {constructor_seventy_three_cases}')
-    if constructor_seventy_four_cases != 1: raise RuntimeError(f'expected one constructor seventy-four case, got {constructor_seventy_four_cases}')
-    if constructor_eighty_seven_cases != 1: raise RuntimeError(f'expected one constructor eighty-seven case, got {constructor_eighty_seven_cases}')
-    if constructor_ninety_one_cases != 1: raise RuntimeError(f'expected one constructor ninety-one case, got {constructor_ninety_one_cases}')
-    if constructor_ninety_two_cases != 1: raise RuntimeError(f'expected one constructor ninety-two case, got {constructor_ninety_two_cases}')
-    if constructor_one_hundred_two_cases != 1: raise RuntimeError(f'expected one constructor one-hundred-two case, got {constructor_one_hundred_two_cases}')
-    if constructor_one_hundred_ten_cases != 1: raise RuntimeError(f'expected one constructor one-hundred-ten case, got {constructor_one_hundred_ten_cases}')
-    if constructor_one_hundred_eleven_cases != 1: raise RuntimeError(f'expected one constructor one-hundred-eleven case, got {constructor_one_hundred_eleven_cases}')
-    if constructor_one_hundred_sixteen_cases != 1: raise RuntimeError(f'expected one constructor one-hundred-sixteen case, got {constructor_one_hundred_sixteen_cases}')
-    if constructor_one_hundred_seventeen_cases != 1: raise RuntimeError(f'expected one constructor one-hundred-seventeen case, got {constructor_one_hundred_seventeen_cases}')
-    if constructor_one_hundred_twenty_eight_cases != 1: raise RuntimeError(f'expected one constructor one-hundred-twenty-eight case, got {constructor_one_hundred_twenty_eight_cases}')
-    if constructor_one_hundred_twenty_nine_cases != 1: raise RuntimeError(f'expected one constructor one-hundred-twenty-nine case, got {constructor_one_hundred_twenty_nine_cases}')
-    if constructor_one_hundred_thirty_cases != 1: raise RuntimeError(f'expected one constructor one-hundred-thirty case, got {constructor_one_hundred_thirty_cases}')
-    if constructor_one_hundred_thirty_one_cases != 2: raise RuntimeError(f'expected two constructor one-hundred-thirty-one cases, got {constructor_one_hundred_thirty_one_cases}')
-    if constructor_one_hundred_thirty_seven_cases != 2: raise RuntimeError(f'expected two constructor one-hundred-thirty-seven cases, got {constructor_one_hundred_thirty_seven_cases}')
-    if constructor_one_hundred_forty_three_cases != 2: raise RuntimeError(f'expected two constructor one-hundred-forty-three cases, got {constructor_one_hundred_forty_three_cases}')
-    if constructor_one_hundred_forty_four_cases != 2: raise RuntimeError(f'expected two constructor one-hundred-forty-four cases, got {constructor_one_hundred_forty_four_cases}')
-    if constructor_one_hundred_forty_five_cases != 1: raise RuntimeError(f'expected one constructor one-hundred-forty-five case, got {constructor_one_hundred_forty_five_cases}')
-    if constructor_one_hundred_forty_six_cases != 1: raise RuntimeError(f'expected one constructor one-hundred-forty-six case, got {constructor_one_hundred_forty_six_cases}')
-    if constructor_one_hundred_forty_seven_cases != 1: raise RuntimeError(f'expected one constructor one-hundred-forty-seven case, got {constructor_one_hundred_forty_seven_cases}')
-    if constructor_one_hundred_forty_eight_cases != 1: raise RuntimeError(f'expected one constructor one-hundred-forty-eight case, got {constructor_one_hundred_forty_eight_cases}')
-    if constructor_one_hundred_fifty_cases != 2: raise RuntimeError(f'expected two constructor one-hundred-fifty cases, got {constructor_one_hundred_fifty_cases}')
-    if constructor_one_hundred_fifty_four_cases != 1: raise RuntimeError(f'expected one constructor one-hundred-fifty-four case, got {constructor_one_hundred_fifty_four_cases}')
-    if constructor_one_hundred_fifty_six_cases != 1: raise RuntimeError(f'expected one constructor one-hundred-fifty-six case, got {constructor_one_hundred_fifty_six_cases}')
-    if constructor_one_hundred_sixty_four_cases != 1: raise RuntimeError(f'expected one constructor one-hundred-sixty-four case, got {constructor_one_hundred_sixty_four_cases}')
-    if constructor_one_hundred_sixty_eight_cases != 1: raise RuntimeError(f'expected one constructor one-hundred-sixty-eight case, got {constructor_one_hundred_sixty_eight_cases}')
-    if constructor_one_hundred_seventy_eight_cases != 1: raise RuntimeError(f'expected one constructor one-hundred-seventy-eight case, got {constructor_one_hundred_seventy_eight_cases}')
-    if constructor_one_hundred_eighty_five_cases != 1: raise RuntimeError(f'expected one constructor one-hundred-eighty-five case, got {constructor_one_hundred_eighty_five_cases}')
-    if constructor_one_hundred_eighty_seven_cases != 1: raise RuntimeError(f'expected one constructor one-hundred-eighty-seven case, got {constructor_one_hundred_eighty_seven_cases}')
-    if constructor_two_hundred_twenty_nine_cases != 1: raise RuntimeError(f'expected one constructor two-hundred-twenty-nine case, got {constructor_two_hundred_twenty_nine_cases}')
-    if constructor_two_hundred_thirty_three_cases != 1: raise RuntimeError(f'expected one constructor two-hundred-thirty-three case, got {constructor_two_hundred_thirty_three_cases}')
-    if constructor_two_hundred_sixty_seven_cases != 1: raise RuntimeError(f'expected one constructor two-hundred-sixty-seven case, got {constructor_two_hundred_sixty_seven_cases}')
-    if constructor_two_hundred_sixty_eight_cases != 1: raise RuntimeError(f'expected one constructor two-hundred-sixty-eight case, got {constructor_two_hundred_sixty_eight_cases}')
-    if constructor_two_hundred_eighty_four_cases != 1: raise RuntimeError(f'expected one constructor two-hundred-eighty-four case, got {constructor_two_hundred_eighty_four_cases}')
-    if constructor_three_hundred_five_cases != 1: raise RuntimeError(f'expected one constructor three-hundred-five case, got {constructor_three_hundred_five_cases}')
-    if constructor_three_hundred_twenty_one_cases != 1: raise RuntimeError(f'expected one constructor three-hundred-twenty-one case, got {constructor_three_hundred_twenty_one_cases}')
-    if constructor_three_hundred_twenty_six_cases != 1: raise RuntimeError(f'expected one constructor three-hundred-twenty-six case, got {constructor_three_hundred_twenty_six_cases}')
-    if constructor_three_hundred_thirty_six_cases != 1: raise RuntimeError(f'expected one constructor three-hundred-thirty-six case, got {constructor_three_hundred_thirty_six_cases}')
-    if constructor_three_hundred_forty_cases != 1: raise RuntimeError(f'expected one constructor three-hundred-forty case, got {constructor_three_hundred_forty_cases}')
-    if constructor_three_hundred_forty_five_cases != 1: raise RuntimeError(f'expected one constructor three-hundred-forty-five case, got {constructor_three_hundred_forty_five_cases}')
-    if constructor_three_hundred_fifty_four_cases != 1: raise RuntimeError(f'expected one constructor three-hundred-fifty-four case, got {constructor_three_hundred_fifty_four_cases}')
-    if constructor_three_hundred_eighty_eight_cases != 1: raise RuntimeError(f'expected one constructor three-hundred-eighty-eight case, got {constructor_three_hundred_eighty_eight_cases}')
-    if constructor_four_hundred_cases != 1: raise RuntimeError(f'expected one constructor four-hundred case, got {constructor_four_hundred_cases}')
-    if constructor_four_hundred_one_cases != 1: raise RuntimeError(f'expected one constructor four-hundred-one case, got {constructor_four_hundred_one_cases}')
-    if constructor_four_hundred_sixteen_cases != 1: raise RuntimeError(f'expected one constructor four-hundred-sixteen case, got {constructor_four_hundred_sixteen_cases}')
-    if constructor_four_hundred_fifty_four_cases != 1: raise RuntimeError(f'expected one constructor four-hundred-fifty-four case, got {constructor_four_hundred_fifty_four_cases}')
-    if constructor_four_hundred_fifty_five_cases != 1: raise RuntimeError(f'expected one constructor four-hundred-fifty-five case, got {constructor_four_hundred_fifty_five_cases}')
-    if batched_constructor_cases != len(BATCHED_CONSTRUCTOR_CHECKPOINTS): raise RuntimeError(f'expected {len(BATCHED_CONSTRUCTOR_CHECKPOINTS)} batched constructor cases, got {batched_constructor_cases}')
+    validate_case_counts(counts)
     from startup_lift import (TRANSLATED_UNVERIFIED, TRANSLATED_UNVERIFIED_RANGES,
                               automatic_function_roots, fixture_startup_code, RANGES)
+    coverage_start = perf_counter()
     code = fixture_startup_code(image, startup_indirect_targets(image, RANGES),
                                 automatic_function_roots(image))
     missing = set(code)-visited
@@ -3332,7 +3390,11 @@ def main():
         raise RuntimeError(f'unexercised instructions outside translated-unverified set: {sorted(unexpected)}')
     if missing:
         print(f'INFO: {len(missing)} translated instructions are explicitly not execution-verified')
-    print(f'PASS: {cases} cookie, {frame_cases} frame, {runtime_cases} runtime, {allocator_cases} allocator, {locale_cases} locale, {environment_cases} environment, {argv_cases} argv, {envp_cases} envp, {cinit_cases} cinit, {preinitializer_cases} preinitializer, {atexit_cases} atexit, {constructor_cases + constructor_two_cases + constructor_three_cases + constructor_four_cases + constructor_eight_cases + constructor_nine_cases + constructor_twelve_cases + constructor_twenty_two_cases + constructor_twenty_four_cases + constructor_twenty_five_cases + constructor_thirty_two_cases + constructor_thirty_three_cases + constructor_thirty_seven_cases + constructor_forty_one_cases + constructor_forty_three_cases + constructor_forty_four_cases + constructor_forty_five_cases + constructor_forty_six_cases + constructor_forty_seven_cases + constructor_forty_eight_cases + constructor_forty_nine_cases + constructor_fifty_cases + constructor_fifty_one_cases + constructor_fifty_two_cases + constructor_fifty_three_cases + constructor_fifty_five_cases + constructor_fifty_six_cases + constructor_fifty_seven_cases + constructor_fifty_eight_cases + constructor_fifty_nine_cases + constructor_sixty_cases + constructor_sixty_one_cases + constructor_sixty_two_cases + constructor_sixty_five_cases + constructor_seventy_three_cases + constructor_seventy_four_cases + constructor_eighty_seven_cases + constructor_ninety_one_cases + constructor_ninety_two_cases + constructor_one_hundred_two_cases + constructor_one_hundred_ten_cases + constructor_one_hundred_eleven_cases + constructor_one_hundred_sixteen_cases + constructor_one_hundred_seventeen_cases + constructor_one_hundred_twenty_eight_cases + constructor_one_hundred_twenty_nine_cases + constructor_one_hundred_thirty_cases + constructor_one_hundred_thirty_one_cases + constructor_one_hundred_thirty_seven_cases + constructor_one_hundred_forty_three_cases + constructor_one_hundred_forty_four_cases + constructor_one_hundred_forty_five_cases + constructor_one_hundred_forty_six_cases + constructor_one_hundred_forty_seven_cases + constructor_one_hundred_forty_eight_cases + constructor_one_hundred_fifty_cases + constructor_one_hundred_fifty_four_cases + constructor_one_hundred_fifty_six_cases + constructor_one_hundred_sixty_four_cases + constructor_one_hundred_sixty_eight_cases + constructor_one_hundred_seventy_eight_cases + constructor_one_hundred_eighty_five_cases + constructor_one_hundred_eighty_seven_cases + constructor_two_hundred_twenty_nine_cases + constructor_two_hundred_thirty_three_cases + constructor_two_hundred_sixty_seven_cases + constructor_two_hundred_sixty_eight_cases + constructor_two_hundred_eighty_four_cases + constructor_three_hundred_five_cases + constructor_three_hundred_twenty_one_cases + constructor_three_hundred_twenty_six_cases + constructor_three_hundred_thirty_six_cases + constructor_three_hundred_forty_cases + constructor_three_hundred_forty_five_cases + constructor_three_hundred_fifty_four_cases + constructor_three_hundred_eighty_eight_cases + constructor_four_hundred_cases + constructor_four_hundred_one_cases + constructor_four_hundred_sixteen_cases + constructor_four_hundred_fifty_four_cases + constructor_four_hundred_fifty_five_cases + constructor_four_hundred_fifty_six_cases + constructor_four_hundred_fifty_seven_cases + constructor_four_hundred_fifty_eight_cases + constructor_four_hundred_fifty_nine_cases + constructor_four_hundred_sixty_cases + constructor_four_hundred_sixty_five_cases + constructor_four_hundred_sixty_six_cases + constructor_four_hundred_seventy_one_cases + batched_constructor_cases} constructor original-x86 comparisons; {len(code)} fixture-scope translated, {len(code)-len(missing)} execution-verified; production-only code not included.')
+    constructor_total = sum(count for name, count in counts.items()
+                            if name.startswith('constructor_') or name == 'batched_constructor_cases')
+    print(f'PASS: {counts["cases"]} cookie, {counts["frame_cases"]} frame, {counts["runtime_cases"]} runtime, {counts["allocator_cases"]} allocator, {counts["locale_cases"]} locale, {counts["environment_cases"]} environment, {counts["argv_cases"]} argv, {counts["envp_cases"]} envp, {counts["cinit_cases"]} cinit, {counts["preinitializer_cases"]} preinitializer, {counts["atexit_cases"]} atexit, {constructor_total} constructor original-x86 comparisons; {len(code)} fixture-scope translated, {len(code)-len(missing)} execution-verified; production-only code not included.')
+
+    print(f'Timing: coverage validation {perf_counter() - coverage_start:.3f}s; total {perf_counter() - started:.3f}s')
 
 if __name__ == '__main__':
     main()
