@@ -96,14 +96,14 @@ fn main() {
     for line in io::stdin().lock().lines() {
         let line = line.unwrap();
         let values: Vec<u32> = line.split_whitespace().map(|n| n.parse().unwrap()).collect();
-        assert_eq!(values.len(), 43);
+        assert_eq!(values.len(), 43 + SIZE);
         let mut registers: [u32; 8] = values[..8].try_into().unwrap();
         let mut flags = values[8];
         let pc = values[9];
-        let seed = values[10];
-        let mut xmm: [u32; 32] = values[11..].try_into().unwrap();
+        let _seed = values[10];
+        let mut xmm: [u32; 32] = values[11..43].try_into().unwrap();
         let mut memory = Memory {
-            bytes: std::array::from_fn(|i| (i as u32 * 37 + seed * 53) as u8),
+            bytes: std::array::from_fn(|i| values[43 + i] as u8),
             next_pc: 0,
             exits: 0,
         };

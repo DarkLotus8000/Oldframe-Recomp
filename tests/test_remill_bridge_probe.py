@@ -3,9 +3,19 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from tools.remill_bridge_probe import entry_signature, register_only, native_steps, clang_version, lift_synthetic, dispatch_source, bounded_memory_operand, xmm_words, CALL_PC, CALL_BODY, CALLEE_PC, leaf_function, original_call_path
+from tools.remill_bridge_probe import entry_signature, register_only, native_steps, clang_version, lift_synthetic, dispatch_source, bounded_memory_operand, xmm_words, CALL_PC, CALL_BODY, CALLEE_PC, leaf_function, original_call_path, split_guest_dependencies, straight_original_call_path
 
 class RemillBridgeProbeTests(unittest.TestCase):
+    def test_guest_dependencies_do_not_misclassify_remill_intrinsics(self):
+        guest, runtime = split_guest_dependencies([
+            "_sub_542dd0", "___remill_flag_computation_overflow",
+            "___remill_read_memory_32", "__fltused",
+        ])
+        self.assertEqual(guest, {"_sub_542dd0"})
+        self.assertEqual(runtime, {
+            "___remill_flag_computation_overflow", "___remill_read_memory_32", "__fltused",
+        })
+
     def test_entry_signature_requires_ordinary_c_abi(self):
         ir = "define dso_local ptr @sub_401000(ptr noalias %state, i32 %pc, ptr %memory) {"
         self.assertIn("@sub_401000", entry_signature(ir, "sub_401000"))
@@ -71,6 +81,15 @@ class RemillBridgeProbeTests(unittest.TestCase):
         self.assertIsNone(original_call_path(b"\x59" + call_at(root + 1), root, leaf))
         self.assertIsNone(original_call_path(b"\x50" * 13 + call_at(root + 13), root, leaf))
         self.assertIsNone(original_call_path(call_at(root) + b"\xc3", root, leaf))
+
+    def test_straight_original_caller_accepts_lifted_arithmetic(self):
+        root = 0x501000
+        target = 0x502000
+        leaf = {"start": target}
+        call = b"\xe8" + (target - root - 8).to_bytes(4, "little", signed=True)
+        body = bytes.fromhex("8b4304") + call + bytes.fromhex("f721d1ea")
+        self.assertEqual(straight_original_call_path(body, root, leaf), root + 8)
+        self.assertIsNone(straight_original_call_path(body + b"\x75\x00", root, leaf))
 
     def test_native_leaf_wrapper_shared_by_multiple_callers(self):
         leaf = {"start": 0x502000}

@@ -4,6 +4,12 @@
 #include "remill/Arch/X86/Runtime/State.h"
 #include "remill/Arch/Runtime/Intrinsics.h"
 
+extern "C" bool __remill_flag_computation_carry(bool result, ...) { return result; }
+extern "C" bool __remill_flag_computation_overflow(bool result, ...) { return result; }
+extern "C" bool __remill_flag_computation_sign(bool result, ...) { return result; }
+extern "C" bool __remill_flag_computation_zero(bool result, ...) { return result; }
+extern "C" uint8_t __remill_undefined_8(void) { return 0; }
+
 static_assert(sizeof(void *) == 4 && sizeof(addr_t) == 4, "requires x86 host and guest");
 static_assert(sizeof(State) >= PROBE_STATE_BYTES, "state smaller than LLVM parameter contract");
 static_assert(alignof(State) >= PROBE_STATE_ALIGN, "state alignment below LLVM parameter contract");

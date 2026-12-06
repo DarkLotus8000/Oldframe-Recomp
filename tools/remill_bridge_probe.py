@@ -21,6 +21,7 @@ from startup_lift import translate as startup_translate  # noqa: E402
 from tools.native_ir_probe import REGISTERS, GPR_NAMES, XMM_REGISTERS, xmm_inputs, test_inputs  # noqa: E402
 from tools.remill_compile import external_symbols, find_tool, object_format  # noqa: E402
 from tools.remill_frontier import image_slice  # noqa: E402
+from tools.remill_link_dependencies import guest_address, symbol_category  # noqa: E402
 
 TARGET = "i686-pc-windows-msvc"
 BASE = 0x20800
@@ -41,7 +42,9 @@ LEAF_OPS = {"mov", "movzx", "movsx", "lea", "not", "nop", "cdq"}
 CALLEE_NAME = f"sub_{CALLEE_PC:x}"
 MEMORY_HELPERS = {f"___remill_{op}_memory_{width}" for op in ("read", "write")
                   for width in (8, 16, 32, 64)}
-HELPERS = {"___remill_missing_block", "__fltused"} | MEMORY_HELPERS
+FLAG_HELPERS = {f"___remill_flag_computation_{name}"
+                for name in ("carry", "overflow", "sign", "zero")}
+HELPERS = {"___remill_missing_block", "___remill_undefined_8", "__fltused"} | MEMORY_HELPERS | FLAG_HELPERS
 SSE_OPS = {"movaps", "movups", "movapd", "movupd", "movdqa", "movdqu", "movd", "movq",
            "movss", "movsd", "movlpd", "movhpd", "movlps", "movhps", "movhlps", "movlhps",
            "xorps", "xorpd", "pxor", "andps", "andpd", "pand", "andnps", "andnpd", "pandn",
@@ -394,6 +397,49 @@ def original_call_path(body, start, leaf):
                     written.add(full)
     return call_return
 
+def straight_original_call_path(body, start, leaf):
+    """Admit one-call straight-line Remill ranges; the lifted object owns semantics."""
+    if not body or len(body) > 128:
+        return None
+    decoder = Cs(CS_ARCH_X86, CS_MODE_32)
+    decoder.detail = True
+    instructions = list(decoder.disasm(body, start))
+    if not instructions or sum(insn.size for insn in instructions) != len(body):
+        return None
+    return_pc = None
+    for insn in instructions:
+        if insn.addr_size != 4 or insn.mnemonic in {"ret", "retf", "iret", "loop", "loope", "loopne"} or insn.mnemonic.startswith("j"):
+            return None
+        if insn.mnemonic == "call":
+            if return_pc is not None or len(insn.operands) != 1 or insn.operands[0].type != X86_OP_IMM:
+                return None
+            if insn.operands[0].imm != leaf["start"] or insn.size != 5:
+                return None
+            return_pc = insn.address + insn.size
+        for operand in insn.operands:
+            if operand.type != X86_OP_MEM or insn.mnemonic == "lea":
+                continue
+            mem = operand.mem
+            base = insn.reg_name(mem.base) if mem.base else None
+            if mem.segment or mem.index or base not in REGISTERS or not -96 <= mem.disp <= 96:
+                return None
+    return return_pc
+
+def defined_flag_mask(body, start):
+    """Return the modeled defined/preserved flags for admitted straight-line ranges."""
+    mask = FLAGS
+    decoder = Cs(CS_ARCH_X86, CS_MODE_32)
+    for insn in decoder.disasm(body, start):
+        if insn.mnemonic in {"mul", "imul"}:
+            mask = 1 | 1024 | 2048  # CF/DF/OF; the remaining arithmetic flags are undefined.
+    return mask
+
+def split_guest_dependencies(symbols):
+    """Separate guest entry symbols from Remill/compiler runtime dependencies."""
+    symbols = set(symbols)
+    guest = {symbol for symbol in symbols if guest_address(symbol) is not None}
+    return guest, symbols - guest
+
 def choose_original_callers(image, objects, audit, object_dir, bitcode_dir, leaves, existing, limit):
     base, mappings = pe_sections(image)
     by_address = {leaf["start"]: leaf for leaf in leaves}
@@ -408,16 +454,22 @@ def choose_original_callers(image, objects, audit, object_dir, bitcode_dir, leav
         if row["status"] not in {"compiled", "reused"} or row["object_format"] != "COFF-x86":
             continue
         undefined = set(row["undefined_symbols"])
-        guest = undefined - HELPERS
-        if len(guest) != 1:
-            continue
-        symbol = next(iter(guest))
-        if not re.fullmatch(r"_sub_[0-9a-fA-F]+", symbol):
-            continue
-        leaf = by_address.get(int(symbol[5:], 16))
-        if leaf is None:
+        guest, runtime = split_guest_dependencies(undefined)
+        eligible = {symbol for symbol in guest if guest_address(symbol) in by_address}
+        if not eligible:
             continue
         counts["references_eligible_leaf"] += 1
+        if len(guest) != 1:
+            counts["multiple_guest_targets"] += 1
+            continue
+        symbol = next(iter(eligible))
+        leaf = by_address[guest_address(symbol)]
+        unsupported = runtime - HELPERS
+        if unsupported:
+            counts["unsupported_runtime_dependencies"] += 1
+            for dependency in unsupported:
+                counts[f"runtime:{symbol_category(dependency)}"] += 1
+            continue
         if "___remill_missing_block" not in undefined:
             counts["no_fallthrough_helper"] += 1
             continue
@@ -432,6 +484,8 @@ def choose_original_callers(image, objects, audit, object_dir, bitcode_dir, leav
             continue
         return_pc = original_call_path(body, row["start"], leaf)
         if return_pc is None:
+            return_pc = straight_original_call_path(body, row["start"], leaf)
+        if return_pc is None:
             counts["outside_bounded_caller_model"] += 1
             continue
         proof = evidence.get((row["start"], row["end"]), {})
@@ -443,12 +497,13 @@ def choose_original_callers(image, objects, audit, object_dir, bitcode_dir, leav
             raise ValueError("selected original caller artifact changed")
         selected.append({"kind": "original_leaf_call", "start": row["start"], "end": row["end"],
                          "name": name, "body": body, "object": obj, "bitcode": bitcode,
-                         "leaf": leaf, "return_pc": return_pc})
+                         "leaf": leaf, "return_pc": return_pc,
+                         "flags_mask": defined_flag_mask(body, row["start"])})
         definitions.update(symbols)
         addresses.add(row["start"])
         if len(selected) == limit:
             break
-    return selected, dict(counts)
+    return selected, dict(sorted(counts.items()))
 
 def native_steps(leaves=()):
     decoder = Cs(CS_ARCH_X86, CS_MODE_32)
@@ -477,6 +532,36 @@ def native_steps(leaves=()):
 
 def xmm_words(value):
     return [(value >> shift) & 0xffffffff for shift in range(0, 128, 32)]
+
+def prepare_original_memory(block, values, initial):
+    """Place every straight-line base and loaded pointer inside the bounded arena."""
+    decoder = Cs(CS_ARCH_X86, CS_MODE_32)
+    decoder.detail = True
+    actual = {name: BASE + 16 + index * 12 for index, name in enumerate(REGISTERS)}
+    actual["esp"] = BASE + 96
+    for name, value in actual.items():
+        values[REGISTERS.index(name)] = value ^ (0xffffffff if name == "ebx" else 0)
+    cursor = BASE + 160
+    for insn in decoder.disasm(block["body"], block["start"]):
+        memory = next((operand.mem for operand in insn.operands
+                       if operand.type == X86_OP_MEM and insn.mnemonic != "lea"), None)
+        if memory is None:
+            continue
+        base = insn.reg_name(memory.base)
+        address = actual[base] + memory.disp
+        if not BASE <= address <= BASE + SIZE - 4:
+            raise ValueError(f"cannot sandbox original memory operand at {insn.address:#x}")
+        if insn.mnemonic == "mov" and insn.operands[0].type == X86_OP_REG:
+            destination = insn.reg_name(insn.operands[0].reg)
+            if destination in REGISTERS:
+                initial[address - BASE:address - BASE + 4] = cursor.to_bytes(4, "little")
+                actual[destination] = cursor
+                cursor += 8
+    memory = block["leaf"].get("memory")
+    if memory and memory["base"] != "esp":
+        address = actual[memory["base"]] + memory["disp"]
+        if not BASE <= address <= BASE + SIZE - 4:
+            raise ValueError("native leaf memory base escaped the bounded arena")
 
 def probe_inputs(block, count):
     from unicorn import Uc, UC_ARCH_X86, UC_MODE_32
@@ -518,8 +603,10 @@ def probe_inputs(block, count):
             value = (BASE + 128 + offset - memory["disp"]) & 0xffffffff
             # The native prefix executes NOT EBX before Remill.
             values[REGISTERS.index(base)] = value ^ (0xffffffff if base == "ebx" else 0)
-        initial = bytes((offset * 37 + i * 53) & 255 for offset in range(SIZE))
-        uc.mem_write(BASE, initial)
+        initial = bytearray((offset * 37 + i * 53) & 255 for offset in range(SIZE))
+        if block["kind"] == "original_leaf_call":
+            prepare_original_memory(block, values, initial)
+        uc.mem_write(BASE, bytes(initial))
         for reg, value in zip(regs, values):
             uc.reg_write(reg, value)
         uc.reg_write(x86_const.UC_X86_REG_EFLAGS, flags | 2)
@@ -537,7 +624,7 @@ def probe_inputs(block, count):
                          *[word for reg in xmm for word in xmm_words(uc.reg_read(reg))],
                          *uc.mem_read(BASE, SIZE)])
         inputs.append([*values, flags, block["start"], i,
-                       *[word for vector in vectors for word in xmm_words(vector)]])
+                       *[word for vector in vectors for word in xmm_words(vector)], *initial])
     return inputs, expected
 
 def compare_batch(binary, blocks, count):
@@ -549,9 +636,13 @@ def compare_batch(binary, blocks, count):
         raise ValueError("unexpected native results")
     results = []
     for index, (inputs, expected) in enumerate(batches):
+        observed = actual[index * count:(index + 1) * count]
+        mask = blocks[index].get("flags_mask", FLAGS)
+        for want, got in zip(expected, observed, strict=True):
+            want[8] &= mask
+            got[8] &= mask
         mismatches = [{"input": inputs[i], "expected": want, "actual": got}
-                      for i, (want, got) in enumerate(zip(expected, actual[index * count:(index + 1) * count], strict=True))
-                      if want != got]
+                      for i, (want, got) in enumerate(zip(expected, observed, strict=True)) if want != got]
         results.append({"cases": count, "passed": count - len(mismatches), "failed": len(mismatches),
                         "first_divergence": mismatches[0] if mismatches else None})
     return results
