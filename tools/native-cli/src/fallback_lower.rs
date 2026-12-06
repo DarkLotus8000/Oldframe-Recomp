@@ -1,0 +1,377 @@
+//! Text-compatible fallback lowering formerly performed by lift.py and startup_lift.py.
+use super::{Instruction,Operand,OperandKind};
+
+macro_rules! lines {
+    ($($line:expr),* $(,)?) => {vec![$($line.to_string()),*]};
+}
+
+fn memory(operand:&Operand) -> Option<String> {
+    let OperandKind::Memory{segment,base,index,scale,disp}=&operand.kind else {return None;};
+    let mut parts=Vec::new();
+    if !segment.is_empty() {
+        if segment!="fs" {return None;}
+        parts.push("m.fs_base".to_owned());
+    }
+    if !base.is_empty() {parts.push(format!("r.{base}"));}
+    if !index.is_empty() {
+        parts.push(if *scale==1 {format!("r.{index}")} else {format!("r.{index}.wrapping_mul({scale})")});
+    }
+    if *disp!=0 || parts.is_empty() {parts.push(format!("{:#x}u32",*disp as u32));}
+    let mut parts=parts.into_iter();
+    let mut result=parts.next()?;
+    for part in parts {result.push_str(&format!(".wrapping_add({part})"));}
+    Some(result)
+}
+
+fn register(name:&str) -> Option<(&'static str,u8)> {
+    Some(match name {
+        "eax"=>("eax",32),"ebx"=>("ebx",32),"ecx"=>("ecx",32),"edx"=>("edx",32),
+        "esp"=>("esp",32),"ebp"=>("ebp",32),"esi"=>("esi",32),"edi"=>("edi",32),
+        "al"=>("eax",8),"bl"=>("ebx",8),"cl"=>("ecx",8),"dl"=>("edx",8),
+        "ah"=>("eax",9),"bh"=>("ebx",9),"ch"=>("ecx",9),"dh"=>("edx",9),
+        "ax"=>("eax",16),"bx"=>("ebx",16),"cx"=>("ecx",16),"dx"=>("edx",16),
+        "sp"=>("esp",16),"bp"=>("ebp",16),"si"=>("esi",16),"di"=>("edi",16),
+        _=>return None,
+    })
+}
+
+fn value(operand:&Operand) -> Option<String> {
+    match &operand.kind {
+        OperandKind::Immediate(v)=>Some(format!("{:#x}",*v as u32)),
+        OperandKind::Register(name)=>{
+            let (full,bits)=register(name)?;
+            Some(match bits {
+                8=>format!("u32::from(r.{full} as u8)"),
+                9=>format!("u32::from((r.{full} >> 8) as u8)"),
+                16=>format!("u32::from(r.{full} as u16)"),
+                _=>format!("r.{full}"),
+            })
+        }
+        OperandKind::Memory{..} if matches!(operand.size,1|2|4)=>Some(format!("m.read{}({})",operand.size*8,memory(operand)?)),
+        _=>None,
+    }
+}
+
+fn store(operand:&Operand,expr:&str) -> Option<String> {
+    match &operand.kind {
+        OperandKind::Register(name)=>{
+            let (full,bits)=register(name)?;
+            let full=format!("r.{full}");
+            Some(match bits {
+                8 if expr=="0"=>format!("{full} &= !0xff;"),
+                8=>format!("{full} = ({full} & !0xff) | (({expr}) & 0xff);"),
+                9=>format!("{full} = ({full} & !0xff00) | ((({expr}) & 0xff) << 8);"),
+                16=>format!("{full} = ({full} & !0xffff) | (({expr}) & 0xffff);"),
+                _=>format!("{full} = {expr};"),
+            })
+        }
+        OperandKind::Memory{..} if matches!(operand.size,1|2|4)=>Some(format!("m.write{}({}, {expr});",operand.size*8,memory(operand)?)),
+        _=>None,
+    }
+}
+
+fn flags(op:&str,lhs:&str,count:Option<i64>) -> Vec<String> {
+    let overflow=match op {
+        "sar"=>"false".to_owned(),
+        "shr"=>format!("({lhs} & 0x80000000) != 0"),
+        _=>format!("(({lhs} ^ result) & 0x80000000) != 0"),
+    };
+    let mut result=lines!["r.zero = result == 0;","r.parity = (result as u8).count_ones() & 1 == 0;",
+        "r.sign = (result & 0x80000000) != 0;"];
+    if count==Some(1) {result.push(format!("r.overflow = {overflow};"));}
+    else if count.is_none() {result.push(format!("if count == 1 {{ r.overflow = {overflow}; }}"));}
+    result
+}
+
+fn float_source(operand:&Operand,bits:u32) -> Option<String> {
+    if let Some(reg)=operand.register() {
+        Some(if bits==128 {format!("r.{reg}")} else {format!("r.{reg} as u{bits}")})
+    } else {Some(format!("m.read{bits}({})",memory(operand)?))}
+}
+
+fn arithmetic_operator(op:&str) -> &'static str {
+    match op {
+        "addss"|"addps"=>"+","subss"|"subps"=>"-","divss"|"divps"=>"/",_=>"*",
+    }
+}
+
+pub(crate) fn translate(insn:&Instruction,pc:u64) -> Option<Vec<String>> {
+    let op=insn.mnemonic.as_str();
+    let args=&insn.operands;
+    let arg=|i:usize|args.get(i);
+    let reg=|i:usize|arg(i).and_then(Operand::register);
+    let imm=|i:usize|arg(i).and_then(Operand::immediate);
+    let mem=|i:usize|arg(i).is_some_and(Operand::memory);
+    let xmm=|i:usize|arg(i).is_some_and(Operand::xmm);
+    let size=|i:usize|arg(i).map_or(0,|a|a.size);
+    let v=|i:usize|value(arg(i)?);
+    let m=|i:usize|memory(arg(i)?);
+    let s=|i:usize,expr:&str|store(arg(i)?,expr);
+    let f=|i:usize,bits:u32|float_source(arg(i)?,bits);
+    let one=args.len()==1;
+    let two=args.len()==2;
+    let all_xmm=||args.iter().all(Operand::xmm);
+    let all_regs=||args.iter().all(|arg|arg.register().is_some());
+    let result=match op {
+        "bsr" if two && reg(0).is_some()=>lines![format!("let value = {};",v(1)?),"r.zero = value == 0;",
+            "if value != 0 {",s(0,"31 - value.leading_zeros()")?,"}"],
+        "fld" if one && mem(0) && size(0)==4=>lines!["r.x87_st1 = r.x87_st0;",
+            format!("r.x87_st0 = f64::from(f32::from_bits(m.read32({})));",m(0)?)],
+        "fsincos"=>lines!["let (sin, cos) = r.x87_st0.sin_cos();","r.x87_st0 = cos;","r.x87_st1 = sin;"],
+        "fstp" if one && mem(0) && size(0)==4=>lines![format!("m.write32({}, (r.x87_st0 as f32).to_bits());",m(0)?),
+            "r.x87_st0 = r.x87_st1;","r.x87_st1 = 0.0;"],
+        "fild" if one && mem(0) && size(0)==8=>lines!["r.x87_st1 = r.x87_st0;",
+            format!("r.x87_st0 = m.read64({}) as i64 as f64;",m(0)?)],
+        "fchs"=>lines!["r.x87_st0 = -r.x87_st0;"],
+        "faddp" if insn.operands_text=="st(1)"=>lines!["r.x87_st0 = r.x87_st1 + r.x87_st0;","r.x87_st1 = 0.0;"],
+        "fmul" if one && mem(0) && size(0)==4=>lines![format!("r.x87_st0 *= f64::from(f32::from_bits(m.read32({})));",m(0)?)],
+        "movss" if two && xmm(0) && mem(1)=>lines![format!("r.{} = u128::from(m.read32({}));",reg(0)?,m(1)?)],
+        "movss" if two && mem(0) && xmm(1)=>lines![format!("m.write32({}, r.{} as u32);",m(0)?,reg(1)?)],
+        "movq" if two && xmm(0)=>lines![format!("r.{} = u128::from({});",reg(0)?,f(1,64)?)],
+        "movq" if two && mem(0) && xmm(1)=>lines![format!("m.write64({}, r.{} as u64);",m(0)?,reg(1)?)],
+        "movaps" if two && all_xmm()=>lines![format!("r.{} = r.{};",reg(0)?,reg(1)?)],
+        "movaps" if two && xmm(0) && mem(1)=>lines![format!("r.{} = m.read128({});",reg(0)?,m(1)?)],
+        "movaps" if two && mem(0) && xmm(1)=>lines![format!("m.write128({}, r.{});",m(0)?,reg(1)?)],
+        "xorps"|"xorpd" if two && xmm(0) && reg(0)==reg(1)=>lines![format!("r.{} = 0;",reg(0)?)],
+        "xorps" if two && xmm(0) && mem(1)=>lines![format!("r.{} ^= m.read128({});",reg(0)?,m(1)?)],
+        "cvtsi2sd" if two && all_regs() && xmm(0)=>{
+            let d=reg(0)?;
+            lines![format!("let value = f64::from(r.{} as i32).to_bits();",reg(1)?),
+                format!("r.{d} = (r.{d} & (!0u128 << 64)) | u128::from(value);")]
+        }
+        "mulsd" if two && xmm(0) && mem(1)=>{
+            let d=reg(0)?;
+            lines![format!("let lhs = f64::from_bits(r.{d} as u64);"),format!("let rhs = f64::from_bits(m.read64({}));",m(1)?),
+                "let result = (lhs * rhs).to_bits();",format!("r.{d} = (r.{d} & (!0u128 << 64)) | u128::from(result);")]
+        }
+        "cvtpd2ps" if two && all_xmm()=>lines![format!("let source = r.{};",reg(1)?),
+            "let low = (f64::from_bits(source as u64) as f32).to_bits();",
+            "let high = (f64::from_bits((source >> 64) as u64) as f32).to_bits();",
+            format!("r.{} = u128::from(low) | (u128::from(high) << 32);",reg(0)?)],
+        "movlpd" if two && mem(0) && xmm(1)=>lines![format!("m.write64({}, r.{} as u64);",m(0)?,reg(1)?)],
+        "addss"|"subss"|"divss"|"mulss" if two && xmm(0)=>{
+            let d=reg(0)?;
+            let operator=arithmetic_operator(op);
+            lines![format!("let lhs = f32::from_bits(r.{d} as u32);"),format!("let rhs = f32::from_bits({});",f(1,32)?),
+                format!("let result = (lhs {operator} rhs).to_bits();"),
+                format!("r.{d} = (r.{d} & (!0u128 << 32)) | u128::from(result);")]
+        }
+        "unpcklps" if two && all_xmm()=>{
+            let d=reg(0)?;
+            lines![format!("let destination = r.{d};"),format!("let source = r.{};",reg(1)?),
+                format!("r.{d} = (destination & 0xffffffff) | ((source & 0xffffffff) << 32) | (((destination >> 32) & 0xffffffff) << 64) | (((source >> 32) & 0xffffffff) << 96);")]
+        }
+        "shufps" if args.len()==3 && xmm(0) && xmm(1)=>{
+            let d=reg(0)?;
+            let control=imm(2)?;
+            let lane=|i:u32|((control>>i)&3)*32;
+            lines![format!("let destination = r.{d};"),format!("let source = r.{};",reg(1)?),
+                format!("r.{d} = ((destination >> {}) & 0xffffffff) | (((destination >> {}) & 0xffffffff) << 32) | (((source >> {}) & 0xffffffff) << 64) | (((source >> {}) & 0xffffffff) << 96);",lane(0),lane(2),lane(4),lane(6))]
+        }
+        "addps"|"divps"|"mulps"|"subps" if two && xmm(0)=>{
+            let d=reg(0)?;
+            let operator=arithmetic_operator(op);
+            lines![format!("let destination = r.{d};"),format!("let source = {};",f(1,128)?),"let mut result = 0u128;",
+                "for lane in 0..4 {","    let shift = lane * 32;","    let lhs = f32::from_bits((destination >> shift) as u32);",
+                "    let rhs = f32::from_bits((source >> shift) as u32);",format!("    result |= u128::from((lhs {operator} rhs).to_bits()) << shift;"),
+                "}",format!("r.{d} = result;")]
+        }
+        "andps" if two && xmm(0)=>lines![format!("r.{} &= {};",reg(0)?,f(1,128)?)],
+        "sqrtss" if two && all_xmm()=>{
+            let d=reg(0)?;
+            lines![format!("let result = f32::from_bits(r.{} as u32).sqrt().to_bits();",reg(1)?),
+                format!("r.{d} = (r.{d} & (!0u128 << 32)) | u128::from(result);")]
+        }
+        "cld"=>lines!["r.direction = false;"],
+        "std"=>lines!["r.direction = true;"],
+        "rep movsd"=>lines!["let count = r.ecx;","for _ in 0..count {","    let value = m.read32(r.esi);",
+            "    m.write32(r.edi, value);","    if r.direction {","        r.esi = r.esi.wrapping_sub(4);",
+            "        r.edi = r.edi.wrapping_sub(4);","    } else {","        r.esi = r.esi.wrapping_add(4);",
+            "        r.edi = r.edi.wrapping_add(4);","    }","}","r.ecx = 0;"],
+        "stosd"=>lines!["m.write32(r.edi, r.eax);","if r.direction {","    r.edi = r.edi.wrapping_sub(4);",
+            "} else {","    r.edi = r.edi.wrapping_add(4);","}"],
+        "cvtsd2ss" if insn.operands_text=="xmm0, xmm0"=>lines!["let value = f64::from_bits(r.xmm0 as u64) as f32;",
+            "r.xmm0 = (r.xmm0 & (!0u128 << 32)) | u128::from(value.to_bits());"],
+        "comiss" if two=>{
+            if !xmm(0) {return None;}
+            lines![format!("let lhs = f32::from_bits(r.{} as u32);",reg(0)?),format!("let rhs = f32::from_bits({});",f(1,32)?),
+                "let unordered = lhs.is_nan() || rhs.is_nan();","r.carry = unordered || lhs < rhs;",
+                "r.zero = unordered || lhs == rhs;","r.parity = unordered;","r.overflow = false;","r.sign = false;"]
+        }
+        "div" if one && size(0)==4=>lines![format!("let divisor = u64::from({});",v(0)?),
+            "let dividend = (u64::from(r.edx) << 32) | u64::from(r.eax);",
+            format!("let quotient = dividend.checked_div(divisor).ok_or(\"x86 divide by zero at {pc:#x}\")?;"),
+            format!("if quotient > u32::MAX as u64 {{ return Err(\"x86 divide overflow at {pc:#x}\".into()); }}"),
+            "r.eax = quotient as u32;","r.edx = (dividend % divisor) as u32;"],
+        "imul" if matches!(args.len(),2|3) && size(0)==4=>{
+            let first=args.len()-2;
+            lines![format!("let product = i64::from({} as i32) * i64::from({} as i32);",v(first)?,v(first+1)?),
+                "let result = product as u32;","r.overflow = product != i64::from(result as i32);","r.carry = r.overflow;",s(0,"result")?]
+        }
+        "imul" if one && size(0)==4=>lines![format!("let product = i64::from(r.eax as i32) * i64::from({} as i32);",v(0)?),
+            "let bits = product as u64;","r.eax = bits as u32;","r.edx = (bits >> 32) as u32;",
+            "r.overflow = product != i64::from(r.eax as i32);","r.carry = r.overflow;"],
+        _=>return basic(insn),
+    };
+    Some(result)
+}
+
+fn basic(insn:&Instruction) -> Option<Vec<String>> {
+    let op=insn.mnemonic.as_str();
+    let args=&insn.operands;
+    let arg=|i:usize|args.get(i);
+    let reg=|i:usize|arg(i).and_then(Operand::register);
+    let imm=|i:usize|arg(i).and_then(Operand::immediate);
+    let v=|i:usize|value(arg(i)?);
+    let s=|i:usize,expr:&str|store(arg(i)?,expr);
+    let m=|i:usize|memory(arg(i)?);
+    let bits=||u32::from(arg(0).map_or(0,|a|a.size))*8;
+    let two=args.len()==2;
+    let result=match op {
+        "mov" if two && reg(0).is_some() && reg(0)==reg(1)=>vec![],
+        "not"=>lines![s(0,&format!("!{}",v(0)?))?],
+        "leave"=>lines!["r.esp = r.ebp;","r.ebp = m.read32(r.esp);","r.esp += 4;"],
+        "cdq"=>lines!["r.edx = if r.eax & 0x80000000 != 0 { u32::MAX } else { 0 };"],
+        "mov"|"movzx"=>lines![s(0,&v(1)?)?],
+        "movsx"=>lines![s(0,&format!("({} as {}) as i32 as u32",v(1)?,if arg(1)?.size==1 {"i8"} else {"i16"}))?],
+        "movq"|"movlpd"|"movsd" if two && reg(0)==Some("xmm0")=>{
+            let loaded=format!("u128::from(m.read64({}))",m(1)?);
+            let loaded=if op=="movlpd" {format!("(r.xmm0 & (!0u128 << 64)) | {loaded}")} else {loaded};
+            lines![format!("r.xmm0 = {loaded};")]
+        }
+        "movq"|"movlpd"|"movsd" if two && reg(1)==Some("xmm0")=>lines![format!("m.write64({}, r.xmm0 as u64);",m(0)?)],
+        "movaps"|"movups"|"movdqa" if two && reg(0)==Some("xmm0")=>lines![format!("r.xmm0 = m.read128({});",m(1)?)],
+        "movaps"|"movups"|"movdqa" if two && reg(1)==Some("xmm0")=>lines![format!("m.write128({}, r.xmm0);",m(0)?)],
+        "movss" if two && reg(0)==Some("xmm0")=>lines![format!("r.xmm0 = m.read32({}) as _;",m(1)?)],
+        "movss" if two && reg(1)==Some("xmm0")=>lines![format!("m.write32({}, r.xmm0 as u32);",m(0)?)],
+        "mulss" if reg(0)==Some("xmm0")=>lines![format!("let product = f32::from_bits(r.xmm0 as u32) * f32::from_bits(m.read32({}));",m(1)?),
+            "r.xmm0 = u64::from(product.to_bits()) as _;"],
+        "pxor"|"xorpd"|"xorps" if args.iter().all(|arg|arg.register()==Some("xmm0"))=>lines!["r.xmm0 = 0;"],
+        "shufps" if args.len()==3 && imm(2)==Some(0) && reg(0)==Some("xmm0") && reg(1)==Some("xmm0")=>
+            lines!["let lane = r.xmm0 as u32 as u128;","r.xmm0 = lane | (lane << 32) | (lane << 64) | (lane << 96);"],
+        "lea"=>{
+            if let OperandKind::Memory{base,index,disp,..}=&arg(1)?.kind {
+                if reg(0)==Some(base.as_str()) && index.is_empty() && *disp==0 {return Some(vec![]);}
+            }
+            lines![s(0,&m(1)?)?]
+        }
+        "push"=>lines![format!("let pushed = {};",v(0)?),"r.esp = r.esp.wrapping_sub(4);","m.write32(r.esp, pushed);"],
+        "pop"=>lines!["let popped = m.read32(r.esp);","r.esp = r.esp.wrapping_add(4);",s(0,"popped")?],
+        "cmovae"=>lines![format!("if !r.carry {{ {} }}",s(0,&v(1)?)?)],
+        "setb"|"setne"|"sete"=>lines![s(0,match op {"setb"=>"u32::from(r.carry)","setne"=>"u32::from(!r.zero)",_=>"u32::from(r.zero)"})?],
+        "inc"|"dec"=>{
+            let lhs=v(0)?;
+            let bits=bits();
+            if !matches!(bits,8|16|32) {return None;}
+            let mask=(1u64<<bits)-1;
+            let sign=1u64<<(bits-1);
+            let (method,overflow)=if op=="inc" {("wrapping_add",sign-1)} else {("wrapping_sub",sign)};
+            lines![format!("let result = {lhs}.{method}(1) & {mask:#x};"),"r.zero = result == 0;",
+                "r.parity = (result as u8).count_ones() & 1 == 0;",format!("r.sign = (result & {sign:#x}) != 0;"),
+                format!("r.overflow = ({lhs} & {mask:#x}) == {overflow:#x};"),s(0,"result")?]
+        }
+        "add"|"sub"|"cmp"|"adc"|"sbb"|"neg"=>{
+            let bits=bits();
+            if !matches!(bits,8|16|32) {return None;}
+            let width=format!("u{bits}");
+            let (lhs,rhs)=if op=="neg" {("0".to_owned(),v(0)?)} else {(v(0)?,v(1)?)};
+            let adding=matches!(op,"add"|"adc");
+            let method=if adding {"overflowing_add"} else {"overflowing_sub"};
+            let sign=1u64<<(bits-1);
+            let mut rows=lines![format!("let lhs: u32 = {lhs};"),format!("let rhs: u32 = {rhs};"),
+                format!("let (result, carry) = (lhs as {width}).{method}(rhs as {width});")];
+            if matches!(op,"adc"|"sbb") {
+                rows.extend(lines![format!("let (result, carry_in) = result.{method}({width}::from(r.carry));"),"r.carry = carry || carry_in;"]);
+            } else {rows.push("r.carry = carry;".into());}
+            let overflow=if adding {"!(lhs ^ rhs)"} else {"(lhs ^ rhs)"};
+            rows.extend(lines!["let result = u32::from(result);","r.zero = result == 0;","r.parity = (result as u8).count_ones() & 1 == 0;",
+                format!("r.sign = (result & {sign:#x}) != 0;"),format!("r.overflow = ({overflow} & (lhs ^ result) & {sign:#x}) != 0;")]);
+            if op!="cmp" {rows.push(s(0,"result")?);}
+            rows
+        }
+        "shrd"|"shld" if args.len()==3 && bits()==32 && imm(2).is_some()=>{
+            let (lhs,rhs,count)=(v(0)?,v(1)?,imm(2)?&31);
+            if count==0 {return Some(vec![]);}
+            let (primary,secondary,carry)=if op=="shrd" {(">>","<<",count-1)} else {("<<",">>",32-count)};
+            let mut rows=lines![format!("let result = ({lhs} {primary} {count}) | ({rhs} {secondary} {});",32-count),
+                format!("r.carry = ({lhs} & {:#x}) != 0;",1u64<<carry)];
+            rows.extend(flags(op,&lhs,Some(count)));
+            rows.push(s(0,"result")?);
+            rows
+        }
+        "and"|"or"|"xor"|"test" if two=>{
+            let (lhs,rhs)=(v(0)?,v(1)?);
+            let operator=match op {"or"=>"|","xor"=>"^",_=>"&"};
+            if op=="xor" && lhs==rhs {return Some(lines!["r.carry = false;","r.zero = true;","r.parity = true;",
+                "r.sign = false;","r.overflow = false;",s(0,"0")?]);}
+            let expr=if lhs==rhs {lhs} else {format!("{lhs} {operator} {rhs}")};
+            let bits=bits();
+            if !matches!(bits,8|16|32) {return None;}
+            let sign=1u64<<(bits-1);
+            let mask=(1u64<<bits)-1;
+            let mut rows=lines![format!("let result = ({expr}) & {mask:#x}u32;"),"r.carry = false;","r.zero = result == 0;",
+                "r.parity = (result as u8).count_ones() & 1 == 0;",format!("r.sign = (result & {sign:#x}) != 0;"),"r.overflow = false;"];
+            if op!="test" {rows.push(s(0,"result")?);}
+            rows
+        }
+        "shl"|"shr"|"sar" if two && bits()==32 && imm(1).is_some()=>{
+            let lhs=v(0)?;
+            let count=imm(1)?&31;
+            if count==0 {return Some(vec![]);}
+            let operator=if op=="shl" {"<<"} else {">>"};
+            let carry_bit=if op=="shl" {32-count} else {count-1};
+            let carry=if carry_bit==0 {lhs.clone()} else {format!("({lhs} >> {carry_bit})")};
+            let result=if op=="sar" {format!("(({lhs} as i32) >> {count}) as u32")} else {format!("{lhs} {operator} {count}")};
+            let mut rows=lines![format!("r.carry = ({carry} & 1) != 0;"),format!("let result = {result};")];
+            rows.extend(flags(op,&lhs,Some(count)));
+            rows.push(s(0,"result")?);
+            rows
+        }
+        "shl"|"shr"|"sar" if two && bits()==32 && reg(1).is_some()=>{
+            let lhs=v(0)?;
+            let count=v(1)?;
+            let result=if op=="sar" {format!("(({lhs} as i32) >> count) as u32")}
+                else {format!("{lhs}.wrapping_{}(count)",if op=="shl" {"shl"} else {"shr"})};
+            let carry=if op=="shl" {format!("({lhs} >> (32 - count))")} else {format!("({lhs} >> (count - 1))")};
+            let mut rows=lines![format!("let count = {count} & 31;"),"if count != 0 {",format!("r.carry = ({carry} & 1) != 0;"),format!("let result = {result};")];
+            rows.extend(flags(op,&lhs,None));
+            rows.extend(lines![s(0,"result")?,"}"]);
+            rows
+        }
+        "nop"|"prefetcht0"=>vec![],
+        _=>return None,
+    };
+    Some(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::executable_gaps::Decoder;
+
+    fn lower(bytes:&[u8]) -> Option<Vec<String>> {
+        let mut decoder=Decoder::with_details().unwrap();
+        translate(&decoder.decode_detail(bytes,0x401000).unwrap()?,0x401000)
+    }
+
+    #[test]
+    fn exact_fallback_text_for_segment_and_sse_operands() {
+        assert_eq!(lower(&[0x64,0xa1,0,0,0,0]).unwrap(),lines!["r.eax = m.read32(m.fs_base);"]);
+        assert_eq!(lower(&[0xd9,0x05,0x34,0x12,0,0]).unwrap(),lines!["r.x87_st1 = r.x87_st0;",
+            "r.x87_st0 = f64::from(f32::from_bits(m.read32(0x1234u32)));"]);
+        assert_eq!(lower(&[0xf3,0x0f,0x58,0xc1]).unwrap(),lines!["let lhs = f32::from_bits(r.xmm0 as u32);",
+            "let rhs = f32::from_bits(r.xmm1 as u32);","let result = (lhs + rhs).to_bits();",
+            "r.xmm0 = (r.xmm0 & (!0u128 << 32)) | u128::from(result);"]);
+        assert!(lower(&[0x65,0xa1,0,0,0,0]).is_none());
+    }
+
+    #[test]
+    fn exact_fallback_text_for_narrow_store_and_scaled_address() {
+        assert_eq!(lower(&[0xb4,0x23]).unwrap(),lines!["r.eax = (r.eax & !0xff00) | (((0x23) & 0xff) << 8);"]);
+        assert_eq!(lower(&[0x8b,0x44,0x8b,0xf0]).unwrap(),
+            lines!["r.eax = m.read32(r.ebx.wrapping_add(r.ecx.wrapping_mul(4)).wrapping_add(0xfffffff0u32));"]);
+        let division=lower(&[0xf7,0xf1]).unwrap();
+        assert_eq!(division[2],"let quotient = dividend.checked_div(divisor).ok_or(\"x86 divide by zero at 0x401000\")?;");
+        assert!(lower(&[0x0f,0xa2]).is_none());
+    }
+}

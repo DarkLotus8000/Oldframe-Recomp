@@ -63,7 +63,7 @@ impl Decoder {
                     x86_op_type::X86_OP_MEM => {
                         let mem = arg.__bindgen_anon_1.mem;
                         OperandKind::Memory{segment:name(mem.segment),base:name(mem.base),index:name(mem.index),
-                            disp:mem.disp}
+                            scale:mem.scale,disp:mem.disp}
                     }
                     _ => OperandKind::Other,
                 };

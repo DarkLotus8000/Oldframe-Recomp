@@ -203,7 +203,7 @@ pub fn selection_key(index:&[u8],cache:&[u8],report:&Value,image:&[u8],tool:&[u8
     let forms: Vec<_> = report["unsupported_forms"].as_array().into_iter().flatten().map(|row| &row["form"]).collect();
     let mut hash = Sha256::new();
     for input in [index,cache,serde_json::to_string(&forms).unwrap().as_bytes(),image,
-        include_bytes!("remill_frontier.rs"),include_bytes!("semantic.rs"),include_bytes!("executable_gaps.rs"),
+        include_bytes!("remill_frontier.rs"),include_bytes!("semantic.rs"),include_bytes!("fallback_lower.rs"),include_bytes!("executable_gaps.rs"),
         include_bytes!("pe.rs"),include_bytes!("coverage.rs"),include_bytes!("remill_audit.rs")] {
         hash.update(Sha256::digest(input));
     }

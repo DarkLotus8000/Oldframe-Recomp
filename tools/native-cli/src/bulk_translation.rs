@@ -217,7 +217,7 @@ fn summarize(index:&Value,functions:&[Value],results:&[&Value],imports:BTreeMap<
 }
 
 pub fn translator_digest() -> String {
-    content(&json!([include_str!("bulk_translation.rs"),include_str!("semantic.rs"),include_str!("executable_gaps.rs"),
+    content(&json!([include_str!("bulk_translation.rs"),include_str!("semantic.rs"),include_str!("fallback_lower.rs"),include_str!("executable_gaps.rs"),
         include_str!("coverage.rs"),include_str!("pe.rs"),include_str!("../../native_lower.rs"),
         include_str!("../../fixture_imports.json"),include_str!("../Cargo.toml"),include_str!("../Cargo.lock")]))
 }
