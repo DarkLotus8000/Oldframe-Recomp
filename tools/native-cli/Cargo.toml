@@ -49,3 +49,7 @@ path = "src/bin/winapi_abi.rs"
 [[bin]]
 name = "oldframe-lua-api-evidence"
 path = "src/bin/lua_api_evidence.rs"
+
+[[bin]]
+name = "oldframe-remill-audit"
+path = "src/bin/remill_audit.rs"

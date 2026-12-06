@@ -5,6 +5,7 @@ pub mod executable_gaps;
 pub mod lua_api_evidence;
 pub mod normalized_donor_match;
 pub mod pe;
+pub mod remill_audit;
 pub mod remill_link_dependencies;
 pub mod winapi_abi;
 pub mod winmd_export;

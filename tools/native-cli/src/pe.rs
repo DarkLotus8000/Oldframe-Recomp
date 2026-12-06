@@ -106,6 +106,20 @@ impl<'a> FileMappings<'a> {
         self.pe.region(address.checked_sub(self.pe.base)?).ok()
     }
 
+    pub(crate) fn exact_body(&self, start: u64, end: u64) -> Option<&'a [u8]> {
+        if start >= end { return None; }
+        let start = start.checked_sub(self.pe.base)?;
+        let end = end.checked_sub(self.pe.base)?;
+        for &(rva, size, offset) in &self.pe.sections {
+            if rva <= start && end <= rva.checked_add(size)? {
+                let begin = offset.checked_add(usize::try_from(start - rva).ok()?)?;
+                let finish = begin.checked_add(usize::try_from(end - start).ok()?)?;
+                return self.pe.data.get(begin..finish);
+            }
+        }
+        None
+    }
+
     pub(crate) fn address_bytes(&self, address: u64) -> &'a [u8] {
         let Some(rva) = address.checked_sub(self.pe.base) else { return &[]; };
         for &(start, size, offset) in &self.pe.sections {
