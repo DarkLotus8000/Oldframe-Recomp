@@ -37,7 +37,6 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
     let cached = previous["objects"].as_object().cloned().unwrap_or_default();
     let report = remill_compile::compile(&input,&audit,manifest.parent().unwrap_or(Path::new(".")),
         &output,&llc,&nm,cached,limit,workers)?;
-    write_report(&path,&report)?;
     if let Some(reference) = compare {
         let expected: Value = serde_json::from_slice(&fs::read(reference)?)?;
         let count = report["entries"].as_array().unwrap().len();
@@ -52,6 +51,7 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
         }
         println!("Rust/reference Remill compile: MATCH");
     }
+    write_report(&path,&report)?;
     println!("{}",serde_json::to_string_pretty(&report["summary"])?);
     println!("Elapsed: {:.3}s",started.elapsed().as_secs_f64());
     Ok(())

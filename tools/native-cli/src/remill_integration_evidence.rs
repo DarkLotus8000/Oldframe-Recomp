@@ -349,4 +349,60 @@ mod tests {
         let selected = signature_samples(&audit,&Names::from(["helper".into()]),2);
         assert_eq!(selected.keys().map(String::as_str).collect::<Vec<_>>(),vec!["0.bc","1.bc"]);
     }
+
+    #[test]
+    fn archive_providers_require_exact_symbol_and_x86_machine() {
+        fn member(name: &str,body: &[u8]) -> Vec<u8> {
+            let mut header = [b' ';60];
+            header[..name.len()].copy_from_slice(name.as_bytes());
+            let size = body.len().to_string();
+            header[48..48+size.len()].copy_from_slice(size.as_bytes());
+            header[58..].copy_from_slice(b"\x60\n");
+            let mut result = header.to_vec();
+            result.extend_from_slice(body);
+            if body.len()%2 != 0 {result.push(b'\n');}
+            result
+        }
+        let directory = std::env::temp_dir().join(format!("oldframe-archive-test-{}",std::process::id()));
+        fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("runtime.lib");
+        let mut linker = Vec::new();
+        linker.extend(1u32.to_be_bytes());
+        linker.extend(0u32.to_be_bytes());
+        linker.extend(b"_sqrtf\0");
+        let offset = 8+member("/",&linker).len();
+        linker[4..8].copy_from_slice(&(offset as u32).to_be_bytes());
+        let wanted = Names::from(["_sqrtf".into(),"_sqrt".into()]);
+        for machine in [0x14cu16,0x8664] {
+            let mut archive = b"!<arch>\n".to_vec();
+            archive.extend(member("/",&linker));
+            let mut object = vec![0;20];
+            object[..2].copy_from_slice(&machine.to_le_bytes());
+            archive.extend(member("obj/",&object));
+            fs::write(&path,archive).unwrap();
+            let matches = archive_symbols(&path,&wanted).unwrap();
+            assert_eq!(matches,if machine == 0x14c {Names::from(["_sqrtf".into()])} else {Names::new()});
+        }
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn dispatch_requires_instruction_at_function_entry() {
+        let directory = std::env::temp_dir().join(format!("oldframe-dispatch-test-{}",std::process::id()));
+        fs::create_dir_all(&directory).unwrap();
+        let rows = json!([[16,[],[[16,17,"supported",[],[[16,1,["ret",0]]]]]],
+            [32,[],[[33,34,"supported",[],[[33,1,["ret",0]]]]]]]);
+        let data = serde_json::to_vec(&rows).unwrap();
+        fs::write(directory.join("shard_0000.json"),&data).unwrap();
+        fs::write(directory.join("manifest.json"),json!({"shard_inputs":{"shard_0000.json":{"sha256":digest(&data)}}}).to_string()).unwrap();
+        fs::write(directory.join("outside_flowchart.json"),"[]").unwrap();
+        let dependencies: Vec<_> = [16,32,48].into_iter().map(|address| json!({"guest_address":address,
+            "symbol":format!("_sub_{address:x}"),"referencing_objects":1,"target_kind":"function_entry",
+            "availability":"not_defined_in_batch"})).collect();
+        let objects = json!({"entries":[{"start":32,"end":33,"status":"compiled","object":"a.obj","defined_symbols":["_other"]}]});
+        let rows = dispatch_worklist(&dependencies,&objects,&directory).unwrap();
+        assert_eq!(rows.iter().map(|r| r["status"].as_str().unwrap()).collect::<Vec<_>>(),
+            vec!["native_ir_entry","remill_range_at_entry","entry_artifact_not_found"]);
+        fs::remove_dir_all(directory).unwrap();
+    }
 }

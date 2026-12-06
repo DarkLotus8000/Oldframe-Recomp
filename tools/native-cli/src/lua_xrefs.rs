@@ -168,4 +168,32 @@ mod tests {
         section.executable = true;
         assert!(registration_candidates(&[section],&hits,&targets,&entries).is_empty());
     }
+
+    #[test]
+    fn full_indexed_reference_report_preserves_shared_owners() {
+        let mut image = crate::pe::tests::fixture();
+        let target = 0x401020u32;
+        for (offset,opcode) in [(0x200,0x68),(0x205,0xa1),(0x20a,0xe8)] {
+            image[offset] = opcode;
+            image[offset+1..offset+5].copy_from_slice(&target.to_le_bytes());
+        }
+        image[0x218..0x21c].copy_from_slice(&target.to_le_bytes());
+        image[0x220..0x224].copy_from_slice(b"Run\0");
+        let index: Index = serde_json::from_value(json!({"executable_sha256":"fixture","functions":[
+            {"start":0x401000,"instruction_deltas":"AAoK","basic_blocks":[]},
+            {"start":0x401005,"instruction_deltas":"AA==","basic_blocks":[]}
+        ]})).unwrap();
+        let mut calls = vec![json!({"name":"Run","file_offsets":[0x220],"script_count":1,"donor_call_name_match":false})];
+        let report = locate(&image,&index,&calls).unwrap();
+        assert_eq!(report["raw_pointer_locations"],4);
+        assert_eq!(report["indexed_operand_locations"],2);
+        let location = &report["candidates"][0]["locations"][0];
+        assert_eq!(location["indexed_operands"],json!([
+            {"instruction":0x401000,"operand_location":0x401001,"kind":"immediate","indexed_functions":[0x401000]},
+            {"instruction":0x401005,"operand_location":0x401006,"kind":"absolute_memory","indexed_functions":[0x401000,0x401005]}
+        ]));
+        assert_eq!(location["unclassified_pointer_locations"],json!([0x40100b,0x401018]));
+        calls[0]["file_offsets"] = json!([0x221]);
+        assert!(locate(&image,&index,&calls).is_err());
+    }
 }
