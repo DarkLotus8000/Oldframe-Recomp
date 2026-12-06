@@ -1,4 +1,5 @@
 pub mod coverage;
+pub mod executable_gaps;
 pub mod pe;
 pub mod worklist;
 

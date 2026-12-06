@@ -1,0 +1,45 @@
+use oldframe_tools::{executable_gaps, load_inputs, write_report};
+use serde_json::Value;
+use std::{env, fs, path::PathBuf, time::Instant};
+
+fn run() -> Result<(), Box<dyn std::error::Error>> {
+    let started = Instant::now();
+    let mut args = env::args_os().skip(1);
+    let installation = PathBuf::from(args.next().ok_or("usage: oldframe-executable-gaps INSTALLATION [--analysis-index PATH] [--output PATH] [--compare PATH]")?);
+    let mut index_path = PathBuf::from("target/ida-analysis.json");
+    let mut output = PathBuf::from("target/executable-gaps-rust.json");
+    let mut compare = None;
+    while let Some(flag) = args.next() {
+        let value = args.next().ok_or("missing option value")?;
+        match flag.to_str() {
+            Some("--analysis-index") => index_path = value.into(),
+            Some("--output") => output = value.into(),
+            Some("--compare") => compare = Some(PathBuf::from(value)),
+            _ => return Err(format!("unknown option: {}", flag.to_string_lossy()).into()),
+        }
+    }
+    let (image, index) = load_inputs(&installation, &index_path)?;
+    let report = executable_gaps::inventory(&image, &index)?;
+    if let Some(path) = compare {
+        let mut reference: Value = serde_json::from_slice(&fs::read(path)?)?;
+        // Python-specific cache identity is not part of the coverage evidence.
+        reference.as_object_mut().ok_or("expected reference report object")?.remove("input_key");
+        if reference != report {
+            let keys: Vec<_> = report.as_object().unwrap().keys()
+                .filter(|key| reference.get(*key) != report.get(*key)).collect();
+            return Err(format!("executable gap report mismatch in {keys:?}").into());
+        }
+        println!("Rust/reference executable gaps: MATCH");
+    }
+    write_report(&output, &report)?;
+    println!("{}", serde_json::to_string_pretty(&report["summary"])?);
+    println!("Elapsed: {:.3}s", started.elapsed().as_secs_f64());
+    Ok(())
+}
+
+fn main() {
+    if let Err(error) = run() {
+        eprintln!("{error}");
+        std::process::exit(1);
+    }
+}

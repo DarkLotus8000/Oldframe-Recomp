@@ -89,6 +89,35 @@ impl<'a> Pe<'a> {
     }
 }
 
+pub struct ExecutableSection<'a> {
+    pub name: String,
+    pub start: u64,
+    pub body: &'a [u8],
+}
+
+pub fn executable_sections(data: &[u8]) -> Result<(u64, Vec<ExecutableSection<'_>>)> {
+    let pe = Pe::new(data)?;
+    let header = pe.optional - 24;
+    if word(data, header + 4)? != 0x14c {
+        return Err("expected a 32-bit x86 executable".into());
+    }
+    let table = pe.optional + usize::from(word(data, header + 20)?);
+    let entry = u64::from(dword(data, pe.optional + 16)?);
+    let mut sections = Vec::new();
+    for (i, &(rva, size, offset)) in pe.sections.iter().enumerate() {
+        let header = table + i * 40;
+        if dword(data, header + 36)? & 0x20000000 == 0 || offset >= data.len() {
+            continue;
+        }
+        let name = bytes(data, header, 8)?;
+        let end = name.iter().rposition(|&b| b != 0).map_or(0, |i| i + 1);
+        let name = name[..end].iter().map(|&b| if b.is_ascii() { char::from(b) } else { '\u{fffd}' }).collect();
+        let end = offset.checked_add(size as usize).ok_or("PE section size overflow")?.min(data.len());
+        sections.push(ExecutableSection { name, start: pe.base + rva, body: &data[offset..end] });
+    }
+    Ok((if entry == 0 { 0 } else { pe.base + entry }, sections))
+}
+
 pub fn import_slots(data: &[u8]) -> Result<BTreeSet<u64>> {
     let pe = Pe::new(data)?;
     let mut slots = BTreeSet::new();

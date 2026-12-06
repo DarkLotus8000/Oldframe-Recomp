@@ -15,25 +15,25 @@ pub struct Index {
 #[derive(Deserialize)]
 pub(crate) struct Function {
     pub(crate) start: u64,
-    instruction_deltas: String,
-    basic_blocks: Vec<(i64, i64, Vec<i64>)>,
+    pub(crate) instruction_deltas: String,
+    pub(crate) basic_blocks: Vec<(i64, i64, Vec<i64>)>,
     #[serde(default)]
     pub(crate) direct_callees: Vec<u64>,
     #[serde(default)]
-    indirect_sites: Vec<Site>,
+    pub(crate) indirect_sites: Vec<Site>,
 }
 
 #[derive(Deserialize)]
-struct Site {
+pub(crate) struct Site {
     address: u64,
-    resolved_targets: Vec<u64>,
+    pub(crate) resolved_targets: Vec<u64>,
 }
 
-fn address(base: u64, delta: i64) -> Result<u64> {
+pub(crate) fn address(base: u64, delta: i64) -> Result<u64> {
     base.checked_add_signed(delta).ok_or_else(|| "instruction address overflow".into())
 }
 
-fn decode(encoded: &str, base: u64) -> Result<Vec<u64>> {
+pub(crate) fn decode(encoded: &str, base: u64) -> Result<Vec<u64>> {
     let raw = STANDARD.decode(encoded).map_err(|e| e.to_string())?;
     let mut result = Vec::with_capacity(raw.len());
     let mut pc = base;
