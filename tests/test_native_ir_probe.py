@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 from capstone import Cs, CS_ARCH_X86, CS_MODE_32
 from startup_lift import translate
 
-from tools.native_ir_probe import compare, flag_mask, rust_source, run_probe, test_inputs
+from tools.native_ir_probe import compare, flag_mask, rust_source, run_probe, test_inputs, shift_count, shift_inputs
 
 class NativeIrProbeTests(unittest.TestCase):
     def test_comparison_preserves_modeled_flags(self):
@@ -51,6 +51,34 @@ class NativeIrProbeTests(unittest.TestCase):
         inputs = list(test_inputs(80, 0x51))
         with TemporaryDirectory() as directory:
             failures, _ = run_probe(cases, inputs, Path(directory))
+        self.assertEqual(failures, [], msg=str(failures[:1]))
+
+    def test_shift_defined_flags_and_count_coverage(self):
+        self.assertEqual(flag_mask("shl", 0), flag_mask("add"))
+        self.assertEqual(flag_mask("shr", 1), flag_mask("add"))
+        self.assertFalse(flag_mask("sar", 2) & 0x800)
+        self.assertTrue(flag_mask("shrd", 33) & 0x800)
+        self.assertEqual({values[1] & 31 for values, _ in shift_inputs(64, 81)}, set(range(32)))
+        case = {"mnemonic": "shl", "shift_count": "cl"}
+        expected = [0] * 9
+        actual = expected[:8] + [0x800]
+        self.assertEqual(compare(case, expected, actual, [0, 2] + [0] * 6), [])
+        self.assertEqual(compare(case, expected, actual, [0, 1] + [0] * 6), ["overflow"])
+
+    @unittest.skipUnless(shutil.which("rustc") and importlib.util.find_spec("unicorn"),
+                         "requires rustc and Unicorn")
+    def test_shift_regressions_execute(self):
+        decoder = Cs(CS_ARCH_X86, CS_MODE_32)
+        decoder.detail = True
+        cases = []
+        for body in ("d1e0", "d3e0", "c1e020", "c1e005", "d1e8", "d3e8", "c1e81f",
+                     "d1f8", "d3f8", "c1f801", "0fa4d801", "0fa4d805", "0facd801",
+                     "0facd81f", "0facd820"):
+            insn = next(decoder.disasm(bytes.fromhex(body), 0x401000))
+            cases.append({"address": insn.address, "bytes": body, "mnemonic": insn.mnemonic,
+                          "form": insn.mnemonic, "lines": translate(insn), "shift_count": shift_count(insn)})
+        with TemporaryDirectory() as directory:
+            failures, _ = run_probe(cases, list(shift_inputs(96, 0x51)), Path(directory))
         self.assertEqual(failures, [], msg=str(failures[:1]))
 
 if __name__ == "__main__":

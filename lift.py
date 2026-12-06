@@ -158,6 +158,19 @@ def store(insn, operand, expr):
         return f"m.write{operand.size * 8}({address(insn, operand.mem)}, {expr});"
     raise ValueError(f"unsupported destination at {insn.address:#x}")
 
+def shift_flags(op, lhs, count):
+    # OF is defined only for a one-bit shift. Other nonzero counts preserve
+    # our modeled value without claiming that the guest flag is defined.
+    overflow = ("false" if op == "sar" else f"({lhs} & 0x80000000) != 0"
+                if op == "shr" else f"(({lhs} ^ result) & 0x80000000) != 0")
+    lines = ["r.zero = result == 0;", "r.parity = (result as u8).count_ones() & 1 == 0;",
+             "r.sign = (result & 0x80000000) != 0;"]
+    if count == 1:
+        lines.append(f"r.overflow = {overflow};")
+    elif count == "count":
+        lines.append(f"if count == 1 {{ r.overflow = {overflow}; }}")
+    return lines
+
 def translate(insn):
     op = insn.mnemonic
     operands = insn.operands
@@ -269,8 +282,8 @@ def translate(insn):
         primary, secondary = (">>", "<<") if op == "shrd" else ("<<", ">>")
         carry_bit = count - 1 if op == "shrd" else 32 - count
         return [f"let result = ({lhs} {primary} {count}) | ({rhs} {secondary} {32 - count});",
-                f"r.carry = ({lhs} & {1 << carry_bit:#x}) != 0;", "r.zero = result == 0;",
-                store(insn, operands[0], "result")]
+                f"r.carry = ({lhs} & {1 << carry_bit:#x}) != 0;",
+                *shift_flags(op, lhs, count), store(insn, operands[0], "result")]
     if op in ("and", "or", "xor", "test"):
         lhs, rhs = (value(insn, operand) for operand in operands)
         symbol = {"and": "&", "or": "|", "xor": "^", "test": "&"}[op]
@@ -297,8 +310,7 @@ def translate(insn):
         result = (f"(({lhs} as i32) >> {count}) as u32" if op == "sar"
                   else f"{lhs} {operator} {count}")
         return [f"r.carry = ({carry} & 1) != 0;",
-                f"let result = {result};", "r.zero = result == 0;",
-                "r.parity = (result as u8).count_ones() & 1 == 0;",
+                f"let result = {result};", *shift_flags(op, lhs, count),
                 store(insn, operands[0], "result")]
     if op in ("shl", "shr", "sar") and operands[0].size == 4 and operands[1].type == X86_OP_REG:
         lhs = value(insn, operands[0])
@@ -309,9 +321,7 @@ def translate(insn):
                  else f"({lhs} >> (count - 1))")
         return [f"let count = {count_source} & 31;", "if count != 0 {",
                 f"r.carry = ({carry} & 1) != 0;", f"let result = {result};",
-                "r.zero = result == 0;",
-                "r.parity = (result as u8).count_ones() & 1 == 0;",
-                store(insn, operands[0], "result"), "}"]
+                *shift_flags(op, lhs, "count"), store(insn, operands[0], "result"), "}"]
     if op in ("nop", "prefetcht0"):
         return []
     raise ValueError(f"unsupported instruction {op} at {insn.address:#x}")

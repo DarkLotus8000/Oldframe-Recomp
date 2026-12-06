@@ -30,14 +30,29 @@ SAFE_OPS = {"mov", "movzx", "movsx", "not", "cdq", "cld", "std", "nop",
             "add", "sub", "cmp", "inc", "dec", "neg", "adc", "sbb", "and", "or",
             "xor", "test", "imul", "setb", "setne", "sete", "cmovae"}
 
-def flag_mask(mnemonic):
-    return 0x1 | 0x400 | 0x800 if mnemonic == "imul" else MODELED_FLAGS
+SHIFT_OPS = {"shl", "shr", "sar", "shld", "shrd"}
 
-def select_cases(image, ir, limit, per_form):
+def flag_mask(mnemonic, count=None):
+    if mnemonic == "imul":
+        return 0x1 | 0x400 | 0x800
+    if mnemonic in SHIFT_OPS and count is not None and (count & 31) > 1:
+        return MODELED_FLAGS & ~FLAGS["overflow"]
+    return MODELED_FLAGS
+
+def shift_count(insn):
+    operand = insn.operands[-1]
+    if operand.type == X86_OP_IMM:
+        return operand.imm & 31
+    if operand.type == X86_OP_REG and insn.reg_name(operand.reg) == "cl":
+        return "cl"
+    raise ValueError(f"unsupported shift count at {insn.address:#x}")
+
+def select_cases(image, ir, limit, per_form, group="integer"):
     base, sections = pe_sections(image)
     decoder = Cs(CS_ARCH_X86, CS_MODE_32)
     decoder.detail = True
     manifest = json.loads((ir / "manifest.json").read_text(encoding="utf-8"))
+    mnemonics = SHIFT_OPS if group == "shifts" else SAFE_OPS
     examined = set()
     forms = Counter()
     cases = []
@@ -61,7 +76,7 @@ def select_cases(image, ir, limit, per_form):
                         continue
                     examined.add(body)
                     insn = next(decoder.disasm(body, address, count=1), None)
-                    if insn is None or insn.size != size or insn.mnemonic not in SAFE_OPS:
+                    if insn is None or insn.size != size or insn.mnemonic not in mnemonics:
                         continue
                     if any(arg.type not in (X86_OP_REG, X86_OP_IMM)
                            or arg.type == X86_OP_REG and insn.reg_name(arg.reg) not in GPR_NAMES
@@ -70,12 +85,19 @@ def select_cases(image, ir, limit, per_form):
                     form = insn.mnemonic + " " + ",".join(
                         ("reg" if arg.type == X86_OP_REG else "imm") + str(arg.size * 8)
                         for arg in insn.operands)
+                    extra = {}
+                    if group == "shifts":
+                        if insn.operands[0].size != 4:
+                            continue
+                        count = shift_count(insn)
+                        form += " count=" + (str(count) if count in (0, 1, "cl") else "2-31")
+                        extra["shift_count"] = count
                     if forms[form] >= per_form:
                         continue
                     forms[form] += 1
                     cases.append({"address": address, "bytes": body.hex(),
                                   "mnemonic": insn.mnemonic, "form": form,
-                                  "operands": insn.op_str, "lines": lines})
+                                  "operands": insn.op_str, "lines": lines, **extra})
                     if len(cases) == limit:
                         return cases
     return cases
@@ -117,6 +139,12 @@ def test_inputs(count, seed):
         flags = rng.getrandbits(12) & MODELED_FLAGS
         yield values, flags
 
+def shift_inputs(count, seed):
+    for i, (values, flags) in enumerate(test_inputs(count, seed)):
+        # Exercise every masked CL count, including zero and one.
+        values[1] = (values[1] & ~31) | (i & 31)
+        yield values, flags
+
 def original_results(case, inputs):
     from unicorn import Uc, UC_ARCH_X86, UC_MODE_32
     from unicorn.x86_const import (UC_X86_REG_EAX, UC_X86_REG_ECX, UC_X86_REG_EDX, UC_X86_REG_EBX,
@@ -142,8 +170,11 @@ def original_results(case, inputs):
                        [uc.reg_read(UC_X86_REG_EFLAGS) & MODELED_FLAGS])
     return results
 
-def compare(case, expected, actual):
-    mask = flag_mask(case["mnemonic"])
+def compare(case, expected, actual, initial_registers=None):
+    count = case.get("shift_count")
+    if count == "cl":
+        count = initial_registers[1] & 31
+    mask = flag_mask(case["mnemonic"], count)
     differences = [reg for reg, left, right in zip(REGISTERS, expected[:8], actual[:8], strict=True)
                    if left != right]
     differences += [name for name, bit in FLAGS.items()
@@ -178,7 +209,7 @@ def run_probe(cases, inputs, directory):
         first = None
         failed = 0
         for j, (want, got) in enumerate(zip(expected, actual[i * len(inputs):(i + 1) * len(inputs)], strict=True)):
-            differences = compare(case, want, got)
+            differences = compare(case, want, got, inputs[j][0])
             if differences:
                 failed += 1
                 if first is None:
@@ -194,7 +225,8 @@ def main(argv=None):
     parser.add_argument("installation", type=Path)
     parser.add_argument("--ir", type=Path, default=Path("target/translation-ir"))
     parser.add_argument("--analysis-index", type=Path, default=Path("target/ida-analysis.json"))
-    parser.add_argument("--output", type=Path, default=Path("target/native-ir-probe"))
+    parser.add_argument("--output", type=Path)
+    parser.add_argument("--group", choices=("integer", "shifts"), default="integer")
     parser.add_argument("--limit", type=int, default=256)
     parser.add_argument("--per-form", type=int, default=4)
     parser.add_argument("--cases", type=int, default=40)
@@ -203,13 +235,15 @@ def main(argv=None):
     if min(args.limit, args.per_form, args.cases) < 1:
         parser.error("limits and case count must be positive")
     started = perf_counter()
+    if args.output is None:
+        args.output = Path("target/native-ir-probe" + ("-shifts" if args.group == "shifts" else ""))
     image = (args.installation / "Warframe.exe").read_bytes()
     sha = hashlib.sha256(image).hexdigest()
     load_index(args.analysis_index, sha)
-    cases = select_cases(image, args.ir, args.limit, args.per_form)
+    cases = select_cases(image, args.ir, args.limit, args.per_form, args.group)
     if not cases:
         parser.error("no eligible integer IR instructions")
-    inputs = list(test_inputs(args.cases, args.seed))
+    inputs = list((shift_inputs if args.group == "shifts" else test_inputs)(args.cases, args.seed))
     failures, forms = run_probe(cases, inputs, args.output)
     total = len(cases) * len(inputs)
     failed = sum(row["failed_cases"] for row in failures)
@@ -218,7 +252,7 @@ def main(argv=None):
                "addresses_with_divergences": len(failures),
                "failing_forms": {form: stats for form, stats in forms.items() if stats["failed_cases"]}}
     payload = {"status": "bounded_register_integer_differential_probe", "executable_sha256": sha,
-               "seed": args.seed, "modeled_flags": FLAGS, "register_order": REGISTERS,
+               "group": args.group, "seed": args.seed, "modeled_flags": FLAGS, "register_order": REGISTERS,
                "summary": summary, "forms": forms, "selected_addresses": [row["address"] for row in cases],
                "divergences": failures}
     (args.output / "report.json").write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
