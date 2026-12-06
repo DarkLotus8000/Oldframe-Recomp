@@ -8,20 +8,15 @@ import re
 import subprocess
 import sys
 from pathlib import Path
-from collections import Counter, defaultdict
 from time import perf_counter
 
 from capstone import Cs, CS_ARCH_X86, CS_MODE_32
-from capstone.x86 import X86_OP_IMM, X86_OP_MEM, X86_OP_REG
+from capstone.x86 import X86_OP_MEM, X86_OP_REG
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from lift import pe_sections, translate  # noqa: E402
-from startup_lift import translate as startup_translate  # noqa: E402
-from tools.bridge_vectors import REGISTERS, GPR_NAMES, XMM_REGISTERS, xmm_inputs, test_inputs  # noqa: E402
+from tools.bridge_vectors import REGISTERS, XMM_REGISTERS, xmm_inputs, test_inputs  # noqa: E402
 from tools.remill_tools import external_symbols, find_tool, object_format  # noqa: E402
-from lift import image_slice  # noqa: E402
-from tools.remill_symbols import guest_address, symbol_category  # noqa: E402
 
 TARGET = "i686-pc-windows-msvc"
 BASE = 0x20800
@@ -37,24 +32,12 @@ CALL_PC = 0x402000
 CALLEE_PC = 0x403000
 CALLEE_BODY = bytes.fromhex("89c8f7d0c3")  # MOV EAX,ECX; NOT EAX; RET.
 CALL_BODY = b"\xe8" + (CALLEE_PC - CALL_PC - 5).to_bytes(4, "little") + bytes.fromhex("89c7")
-LEAF_CALL_BASE = 0x30000000
-LEAF_OPS = {"mov", "movzx", "movsx", "lea", "not", "nop", "cdq"}
 CALLEE_NAME = f"sub_{CALLEE_PC:x}"
 MEMORY_HELPERS = {f"___remill_{op}_memory_{width}" for op in ("read", "write")
                   for width in (8, 16, 32, 64)}
 FLAG_HELPERS = {f"___remill_flag_computation_{name}"
                 for name in ("carry", "overflow", "sign", "zero")}
 HELPERS = {"___remill_missing_block", "___remill_undefined_8", "__fltused"} | MEMORY_HELPERS | FLAG_HELPERS
-SSE_OPS = {"movaps", "movups", "movapd", "movupd", "movdqa", "movdqu", "movd", "movq",
-           "movss", "movsd", "movlpd", "movhpd", "movlps", "movhps", "movhlps", "movlhps",
-           "xorps", "xorpd", "pxor", "andps", "andpd", "pand", "andnps", "andnpd", "pandn",
-           "orps", "orpd", "por", "shufps", "shufpd", "pshufd", "pshuflw", "pshufhw",
-           "unpcklps", "unpckhps", "unpcklpd", "unpckhpd", "punpcklbw", "punpckhbw",
-           "punpcklwd", "punpckhwd", "punpckldq", "punpckhdq", "punpcklqdq", "punpckhqdq",
-           "movmskps", "movmskpd", "pmovmskb"}
-REGISTER_ONLY = {"mov", "movzx", "movsx", "lea", "not", "xchg", "bswap", "nop"} | SSE_OPS
-REGISTER_NAMES = GPR_NAMES | set(XMM_REGISTERS)
-
 def read_json(path):
     return json.loads(path.read_text(encoding="utf-8"))
 
@@ -150,385 +133,6 @@ def check_module(dis, bitcode, name):
     return {"target_triple": triple[1], "data_layout": layout[1],
             "entry_signature": signature, "boundary_signature": boundary,
             "memory_signatures": memory_signatures, "guest_signatures": guest_signatures}
-
-def register_only(body, start):
-    if len(body) > 128:
-        return False
-    decoder = Cs(CS_ARCH_X86, CS_MODE_32)
-    decoder.detail = True
-    instructions = list(decoder.disasm(body, start))
-    if not instructions or sum(insn.size for insn in instructions) != len(body):
-        return False
-    for insn in instructions:
-        if insn.mnemonic not in REGISTER_ONLY or insn.addr_size != 4:
-            return False
-        if insn.mnemonic == "bswap" and insn.operands[0].size != 4:
-            return False
-        if insn.mnemonic in SSE_OPS and not any(
-                arg.type == X86_OP_REG and insn.reg_name(arg.reg) in XMM_REGISTERS for arg in insn.operands):
-            return False
-        for arg in insn.operands:
-            if arg.type == X86_OP_REG and insn.reg_name(arg.reg) in REGISTER_NAMES:
-                continue
-            if arg.type == X86_OP_IMM:
-                continue
-            if arg.type == X86_OP_MEM and insn.mnemonic in {"lea", "nop"} and not arg.mem.segment:
-                continue
-            return False
-    return True
-
-def bounded_memory_operand(body, start):
-    # Single memory operations have addresses that can be initialized
-    # independently of preceding guest instructions.
-    decoder = Cs(CS_ARCH_X86, CS_MODE_32)
-    decoder.detail = True
-    instructions = list(decoder.disasm(body, start))
-    if len(instructions) != 1 or instructions[0].size != len(body):
-        return None
-    insn = instructions[0]
-    if insn.mnemonic not in {"mov", *SSE_OPS} or insn.addr_size != 4:
-        return None
-    if insn.mnemonic in SSE_OPS and not any(
-            arg.type == X86_OP_REG and insn.reg_name(arg.reg) in XMM_REGISTERS for arg in insn.operands):
-        return None
-    memory = [arg for arg in insn.operands if arg.type == X86_OP_MEM]
-    if len(memory) != 1 or memory[0].size not in (1, 2, 4, 8, 16):
-        return None
-    if any(arg.type not in (X86_OP_REG, X86_OP_IMM, X86_OP_MEM) or
-           arg.type == X86_OP_REG and insn.reg_name(arg.reg) not in REGISTER_NAMES
-           for arg in insn.operands):
-        return None
-    mem = memory[0].mem
-    base = insn.reg_name(mem.base) if mem.base else None
-    if mem.segment or mem.index or base not in REGISTERS:
-        return None
-    return {"base": base, "disp": mem.disp, "aligned": insn.mnemonic in SSE_OPS}
-
-def leaf_function(root, blocks, body):
-    """Admit small straight-line IR leaves with bounded, read-only memory."""
-    if len(blocks) != 1 or not body or len(body) > 64:
-        return None
-    start, end, status, successors, rows = blocks[0]
-    if start != root or end != root + len(body) or successors or not rows:
-        return None
-    if status != "fully_supported":
-        return None
-    decoder = Cs(CS_ARCH_X86, CS_MODE_32)
-    decoder.detail = True
-    instructions = list(decoder.disasm(body, root))
-    if len(instructions) != len(rows) or sum(insn.size for insn in instructions) != len(body):
-        return None
-    if rows[-1][2][0] != "ret" or instructions[-1].mnemonic != "ret":
-        return None
-    cleanup = rows[-1][2][1]
-    if cleanup not in range(0, 33, 4) or instructions[-1].bytes[0] not in (0xc2, 0xc3):
-        return None
-    lines, memory = [], None
-    for insn, (pc, size, lowered) in zip(instructions, rows, strict=True):
-        if (insn.address, insn.size) != (pc, size):
-            return None
-        if insn is instructions[-1]:
-            if cleanup != (insn.operands[0].imm if insn.operands else 0):
-                return None
-            break
-        if insn.mnemonic not in LEAF_OPS or insn.addr_size != 4 or lowered[0] != "rust":
-            return None
-        if any(arg.type == X86_OP_REG and insn.reg_name(arg.reg) not in GPR_NAMES
-               for arg in insn.operands):
-            return None
-        # Preserve SP until RET and exclude writes masked by the test's
-        # post-call MOV EDI,EAX and native suffix MOV ESI,EAX.
-        _, written = insn.regs_access()
-        if any(insn.reg_name(reg) in {"esp", "sp", "esi", "si", "edi", "di"} for reg in written):
-            return None
-        for position, arg in enumerate(insn.operands):
-            if arg.type != X86_OP_MEM or insn.mnemonic == "lea":
-                continue
-            # One memory read in a one-instruction leaf; no changed base.
-            if len(instructions) != 2 or position != 1 or arg.size not in (1, 2, 4):
-                return None
-            mem = arg.mem
-            base = insn.reg_name(mem.base) if mem.base else None
-            if mem.segment or mem.index or base not in REGISTERS:
-                return None
-            if base == "esp" and not 0 <= mem.disp <= 96:
-                return None
-            memory = {"base": base, "disp": mem.disp}
-        try:
-            if lowered[1:] != startup_translate(insn):
-                return None
-        except (ValueError, KeyError, TypeError, IndexError, AttributeError):
-            return None
-        if any(reg not in REGISTERS for line in lowered[1:]
-               for reg in re.findall(r"\br\.([a-z0-9_]+)\b", line)):
-            return None
-        if any(token in line for line in lowered[1:] for token in ("m.write", "m.fs_base", "return ")):
-            return None
-        lines.extend(lowered[1:])
-    return {"start": root, "body": body, "lines": lines, "cleanup": cleanup, "memory": memory}
-
-def select_native_leaves(image, objects, ir, limit):
-    # Derive the missing guest entries from the actual object manifest; use
-    # only already-generated, hash-validated IR shards.
-    rows = [row for row in objects["entries"] if row["status"] in {"compiled", "reused"}]
-    defined = {name for row in rows for name in row["defined_symbols"]}
-    wanted = {int(name[5:], 16) for row in rows for name in row["undefined_symbols"]
-              if name not in defined and re.fullmatch(r"_sub_[0-9a-fA-F]+", name)}
-    wanted -= {SYNTHETIC_PC, CALL_PC, CALLEE_PC}
-    by_shard = defaultdict(set)
-    for address in wanted:
-        by_shard[f"shard_{address >> 16:04x}.json"].add(address)
-    manifest = read_json(ir / "manifest.json")
-    base, mappings = pe_sections(image)
-    leaves = []
-    for shard, addresses in sorted(by_shard.items()):
-        meta = manifest["shard_inputs"].get(shard)
-        if not meta:
-            continue
-        data = (ir / shard).read_bytes()
-        if digest(data) != meta["sha256"]:
-            raise ValueError(f"IR shard content mismatch: {shard}")
-        for root, _, blocks in json.loads(data):
-            if root not in addresses or len(blocks) != 1:
-                continue
-            start, end = blocks[0][:2]
-            if start != root or not 0 < end - start <= 64:
-                continue
-            leaf = leaf_function(root, blocks, image_slice(image, mappings, base, start, end))
-            if leaf is not None:
-                leaves.append(leaf)
-    return sorted(leaves, key=lambda leaf: (not bool(leaf["lines"]), leaf["start"]))[:limit]
-
-def choose_existing(image, objects, audit, object_dir, bitcode_dir, limit):
-    base, mappings = pe_sections(image)
-    evidence = {(row["start"], row["end"]): row for row in audit["entries"]}
-    selected, definitions, addresses, bodies = [], {"_" + CALLEE_NAME}, {SYNTHETIC_PC, CALL_PC, CALLEE_PC}, set()
-    for row in sorted(objects["entries"], key=lambda r: (r["end"] - r["start"], r["start"])):
-        if row["status"] not in {"compiled", "reused"} or row["object_format"] != "COFF-x86":
-            continue
-        name = f"sub_{row['start']:x}"
-        if "_" + name not in row["defined_symbols"]:
-            continue
-        if not {"___remill_missing_block"} <= set(row["undefined_symbols"]) <= HELPERS:
-            continue
-        symbols = set(row["defined_symbols"])
-        if row["start"] in addresses or symbols & definitions:
-            continue
-        body = image_slice(image, mappings, base, row["start"], row["end"])
-        if not body or body in bodies:
-            continue
-        memory = bounded_memory_operand(body, row["start"])
-        if memory is None and (not register_only(body, row["start"]) or
-                               set(row["undefined_symbols"]) - {"___remill_missing_block", "__fltused"}):
-            continue
-        proof = evidence.get((row["start"], row["end"]), {})
-        if proof.get("llvm_status") != "verified":
-            continue
-        obj, bitcode = object_dir / row["object"], bitcode_dir / proof["bitcode"]
-        if digest(obj.read_bytes()) != row["object_sha256"] or digest(bitcode.read_bytes()) != proof["artifact_sha256"]:
-            raise ValueError("selected compiled or audited artifact changed")
-        selected.append({"kind": "existing", "start": row["start"], "end": row["end"], "name": name,
-                         "body": body, "object": obj, "bitcode": bitcode, "memory_operand": memory,
-                         "defined_symbols": sorted(symbols)})
-        definitions.update(symbols)
-        addresses.add(row["start"])
-        bodies.add(body)
-        if len(selected) == limit:
-            break
-    return selected
-
-def original_call_path(body, start, leaf):
-    """Prove bounded stack and straight-line, flag-preserving caller behavior."""
-    if not body or len(body) > 128:
-        return None
-    decoder = Cs(CS_ARCH_X86, CS_MODE_32)
-    decoder.detail = True
-    instructions = list(decoder.disasm(body, start))
-    if not instructions or sum(insn.size for insn in instructions) != len(body):
-        return None
-    stack, call_return, written = 0, None, set()
-    for insn in instructions:
-        args = insn.operands
-        if insn.addr_size != 4 or 0x66 in insn.prefix and insn.mnemonic in {"call", "push", "pop"}:
-            return None
-        if insn.mnemonic == "call":
-            if call_return is not None or len(args) != 1 or args[0].type != X86_OP_IMM:
-                return None
-            if args[0].imm != leaf["start"] or insn.size != 5:
-                return None
-            mem = leaf["memory"]
-            if mem and mem["base"] != "esp" and mem["base"] in written:
-                return None
-            if mem and mem["base"] == "esp" and not -48 <= stack - 4 + mem["disp"] <= 112:
-                return None
-            if not -48 <= stack - 4 <= 112:
-                return None
-            call_return = insn.address + insn.size
-            stack += leaf["cleanup"]
-            continue
-        if insn.mnemonic in {"push", "pop"}:
-            if len(args) != 1 or args[0].size != 4:
-                return None
-            if args[0].type == X86_OP_REG:
-                reg = insn.reg_name(args[0].reg)
-                if reg not in REGISTERS or insn.mnemonic == "pop" and reg == "esp":
-                    return None
-                if insn.mnemonic == "pop":
-                    if reg == "esi":
-                        return None
-                    written.add(reg)
-            elif insn.mnemonic != "push" or args[0].type != X86_OP_IMM:
-                return None
-            offset = stack - 4 if insn.mnemonic == "push" else stack
-            if not -48 <= offset <= 112:
-                return None
-            stack += -4 if insn.mnemonic == "push" else 4
-            continue
-        if not register_only(bytes(insn.bytes), insn.address):
-            return None
-        _, writes = insn.regs_access()
-        # Canonicalize partial-register writes when checking the leaf's base.
-        for reg in writes:
-            name = insn.reg_name(reg)
-            if name in {"esp", "sp", "esi", "si"}:
-                return None
-            for full in REGISTERS:
-                if name == full or name == full[1:] or full in {"eax", "ebx", "ecx", "edx"} and name in {full[1] + "l", full[1] + "h"}:
-                    written.add(full)
-    return call_return
-
-def straight_original_call_path(body, start, leaf):
-    """Admit one-call straight-line Remill ranges; the lifted object owns semantics."""
-    if not body or len(body) > 128:
-        return None
-    decoder = Cs(CS_ARCH_X86, CS_MODE_32)
-    decoder.detail = True
-    instructions = list(decoder.disasm(body, start))
-    if not instructions or sum(insn.size for insn in instructions) != len(body):
-        return None
-    return_pc = None
-    for insn in instructions:
-        if insn.addr_size != 4 or insn.mnemonic in {"ret", "retf", "iret", "loop", "loope", "loopne"} or insn.mnemonic.startswith("j"):
-            return None
-        if insn.mnemonic == "call":
-            if return_pc is not None or len(insn.operands) != 1 or insn.operands[0].type != X86_OP_IMM:
-                return None
-            if insn.operands[0].imm != leaf["start"] or insn.size != 5:
-                return None
-            return_pc = insn.address + insn.size
-        for operand in insn.operands:
-            if operand.type != X86_OP_MEM or insn.mnemonic == "lea":
-                continue
-            mem = operand.mem
-            base = insn.reg_name(mem.base) if mem.base else None
-            if mem.segment or mem.index or base not in REGISTERS or not -96 <= mem.disp <= 96:
-                return None
-    return return_pc
-
-def defined_flag_mask(body, start):
-    """Return the modeled defined/preserved flags for admitted straight-line ranges."""
-    mask = FLAGS
-    decoder = Cs(CS_ARCH_X86, CS_MODE_32)
-    for insn in decoder.disasm(body, start):
-        if insn.mnemonic in {"mul", "imul"}:
-            mask = 1 | 1024 | 2048  # CF/DF/OF; the remaining arithmetic flags are undefined.
-    return mask
-
-def split_guest_dependencies(symbols):
-    """Separate guest entry symbols from Remill/compiler runtime dependencies."""
-    symbols = set(symbols)
-    guest = {symbol for symbol in symbols if guest_address(symbol) is not None}
-    return guest, symbols - guest
-
-def choose_original_callers(image, objects, audit, object_dir, bitcode_dir, leaves, existing, limit):
-    base, mappings = pe_sections(image)
-    by_address = {leaf["start"]: leaf for leaf in leaves}
-    evidence = {(row["start"], row["end"]): row for row in audit["entries"]}
-    selected, counts = [], Counter()
-    definitions = {"_" + CALLEE_NAME} | {f"_sub_{leaf['start']:x}" for leaf in leaves}
-    addresses = {SYNTHETIC_PC, CALL_PC, CALLEE_PC, *by_address}
-    for block in existing:
-        addresses.add(block["start"])
-        definitions.update(block["defined_symbols"])
-    for row in sorted(objects["entries"], key=lambda r: (r["end"] - r["start"], r["start"])):
-        if row["status"] not in {"compiled", "reused"} or row["object_format"] != "COFF-x86":
-            continue
-        undefined = set(row["undefined_symbols"])
-        guest, runtime = split_guest_dependencies(undefined)
-        eligible = {symbol for symbol in guest if guest_address(symbol) in by_address}
-        if not eligible:
-            continue
-        counts["references_eligible_leaf"] += 1
-        if len(guest) != 1:
-            counts["multiple_guest_targets"] += 1
-            continue
-        symbol = next(iter(eligible))
-        leaf = by_address[guest_address(symbol)]
-        unsupported = runtime - HELPERS
-        if unsupported:
-            counts["unsupported_runtime_dependencies"] += 1
-            for dependency in unsupported:
-                counts[f"runtime:{symbol_category(dependency)}"] += 1
-            continue
-        if "___remill_missing_block" not in undefined:
-            counts["no_fallthrough_helper"] += 1
-            continue
-        name = f"sub_{row['start']:x}"
-        symbols = set(row["defined_symbols"])
-        if "_" + name not in symbols or row["start"] in addresses or symbols & definitions:
-            counts["symbol_collision"] += 1
-            continue
-        body = image_slice(image, mappings, base, row["start"], row["end"])
-        if row["start"] < leaf["start"] + len(leaf["body"]) and leaf["start"] < row["end"]:
-            counts["overlapping_caller_and_callee"] += 1
-            continue
-        return_pc = original_call_path(body, row["start"], leaf)
-        if return_pc is None:
-            return_pc = straight_original_call_path(body, row["start"], leaf)
-        if return_pc is None:
-            counts["outside_bounded_caller_model"] += 1
-            continue
-        proof = evidence.get((row["start"], row["end"]), {})
-        if proof.get("llvm_status") != "verified":
-            counts["not_audited"] += 1
-            continue
-        obj, bitcode = object_dir / row["object"], bitcode_dir / proof["bitcode"]
-        if digest(obj.read_bytes()) != row["object_sha256"] or digest(bitcode.read_bytes()) != proof["artifact_sha256"]:
-            raise ValueError("selected original caller artifact changed")
-        selected.append({"kind": "original_leaf_call", "start": row["start"], "end": row["end"],
-                         "name": name, "body": body, "object": obj, "bitcode": bitcode,
-                         "leaf": leaf, "return_pc": return_pc,
-                         "flags_mask": defined_flag_mask(body, row["start"])})
-        definitions.update(symbols)
-        addresses.add(row["start"])
-        if len(selected) == limit:
-            break
-    return selected, dict(sorted(counts.items()))
-
-def native_steps(leaves=()):
-    decoder = Cs(CS_ARCH_X86, CS_MODE_32)
-    decoder.detail = True
-    functions = []
-    for name, body in (("native_before", NATIVE_BEFORE), ("native_after", NATIVE_AFTER),
-                       ("native_callee", CALLEE_BODY[:-1])):
-        instructions = list(decoder.disasm(body, NATIVE_PC))
-        lines = [line for insn in instructions for line in translate(insn)]
-        # Adapt the existing register-field IR to this probe's GPR array.
-        # These instructions do not modify flags or access memory.
-        lines = [re.sub(r"\br\.([a-z]+)\b", lambda m: f"r[{REGISTERS.index(m[1])}]", line)
-                 for line in lines]
-        functions.append(f"fn {name}(r: &mut [u32; 8]) {{\n" +
-                         "\n".join(f"    {line}" for line in lines) + "\n}")
-    for leaf in leaves:
-        lines = [re.sub(r"\br\.([a-z]+)\b", lambda m: f"r[{REGISTERS.index(m[1])}]", line)
-                 for line in leaf["lines"]]
-        functions.append(f"fn leaf_{leaf['start']:x}(r: &mut [u32; 8], m: &Memory) -> u32 {{\n" +
-                         "\n".join(f"    {line}" for line in lines) +
-                         f"\n    let pc = m.read32(r[4]);\n    r[4] = r[4].wrapping_add({4 + leaf['cleanup']});\n    pc\n}}")
-    arms = [f"        {leaf['start']:#x} => leaf_{leaf['start']:x}(r, m)," for leaf in leaves]
-    functions.append("fn native_leaf(pc: u32, r: &mut [u32; 8], m: &Memory) -> u32 {\n    match pc {\n" +
-                     "\n".join(arms + ["        _ => std::process::abort(),"]) + "\n    }\n}")
-    return "\n\n".join(functions) + "\n"
 
 def xmm_words(value):
     return [(value >> shift) & 0xffffffff for shift in range(0, 128, 32)]
@@ -647,25 +251,6 @@ def compare_batch(binary, blocks, count):
                         "first_divergence": mismatches[0] if mismatches else None})
     return results
 
-def dispatch_source(blocks):
-    names = {block["start"]: block["name"] for block in blocks}
-    if len(names) != len(blocks):
-        raise ValueError("duplicate guest entry address")
-    lines = [f'extern "C" Memory *{name}(State &, addr_t, Memory *);' for name in names.values()]
-    returns = defaultdict(set)
-    for block in blocks:
-        if "leaf" in block:
-            returns[block["leaf"]["start"]].add(block.get("return_pc", block["start"] + 5))
-    for leaf, addresses in sorted(returns.items()):
-        lines += [f'extern "C" Memory *sub_{leaf:x}(State &state, addr_t pc, Memory *memory) {{',
-                  f"    static const addr_t returns[] = {{{', '.join(hex(pc) for pc in sorted(addresses))}}};",
-                  f"    return dispatch_native_leaf(state, pc, memory, {leaf:#x}, returns, sizeof(returns) / sizeof(returns[0]));",
-                  "}"]
-    lines += ["", "static Memory *dispatch(State &state, addr_t pc, Memory *memory) {", "    switch (pc) {"]
-    lines += [f"    case {pc:#x}: return {name}(state, pc, memory);" for pc, name in sorted(names.items())]
-    lines += ["    default: return nullptr;", "    }", "}"]
-    return "\n".join(lines) + "\n"
-
 def inspect_block(block, dis, nm):
     name = block["name"]
     signature = check_module(dis, block["bitcode"], name)
@@ -695,7 +280,7 @@ def inspect_block(block, dis, nm):
             "native_before": NATIVE_BEFORE.hex(), "native_after": NATIVE_AFTER.hex(),
             "body": block["body"].hex(), **signature}
 
-def build_and_run(blocks, args, dis, nm, clang):
+def build_and_run(blocks, args, dis, nm, clang, sources):
     evidence = [inspect_block(block, dis, nm) for block in blocks]
     layouts = {(row["target_triple"], row["data_layout"]) for row in evidence}
     if len(layouts) != 1:
@@ -710,7 +295,7 @@ def build_and_run(blocks, args, dis, nm, clang):
     directory.mkdir(parents=True, exist_ok=True)
     shim = directory / "bridge.obj"
     binary = directory / "bridge.exe"
-    (directory / "dispatch.inc").write_text(dispatch_source(blocks), encoding="utf-8")
+    (directory / "dispatch.inc").write_text(sources["dispatch"], encoding="utf-8")
     run([clang, "--target=" + TARGET, "-std=c++17", "-O2",
          "-DADDRESS_SIZE_BITS=32", "-DREMILL_DISABLE_INT128",
          "-DPROBE_STATE_BYTES=" + str(max(sizes)),
@@ -720,8 +305,7 @@ def build_and_run(blocks, args, dis, nm, clang):
     if object_format(shim.read_bytes()) != "COFF-x86":
         raise ValueError("bridge object is not x86 COFF")
     native = directory / "native_steps.rs"
-    leaves = {block["leaf"]["start"]: block["leaf"] for block in blocks if "leaf" in block}
-    native.write_text(native_steps(leaves.values()), encoding="utf-8")
+    native.write_text(sources["native_steps"], encoding="utf-8")
     run(["rustc", "--edition=2021", "--target", TARGET, "-O",
          ROOT / "tools/remill_bridge_probe.rs", "-C", f"link-arg={shim.resolve()}",
          *[f"-Clink-arg={block['object'].resolve()}" for block in blocks], "-o", binary],
@@ -764,9 +348,6 @@ def main(argv=None):
     parser.add_argument("--bitcode-dir", type=Path, default=Path("target/remill-frontier"))
     parser.add_argument("--output", type=Path, default=Path("target/remill-bridge-probe"))
     parser.add_argument("--clang", type=Path)
-    parser.add_argument("--source-selection", type=Path, help="also export native wrapper and dispatch sources")
-    parser.add_argument("--inspect-selection", type=Path, help="also validate selected artifact ABI with --selection-only")
-    parser.add_argument("--selection-only", type=Path, help="write candidate evidence without compiling or executing")
     parser.add_argument("--cases", type=int, default=64)
     parser.add_argument("--ir", type=Path, default=Path("target/translation-ir"))
     parser.add_argument("--native-leaves", type=int, default=8, help="maximum synthetic callers of actual native IR")
@@ -780,39 +361,6 @@ def main(argv=None):
     objects, audit = read_json(args.objects), read_json(args.audit)
     if digest(image) != objects["executable_sha256"] or digest(image) != audit["executable_sha256"]:
         parser.error("reports belong to a different executable")
-    if args.selection_only:
-        existing = choose_existing(image, objects, audit, args.objects.parent, args.bitcode_dir, args.limit)
-        eligible = select_native_leaves(image, objects, args.ir, None) if args.native_leaves or args.original_callers else []
-        originals, counts = choose_original_callers(image, objects, audit, args.objects.parent, args.bitcode_dir,
-                                                     eligible, existing, args.original_callers) if args.original_callers else ([], {})
-        payload = {"existing": existing, "eligible_native_leaves": eligible,
-                   "native_leaves": eligible[:args.native_leaves], "original_callers": originals,
-                   "original_caller_selection": counts}
-        args.selection_only.parent.mkdir(parents=True, exist_ok=True)
-        args.selection_only.write_text(json.dumps(payload, default=lambda v: v.hex() if isinstance(v, bytes) else str(v),
-                                                  indent=2) + "\n", encoding="utf-8")
-        if args.inspect_selection:
-            dis = find_tool("llvm-dis", audit["summary"].get("llvm_opt"))
-            if not dis:
-                parser.error("llvm-dis is required")
-            evidence = [inspect_block(block, dis, Path(objects["llvm_nm"])) for block in [*existing, *originals]]
-            args.inspect_selection.parent.mkdir(parents=True, exist_ok=True)
-            args.inspect_selection.write_text(json.dumps(evidence, indent=2) + "\n", encoding="utf-8")
-        if args.source_selection:
-            synthetic = [{"kind": "synthetic", "start": SYNTHETIC_PC, "name": f"sub_{SYNTHETIC_PC:x}", "body": SYNTHETIC_BODY},
-                         {"kind": "synthetic_call", "start": CALL_PC, "name": f"sub_{CALL_PC:x}", "body": CALL_BODY}]
-            for i, leaf in enumerate(eligible[:args.native_leaves]):
-                pc = LEAF_CALL_BASE + i * 0x1000
-                body = b"\xe8" + (leaf["start"] - pc - 5).to_bytes(4, "little", signed=True) + bytes.fromhex("89c7")
-                synthetic.append({"kind": "native_leaf_call", "start": pc, "name": f"sub_{pc:x}", "body": body, "leaf": leaf})
-            blocks = [*synthetic, *existing, *originals]
-            leaves = {block["leaf"]["start"]: block["leaf"] for block in blocks if "leaf" in block}
-            sources = {"native_steps": native_steps(leaves.values()), "dispatch": dispatch_source(blocks),
-                       "synthetic_artifacts": synthetic}
-            args.source_selection.parent.mkdir(parents=True, exist_ok=True)
-            args.source_selection.write_text(json.dumps(sources, default=lambda v: v.hex() if isinstance(v, bytes) else str(v),
-                                                        indent=2) + "\n", encoding="utf-8")
-        return
     if TARGET not in run(["rustup", "target", "list", "--installed"]).splitlines():
         parser.error(f"install the x86 Rust standard library: rustup target add {TARGET}")
     llc, nm = Path(objects["llc"]), Path(objects["llvm_nm"])
@@ -823,27 +371,46 @@ def main(argv=None):
     compiler_version = run([clang, "--version"]).splitlines()[0]
     print(f"Bridge compiler: {clang} ({compiler_version})", flush=True)
     lifter = args.remill_root / "install/bin/remill-lift-17.exe"
-    synthetic = lift_synthetic(lifter, llc, dis, args.output / "synthetic")
-    call = lift_synthetic(lifter, llc, dis, args.output / "synthetic-call",
-                          CALL_PC, CALL_BODY, "synthetic_call")
-    existing = choose_existing(image, objects, audit, args.objects.parent, args.bitcode_dir, args.limit)
-    eligible = select_native_leaves(image, objects, args.ir, None) if args.native_leaves or args.original_callers else []
-    leaves = eligible[:args.native_leaves]
-    originals, caller_counts = choose_original_callers(
-        image, objects, audit, args.objects.parent, args.bitcode_dir, eligible, existing, args.original_callers
-    ) if args.original_callers else ([], {})
-    print(f"Eligible native leaves: {len(eligible)}; selected original callers: {len(originals)}", flush=True)
-    leaf_calls = []
-    for i, leaf in enumerate(leaves):
-        pc = LEAF_CALL_BASE + i * 0x1000
-        body = b"\xe8" + (leaf["start"] - pc - 5).to_bytes(4, "little", signed=True)
-        body += bytes.fromhex("89c7")
-        lifted = lift_synthetic(lifter, llc, dis, args.output / f"native-leaf-{leaf['start']:x}",
-                                pc, body, "native_leaf_call")
-        leaf_calls.append({**lifted, "leaf": leaf})
-    blocks = [synthetic, call, *leaf_calls, *existing, *originals]
+    # These three components passed full JSON/source parity at fae1549.
+    # Keep only the independent Python build and execution reference.
+    args.output.mkdir(parents=True, exist_ok=True)
+    selection_path = args.output / "selection.json"
+    sources_path = args.output / "sources.json"
+    native = ["cargo", "run", "--release", "--offline", "--locked", "--manifest-path",
+              "tools/native-cli/Cargo.toml", "--target-dir", "target/native-cli", "--bin"]
+    run([*native, "oldframe-remill-bridge-select", "--", args.installation,
+         "--objects", args.objects, "--audit", args.audit, "--bitcode-dir", args.bitcode_dir,
+         "--ir", args.ir, "--limit", str(args.limit), "--native-leaves", str(args.native_leaves),
+         "--original-callers", str(args.original_callers), "--output", selection_path])
+    run([*native, "oldframe-remill-bridge-sources", "--", "--selection", selection_path,
+         "--output", sources_path])
+    selection, sources = read_json(selection_path), read_json(sources_path)
+    def decode_block(row):
+        row = dict(row)
+        row["body"] = bytes.fromhex(row["body"])
+        if "leaf" in row:
+            row["leaf"] = decode_block(row["leaf"])
+        for name in ("object", "bitcode"):
+            if name in row:
+                row[name] = Path(row[name])
+        return row
+    existing = [decode_block(row) for row in selection["existing"]]
+    eligible = selection["eligible_native_leaves"]
+    originals = [decode_block(row) for row in selection["original_callers"]]
+    caller_counts = selection["original_caller_selection"]
+    blocks = []
+    for row in sources["synthetic_artifacts"]:
+        row = decode_block(row)
+        directory = ({"synthetic": "synthetic", "synthetic_call": "synthetic-call"}.get(row["kind"])
+                     or f"native-leaf-{row['leaf']['start']:x}")
+        block = lift_synthetic(lifter, llc, dis, args.output / directory,
+                               row["start"], row["body"], row["kind"])
+        if "leaf" in row:
+            block["leaf"] = row["leaf"]
+        blocks.append(block)
+    blocks.extend(existing + originals)
     print(f"Linking {len(blocks)} entries ({len(existing) + len(originals)} existing artifacts) in one x86 executable", flush=True)
-    results = build_and_run(blocks, args, dis, nm, clang)
+    results = build_and_run(blocks, args, dis, nm, clang, sources)
     report = {"status": "bounded_x86_ffi_execution_probe", "target": TARGET,
               "bridge_compiler": str(clang), "bridge_compiler_version": compiler_version,
               "existing_candidate_found": bool(existing), "existing_artifacts": len(existing), "original_callers": len(originals),

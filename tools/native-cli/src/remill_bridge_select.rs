@@ -359,6 +359,13 @@ mod tests{
         assert_eq!(bounded_memory(&rows(&[0x8b,0x43,4],0x401000)),Some(json!({"base":"ebx","disp":4,"aligned":false})));
         assert_eq!(bounded_memory(&rows(&[0x0f,0x28,0x00],0x401000)),Some(json!({"base":"eax","disp":0,"aligned":true})));
         assert!(bounded_memory(&rows(&[0x64,0x8b,0x00],0x401000)).is_none());
+        for body in [&[0xa1,0,0x10,0,0][..],&[0x8b,0x04,0x8b],&[0x8b,0,0x90]] {
+            assert!(bounded_memory(&rows(body,0x401000)).is_none());
+        }
+        assert!(register_only(&rows(&[0x0f,0x57,0xc1,0xf3,0x0f,0x10,0xd0],0x401000)));
+        assert!(!register_only(&rows(&[0x0f,0xef,0xc1],0x401000)));
+        assert!(!register_only(&rows(&[0xc3],0x401000)));
+        assert!(decode_all(&mut Decoder::with_details().unwrap(),&[0x0f],0x401000).unwrap().is_none());
     }
 
     #[test]
