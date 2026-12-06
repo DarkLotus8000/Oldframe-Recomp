@@ -9,7 +9,7 @@ static_assert(alignof(State) >= PROBE_STATE_ALIGN, "state alignment below LLVM p
 #include "dispatch.inc"
 
 extern "C" uint32_t oldframe_remill_step(uint32_t *regs, uint32_t *flags,
-                                        uint32_t pc, Memory *memory) {
+                                        uint32_t pc, Memory *memory, uint32_t *xmm) {
     State state;
     std::memset(&state, 0, sizeof(state));
     state.gpr.rax.dword = regs[0];
@@ -21,6 +21,10 @@ extern "C" uint32_t oldframe_remill_step(uint32_t *regs, uint32_t *flags,
     state.gpr.rsi.dword = regs[6];
     state.gpr.rdi.dword = regs[7];
     state.gpr.rip.dword = pc;
+    static_assert(sizeof(state.vec[0].xmm) == 16, "XMM size mismatch");
+    for (unsigned i = 0; i < 8; ++i) {
+        std::memcpy(&state.vec[i].xmm, xmm + i * 4, 16);
+    }
     state.rflag.flat = *flags | 2;
     state.aflag.cf = (*flags & 1) != 0;
     state.aflag.pf = (*flags & 4) != 0;
@@ -38,6 +42,9 @@ extern "C" uint32_t oldframe_remill_step(uint32_t *regs, uint32_t *flags,
     regs[5] = state.gpr.rbp.dword;
     regs[6] = state.gpr.rsi.dword;
     regs[7] = state.gpr.rdi.dword;
+    for (unsigned i = 0; i < 8; ++i) {
+        std::memcpy(xmm + i * 4, &state.vec[i].xmm, 16);
+    }
     *flags = (state.aflag.cf ? 1u : 0u) | (state.aflag.pf ? 4u : 0u) |
              (state.aflag.af ? 16u : 0u) | (state.aflag.zf ? 64u : 0u) |
              (state.aflag.sf ? 128u : 0u) | (state.aflag.df ? 1024u : 0u) |

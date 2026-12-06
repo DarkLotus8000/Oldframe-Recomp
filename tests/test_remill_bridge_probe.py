@@ -3,7 +3,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from tools.remill_bridge_probe import entry_signature, register_only, native_steps, clang_version, lift_synthetic, dispatch_source, bounded_memory_operand
+from tools.remill_bridge_probe import entry_signature, register_only, native_steps, clang_version, lift_synthetic, dispatch_source, bounded_memory_operand, xmm_words
 
 class RemillBridgeProbeTests(unittest.TestCase):
     def test_entry_signature_requires_ordinary_c_abi(self):
@@ -56,9 +56,18 @@ class RemillBridgeProbeTests(unittest.TestCase):
 
     def test_bounded_memory_operand(self):
         self.assertEqual(bounded_memory_operand(bytes.fromhex("8b4304"), 0x401000),
-                         {"base": "ebx", "disp": 4})
-        for body in ("a100100000", "8b048b", "648b00", "8a00", "8b0090"):
+                         {"base": "ebx", "disp": 4, "aligned": False})
+        self.assertEqual(bounded_memory_operand(bytes.fromhex("0f2800"), 0x401000),
+                         {"base": "eax", "disp": 0, "aligned": True})
+        for body in ("a100100000", "8b048b", "648b00", "8b0090"):
             self.assertIsNone(bounded_memory_operand(bytes.fromhex(body), 0x401000))
+
+    def test_xmm_word_layout(self):
+        self.assertEqual(xmm_words(0x0123456789abcdefdeadbeefcafebabe),
+                         [0xcafebabe, 0xdeadbeef, 0x89abcdef, 0x01234567])
+        self.assertTrue(register_only(bytes.fromhex("0f57c1f30f10d0"), 0x401000))
+        self.assertFalse(register_only(bytes.fromhex("0f58c1"), 0x401000))
+        self.assertFalse(register_only(bytes.fromhex("0fefc1"), 0x401000))  # MMX
 
     def test_existing_candidate_rejects_control_flow_and_memory(self):
         self.assertTrue(register_only(bytes.fromhex("0fc8918d440804"), 0x401000))

@@ -15,9 +15,9 @@ struct Memory {
 }
 
 impl Memory {
-    fn offset(address: u32) -> usize {
+    fn offset(address: u32, width: usize) -> usize {
         match address.checked_sub(BASE) {
-            Some(offset) if offset as usize <= SIZE - 4 => offset as usize,
+            Some(offset) if offset as usize <= SIZE - width => offset as usize,
             _ => {
                 eprintln!("Remill probe memory access outside bounded guest window: {address:#x}");
                 std::process::abort();
@@ -26,20 +26,29 @@ impl Memory {
     }
 }
 
-#[no_mangle]
-extern "C" fn __remill_read_memory_32(memory: &Memory, address: u32) -> u32 {
-    let offset = Memory::offset(address);
-    u32::from_le_bytes(memory.bytes[offset..offset + 4].try_into().unwrap())
+macro_rules! memory_helpers {
+    ($read:ident, $write:ident, $ty:ty) => {
+        #[no_mangle]
+        extern "C" fn $read(memory: &Memory, address: u32) -> $ty {
+            let width = std::mem::size_of::<$ty>();
+            let offset = Memory::offset(address, width);
+            <$ty>::from_le_bytes(memory.bytes[offset..offset + width].try_into().unwrap())
+        }
+
+        #[no_mangle]
+        extern "C" fn $write(memory: &mut Memory, address: u32, value: $ty) -> *mut Memory {
+            let width = std::mem::size_of::<$ty>();
+            let offset = Memory::offset(address, width);
+            memory.bytes[offset..offset + width].copy_from_slice(&value.to_le_bytes());
+            memory
+        }
+    };
 }
 
-#[no_mangle]
-extern "C" fn __remill_write_memory_32(
-    memory: &mut Memory, address: u32, value: u32,
-) -> *mut Memory {
-    let offset = Memory::offset(address);
-    memory.bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
-    memory
-}
+memory_helpers!(__remill_read_memory_8, __remill_write_memory_8, u8);
+memory_helpers!(__remill_read_memory_16, __remill_write_memory_16, u16);
+memory_helpers!(__remill_read_memory_32, __remill_write_memory_32, u32);
+memory_helpers!(__remill_read_memory_64, __remill_write_memory_64, u64);
 
 #[no_mangle]
 extern "C" fn __remill_missing_block(
@@ -53,7 +62,7 @@ extern "C" fn __remill_missing_block(
 
 extern "C" {
     fn oldframe_remill_step(
-        regs: *mut u32, flags: *mut u32, pc: u32, memory: *mut Memory,
+        regs: *mut u32, flags: *mut u32, pc: u32, memory: *mut Memory, xmm: *mut u32,
     ) -> u32;
 }
 
@@ -62,11 +71,12 @@ fn main() {
     for line in io::stdin().lock().lines() {
         let line = line.unwrap();
         let values: Vec<u32> = line.split_whitespace().map(|n| n.parse().unwrap()).collect();
-        assert_eq!(values.len(), 11);
+        assert_eq!(values.len(), 43);
         let mut registers: [u32; 8] = values[..8].try_into().unwrap();
         let mut flags = values[8];
         let pc = values[9];
         let seed = values[10];
+        let mut xmm: [u32; 32] = values[11..].try_into().unwrap();
         let mut memory = Memory {
             bytes: std::array::from_fn(|i| (i as u32 * 37 + seed * 53) as u8),
             next_pc: 0,
@@ -74,7 +84,7 @@ fn main() {
         };
         native_before(&mut registers);
         let success = unsafe {
-            oldframe_remill_step(registers.as_mut_ptr(), &mut flags, pc, &mut memory)
+            oldframe_remill_step(registers.as_mut_ptr(), &mut flags, pc, &mut memory, xmm.as_mut_ptr())
         };
         assert_eq!(success, 1, "unexpected Remill memory token");
         assert_eq!(memory.exits, 1, "expected exactly one dispatcher handoff");
@@ -83,6 +93,9 @@ fn main() {
             print!("{value} ");
         }
         print!("{flags} {}", memory.next_pc);
+        for word in xmm {
+            print!(" {word}");
+        }
         for byte in memory.bytes {
             print!(" {byte}");
         }

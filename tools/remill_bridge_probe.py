@@ -16,7 +16,7 @@ from capstone.x86 import X86_OP_IMM, X86_OP_MEM, X86_OP_REG
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from lift import pe_sections, translate  # noqa: E402
-from tools.native_ir_probe import REGISTERS, GPR_NAMES, test_inputs  # noqa: E402
+from tools.native_ir_probe import REGISTERS, GPR_NAMES, XMM_REGISTERS, xmm_inputs, test_inputs  # noqa: E402
 from tools.remill_compile import external_symbols, find_tool, object_format  # noqa: E402
 from tools.remill_frontier import image_slice  # noqa: E402
 
@@ -25,13 +25,23 @@ BASE = 0x20800
 SIZE = 256
 FLAGS = 0xcd5  # CF/PF/AF/ZF/SF/DF/OF; unchanged by the admitted instructions.
 SYNTHETIC_PC = 0x401000
-SYNTHETIC_BODY = bytes.fromhex("8b010fc88902")  # MOV EAX,[ECX]; BSWAP EAX; MOV [EDX],EAX.
+# MOV EAX,[ECX]; BSWAP EAX; MOV [EDX],EAX; XORPS XMM0,XMM1; MOVSS XMM2,XMM0.
+SYNTHETIC_BODY = bytes.fromhex("8b010fc889020f57c1f30f10d0")
 NATIVE_BEFORE = bytes.fromhex("f7d3")  # NOT EBX
 NATIVE_AFTER = bytes.fromhex("89c6")  # MOV ESI,EAX
 NATIVE_PC = 0x30000
-HELPERS = {"___remill_missing_block", "___remill_read_memory_32",
-           "___remill_write_memory_32", "__fltused"}
-REGISTER_ONLY = {"mov", "movzx", "movsx", "lea", "not", "xchg", "bswap", "nop"}
+MEMORY_HELPERS = {f"___remill_{op}_memory_{width}" for op in ("read", "write")
+                  for width in (8, 16, 32, 64)}
+HELPERS = {"___remill_missing_block", "__fltused"} | MEMORY_HELPERS
+SSE_OPS = {"movaps", "movups", "movapd", "movupd", "movdqa", "movdqu", "movd", "movq",
+           "movss", "movsd", "movlpd", "movhpd", "movlps", "movhps", "movhlps", "movlhps",
+           "xorps", "xorpd", "pxor", "andps", "andpd", "pand", "andnps", "andnpd", "pandn",
+           "orps", "orpd", "por", "shufps", "shufpd", "pshufd", "pshuflw", "pshufhw",
+           "unpcklps", "unpckhps", "unpcklpd", "unpckhpd", "punpcklbw", "punpckhbw",
+           "punpcklwd", "punpckhwd", "punpckldq", "punpckhdq", "punpcklqdq", "punpckhqdq",
+           "movmskps", "movmskpd", "pmovmskb"}
+REGISTER_ONLY = {"mov", "movzx", "movsx", "lea", "not", "xchg", "bswap", "nop"} | SSE_OPS
+REGISTER_NAMES = GPR_NAMES | set(XMM_REGISTERS)
 
 def read_json(path):
     return json.loads(path.read_text(encoding="utf-8"))
@@ -115,11 +125,13 @@ def check_module(dis, bitcode, name):
     signature = entry_signature(ir, name)
     boundary = entry_signature(ir, "__remill_missing_block", "declare")
     memory_signatures = {}
-    for helper, result, params in (
-            ("__remill_read_memory_32", "i32", ("ptr", "i32")),
-            ("__remill_write_memory_32", "ptr", ("ptr", "i32", "i32"))):
-        if re.search(r"^declare\s+[^\n@]+@" + helper + r"\(", ir, re.M):
-            memory_signatures[helper] = entry_signature(ir, helper, "declare", result, params)
+    for width in (8, 16, 32, 64):
+        for op, result, params in (
+                ("read", f"i{width}", ("ptr", "i32")),
+                ("write", "ptr", ("ptr", "i32", f"i{width}"))):
+            helper = f"__remill_{op}_memory_{width}"
+            if re.search(r"^declare\s+[^\n@]+@" + helper + r"\(", ir, re.M):
+                memory_signatures[helper] = entry_signature(ir, helper, "declare", result, params)
     return {"target_triple": triple[1], "data_layout": layout[1],
             "entry_signature": signature, "boundary_signature": boundary,
             "memory_signatures": memory_signatures}
@@ -137,8 +149,11 @@ def register_only(body, start):
             return False
         if insn.mnemonic == "bswap" and insn.operands[0].size != 4:
             return False
+        if insn.mnemonic in SSE_OPS and not any(
+                arg.type == X86_OP_REG and insn.reg_name(arg.reg) in XMM_REGISTERS for arg in insn.operands):
+            return False
         for arg in insn.operands:
-            if arg.type == X86_OP_REG and insn.reg_name(arg.reg) in GPR_NAMES:
+            if arg.type == X86_OP_REG and insn.reg_name(arg.reg) in REGISTER_NAMES:
                 continue
             if arg.type == X86_OP_IMM:
                 continue
@@ -148,28 +163,31 @@ def register_only(body, start):
     return True
 
 def bounded_memory_operand(body, start):
-    # A single MOV with one dword memory operand has an address that can
-    # be initialized independently of preceding guest instructions.
+    # Single memory operations have addresses that can be initialized
+    # independently of preceding guest instructions.
     decoder = Cs(CS_ARCH_X86, CS_MODE_32)
     decoder.detail = True
     instructions = list(decoder.disasm(body, start))
     if len(instructions) != 1 or instructions[0].size != len(body):
         return None
     insn = instructions[0]
-    if insn.mnemonic != "mov" or insn.addr_size != 4:
+    if insn.mnemonic not in {"mov", *SSE_OPS} or insn.addr_size != 4:
+        return None
+    if insn.mnemonic in SSE_OPS and not any(
+            arg.type == X86_OP_REG and insn.reg_name(arg.reg) in XMM_REGISTERS for arg in insn.operands):
         return None
     memory = [arg for arg in insn.operands if arg.type == X86_OP_MEM]
-    if len(memory) != 1 or memory[0].size != 4:
+    if len(memory) != 1 or memory[0].size not in (1, 2, 4, 8, 16):
         return None
     if any(arg.type not in (X86_OP_REG, X86_OP_IMM, X86_OP_MEM) or
-           arg.type == X86_OP_REG and insn.reg_name(arg.reg) not in GPR_NAMES
+           arg.type == X86_OP_REG and insn.reg_name(arg.reg) not in REGISTER_NAMES
            for arg in insn.operands):
         return None
     mem = memory[0].mem
     base = insn.reg_name(mem.base) if mem.base else None
     if mem.segment or mem.index or base not in REGISTERS:
         return None
-    return {"base": base, "disp": mem.disp}
+    return {"base": base, "disp": mem.disp, "aligned": insn.mnemonic in SSE_OPS}
 
 def choose_existing(image, objects, audit, object_dir, bitcode_dir, limit):
     base, mappings = pe_sections(image)
@@ -223,10 +241,14 @@ def native_steps():
                          "\n".join(f"    {line}" for line in lines) + "\n}")
     return "\n\n".join(functions) + "\n"
 
+def xmm_words(value):
+    return [(value >> shift) & 0xffffffff for shift in range(0, 128, 32)]
+
 def probe_inputs(block, count):
     from unicorn import Uc, UC_ARCH_X86, UC_MODE_32
     from unicorn import x86_const
     regs = [getattr(x86_const, "UC_X86_REG_" + reg.upper()) for reg in REGISTERS]
+    xmm = [getattr(x86_const, "UC_X86_REG_" + reg.upper()) for reg in XMM_REGISTERS]
     uc = Uc(UC_ARCH_X86, UC_MODE_32)
     uc.mem_map(block["start"] & ~0xfff, 0x2000)
     uc.mem_write(block["start"], block["body"])
@@ -243,7 +265,8 @@ def probe_inputs(block, count):
         elif block.get("memory_operand"):
             memory = block["memory_operand"]
             base = memory["base"]
-            value = (BASE + 128 + i % 16 - memory["disp"]) & 0xffffffff
+            offset = 16 * (i % 3) if memory["aligned"] else i % 16
+            value = (BASE + 128 + offset - memory["disp"]) & 0xffffffff
             # The native prefix executes NOT EBX before Remill.
             values[REGISTERS.index(base)] = value ^ (0xffffffff if base == "ebx" else 0)
         initial = bytes((offset * 37 + i * 53) & 255 for offset in range(SIZE))
@@ -251,6 +274,9 @@ def probe_inputs(block, count):
         for reg, value in zip(regs, values):
             uc.reg_write(reg, value)
         uc.reg_write(x86_const.UC_X86_REG_EFLAGS, flags | 2)
+        vectors = xmm_inputs(i)
+        for reg, value in zip(xmm, vectors, strict=True):
+            uc.reg_write(reg, value)
         uc.emu_start(NATIVE_PC, NATIVE_PC + len(NATIVE_BEFORE), count=1)
         uc.emu_start(block["start"], block["end"], count=100)
         pc = uc.reg_read(x86_const.UC_X86_REG_EIP)
@@ -258,8 +284,11 @@ def probe_inputs(block, count):
             raise ValueError(f"reference did not reach fallthrough: {pc:#x}")
         uc.emu_start(NATIVE_PC + 16, NATIVE_PC + 16 + len(NATIVE_AFTER), count=1)
         expected.append([uc.reg_read(reg) for reg in regs] +
-                        [uc.reg_read(x86_const.UC_X86_REG_EFLAGS) & FLAGS, pc, *uc.mem_read(BASE, SIZE)])
-        inputs.append([*values, flags, block["start"], i])
+                        [uc.reg_read(x86_const.UC_X86_REG_EFLAGS) & FLAGS, pc,
+                         *[word for reg in xmm for word in xmm_words(uc.reg_read(reg))],
+                         *uc.mem_read(BASE, SIZE)])
+        inputs.append([*values, flags, block["start"], i,
+                       *[word for vector in vectors for word in xmm_words(vector)]])
     return inputs, expected
 
 def compare_batch(binary, blocks, count):
@@ -267,7 +296,7 @@ def compare_batch(binary, blocks, count):
     output = run([binary], input="".join(" ".join(map(str, row)) + "\n"
                                          for inputs, _ in batches for row in inputs))
     actual = [[int(value) for value in row.split()] for row in output.splitlines()]
-    if len(actual) != count * len(blocks) or any(len(row) != 10 + SIZE for row in actual):
+    if len(actual) != count * len(blocks) or any(len(row) != 10 + 32 + SIZE for row in actual):
         raise ValueError("unexpected native results")
     results = []
     for index, (inputs, expected) in enumerate(batches):
@@ -299,7 +328,7 @@ def inspect_block(block, dis, nm):
         raise ValueError(f"unimplemented probe dependency: {undefined}")
     if "_" + name not in external_symbols(nm, obj, "defined"):
         raise ValueError(f"missing entry symbol {name}")
-    for helper in ("___remill_read_memory_32", "___remill_write_memory_32"):
+    for helper in MEMORY_HELPERS:
         if helper in undefined and helper[1:] not in signature["memory_signatures"]:
             raise ValueError(f"missing LLVM declaration for {helper}")
     return {"kind": block["kind"], "start": hex(block["start"]), "end": hex(block["end"]),
