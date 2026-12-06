@@ -50,7 +50,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let installation = PathBuf::from(args.next().ok_or("missing installation directory")?);
     let catalog = PathBuf::from(args.next().ok_or("missing Lua catalog")?);
     let mut scripts_path = root.join("target/lua-scripts");
-    let mut output = PathBuf::from("target/lua-api-evidence-rust.json");
+    let mut output = PathBuf::from("target/lua-api-evidence.json");
     let mut compare = None;
     while let Some(flag) = args.next() {
         let value = PathBuf::from(args.next().ok_or("missing option value")?);

@@ -110,6 +110,13 @@ pub fn sdk_libraries(dirs: &[PathBuf], extra: &[PathBuf]) -> Result<Vec<PathBuf>
     Ok(paths.into_values().collect())
 }
 
+fn library_name(path: &Path) -> String {
+    // Match pathlib's normalized Windows path spelling, including separators.
+    let normalized: PathBuf = path.components().collect();
+    let text = normalized.to_string_lossy();
+    if cfg!(windows) { text.replace('/', "\\") } else { text.into_owned() }
+}
+
 type Identity = (String, Option<String>, Option<u64>);
 
 fn identity(entry: &Value) -> Result<Identity> {
@@ -159,7 +166,7 @@ pub fn report(input: &Value, libraries: &[PathBuf]) -> Result<Value> {
     for path in libraries {
         for mut entry in library_imports(&fs::read(path)?)? {
             if wanted.contains(&identity(&entry)?) {
-                entry["library"] = json!(path.to_string_lossy());
+                entry["library"] = json!(library_name(path));
                 entries.push(entry);
             }
         }

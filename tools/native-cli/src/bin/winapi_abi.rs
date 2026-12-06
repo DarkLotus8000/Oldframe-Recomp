@@ -27,7 +27,24 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let input: Value = serde_json::from_slice(&fs::read(input)?)?;
     let mut report = winapi_abi::report(&input, &libraries)?;
     if let Some(reference) = compare {
-        compare_report(&reference, &report)?;
+        if let Err(error) = compare_report(&reference, &report) {
+            let expected: Value = serde_json::from_slice(&fs::read(&reference)?)?;
+            let a = expected["imports_detail"].as_array().ok_or("missing reference imports")?;
+            let b = report["imports_detail"].as_array().ok_or("missing Rust imports")?;
+            if let Some(i) = a.iter().zip(b).position(|(a,b)| a != b) {
+                let left = a[i].as_object().unwrap();
+                let right = b[i].as_object().unwrap();
+                let keys: std::collections::BTreeSet<_> = left.keys().chain(right.keys()).collect();
+                eprintln!("First differing import {i}: {} {}", a[i]["dll"], a[i]["name"]);
+                for key in keys {
+                    if left.get(key) != right.get(key) {
+                        eprintln!("{key}: reference {}, Rust {}", a[i][key], b[i][key]);
+                    }
+                }
+            }
+            write_report(&output, &report)?;
+            return Err(error);
+        }
         println!("Rust/reference WinAPI ABI: MATCH");
     }
     write_report(&output, &report)?;

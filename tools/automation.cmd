@@ -15,5 +15,5 @@ dotnet run --project tools\winmd-export -- target\win32metadata\71.0.45-preview\
 py tools\winapi_abi.py --lib-dir "D:\Windows Kits\10\Lib\10.0.28000.0\um\x86" --lib-dir "D:\Windows Kits\10\Lib\10.0.28000.0\ucrt\x86" || exit /b 1
 py tools\generate_winapi_bindings.py --installation "%GAME_ROOT%" || exit /b 1
 py tools\generate_translation_ir.py "%GAME_ROOT%" || exit /b 1
-py tools\lua_api_evidence.py "%GAME_ROOT%" "%LUA_CATALOG%" || exit /b 1
+cargo run --release --manifest-path tools\native-cli\Cargo.toml --target-dir target\native-cli --bin oldframe-lua-api-evidence -- "%GAME_ROOT%" "%LUA_CATALOG%" || exit /b 1
 py tools\lua_xrefs.py "%GAME_ROOT%" || exit /b 1

@@ -7,7 +7,7 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
     let mut args = env::args_os().skip(1);
     let installation = PathBuf::from(args.next().ok_or("missing installation directory")?);
     let mut manifest = PathBuf::from("target/remill-frontier/manifest.json");
-    let mut output = PathBuf::from("target/remill-audit-rust.json");
+    let mut output = PathBuf::from("target/remill-audit.json");
     let mut opt = None;
     let mut compare = None;
     let mut limit = 0;
