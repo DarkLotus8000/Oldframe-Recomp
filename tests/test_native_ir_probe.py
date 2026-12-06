@@ -132,5 +132,26 @@ class NativeIrProbeTests(unittest.TestCase):
             failures, _ = run_probe(cases, list(test_inputs(64, 81)), Path(directory), memory=True)
         self.assertEqual(failures, [], msg=str(failures[:1]))
 
+    @unittest.skipUnless(shutil.which("rustc") and importlib.util.find_spec("unicorn"),
+                         "requires rustc and Unicorn")
+    def test_sse_probe_compares_all_xmm_lanes_and_memory(self):
+        decoder = Cs(CS_ARCH_X86, CS_MODE_32)
+        decoder.detail = True
+        cases = []
+        # Register copy, zero, shuffle, unpack, AND, load/store, scalar load.
+        for body in ("0f28c1", "0f57c0", "0fc6c11b", "0f14c1", "0f54c1",
+                     "0f2800", "0f2900", "f30f1000", "f30f1100", "f30f7ec1"):
+            insn = next(decoder.disasm(bytes.fromhex(body), 0x401000))
+            cases.append({"address": insn.address, "bytes": body, "mnemonic": insn.mnemonic,
+                          "form": insn.mnemonic, "lines": translate(insn),
+                          "memory": memory_operand(insn, simd=True), "sse": True})
+        inputs = list(test_inputs(32, 81))
+        with TemporaryDirectory() as directory:
+            failures, _ = run_probe(cases, inputs, Path(directory), memory=True)
+            self.assertEqual(failures, [], msg=str(failures[:1]))
+            wrong = {**cases[0], "lines": []}
+            failures, _ = run_probe([wrong], inputs, Path(directory), memory=True)
+        self.assertIn("xmm0", failures[0]["first_divergence"]["differences"])
+
 if __name__ == "__main__":
     unittest.main()
