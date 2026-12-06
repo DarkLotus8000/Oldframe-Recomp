@@ -29,3 +29,11 @@ path = "src/bin/remill_link_dependencies.rs"
 [[bin]]
 name = "oldframe-winmd-export"
 path = "src/bin/winmd_export.rs"
+
+[[bin]]
+name = "oldframe-cross-version-match"
+path = "src/bin/cross_version_match.rs"
+
+[[bin]]
+name = "oldframe-discovery-frontier"
+path = "src/bin/discovery_frontier.rs"

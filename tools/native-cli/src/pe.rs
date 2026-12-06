@@ -89,6 +89,33 @@ impl<'a> Pe<'a> {
     }
 }
 
+pub(crate) struct FileMappings<'a> {
+    pe: Pe<'a>,
+}
+
+impl<'a> FileMappings<'a> {
+    pub(crate) fn new(data: &'a [u8]) -> Result<Self> {
+        let pe = Pe::new(data)?;
+        if word(data, pe.optional - 20)? != 0x14c {
+            return Err("expected a 32-bit x86 executable".into());
+        }
+        Ok(Self { pe })
+    }
+
+    pub(crate) fn address_bytes(&self, address: u64) -> &'a [u8] {
+        let Some(rva) = address.checked_sub(self.pe.base) else { return &[]; };
+        for &(start, size, offset) in &self.pe.sections {
+            if rva >= start && rva - start < size {
+                let delta = (rva - start) as usize;
+                let first = offset.saturating_add(delta);
+                let last = first.saturating_add((size as usize - delta).min(15)).min(self.pe.data.len());
+                return self.pe.data.get(first..last).unwrap_or(&[]);
+            }
+        }
+        &[]
+    }
+}
+
 pub struct ExecutableSection<'a> {
     pub name: String,
     pub start: u64,

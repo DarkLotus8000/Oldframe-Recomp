@@ -8,13 +8,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 type Result<T> = std::result::Result<T, String>;
 
-struct Decoder {
+pub(crate) struct Decoder {
     handle: csh,
     instruction: *mut cs_insn,
 }
 
 impl Decoder {
-    fn new() -> Result<Self> {
+    pub(crate) fn new() -> Result<Self> {
         let mut handle = 0;
         unsafe {
             let error = cs_open(cs_arch::CS_ARCH_X86, cs_mode::CS_MODE_32, &mut handle);
@@ -30,7 +30,7 @@ impl Decoder {
         }
     }
 
-    fn length(&mut self, body: &[u8], address: u64) -> Result<Option<usize>> {
+    pub(crate) fn length(&mut self, body: &[u8], address: u64) -> Result<Option<usize>> {
         let mut code = body.as_ptr();
         let mut size = body.len().min(15);
         let mut pc = address;
