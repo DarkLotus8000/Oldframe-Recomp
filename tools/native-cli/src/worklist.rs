@@ -1,0 +1,136 @@
+//! Deterministic breadth-first dependency planning and iterative Tarjan SCC.
+use crate::coverage::Index;
+use serde::Serialize;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+type Graph = BTreeMap<u64, BTreeSet<u64>>;
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct Plan {
+    pub work: Vec<u64>,
+    pub cycles: Vec<Vec<u64>>,
+    pub missing: Vec<u64>,
+}
+
+struct Frame {
+    node: u64,
+    children: std::collections::btree_set::IntoIter<u64>,
+}
+
+fn enter(node: u64, graph: &Graph, indices: &mut BTreeMap<u64, usize>,
+         low: &mut BTreeMap<u64, usize>, active: &mut BTreeSet<u64>,
+         stack: &mut Vec<u64>) -> Frame {
+    let index = indices.len();
+    indices.insert(node, index);
+    low.insert(node, index);
+    active.insert(node);
+    stack.push(node);
+    Frame { node, children: graph[&node].clone().into_iter() }
+}
+
+fn components(graph: &Graph) -> Vec<Vec<u64>> {
+    let mut indices = BTreeMap::new();
+    let mut low = BTreeMap::new();
+    let mut active = BTreeSet::new();
+    let mut stack = Vec::new();
+    let mut result = Vec::new();
+    for &root in graph.keys() {
+        if indices.contains_key(&root) { continue; }
+        let mut frames = vec![enter(root, graph, &mut indices, &mut low, &mut active, &mut stack)];
+        while let Some(frame) = frames.last_mut() {
+            let node = frame.node;
+            if let Some(child) = frame.children.next() {
+                if !graph.contains_key(&child) { continue; }
+                if !indices.contains_key(&child) {
+                    frames.push(enter(child, graph, &mut indices, &mut low, &mut active, &mut stack));
+                } else if active.contains(&child) {
+                    let next = low[&node].min(indices[&child]);
+                    low.insert(node, next);
+                }
+                continue;
+            }
+            frames.pop();
+            if low[&node] == indices[&node] {
+                let mut part = Vec::new();
+                loop {
+                    let child = stack.pop().unwrap();
+                    active.remove(&child);
+                    part.push(child);
+                    if child == node { break; }
+                }
+                part.sort_unstable();
+                result.push(part);
+            }
+            if let Some(parent) = frames.last() {
+                let next = low[&parent.node].min(low[&node]);
+                low.insert(parent.node, next);
+            }
+        }
+    }
+    result
+}
+
+pub fn plan(index: &Index, seeds: &[u64], excluded: &BTreeSet<u64>, limit: Option<usize>) -> Plan {
+    let functions: BTreeMap<_, _> = index.functions.iter().map(|f| (f.start, &f.direct_callees)).collect();
+    let mut pending: VecDeque<_> = seeds.iter().copied().collect::<BTreeSet<_>>().into_iter().collect();
+    let mut work = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut missing = BTreeSet::new();
+    while limit.is_none_or(|limit| work.len() < limit) {
+        let Some(node) = pending.pop_front() else { break; };
+        if excluded.contains(&node) || !seen.insert(node) { continue; }
+        let Some(children) = functions.get(&node) else {
+            missing.insert(node);
+            continue;
+        };
+        work.push(node);
+        pending.extend(children.iter().copied().filter(|child| !seen.contains(child) && !excluded.contains(child)));
+    }
+    let selected: BTreeSet<_> = work.iter().copied().collect();
+    let graph: Graph = work.iter().map(|&node| {
+        (node, functions[&node].iter().copied().filter(|child| selected.contains(child)).collect())
+    }).collect();
+    let cycles = components(&graph).into_iter()
+        .filter(|part| part.len() > 1 || graph[&part[0]].contains(&part[0])).collect();
+    Plan { work, cycles, missing: missing.into_iter().collect() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn fixture(edges: &[(u64, &[u64])]) -> Index {
+        serde_json::from_value(json!({"executable_sha256": "fixture",
+            "functions": edges.iter().map(|(start, children)| json!({
+                "start": start, "instruction_deltas": "", "basic_blocks": [], "direct_callees": children
+            })).collect::<Vec<_>>()
+        })).unwrap()
+    }
+
+    #[test]
+    fn cycles_and_missing_targets() {
+        let index = fixture(&[(1, &[2, 9]), (2, &[3]), (3, &[2])]);
+        assert_eq!(plan(&index, &[1], &BTreeSet::new(), None),
+                   Plan { work: vec![1, 2, 3], cycles: vec![vec![2, 3]], missing: vec![9] });
+    }
+
+    #[test]
+    fn ordered_seeds_exclusions_limits_and_self_loops() {
+        let index = fixture(&[(1, &[4, 3]), (2, &[2, 5]), (3, &[]), (4, &[])]);
+        assert_eq!(plan(&index, &[2, 1, 2], &BTreeSet::from([4]), None),
+                   Plan { work: vec![1, 2, 3], cycles: vec![vec![2]], missing: vec![5] });
+        assert_eq!(plan(&index, &[2, 1], &BTreeSet::new(), Some(2)),
+                   Plan { work: vec![1, 2], cycles: vec![vec![2]], missing: vec![] });
+        assert!(plan(&index, &[1], &BTreeSet::new(), Some(0)).work.is_empty());
+    }
+
+    #[test]
+    fn deep_graph_is_iterative() {
+        let mut graph: Graph = (0..2000).map(|node| (node, BTreeSet::from([node + 1]))).collect();
+        graph.insert(2000, BTreeSet::from([1000]));
+        let parts = components(&graph);
+        assert!(parts.contains(&(1000..=2000).collect()));
+        assert_eq!(parts.iter().map(Vec::len).sum::<usize>(), 2001);
+    }
+}

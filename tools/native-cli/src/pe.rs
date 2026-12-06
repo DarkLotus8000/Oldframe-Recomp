@@ -102,7 +102,7 @@ pub fn import_slots(data: &[u8]) -> Result<BTreeSet<u64>> {
                 terminated = true;
                 break;
             }
-            let field = |index| dword(descriptor, index * 4).map(u64::from);
+            let field = |index: usize| dword(descriptor, index * 4).map(u64::from);
             let va = delay && field(0)? & 1 == 0;
             let to_rva = |value: u64| -> Result<u64> {
                 if va { value.checked_sub(pe.base).ok_or_else(|| "invalid delay import VA".into()) }

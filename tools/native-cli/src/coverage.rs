@@ -9,16 +9,16 @@ type Result<T> = std::result::Result<T, String>;
 #[derive(Deserialize)]
 pub struct Index {
     pub executable_sha256: String,
-    functions: Vec<Function>,
+    pub(crate) functions: Vec<Function>,
 }
 
 #[derive(Deserialize)]
-struct Function {
-    start: u64,
+pub(crate) struct Function {
+    pub(crate) start: u64,
     instruction_deltas: String,
     basic_blocks: Vec<(i64, i64, Vec<i64>)>,
     #[serde(default)]
-    direct_callees: Vec<u64>,
+    pub(crate) direct_callees: Vec<u64>,
     #[serde(default)]
     indirect_sites: Vec<Site>,
 }

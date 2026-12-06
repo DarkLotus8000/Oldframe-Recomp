@@ -12,3 +12,7 @@ sha2 = "0.10"
 [[bin]]
 name = "oldframe-index-coverage"
 path = "src/main.rs"
+
+[[bin]]
+name = "oldframe-worklist"
+path = "src/bin/worklist.rs"

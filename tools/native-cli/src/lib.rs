@@ -1,0 +1,60 @@
+pub mod coverage;
+pub mod pe;
+pub mod worklist;
+
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::{fs, path::Path};
+
+pub fn load_inputs(installation: &Path, index_path: &Path) -> Result<(Vec<u8>, coverage::Index), Box<dyn std::error::Error>> {
+    let image = fs::read(installation.join("Warframe.exe"))?;
+    let digest = format!("{:x}", Sha256::digest(&image));
+    let index: coverage::Index = serde_json::from_slice(&fs::read(index_path)?)?;
+    if index.executable_sha256 != digest {
+        return Err("analysis index belongs to a different executable".into());
+    }
+    Ok((image, index))
+}
+
+pub fn write_report(path: &Path, report: &Value) -> Result<(), Box<dyn std::error::Error>> {
+    let mut rendered = serde_json::to_vec_pretty(report)?;
+    rendered.push(b'\n');
+    if let Some(parent) = path.parent().filter(|path| !path.as_os_str().is_empty()) {
+        fs::create_dir_all(parent)?;
+    }
+    if fs::read(path).ok().as_deref() != Some(rendered.as_slice()) {
+        fs::write(path, rendered)?;
+    }
+    Ok(())
+}
+
+pub fn compare_report(path: &Path, report: &Value) -> Result<(), Box<dyn std::error::Error>> {
+    let reference: Value = serde_json::from_slice(&fs::read(path)?)?;
+    compare_values(&reference, report).map_err(Into::into)
+}
+
+fn compare_values(reference: &Value, report: &Value) -> Result<(), String> {
+    if reference == report {
+        return Ok(());
+    }
+    if let (Some(a), Some(b)) = (reference.as_object(), report.as_object()) {
+        let keys: std::collections::BTreeSet<_> = a.keys().chain(b.keys()).collect();
+        let mismatches: Vec<_> = keys.into_iter().filter(|key| a.get(*key) != b.get(*key))
+            .map(String::as_str).collect();
+        return Err(format!("report mismatch in: {}", mismatches.join(", ")));
+    }
+    Err("report mismatch".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn report_comparison_checks_values_not_key_order() {
+        assert!(compare_values(&json!({"a": 1, "b": [2, 3]}), &json!({"b": [2, 3], "a": 1})).is_ok());
+        assert_eq!(compare_values(&json!({"a": 1, "b": [2, 3]}), &json!({"b": [3, 2], "c": 1})),
+                   Err("report mismatch in: a, b, c".into()));
+    }
+}
