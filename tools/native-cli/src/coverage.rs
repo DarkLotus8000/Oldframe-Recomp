@@ -1,0 +1,225 @@
+//! Exact indexed instruction coverage, keeping ownership and indirect evidence separate.
+use base64::{engine::general_purpose::STANDARD, Engine};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, BTreeSet};
+
+type Result<T> = std::result::Result<T, String>;
+
+#[derive(Deserialize)]
+pub struct Index {
+    pub executable_sha256: String,
+    functions: Vec<Function>,
+}
+
+#[derive(Deserialize)]
+struct Function {
+    start: u64,
+    instruction_deltas: String,
+    basic_blocks: Vec<(i64, i64, Vec<i64>)>,
+    #[serde(default)]
+    direct_callees: Vec<u64>,
+    #[serde(default)]
+    indirect_sites: Vec<Site>,
+}
+
+#[derive(Deserialize)]
+struct Site {
+    address: u64,
+    resolved_targets: Vec<u64>,
+}
+
+fn address(base: u64, delta: i64) -> Result<u64> {
+    base.checked_add_signed(delta).ok_or_else(|| "instruction address overflow".into())
+}
+
+fn decode(encoded: &str, base: u64) -> Result<Vec<u64>> {
+    let raw = STANDARD.decode(encoded).map_err(|e| e.to_string())?;
+    let mut result = Vec::with_capacity(raw.len());
+    let mut pc = base;
+    let (mut value, mut shift) = (0u64, 0);
+    for byte in raw {
+        let digit = u64::from(byte & 0x7f);
+        if shift >= 64 || (shift == 63 && digit > 1) {
+            return Err("instruction-address varint overflow".into());
+        }
+        value |= digit << shift;
+        if byte & 0x80 != 0 {
+            shift += 7;
+            continue;
+        }
+        let delta = ((value >> 1) as i64) ^ -((value & 1) as i64);
+        pc = address(pc, delta)?;
+        result.push(pc);
+        value = 0;
+        shift = 0;
+    }
+    if shift != 0 {
+        return Err("truncated instruction-address varint".into());
+    }
+    Ok(result)
+}
+
+fn boundary(addresses: &[u64], pc: u64) -> usize {
+    addresses.partition_point(|&address| address < pc)
+}
+
+fn categories(rows: &[Value]) -> BTreeMap<&str, usize> {
+    let mut counts = BTreeMap::new();
+    for row in rows {
+        *counts.entry(row["category"].as_str().unwrap()).or_default() += 1;
+    }
+    counts
+}
+
+pub fn coverage(index: &Index, imports: &BTreeSet<u64>) -> Result<Value> {
+    let entries: BTreeSet<_> = index.functions.iter().map(|function| function.start).collect();
+    let mut addresses = Vec::new();
+    let mut references = BTreeMap::<u64, usize>::new();
+    let mut callers = BTreeMap::<u64, BTreeSet<u64>>::new();
+    let mut indirect = BTreeMap::<u64, BTreeSet<u64>>::new();
+    let mut empty_blocks = BTreeMap::<(u64, u64), Vec<Value>>::new();
+    let mut outside_blocks = Vec::new();
+    let mut outside_addresses = BTreeSet::new();
+    let mut outside_count = 0usize;
+
+    for function in &index.functions {
+        let root = function.start;
+        let mut decoded = decode(&function.instruction_deltas, root)?;
+        decoded.sort_unstable();
+        addresses.extend_from_slice(&decoded);
+        let mut spans = Vec::with_capacity(function.basic_blocks.len());
+        for (start, end, successors) in &function.basic_blocks {
+            let start = address(root, *start)?;
+            let end = address(root, *end)?;
+            let first = boundary(&decoded, start);
+            let last = boundary(&decoded, end);
+            if first < last {
+                spans.push((first, last));
+            } else {
+                let successors = successors.iter().map(|&delta| address(root, delta)).collect::<Result<Vec<_>>>()?;
+                empty_blocks.entry((start, end)).or_default()
+                    .push(json!({"function": root, "successors": successors}));
+            }
+        }
+        spans.sort_unstable();
+        let mut cursor = 0;
+        let mut outside = Vec::new();
+        for (first, last) in spans {
+            if first > cursor { outside.extend_from_slice(&decoded[cursor..first]); }
+            cursor = cursor.max(last);
+        }
+        outside.extend_from_slice(&decoded[cursor..]);
+        if !outside.is_empty() {
+            outside_count += outside.len();
+            outside_addresses.extend(outside.iter().copied());
+            outside_blocks.push(json!({"function": root, "addresses": outside}));
+        }
+        for target in function.direct_callees.iter().copied().collect::<BTreeSet<_>>() {
+            *references.entry(target).or_default() += 1;
+            if !entries.contains(&target) && !imports.contains(&target) {
+                callers.entry(target).or_default().insert(root);
+            }
+        }
+        for site in &function.indirect_sites {
+            indirect.entry(site.address).or_default().extend(site.resolved_targets.iter().copied());
+        }
+    }
+    let instances = addresses.len();
+    addresses.sort_unstable();
+    addresses.dedup();
+
+    let mut empty_ranges = Vec::with_capacity(empty_blocks.len());
+    for ((start, end), owners) in empty_blocks {
+        let count = boundary(&addresses, end).saturating_sub(boundary(&addresses, start));
+        let category = if end < start { "invalid_range" }
+            else if end == start { "zero_length" }
+            else if count != 0 { "indexed_elsewhere" }
+            else { "nonempty_unindexed" };
+        empty_ranges.push(json!({"start": start, "end": end, "category": category,
+                                 "global_instruction_count": count, "owners": owners}));
+    }
+    let category = |pc| {
+        if imports.contains(&pc) { "import_slot" }
+        else if entries.contains(&pc) { "function_entry" }
+        else if addresses.binary_search(&pc).is_ok() { "indexed_instruction" }
+        else { "not_indexed" }
+    };
+    let mut missing_refs: Vec<_> = references.into_iter().filter(|(pc, _)| !entries.contains(pc)).collect();
+    missing_refs.sort_unstable_by_key(|&(pc, count)| (std::cmp::Reverse(count), pc));
+    let missing: Vec<_> = missing_refs.into_iter().map(|(pc, count)| {
+        let samples: Vec<_> = callers.get(&pc).into_iter().flatten().take(8).copied().collect();
+        json!({"address": pc, "referencing_functions": count, "category": category(pc), "caller_samples": samples})
+    }).collect();
+    let mut target_sites = BTreeMap::<u64, Vec<u64>>::new();
+    let mut evidence = Vec::new();
+    for (&site, targets) in &indirect {
+        if !targets.is_empty() {
+            evidence.push(json!({"address": site, "targets": targets}));
+            for &target in targets { target_sites.entry(target).or_default().push(site); }
+        }
+    }
+    let mut groups: Vec<_> = target_sites.into_iter().collect();
+    groups.sort_unstable_by_key(|(pc, sites)| (std::cmp::Reverse(sites.len()), *pc));
+    let target_groups: Vec<_> = groups.into_iter().map(|(pc, sites)| {
+        json!({"target": pc, "category": category(pc), "site_count": sites.len(),
+               "sample_sites": &sites[..sites.len().min(8)]})
+    }).collect();
+
+    Ok(json!({
+        "executable_sha256": index.executable_sha256,
+        "indexed_instruction_instances": instances,
+        "unique_indexed_instruction_addresses": addresses.len(),
+        "duplicate_instruction_instances": instances - addresses.len(),
+        "empty_flowchart_ranges": empty_ranges.len(),
+        "empty_flowchart_range_categories": categories(&empty_ranges),
+        "instructions_outside_own_flowchart": outside_count,
+        "unique_addresses_outside_own_flowchart": outside_addresses.len(),
+        "functions_with_instructions_outside_flowchart": outside_blocks.len(),
+        "empty_flowchart_details": empty_ranges,
+        "instructions_outside_flowchart_details": outside_blocks,
+        "call_targets_without_function_entry": missing.len(),
+        "target_categories": categories(&missing),
+        "unique_indirect_sites": indirect.len(),
+        "indirect_sites_with_indexed_target_evidence": evidence.len(),
+        "call_targets": missing,
+        "distinct_indirect_target_candidates": target_groups.len(),
+        "indirect_target_candidate_categories": categories(&target_groups),
+        "indirect_target_groups": target_groups,
+        "indirect_target_evidence": evidence,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn signed_deltas_and_truncated_streams() {
+        assert_eq!(decode(&STANDARD.encode([0x1f, 0x22, 0xfe, 0x01, 0]), 0x401000).unwrap(),
+                   [0x400ff0, 0x401001, 0x401080, 0x401080]);
+        assert!(decode("gA==", 0).is_err());
+    }
+
+    #[test]
+    fn preserves_ownership_and_indirect_targets() {
+        let index: Index = serde_json::from_value(json!({"executable_sha256": "fixture", "functions": [
+            {"start": 10, "instruction_deltas": STANDARD.encode([0, 2, 2, 4]),
+             "direct_callees": [20, 12, 30, 40, 40],
+             "basic_blocks": [[0, 2, []], [1, 3, []], [6, 6, []], [10, 12, []], [20, 21, []]],
+             "indirect_sites": [{"address": 12, "resolved_targets": [20]}]},
+            {"start": 20, "instruction_deltas": STANDARD.encode([0, 2]),
+             "direct_callees": [40], "basic_blocks": [[0, 2, []]],
+             "indirect_sites": [{"address": 12, "resolved_targets": [30]},
+                                {"address": 20, "resolved_targets": []}]}
+        ]})).unwrap();
+        let report = coverage(&index, &BTreeSet::from([30])).unwrap();
+        assert_eq!(report["indexed_instruction_instances"], 6);
+        assert_eq!(report["unique_indexed_instruction_addresses"], 6);
+        assert_eq!(report["instructions_outside_flowchart_details"], json!([{"function": 10, "addresses": [14]}]));
+        assert_eq!(report["empty_flowchart_range_categories"], json!({"zero_length": 1, "indexed_elsewhere": 1, "nonempty_unindexed": 1}));
+        assert_eq!(report["target_categories"], json!({"indexed_instruction": 1, "import_slot": 1, "not_indexed": 1}));
+        assert_eq!(report["call_targets"][0], json!({"address": 40, "referencing_functions": 2, "category": "not_indexed", "caller_samples": [10, 20]}));
+        assert_eq!(report["indirect_target_evidence"], json!([{"address": 12, "targets": [20, 30]}]));
+    }
+}

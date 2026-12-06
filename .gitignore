@@ -11,3 +11,4 @@ __pycache__/
 /CLAUDE.local.md
 /tools/winmd-export/bin/
 /tools/winmd-export/obj/
+/tools/native-cli/target/
