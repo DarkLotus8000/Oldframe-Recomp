@@ -1517,6 +1517,16 @@ def generate_startup(image, report=None, analysis_index_path=None, analysis_expa
                                  f'r.esp += {cleanup*4};', f'pc = {following:#x};']
                     else:
                         body += ['r.esp -= 4;', f'm.write32(r.esp, {following:#x});', f'pc = {target:#x};']
+                elif (args[0].type == lift.X86_OP_MEM and not args[0].mem.base
+                      and not args[0].mem.index and not args[0].mem.segment
+                      and args[0].mem.disp in IMPORTS):
+                    # A decoded absolute IAT operand is stronger than an indexed target hint.
+                    slot = args[0].mem.disp
+                    argc = IMPORTS[slot][1]
+                    cleanup = 1 if slot in CDECL_IMPORTS else argc + 1
+                    body += ['r.esp -= 4;', f'm.write32(r.esp, {following:#x});',
+                             f'r.eax = m.import({slot:#x}, r.esp + 4, r.ecx)?;',
+                             f'r.esp += {cleanup*4};', f'pc = {following:#x};']
                 elif pc in indirect_targets:
                     body += [f'let target = {lift.value(insn, args[0])};', 'r.esp -= 4;',
                              f'm.write32(r.esp, {following:#x});', 'match target {']

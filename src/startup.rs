@@ -2201,12 +2201,13 @@ fn seh_memory(variant: u32, previous: u32) -> Memory {
     m.write32(COOKIE + 4, 0xdeadbeef);
     m.write32(m.fs_base, previous);
     m.write32(0x1359dbc, variant & 1);
-    for slot in [
-        0x10a70a8, 0x10a72ec, 0x10a72f0, 0x10a72f4, 0x10a7284, 0x10a7288,
-        0x10a72f8, 0x10a72c4,
-    ] {
-        m.write32(slot, slot);
+    for &slot in translated::IMPORT_SLOTS {
+        if slot != 0x41d560 {
+            m.write32(slot, slot);
+        }
     }
+    m.write32(0x10a72f4, 0x10a72f4);
+    m.write32(0x10a72f8, 0x10a72f8);
     let pe = 0x400000 + m.read32(0x40003c);
     match variant {
         1 => m.write32(0x400000, 0),
