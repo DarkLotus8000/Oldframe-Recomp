@@ -6,17 +6,17 @@ const REGS: [&str; 8] = ["eax", "ecx", "edx", "ebx", "esp", "ebp", "esi", "edi"]
 
 #[repr(C)]
 pub struct Section {
-    rva: u64,
-    size: u64,
-    raw: u64,
+    pub rva: u64,
+    pub size: u64,
+    pub raw: u64,
 }
 
 #[repr(C)]
 pub struct Lowered {
-    size: u8,
-    pub(crate) kind: u8,
-    length: u16,
-    text: [u8; 768],
+    pub size: u8,
+    pub kind: u8,
+    pub length: u16,
+    pub text: [u8; 768],
 }
 
 impl Lowered {
@@ -880,12 +880,12 @@ pub(crate) fn json_instruction(out: &mut String, address: u64, row: &Lowered) ->
 
 #[repr(C)]
 pub struct Rendered {
-    data: *mut u8,
-    len: usize,
-    blocks: usize,
-    instructions: usize,
-    unresolved: usize,
-    traps: usize,
+    pub data: *mut u8,
+    pub len: usize,
+    pub blocks: usize,
+    pub instructions: usize,
+    pub unresolved: usize,
+    pub traps: usize,
 }
 
 // Blocks are packed as absolute start, end, status, successor count, successors.

@@ -1,11 +1,11 @@
 //! Deterministic breadth-first dependency planning and iterative Tarjan SCC.
 use crate::coverage::Index;
-use serde::Serialize;
+use serde::{Deserialize,Serialize};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 type Graph = BTreeMap<u64, BTreeSet<u64>>;
 
-#[derive(Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone,Debug,Deserialize,PartialEq,Eq,Serialize)]
 pub struct Plan {
     pub work: Vec<u64>,
     pub cycles: Vec<Vec<u64>>,

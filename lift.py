@@ -556,7 +556,7 @@ def main():
         from startup_lift import generate_startup
         startup_report = {}
         startup = generate_startup(image, startup_report, args.analysis_index,
-                                   args.analysis_expand, args.analysis_cache)
+                                   args.analysis_expand, args.analysis_cache, args.executable)
         write_text_if_changed(target.with_name("startup_lifted.rs"), startup)
         write_text_if_changed(target, source)
         if args.startup_report:

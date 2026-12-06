@@ -15,6 +15,10 @@ pub struct Index {
 #[derive(Deserialize)]
 pub(crate) struct Function {
     pub(crate) start: u64,
+    #[serde(default)]
+    pub(crate) end: u64,
+    #[serde(default)]
+    pub(crate) instruction_count: usize,
     pub(crate) instruction_deltas: String,
     pub(crate) basic_blocks: Vec<(i64, i64, Vec<i64>)>,
     #[serde(default)]
@@ -25,7 +29,7 @@ pub(crate) struct Function {
 
 #[derive(Deserialize)]
 pub(crate) struct Site {
-    address: u64,
+    pub(crate) address: u64,
     pub(crate) resolved_targets: Vec<u64>,
 }
 
@@ -33,7 +37,7 @@ pub(crate) fn address(base: u64, delta: i64) -> Result<u64> {
     base.checked_add_signed(delta).ok_or_else(|| "instruction address overflow".into())
 }
 
-pub(crate) fn decode(encoded: &str, base: u64) -> Result<Vec<u64>> {
+pub fn decode(encoded: &str, base: u64) -> Result<Vec<u64>> {
     let raw = STANDARD.decode(encoded).map_err(|e| e.to_string())?;
     let mut result = Vec::with_capacity(raw.len());
     let mut pc = base;

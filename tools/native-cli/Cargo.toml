@@ -105,3 +105,11 @@ path = "src/bin/remill_bridge_sources.rs"
 [[bin]]
 name = "oldframe-remill-bridge-probe"
 path = "src/bin/remill_bridge_probe.rs"
+
+[[bin]]
+name = "oldframe-native-lower"
+path = "src/bin/native_lower.rs"
+
+[[bin]]
+name = "oldframe-startup-index"
+path = "src/bin/startup_index.rs"

@@ -24,11 +24,12 @@ pub mod remill_link_dependencies;
 mod semantic;
 pub mod translation_ir;
 #[path = "../../native_lower.rs"]
-mod native_lower;
+pub mod native_lower;
 pub mod winapi_abi;
 pub mod winapi_bindings;
 pub mod winmd_export;
 pub mod worklist;
+pub mod startup_index;
 
 use serde_json::Value;
 use sha2::{Digest, Sha256};

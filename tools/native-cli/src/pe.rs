@@ -90,6 +90,12 @@ impl<'a> Pe<'a> {
     }
 }
 
+pub(crate) fn mapped_bytes(data:&[u8],address:u64)->Result<&[u8]>{
+    let pe=Pe::new(data)?;
+    let rva=address.checked_sub(pe.base).ok_or("address below image base")?;
+    pe.region(rva)
+}
+
 pub(crate) struct FileSection<'a> {
     pub(crate) start: u64,
     pub(crate) raw: usize,

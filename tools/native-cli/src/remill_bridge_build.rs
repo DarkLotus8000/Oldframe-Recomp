@@ -71,6 +71,14 @@ fn fresh_output(path:&Path)->Result<()>{
     }
 }
 
+fn validate_bitcode(path:&Path)->Result<()>{
+    let data=fs::read(path)?;
+    if !data.starts_with(b"BC\xc0\xde"){
+        return Err(format!("invalid bitcode: {} ({} bytes)",path.display(),data.len()).into());
+    }
+    Ok(())
+}
+
 fn lift_synthetic(block:&Value,lifter:&Path,llc:&Path,dis:&Path,directory:&Path)->Result<Value>{
     fs::create_dir_all(directory)?;
     let (bitcode,object,temporary)=(directory.join("lifted.bc"),directory.join("lifted.obj"),directory.join("lifted.tmp"));
@@ -83,6 +91,7 @@ fn lift_synthetic(block:&Value,lifter:&Path,llc:&Path,dis:&Path,directory:&Path)
     run(Command::new(lifter).args(["--arch=x86","--os=windows"])
         .arg(format!("--address={pc}")).arg(format!("--entry_address={pc}"))
         .arg(format!("--bytes={body}")).arg(format!("--bc_out={}",absolute.display())).arg("--logtostderr"))?;
+    validate_bitcode(&temporary)?;
     remill_bridge_abi::check_module(dis,&temporary,name)?;
     fs::rename(&temporary,&bitcode)?;
     run(Command::new(llc).args(["-O2","-filetype=obj"]).arg(&bitcode).arg("-o").arg(&object))?;
@@ -213,5 +222,19 @@ mod tests{
         }
         fs::remove_dir(directory).unwrap();
         assert!(unhex("xx").is_err());
+    }
+
+    #[test]
+    fn bitcode_validation_rejects_empty_and_stale_outputs(){
+        let directory=env::temp_dir().join(format!("oldframe-bridge-bitcode-{}",std::process::id()));
+        fs::create_dir_all(&directory).unwrap();
+        let path=directory.join("lifted.tmp");
+        for data in [&b""[..],&b"stale"[..]]{
+            fs::write(&path,data).unwrap();
+            assert!(validate_bitcode(&path).unwrap_err().to_string().contains("invalid bitcode"));
+        }
+        fs::write(&path,b"BC\xc0\xdevalid").unwrap();
+        validate_bitcode(&path).unwrap();
+        fs::remove_dir_all(directory).unwrap();
     }
 }

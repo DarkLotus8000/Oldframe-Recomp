@@ -24,7 +24,7 @@ def repository_paths():
         if not raw:
             continue
         path = ROOT / raw.decode()
-        if path.suffix.lower() in TEXT_SUFFIXES or path.name == ".gitignore":
+        if path.is_file() and (path.suffix.lower() in TEXT_SUFFIXES or path.name == ".gitignore"):
             seen.add(path)
             yield path
     generated = [ROOT / "src/lifted.rs", ROOT / "src/startup_lifted.rs"]

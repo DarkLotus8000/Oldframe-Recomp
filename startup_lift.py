@@ -1,9 +1,11 @@
 """Bounded reachable-code discovery for original U5.1 CRT startup."""
 from struct import unpack_from
 from pathlib import Path
+from functools import lru_cache
 import hashlib
 import json
 import os
+import subprocess
 import lift
 
 ENTRY = 0xF17D46
@@ -427,7 +429,7 @@ STOPS = {0xF23011, 0xF23016, 0xF17C56, 0xF22EB4, 0xF17C67,
 COOKIE = 0x1310B30
 # Function roots admitted by a conservative control-flow scan. Direct callees
 # remain explicit execution boundaries until they are promoted to this set.
-PRODUCTION_ONLY_ROOTS = (0xF25852, 0xF256B8)
+PRODUCTION_ONLY_ROOTS = (0xF25852, 0xF256B8, 0xF196D0)
 FIXTURE_IMPORTS = {0xF25852: ('initialize_ctype', 0)}
 AUTO_FUNCTION_ROOTS = (
     *PRODUCTION_ONLY_ROOTS,
@@ -786,6 +788,8 @@ INDIRECT_IMPORTS.update({pc: 0x10A7284 for pc in (0xF18296, 0xF1829E)})
 INDIRECT_IMPORTS.update({pc: 0x10A72F8 for pc in (0xF25882, 0xF2588F, 0xF2589C, 0xF258A9, 0xF258B6, 0xF258D2, 0xF258E2, 0xF258F8)})
 # A closed, verified set may mix guest functions and host import tokens.
 INDIRECT_TARGETS = {0xF22FC1: (0x50000, 0xF22B05)}
+INDIRECT_TARGETS[0xF22C87] = (0x50010,)
+INDIRECT_TARGETS[0xF22CB6] = (0x50020,)
 INDIRECT_TARGETS[0xF22FF0] = (0x50020, 0x10A72F0)
 INDIRECT_TARGETS[0xF207A7] = (0xF18111,)
 INDIRECT_TARGETS[0xF2077A] = (0xF179F2, 0xF182B1, 0xF192AB, 0xF231D7,
@@ -1301,8 +1305,66 @@ def indexed_returning_functions(image, index):
                 break
     return returning
 
+@lru_cache(maxsize=1)
+def prepare_native_startup_tools():
+    root = Path(__file__).resolve().parent
+    manifest = root / 'tools/native-cli/Cargo.toml'
+    target = root / 'target/native-cli'
+    try:
+        subprocess.run(['cargo', 'build', '--release', '--offline', '--locked',
+                        '--manifest-path', manifest, '--target-dir', target,
+                        '--bin', 'oldframe-worklist', '--bin', 'oldframe-startup-index'],
+                       cwd=root, check=True, stdout=subprocess.DEVNULL)
+    except subprocess.CalledProcessError as error:
+        raise ValueError(f'native startup tool build failed with {error.returncode}') from error
+    return root, target
+
+def run_native_startup(command, root):
+    try:
+        subprocess.run(command, cwd=root, check=True, stdout=subprocess.DEVNULL)
+    except subprocess.CalledProcessError as error:
+        raise ValueError(f'native startup tool failed with {error.returncode}') from error
+
+def native_dependency_worklist(executable_path, index_path, cache_path, seeds, excluded, limit):
+    """Use the native planner while the surrounding generator remains in Python."""
+    root, target = prepare_native_startup_tools()
+    output = ((Path(cache_path).with_suffix('.plan.json')) if cache_path
+              else root / 'target/startup-worklist.json')
+    command = [target / 'release/oldframe-worklist.exe', Path(executable_path).parent,
+               '--analysis-index', index_path, '--output', output]
+    for seed in seeds:
+        command.extend(('--seed', hex(seed)))
+    for address in sorted(excluded):
+        command.extend(('--exclude', hex(address)))
+    if limit:
+        command.extend(('--limit', str(limit)))
+    if cache_path:
+        command.extend(('--cache', cache_path))
+    run_native_startup(command, root)
+    return json.loads(output.read_text(encoding='utf-8'))
+
+def native_startup_metadata(executable_path, index_path):
+    root, target = prepare_native_startup_tools()
+    output = root / 'target/startup-index.json'
+    run_native_startup([target / 'release/oldframe-startup-index.exe',
+                        Path(executable_path).parent, '--analysis-index', index_path,
+                        '--output', output], root)
+    return json.loads(output.read_text(encoding='utf-8'))
+
+def native_unsupported_ranking(executable_path, index_path, failures):
+    root, directory = prepare_native_startup_tools()
+    target = directory / 'release/oldframe-startup-index.exe'
+    inputs = root / 'target/startup-scan-failures.json'
+    output = root / 'target/startup-unsupported-ranking.json'
+    write = json.dumps(failures, separators=(',', ':')) + '\n'
+    if not inputs.exists() or inputs.read_text(encoding='utf-8') != write:
+        inputs.write_text(write, encoding='utf-8', newline='\n')
+    run_native_startup([target, Path(executable_path).parent, '--analysis-index', index_path,
+                        '--rank-failures', inputs, '--output', output], root)
+    return json.loads(output.read_text(encoding='utf-8'))
+
 def generate_startup(image, report=None, analysis_index_path=None, analysis_expand=0,
-                     analysis_cache_path=None):
+                     analysis_cache_path=None, executable_path=None):
     if hashlib.sha256(image).hexdigest() != DIGEST:
         raise ValueError('startup requires the verified U5.1 executable SHA-256')
     pe = unpack_from('<I', image, 60)[0]
@@ -1314,13 +1376,24 @@ def generate_startup(image, report=None, analysis_index_path=None, analysis_expa
     returning_targets = set()
     function_ends = {}
     if analysis_index_path:
-        from analysis_index import cached_worklist, dependency_worklist, load_index, rank_unsupported
-        index = load_index(analysis_index_path, hashlib.sha256(image).hexdigest())
-        returning_targets = indexed_returning_functions(image, index)
-        function_ends = {function['start']: function['end'] for function in index['functions']}
+        index = None
+        if not executable_path:
+            from analysis_index import cached_worklist, dependency_worklist, load_index
+            index = load_index(analysis_index_path, hashlib.sha256(image).hexdigest())
+        metadata = native_startup_metadata(executable_path, analysis_index_path) if executable_path else None
+        returning_targets = (set(metadata['returning_functions']) if metadata
+                             else indexed_returning_functions(image, index))
+        function_ends = (dict(metadata['function_ends']) if metadata else
+                         {function['start']: function['end'] for function in index['functions']})
         seeds = list(PRODUCTION_ONLY_ROOTS)
         excluded = (set(IMPORTS) | set(startup_stops(image))) - set(seeds)
-        if analysis_cache_path:
+        if executable_path:
+            plan = native_dependency_worklist(executable_path, analysis_index_path,
+                                              analysis_cache_path, seeds, excluded,
+                                              analysis_expand or None)
+            work, cycles, missing = plan['work'], plan['cycles'], plan['missing']
+            cache_hit = plan.get('cache_hit', False)
+        elif analysis_cache_path:
             work, cycles, missing, cache_hit = cached_worklist(
                 analysis_cache_path, index, hashlib.sha256(image).hexdigest(),
                 seeds, excluded, analysis_expand or None)
@@ -1328,10 +1401,12 @@ def generate_startup(image, report=None, analysis_index_path=None, analysis_expa
             work, cycles, missing = dependency_worklist(
                 index, seeds, excluded=excluded, limit=analysis_expand or None)
             cache_hit = False
-        for function in index['functions']:
-            for site in function.get('indirect_sites', ()):
-                if isinstance(site, dict) and site.get('resolved_targets'):
-                    indirect_targets.setdefault(site['address'], tuple(site['resolved_targets']))
+        sites = (metadata['indirect_sites'] if metadata else
+                 ((site['address'], site['resolved_targets'])
+                  for function in index['functions'] for site in function.get('indirect_sites', ())
+                  if isinstance(site, dict) and site.get('resolved_targets')))
+        for address, targets in sites:
+            indirect_targets.setdefault(address, tuple(targets))
         if analysis_expand:
             auto_roots = tuple(dict.fromkeys((*auto_roots, *work)))
         if report is not None:
@@ -1356,8 +1431,13 @@ def generate_startup(image, report=None, analysis_index_path=None, analysis_expa
     if report is not None:
         report['discovered_instructions'] = report['translated_instructions'] = len(code)
     if analysis_index_path and report is not None:
-        report['analysis_index']['unsupported_ranking'] = rank_unsupported(
-            report.get('automatic_scan_errors', ()), index['functions'])
+        failures = report.get('automatic_scan_errors', ())
+        if executable_path:
+            ranking = native_unsupported_ranking(executable_path, analysis_index_path, failures)
+        else:
+            from analysis_index import rank_unsupported
+            ranking = rank_unsupported(failures, index['functions'])
+        report['analysis_index']['unsupported_ranking'] = ranking
     used = {'esp'}
     for insn in code.values():
         reads, writes = insn.regs_access()

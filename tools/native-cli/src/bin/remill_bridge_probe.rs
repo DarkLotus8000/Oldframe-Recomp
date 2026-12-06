@@ -27,7 +27,7 @@ fn run()->Result<bool,Box<dyn std::error::Error>>{
     let mut bitcode=PathBuf::from("target/remill-frontier");
     let mut ir=PathBuf::from("target/translation-ir");
     let mut root=PathBuf::from(r"C:\Tools\remill");
-    let mut output=PathBuf::from("target/remill-bridge-probe-rust");
+    let mut output=PathBuf::from("target/remill-bridge-probe");
     let mut unicorn=env::var_os("UNICORN_DLL").map(PathBuf::from);
     let (mut clang,mut reference)=(None,None);
     let(mut count,mut limit,mut leaves,mut callers)=(64,32,8,16);

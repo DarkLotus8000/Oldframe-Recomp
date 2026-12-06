@@ -308,6 +308,7 @@ impl Memory {
                 Ok(0x70005)
             }
             0x10a70dc => Ok(0),
+            0x10a70e0 => Ok(0),
             0x10a70d4 => Ok(1),
             0x10a75f8 => {
                 if self.read32(stack) != 0 {
@@ -821,6 +822,12 @@ impl Memory {
                     9
                 })
             }
+            0x50010 => {
+                if self.read32(stack) != 9 {
+                    return Err("unexpected FLS index".into());
+                }
+                Ok(self.thread_value)
+            }
             0x50020 => {
                 if self.read32(stack) != 9 {
                     return Err("unexpected FLS index".into());
@@ -1138,6 +1145,8 @@ impl Memory {
             fn GetCurrentProcessId() -> u32;
             fn GetCurrentThreadId() -> u32;
             fn GetTickCount() -> u32;
+            fn GetLastError() -> u32;
+            fn SetLastError(value: u32);
             fn GetVersion() -> u32;
             fn GetACP() -> u32;
             fn GetOEMCP() -> u32;
@@ -1447,6 +1456,11 @@ impl Memory {
                                                       self.bytes[source..].as_ptr()) };
                 Ok(if address.is_null() { 0 } else { 0x50000 + index as u32 * 16 })
             }
+            0x10a70dc => Ok(unsafe { GetLastError() }),
+            0x10a70e0 => {
+                unsafe { SetLastError(self.read32(stack)); }
+                Ok(0)
+            }
             0x50000 => {
                 let index = unsafe { FlsAlloc(std::ptr::null()) };
                 if index != u32::MAX {
@@ -1465,6 +1479,14 @@ impl Memory {
                     self.production_fls_indices.retain(|candidate| *candidate != index);
                 }
                 Ok(result)
+            }
+            0xf18390 => {
+                let destination = self.read32(stack);
+                let value = self.read32(stack + 4) as u8;
+                let count = self.read32(stack + 8) as usize;
+                let start = destination as usize;
+                self.bytes[start..start + count].fill(value);
+                Ok(destination)
             }
             0x10a7088 => {
                 let index = unsafe { TlsAlloc() };
