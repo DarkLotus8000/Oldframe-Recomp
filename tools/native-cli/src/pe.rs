@@ -1,5 +1,6 @@
 //! PE32 import-slot discovery without loading the executable.
-use std::collections::BTreeSet;
+use serde_json::{json,Value};
+use std::collections::{BTreeMap,BTreeSet};
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -184,9 +185,9 @@ pub fn executable_sections(data: &[u8]) -> Result<(u64, Vec<ExecutableSection<'_
     Ok((if entry == 0 { 0 } else { pe.base + entry }, sections))
 }
 
-pub fn import_slots(data: &[u8]) -> Result<BTreeSet<u64>> {
+pub fn imports(data: &[u8]) -> Result<BTreeMap<u64,Value>> {
     let pe = Pe::new(data)?;
-    let mut slots = BTreeSet::new();
+    let mut slots = BTreeMap::new();
     for (directory, width, delay) in [(1, 20, false), (13, 32, true)] {
         let (rva, size) = pe.directory(directory)?;
         if rva == 0 { continue; }
@@ -213,7 +214,7 @@ pub fn import_slots(data: &[u8]) -> Result<BTreeSet<u64>> {
             if name == 0 || iat == 0 || lookup == 0 {
                 return Err("incomplete import descriptor".into());
             }
-            let dll = pe.string(name)?;
+            let dll = pe.string(name)?.to_ascii_lowercase();
             let table = pe.region(lookup)?;
             let mut end_found = false;
             for (index, word) in table.chunks_exact(4).enumerate() {
@@ -222,10 +223,10 @@ pub fn import_slots(data: &[u8]) -> Result<BTreeSet<u64>> {
                     end_found = true;
                     break;
                 }
-                if entry & 0x80000000 == 0 {
-                    pe.string(to_rva(entry)? + 2)?;
-                }
-                slots.insert(pe.base + iat + index as u64 * 4);
+                let ordinal = (entry & 0x80000000 != 0).then_some(entry & 0xffff);
+                let name = if ordinal.is_none() {Some(pe.string(to_rva(entry)? + 2)?)} else {None};
+                slots.insert(pe.base + iat + index as u64 * 4,
+                    json!({"dll":dll,"name":name,"ordinal":ordinal,"delay":delay}));
             }
             if !end_found {
                 return Err(format!("unterminated import lookup table for {dll}"));
@@ -236,6 +237,56 @@ pub fn import_slots(data: &[u8]) -> Result<BTreeSet<u64>> {
         }
     }
     Ok(slots)
+}
+
+pub fn import_slots(data: &[u8]) -> Result<BTreeSet<u64>> {
+    Ok(imports(data)?.into_keys().collect())
+}
+
+pub fn exports(data: &[u8]) -> Result<BTreeMap<u64, Value>> {
+    let pe = Pe::new(data)?;
+    let (rva,size) = pe.directory(0)?;
+    let mut exports = BTreeMap::new();
+    if rva == 0 { return Ok(exports); }
+    if size < 40 { return Err("truncated export directory".into()); }
+    let table = bytes(pe.region(rva)?,0,40)?;
+    let field = |at: usize| dword(table,at).map(u64::from);
+    let base = field(16)?;
+    let functions = field(20)?;
+    let names = field(24)?;
+    let eat = field(28)?;
+    let name_table = field(32)?;
+    let ordinal_table = field(36)?;
+    if functions > 0 && functions > pe.region(eat)?.len() as u64 / 4 {
+        return Err("truncated export address table".into());
+    }
+    for i in 0..functions {
+        let address = u64::from(dword(pe.region(eat + i*4)?,0)?);
+        if address == 0 { continue; }
+        let forwarder = if rva <= address && address < rva + size as u64 {
+            Some(pe.string(address)?)
+        } else { None };
+        exports.insert(base+i,json!({"rva":address,"names":[],"forwarder":forwarder}));
+    }
+    if names > 0 && names > (pe.region(name_table)?.len()/4).min(pe.region(ordinal_table)?.len()/2) as u64 {
+        return Err("truncated export name table".into());
+    }
+    for i in 0..names {
+        let name_rva = u64::from(dword(pe.region(name_table+i*4)?,0)?);
+        let ordinal = base + u64::from(word(pe.region(ordinal_table+i*2)?,0)?);
+        let entry = exports.get_mut(&ordinal).ok_or("invalid named export ordinal")?;
+        entry["names"].as_array_mut().unwrap().push(json!(pe.string(name_rva)?));
+    }
+    Ok(exports)
+}
+
+pub(crate) fn x86_code_ranges(data: &[u8]) -> Result<Vec<(u64,u64)>> {
+    let pe = Pe::new(data)?;
+    if word(data,pe.optional - 20)? != 0x14c {return Ok(Vec::new());}
+    let mappings = FileMappings {pe};
+    let base = mappings.pe.base;
+    Ok(mappings.sections()?.into_iter().filter(|s| s.executable && s.raw < data.len())
+        .map(|s| (s.start-base,s.start-base+s.body.len() as u64)).collect())
 }
 
 #[cfg(test)]
@@ -286,5 +337,46 @@ pub(crate) mod tests {
         assert_eq!(import_slots(&data).unwrap(), BTreeSet::from([0x401060, 0x401064, 0x401160, 0x401164]));
         put(&mut data, 0x104, 20);
         assert!(import_slots(&data).is_err());
+    }
+
+    #[test]
+    fn named_imports_and_export_forwarders() {
+        let mut data = fixture();
+        put(&mut data,0x100,0x1000);
+        put(&mut data,0x104,40);
+        for (i,value) in [0x1040,0,0,0x1080,0x1060].into_iter().enumerate() {
+            put(&mut data,0x200+i*4,value);
+        }
+        put(&mut data,0x240,0x10a0);
+        put(&mut data,0x244,0x80000007);
+        data[0x280..0x28d].copy_from_slice(b"KERNEL32.dll\0");
+        data[0x2a2..0x2af].copy_from_slice(b"GetTickCount\0");
+        let imports = imports(&data).unwrap();
+        assert_eq!(imports[&0x401060],json!({"dll":"kernel32.dll","name":"GetTickCount","ordinal":null,"delay":false}));
+        assert_eq!(imports[&0x401064],json!({"dll":"kernel32.dll","name":null,"ordinal":7,"delay":false}));
+        let data = export_fixture();
+        let exports = exports(&data).unwrap();
+        assert_eq!(exports[&5],json!({"rva":0x1100,"names":["First"],"forwarder":null}));
+        assert_eq!(exports[&7],json!({"rva":0x1080,"names":["Second"],"forwarder":"OTHER.Func"}));
+        assert_eq!(exports.len(),2);
+    }
+
+    pub(crate) fn export_fixture() -> Vec<u8> {
+        let mut data = fixture();
+        put(&mut data,0xf8,0x1000);
+        put(&mut data,0xfc,0x100);
+        for (i,value) in [5,3,2,0x1040,0x1050,0x1060].into_iter().enumerate() {
+            put(&mut data,0x210+i*4,value);
+        }
+        for (i,value) in [0x1100,0,0x1080].into_iter().enumerate() {
+            put(&mut data,0x240+i*4,value);
+        }
+        put(&mut data,0x250,0x1090);
+        put(&mut data,0x254,0x10a0);
+        data[0x262..0x264].copy_from_slice(&2u16.to_le_bytes());
+        data[0x280..0x28b].copy_from_slice(b"OTHER.Func\0");
+        data[0x290..0x296].copy_from_slice(b"First\0");
+        data[0x2a0..0x2a7].copy_from_slice(b"Second\0");
+        data
     }
 }

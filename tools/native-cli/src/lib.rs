@@ -11,6 +11,7 @@ pub mod remill_compile;
 pub mod remill_integration_evidence;
 pub mod remill_link_dependencies;
 pub mod winapi_abi;
+pub mod winapi_bindings;
 pub mod winmd_export;
 pub mod worklist;
 

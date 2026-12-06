@@ -65,3 +65,7 @@ path = "src/bin/lua_xrefs.rs"
 [[bin]]
 name = "oldframe-remill-integration-evidence"
 path = "src/bin/remill_integration_evidence.rs"
+
+[[bin]]
+name = "oldframe-winapi-bindings"
+path = "src/bin/winapi_bindings.rs"
