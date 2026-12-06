@@ -764,6 +764,7 @@ def main(argv=None):
     parser.add_argument("--bitcode-dir", type=Path, default=Path("target/remill-frontier"))
     parser.add_argument("--output", type=Path, default=Path("target/remill-bridge-probe"))
     parser.add_argument("--clang", type=Path)
+    parser.add_argument("--inspect-selection", type=Path, help="also validate selected artifact ABI with --selection-only")
     parser.add_argument("--selection-only", type=Path, help="write candidate evidence without compiling or executing")
     parser.add_argument("--cases", type=int, default=64)
     parser.add_argument("--ir", type=Path, default=Path("target/translation-ir"))
@@ -789,6 +790,13 @@ def main(argv=None):
         args.selection_only.parent.mkdir(parents=True, exist_ok=True)
         args.selection_only.write_text(json.dumps(payload, default=lambda v: v.hex() if isinstance(v, bytes) else str(v),
                                                   indent=2) + "\n", encoding="utf-8")
+        if args.inspect_selection:
+            dis = find_tool("llvm-dis", audit["summary"].get("llvm_opt"))
+            if not dis:
+                parser.error("llvm-dis is required")
+            evidence = [inspect_block(block, dis, Path(objects["llvm_nm"])) for block in [*existing, *originals]]
+            args.inspect_selection.parent.mkdir(parents=True, exist_ok=True)
+            args.inspect_selection.write_text(json.dumps(evidence, indent=2) + "\n", encoding="utf-8")
         return
     if TARGET not in run(["rustup", "target", "list", "--installed"]).splitlines():
         parser.error(f"install the x86 Rust standard library: rustup target add {TARGET}")

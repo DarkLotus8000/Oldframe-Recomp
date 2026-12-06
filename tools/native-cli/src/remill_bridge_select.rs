@@ -19,7 +19,7 @@ fn number(v:&Value,key:&str)->u64 {v[key].as_u64().unwrap()}
 fn bounds(v:&Value)->(u64,u64) {(number(v,"start"),number(v,"end"))}
 fn names(v:&Value)->BTreeSet<&str> {v.as_array().unwrap().iter().map(|v|v.as_str().unwrap()).collect()}
 fn compiled(v:&Value)->bool {matches!(v["status"].as_str(),Some("compiled"|"reused"))}
-fn helpers(name:&str)->bool {
+pub(crate) fn helpers(name:&str)->bool {
     if matches!(name,MISSING|"___remill_undefined_8"|"__fltused"){return true;}
     for prefix in ["___remill_read_memory_","___remill_write_memory_"]{
         if let Some(width)=name.strip_prefix(prefix){return matches!(width,"8"|"16"|"32"|"64");}
