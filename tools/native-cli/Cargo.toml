@@ -25,3 +25,7 @@ path = "src/bin/executable_gaps.rs"
 [[bin]]
 name = "oldframe-remill-link-dependencies"
 path = "src/bin/remill_link_dependencies.rs"
+
+[[bin]]
+name = "oldframe-winmd-export"
+path = "src/bin/winmd_export.rs"

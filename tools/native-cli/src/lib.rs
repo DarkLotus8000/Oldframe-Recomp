@@ -2,6 +2,7 @@ pub mod coverage;
 pub mod executable_gaps;
 pub mod pe;
 pub mod remill_link_dependencies;
+pub mod winmd_export;
 pub mod worklist;
 
 use serde_json::Value;
