@@ -2,7 +2,7 @@
 
 ## Goal
 
-Discover, translate and differentially verify 100% of actual executable instructions of Warframe U5.1, including uncommon/failure paths; exclude padding/data without code evidence. Title screen and playable tutorial (movement/combat) are intermediate milestones. Historical preservation for independent local use, not online cheating or official live services. Respect applicable rights and tool restrictions. Use local SpaceNinjaServer only for server-dependent tests, not title-screen verification.
+Discover, translate and differentially verify 100% of actual executable instructions of Warframe U5.1, including uncommon/failure paths; exclude padding/data without code evidence. The final executable must not require the original Warframe.exe or reverse-engineering/translation tools at runtime. Original caches, assets and DLLs may remain runtime dependencies. Retain the native Rust backend and statically link Remill-generated code with a shared runtime. Title screen and playable tutorial (movement/combat) are intermediate milestones. Historical preservation for independent local use, not online cheating or official live services. Respect applicable rights and tool restrictions. Use local SpaceNinjaServer only for server-dependent tests, not title-screen verification.
 
 ## Environment
 

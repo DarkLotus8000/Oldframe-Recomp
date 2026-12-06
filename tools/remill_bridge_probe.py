@@ -5,7 +5,6 @@ import hashlib
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -44,8 +43,43 @@ def run(command, **kwargs):
     result = subprocess.run([str(x) for x in command], capture_output=True,
                             text=True, errors="replace", timeout=180, **kwargs)
     if result.returncode:
-        raise RuntimeError(f"{command[0]} failed ({result.returncode}):\n{result.stderr[-5000:]}\n{result.stdout[-1000:]}")
+        hint = ""
+        if "STL1000" in result.stderr:
+            hint = "\nInstall a compatible standalone Clang (the current MSVC headers require a newer compiler), or pass --clang with its full path. Keep the existing Remill LLVM tools."
+        raise RuntimeError(f"{command[0]} failed ({result.returncode}):\n{result.stderr[-5000:]}\n{result.stdout[-1000:]}{hint}")
     return result.stdout
+
+def clang_version(output):
+    match = re.search(r"\bclang version (\d+)(?:\.(\d+))?(?:\.(\d+))?", output)
+    return tuple(int(part or 0) for part in match.groups()) if match else (0, 0, 0)
+
+def bridge_compiler(llc):
+    # The C++ shim need not use the LLVM version that produced the bitcode.
+    # New MSVC headers can reject the older Clang bundled with Remill.
+    candidates = []
+    for directory in os.get_exec_path():
+        path = Path(directory) / "clang++.exe"
+        if path.is_file():
+            candidates.append(path)
+    for root in (Path(os.environ.get("ProgramFiles", r"C:\Program Files")),
+                 Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"))):
+        candidates.append(root / "LLVM/bin/clang++.exe")
+        candidates.extend(root.glob("Microsoft Visual Studio/*/*/VC/Tools/Llvm/*/bin/clang++.exe"))
+    if os.environ.get("VSINSTALLDIR"):
+        candidates.extend(Path(os.environ["VSINSTALLDIR"]).glob("VC/Tools/Llvm/*/bin/clang++.exe"))
+    candidates.extend(Path(r"D:\VS_Sucks").glob("VC/Tools/Llvm/*/bin/clang++.exe"))
+    bundled = find_tool("clang++", str(llc))
+    if bundled:
+        candidates.append(bundled)
+    versions = []
+    for path in dict.fromkeys(path.resolve() for path in candidates if path.is_file()):
+        try:
+            version = clang_version(run([path, "--version"]))
+        except (OSError, RuntimeError, subprocess.TimeoutExpired):
+            continue
+        if version[0]:
+            versions.append((version, path))
+    return max(versions, key=lambda item: item[0])[1] if versions else None
 
 def entry_signature(ir, name, kind="define", result_type="ptr", parameter_types=("ptr", "i32", "ptr")):
     # Require the ordinary C ABI and actual LLVM prototype. Attributes like
@@ -253,10 +287,11 @@ def main(argv=None):
         parser.error(f"install the x86 Rust standard library: rustup target add {TARGET}")
     llc, nm = Path(objects["llc"]), Path(objects["llvm_nm"])
     dis = find_tool("llvm-dis", audit["summary"].get("llvm_opt"))
-    clang = args.clang or find_tool("clang++", str(llc)) or (
-        Path(shutil.which("clang++")) if shutil.which("clang++") else None)
+    clang = args.clang or bridge_compiler(llc)
     if not clang or not dis:
         parser.error("clang++ and llvm-dis are required; supply --clang if necessary")
+    compiler_version = run([clang, "--version"]).splitlines()[0]
+    print(f"Bridge compiler: {clang} ({compiler_version})", flush=True)
     lifter = args.remill_root / "install/bin/remill-lift-17.exe"
     directory = args.output / "synthetic"
     directory.mkdir(parents=True, exist_ok=True)
@@ -277,6 +312,7 @@ def main(argv=None):
         results.append(result)
         print(json.dumps(result, indent=2), flush=True)
     report = {"status": "bounded_x86_ffi_execution_probe", "target": TARGET,
+              "bridge_compiler": str(clang), "bridge_compiler_version": compiler_version,
               "existing_candidate_found": existing is not None, "results": results,
               "elapsed_seconds": round(perf_counter() - started, 3)}
     (args.output / "report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")

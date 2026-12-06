@@ -1,6 +1,6 @@
 import unittest
 
-from tools.remill_bridge_probe import entry_signature, register_only, native_steps
+from tools.remill_bridge_probe import entry_signature, register_only, native_steps, clang_version
 
 class RemillBridgeProbeTests(unittest.TestCase):
     def test_entry_signature_requires_ordinary_c_abi(self):
@@ -14,6 +14,11 @@ class RemillBridgeProbeTests(unittest.TestCase):
                     ir.replace("ptr noalias", "ptr inreg")):
             with self.assertRaises(ValueError):
                 entry_signature(bad, "sub_401000")
+
+    def test_clang_version_comparison(self):
+        self.assertEqual(clang_version("clang version 21.1.0 (build)"), (21, 1, 0))
+        self.assertGreater(clang_version("clang version 20.0.0"), clang_version("clang version 17.0.6"))
+        self.assertEqual(clang_version("unknown compiler"), (0, 0, 0))
 
     def test_native_steps_reuse_existing_lowering(self):
         source = native_steps()
