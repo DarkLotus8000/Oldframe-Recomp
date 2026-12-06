@@ -7,7 +7,7 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
     let mut args = env::args_os().skip(1);
     let mut abi = PathBuf::from("target/winapi-abi.json");
     let mut metadata = PathBuf::from("target/win32metadata/win32-api.json");
-    let mut output = PathBuf::from("target/winapi-bindings-rust.json");
+    let mut output = PathBuf::from("target/winapi-bindings.json");
     let mut installation = None;
     let mut compare = None;
     while let Some(flag) = args.next() {

@@ -1,4 +1,4 @@
-"""Read PE32 import and export tables without loading the image."""
+"""Read PE32 import tables without loading the image."""
 
 from struct import calcsize, unpack_from
 
@@ -90,37 +90,3 @@ def pe_imports(image):
         else:
             raise ValueError("unterminated import descriptor table")
     return slots
-
-def pe_exports(image):
-    _, directory, region, read, string = pe_tables(image)
-    rva, size = directory(0)
-    if not rva:
-        return {}
-    if size < 40:
-        raise ValueError("truncated export directory")
-    _, _, _, _, _, ordinal_base, functions, names, eat, name_table, ordinal_table = read(
-        rva, "<IIHHIIIIIII")
-    exports = {}
-    if functions:
-        offset, end = region(eat)
-        if functions > (end - offset) // 4:
-            raise ValueError("truncated export address table")
-    for index in range(functions):
-        address = read(eat + index * 4, "<I")[0]
-        if address:
-            exports[ordinal_base + index] = {
-                "rva": address, "names": [],
-                "forwarder": string(address) if rva <= address < rva + size else None,
-            }
-    if names:
-        offset, end = region(name_table)
-        ordinal_offset, ordinal_end = region(ordinal_table)
-        if names > min((end - offset) // 4, (ordinal_end - ordinal_offset) // 2):
-            raise ValueError("truncated export name table")
-    for index in range(names):
-        name_rva = read(name_table + index * 4, "<I")[0]
-        ordinal = ordinal_base + read(ordinal_table + index * 2, "<H")[0]
-        if ordinal not in exports:
-            raise ValueError("invalid named export ordinal")
-        exports[ordinal]["names"].append(string(name_rva))
-    return exports
