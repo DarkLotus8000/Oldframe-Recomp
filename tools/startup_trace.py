@@ -1,37 +1,16 @@
 """Build a Rust coverage hook and use the same Unicorn instance as Python."""
 
 import ctypes
-import hashlib
 import importlib
-import struct
-import subprocess
-import sys
 from pathlib import Path
+from tools.rust_tool import build_library
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "tools/startup_trace.rs"
 OUTPUT = ROOT / "target/startup-trace"
 
 def prepare_trace_library():
-    compiler = subprocess.check_output(["rustc", "-vV"])
-    host = next(line.split(": ", 1)[1] for line in compiler.decode().splitlines()
-                if line.startswith("host: "))
-    # The tracing library runs in the Python process, not the x86 guest.
-    pointer_width = struct.calcsize("P") * 8
-    if sys.platform == "win32" and host.endswith("-windows-msvc"):
-        target = ("x86_64" if pointer_width == 64 else "i686") + "-pc-windows-msvc"
-        if host.startswith("aarch64") and pointer_width == 64:
-            target = host
-    else:
-        target = host
-    key = hashlib.sha256(SOURCE.read_bytes() + compiler + target.encode()).hexdigest()
-    suffix = ".dll" if sys.platform == "win32" else ".dylib" if sys.platform == "darwin" else ".so"
-    output = OUTPUT / key / ("startup_trace" + suffix)
-    if not output.is_file():
-        output.parent.mkdir(parents=True, exist_ok=True)
-        subprocess.run(["rustc", "--edition=2021", "--crate-type=cdylib", "--target", target,
-                        "-O", str(SOURCE), "-o", str(output)], check=True)
-    return output.resolve()
+    return build_library(SOURCE, OUTPUT)
 
 def unicorn_binding():
     # Unicorn 2.1's Python binding exposes the C API and exception-aware

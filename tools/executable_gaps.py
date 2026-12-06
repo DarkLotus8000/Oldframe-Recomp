@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from analysis_index import content_digest, decode_address_deltas, load_index, read_cache  # noqa: E402
 from lift import pe_sections  # noqa: E402
+from tools.native_scan import SOURCE as SCAN_SOURCE, decode_lengths  # noqa: E402
 
 def executable_sections(image):
     base, mappings = pe_sections(image)
@@ -41,17 +42,16 @@ def section_gaps(start, body, addresses, targets, decoder):
         category = "referenced" if evidence else "padding_like" if set(data) <= {0, 0x90, 0xcc} else "unclassified"
         gaps.append({"start": first, "end": last, "bytes": last - first,
                      "category": category, "target_addresses": evidence})
-    for address in addresses[bisect.bisect_left(addresses, start):bisect.bisect_left(addresses, end)]:
-        offset = address - start
-        instruction = next(decoder.disasm_lite(body[offset:offset + 15], address, count=1), None)
-        if instruction is None or instruction[0] != address or address + instruction[1] > end:
+    selected = addresses[bisect.bisect_left(addresses, start):bisect.bisect_left(addresses, end)]
+    for address, length in zip(selected, decode_lengths(body, start, selected, decoder), strict=True):
+        if not length:
             failures.append(address)
             continue
         if address > cursor:
             add_gap(cursor, address)
         elif address < cursor:
             overlaps += 1
-        instruction_end = address + instruction[1]
+        instruction_end = address + length
         covered += max(0, instruction_end - max(cursor, address))
         cursor = max(cursor, instruction_end)
     if cursor < end:
@@ -114,7 +114,7 @@ def main(argv=None):
     image = (args.installation / "Warframe.exe").read_bytes()
     digest = hashlib.sha256(image).hexdigest()
     key = content_digest([digest, __version__, *[hashlib.sha256(path.read_bytes()).hexdigest()
-                          for path in (args.analysis_index, Path(__file__), ROOT / "analysis_index.py", ROOT / "lift.py")]])
+                          for path in (args.analysis_index, Path(__file__), ROOT / "analysis_index.py", ROOT / "lift.py", SCAN_SOURCE, ROOT / "tools/native_scan.py")]])
     previous = read_cache(args.output)
     if previous.get("input_key") == key:
         print(json.dumps({**previous["summary"], "reused": True,

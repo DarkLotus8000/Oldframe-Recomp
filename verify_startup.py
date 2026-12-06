@@ -3351,7 +3351,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('executable', type=Path)
     parser.add_argument('--native', type=Path, default=Path('target/release/warframe-u51-decoder-recomp.exe'))
-    parser.add_argument('--jobs', type=int, default=int(os.environ.get('OLDFRAME_VERIFY_JOBS', min(6, os.cpu_count() or 1))),
+    parser.add_argument('--jobs', type=int, default=int(os.environ.get('OLDFRAME_VERIFY_JOBS', min(12, os.cpu_count() or 1))),
                         help='parallel reference workers; 1 runs serially')
     parser.add_argument('--python-trace', action='store_true',
                         help='use the original Python instruction hook for comparison')

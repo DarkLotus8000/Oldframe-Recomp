@@ -6,7 +6,7 @@ import json
 import sys
 from collections import defaultdict
 from pathlib import Path
-from struct import iter_unpack, unpack_from
+from struct import unpack_from
 
 from capstone import Cs, CS_ARCH_X86, CS_MODE_32, CS_GRP_CALL, CS_GRP_JUMP
 from capstone.x86 import X86_OP_IMM, X86_OP_MEM
@@ -14,6 +14,7 @@ from capstone.x86 import X86_OP_IMM, X86_OP_MEM
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from analysis_index import decode_address_deltas, load_index  # noqa: E402
 from lift import pe_sections  # noqa: E402
+from tools.native_scan import scan_pointers  # noqa: E402
 
 def string_addresses(image, calls, base, sections):
     targets = defaultdict(set)
@@ -30,15 +31,9 @@ def string_addresses(image, calls, base, sections):
 def pointer_locations(image, base, sections, targets):
     """Scan every byte alignment once, rather than searching separately per name."""
     hits = {}
-    view = memoryview(image)
     for rva, size, raw in sections:
-        end = min(raw + size, len(image))
-        for shift in range(4):
-            start = raw + shift
-            length = max(0, (end - start) // 4 * 4)
-            for i, (value,) in enumerate(iter_unpack("<I", view[start:start + length])):
-                if value in targets:
-                    hits[base + rva + shift + i * 4] = value
+        for offset, value in scan_pointers(bytes(image[raw:raw + size]), targets).items():
+            hits[base + rva + offset] = value
     return hits
 
 def operand_references(instruction):
