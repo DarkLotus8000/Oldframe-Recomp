@@ -9,7 +9,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let installation = PathBuf::from(args.next().ok_or("missing installation directory")?);
     let mut index_path = PathBuf::from("target/ida-analysis.json");
     let mut donor_path = PathBuf::from("target/ee-function-index.json");
-    let mut output = PathBuf::from("target/cross-version-matches-rust.json");
+    let mut output = PathBuf::from("target/cross-version-matches.json");
     let mut compare = None;
     while let Some(flag) = args.next() {
         let value = PathBuf::from(args.next().ok_or("missing option value")?);

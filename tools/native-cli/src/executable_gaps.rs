@@ -43,6 +43,40 @@ impl Decoder {
         Ok(decoder)
     }
 
+    pub(crate) fn decode_detail(&mut self, body: &[u8], address: u64) -> Result<Option<crate::semantic::Instruction>> {
+        use crate::semantic::{Instruction,Operand,OperandKind};
+        use capstone_sys::{cs_reg_name,x86_op_type};
+        use std::ffi::CStr;
+        if self.length(body,address)?.is_none() {return Ok(None);}
+        unsafe {
+            let row = &*self.instruction;
+            let detail = row.detail.as_ref().ok_or("missing Capstone instruction detail")?;
+            let x86 = &detail.__bindgen_anon_1.x86;
+            let name = |reg| {
+                let ptr = cs_reg_name(self.handle,reg);
+                if ptr.is_null() {String::new()} else {CStr::from_ptr(ptr).to_string_lossy().into_owned()}
+            };
+            let operands = x86.operands[..usize::from(x86.op_count)].iter().map(|arg| {
+                let kind = match arg.type_ {
+                    x86_op_type::X86_OP_REG => OperandKind::Register(name(arg.__bindgen_anon_1.reg)),
+                    x86_op_type::X86_OP_IMM => OperandKind::Immediate(arg.__bindgen_anon_1.imm),
+                    x86_op_type::X86_OP_MEM => {
+                        let mem = arg.__bindgen_anon_1.mem;
+                        OperandKind::Memory{segment:name(mem.segment),base:name(mem.base),index:name(mem.index),
+                            disp:mem.disp}
+                    }
+                    _ => OperandKind::Other,
+                };
+                Operand{kind,size:arg.size}
+            }).collect();
+            Ok(Some(Instruction {
+                mnemonic:CStr::from_ptr(row.mnemonic.as_ptr()).to_string_lossy().into_owned(),
+                operands_text:CStr::from_ptr(row.op_str.as_ptr()).to_string_lossy().into_owned(),
+                size:usize::from(row.size),operands,
+            }))
+        }
+    }
+
     pub(crate) fn operand_references(&mut self, body: &[u8], address: u64) -> Result<Vec<(u64,u64,&'static str)>> {
         use capstone_sys::x86_op_type;
         let mut result = Vec::new();

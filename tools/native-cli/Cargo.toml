@@ -69,3 +69,7 @@ path = "src/bin/remill_integration_evidence.rs"
 [[bin]]
 name = "oldframe-winapi-bindings"
 path = "src/bin/winapi_bindings.rs"
+
+[[bin]]
+name = "oldframe-remill-frontier"
+path = "src/bin/remill_frontier.rs"
