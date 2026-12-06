@@ -41,3 +41,7 @@ path = "src/bin/discovery_frontier.rs"
 [[bin]]
 name = "oldframe-normalized-donor-match"
 path = "src/bin/normalized_donor_match.rs"
+
+[[bin]]
+name = "oldframe-winapi-abi"
+path = "src/bin/winapi_abi.rs"
