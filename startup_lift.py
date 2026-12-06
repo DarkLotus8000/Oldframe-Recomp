@@ -2,6 +2,7 @@
 from struct import unpack_from
 from pathlib import Path
 import hashlib
+import json
 import os
 import lift
 
@@ -731,115 +732,14 @@ RANGES = ((ENTRY, ENTRY + 10), (0x401140, 0x4011C7),
           (0xF2D4E4, 0xF2D4F3), (0xF1A79D, 0xF1A7AC),
           (0xF23D32, 0xF23D41), (0xF2E4AF, 0xF2E4BE),
           (0xF2ABCF, 0xF2ABED), (0xF2E49E, 0xF2E4AF))
-IMPORTS = {0x10A7268: ('GetSystemTimeAsFileTime', 1),
-           0x10A7138: ('GetCurrentProcessId', 0),
-           0x10A7154: ('GetCurrentThreadId', 0),
-           0x10A7304: ('GetTickCount', 0),
-           0x10A709C: ('QueryPerformanceCounter', 1),
-           0x10A7280: ('GetStartupInfoW', 1),
-           0x10A727C: ('HeapSetInformation', 4),
-           0x10A7300: ('HeapCreate', 3),
-           0x10A70A4: ('GetModuleHandleW', 1),
-           0x10A70D8: ('LoadLibraryW', 1),
-           0x10A70A8: ('GetProcAddress', 2),
-           0x10A70B0: ('GetVersion', 0),
-           0x10A70B4: ('GetLongPathNameW', 3),
-           0x10A70B8: ('GetFullPathNameW', 4),
-           0x10A70BC: ('GetModuleFileNameW', 3),
-           0x10A7088: ('TlsAlloc', 0),
-           0x10A72F0: ('TlsSetValue', 2),
-           0x10A7284: ('EncodePointer', 1),
-           0x10A71A4: ('InitializeCriticalSectionAndSpinCount', 2),
-           0x10A7288: ('DecodePointer', 1),
-           0x50000: ('FlsAlloc', 1),
-           0x50050: ('QueryActCtxW', 7),
-           0x50060: ('ActivateActCtx', 2),
-           0x50070: ('FindActCtxSectionStringW', 5),
-           0x50080: ('DeactivateActCtx', 2),
-           0x50090: ('InitCommonControlsEx', 1),
-           0x10A7328: ('HeapAlloc', 3),
-           0x10A71D8: ('Sleep', 1),
-           0x50020: ('FlsSetValue', 2),
-           0x10A70C8: ('EnterCriticalSection', 1),
-           0x10A70C4: ('LeaveCriticalSection', 1),
-           0x10A72F8: ('InterlockedIncrement', 1),
-           0x10A72FC: ('InterlockedDecrement', 1),
-           0x10A7310: ('GetCPInfo', 2),
-           0x10A7314: ('GetACP', 0),
-           0x10A7318: ('GetOEMCP', 0),
-           0x10A731C: ('IsValidCodePage', 1),
-           0x10A7320: ('LCMapStringW', 6),
-           0x10A7324: ('MultiByteToWideChar', 6),
-           0x10A7334: ('GetStringTypeW', 4),
-           0x10A72D4: ('GetStdHandle', 1),
-           0x10A72D8: ('GetFileType', 1),
-           0x10A72D0: ('SetHandleCount', 1),
-           0x10A7278: ('GetCommandLineA', 0),
-           0x10A72E4: ('GetEnvironmentStringsW', 0),
-           0x10A72C4: ('WideCharToMultiByte', 8),
-           0x10A72E0: ('FreeEnvironmentStringsW', 1),
-           0x10A72DC: ('GetModuleFileNameA', 3),
-           0xF30820: ('isleadbyte', 1),
-           0xF26890: ('strlen', 1),
-           0xF28C15: ('copy_s', 3),
-           0xF1F0DC: ('free', 1),
-           0xF18390: ('memset', 3),
-           0xF26500: ('is_nonwritable_image_pointer', 1),
-           0xF18111: ('raw_dll_main', 1),
-           0x41D560: ('duration_init', 1)}
-IMPORTS.update({0x10A7308: ('IsProcessorFeaturePresent', 1),
-           0x10A7160: ('SetUnhandledExceptionFilter', 1),
-                0x10A7558: ('timeGetDevCaps', 2),
-                0x10A756C: ('timeBeginPeriod', 1),
-                0x10A711C: ('CreateIoCompletionPort', 4),
-                0x10A70D0: ('GetSystemInfo', 1),
-                0x10A71A0: ('CreateSemaphoreW', 4),
-                0x10A7248: ('CreateMutexW', 3),
-                0x10A70DC: ('GetLastError', 0),
-                0x10A70D4: ('CloseHandle', 1),
-                0x10A75F8: ('OleInitialize', 1),
-                0xF23CFF: ('allocation_size', 1),
-                0xF2209F: ('reallocate', 2),
-                0x4132A0: ('game_allocate', 3),
-                0x415310: ('game_reallocate', 4),
-                0x43EB90: ('manager_register', 2),
-                0x44AAE0: ('vector_insert_u32', 3),
-                0x478D10: ('vector_insert_u8', 3),
-                0x415AE0: ('copy_small_string', 1),
-                0x4137D0: ('game_free', 2),
-                0xF17BA1: ('security_cookie_check', 0),
-                0x415E80: ('concat_small_string', 3),
-                0x415E10: ('concat_two_strings', 3),
-                0x418E10: ('load_library_w', 1),
-                0xF1ABC0: ('strrchr', 2),
-                0x415B30: ('inline_small_string', 1),
-                0x4158D0: ('reserve_small_string', 1),
-                0xF18440: ('memmove', 3),
-                0xF17D50: ('memcpy', 3),
-                0xF18AD0: ('strchr', 2),
-                0xF18DD7: ('toupper', 1),
-                0xF18F18: ('tolower', 1),
-                0x423280: ('string_pool_init', 0),
-                0x423730: ('intern_string', 3),
-                0x43FD40: ('copy_bounded', 3),
-                0x4A4EC0: ('lower_bound_empty', 6),
-                0x460AC0: ('vector_insert_ptr', 3)})
-IMPORTS[0x4482B0] = ('name_thread', 1)
-IMPORTS[0x421860] = ('assertion_predicate', 1)
-IMPORTS.update({0x10A7104: ('GetCurrentProcess', 0),
-                0x10A7118: ('GetProcessId', 1),
-                0x10A7114: ('CreateFileW', 7)})
+# Shared fixture contracts for the native census and the differential harness.
+_fixture_imports = json.loads((Path(__file__).resolve().parent / "tools/fixture_imports.json").read_text(encoding="utf-8"))
+IMPORTS = {address: (name, slots) for address, name, slots, cdecl in _fixture_imports}
+CDECL_IMPORTS = {address for address, name, slots, cdecl in _fixture_imports if cdecl}
+del _fixture_imports
 XMM_BOUNDARIES = {0xF187A1}
 U64_DIV_BOUNDARIES = {0xF19E60}
 X87_I64_BOUNDARIES = {0xF18186}
-CDECL_IMPORTS = {0xF30820, 0xF26890, 0xF28C15, 0xF1F0DC, 0xF18390, 0xF2209F,
-                0xF26500, 0xF18111, 0xF23CFF, 0xF1ABC0, 0x423280}
-CDECL_IMPORTS.update((0x4132A0, 0x415310, 0x4137D0, 0xF18440, 0xF17D50,
-                      0xF18AD0, 0xF18DD7, 0xF18F18))
-CDECL_IMPORTS.add(0x415E80)
-CDECL_IMPORTS.add(0x415E10)
-CDECL_IMPORTS.update((0x43FD40, 0x4A4EC0))
-CDECL_IMPORTS.add(0x4482B0)
 INDIRECT_IMPORTS = {pc: 0x10A70A8 for pc in (0xF22ECA, 0xF22ED7, 0xF22EE4, 0xF22EF1)}
 INDIRECT_IMPORTS.update({0xF22F5C: 0x10A72F0})
 INDIRECT_IMPORTS.update({pc: 0x10A7284 for pc in (0xF22F77, 0xF22F84, 0xF22F91, 0xF22F9E)})

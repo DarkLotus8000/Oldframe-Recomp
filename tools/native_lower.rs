@@ -14,7 +14,7 @@ pub struct Section {
 #[repr(C)]
 pub struct Lowered {
     size: u8,
-    kind: u8,
+    pub(crate) kind: u8,
     length: u16,
     text: [u8; 768],
 }
@@ -462,7 +462,7 @@ fn imul(dst: &str, lhs: &str, rhs: &str) -> String {
     format!("let product = i64::from({lhs} as i32) * i64::from({rhs} as i32);\nlet result = product as u32;\nr.overflow = product != i64::from(result as i32);\nr.carry = r.overflow;\n{dst} = result;")
 }
 
-fn lower(code: &[u8], pc: u64, imports: &[u32]) -> Option<Lowered> {
+pub(crate) fn lower(code: &[u8], pc: u64, imports: &[u32]) -> Option<Lowered> {
     let op = *code.first()?;
     if matches!(op, 0x0f | 0x66 | 0xf2 | 0xf3) {
         if let Some((size, text)) = lower_sse(code, imports) {
@@ -758,7 +758,7 @@ pub unsafe extern "C" fn decode_deltas(data: *const u8, len: usize, base: u64,
 }
 
 // Status codes are shared by the census and IR writer.
-const BLOCK_NAMES: [&str; 4] = [
+pub(crate) const BLOCK_NAMES: [&str; 4] = [
     "blocked", "fully_supported", "supported_with_unresolved_exit", "translated_trap",
 ];
 
@@ -768,7 +768,7 @@ fn block_indices(addresses: &[u64], start: u64, end: u64) -> std::ops::Range<usi
     first..last
 }
 
-fn block_status(kinds: &[u8], blockers: &[u32]) -> (u32, u32) {
+pub(crate) fn block_status(kinds: &[u8], blockers: &[u32]) -> (u32, u32) {
     let mut blocked = kinds.is_empty();
     let mut unresolved = false;
     let mut trap = false;

@@ -189,7 +189,7 @@ def _translator_digest():
         hashlib.sha256((ROOT / path).read_bytes()).hexdigest()
         for path in ("lift.py", "startup_lift.py", "analysis_index.py",
                      "tools/bulk_translation.py", "tools/pe_imports.py",
-                     "tools/native_lower.py", "tools/native_lower.rs")
+                     "tools/native_lower.py", "tools/native_lower.rs", "tools/fixture_imports.json")
     )])
 
 def semantic_cache_entries(path, executable_sha, translator):
