@@ -1,5 +1,7 @@
 //! Shared fast lowering for exact x86 encodings.
 //! All other encodings are delegated to the reference translator.
+use std::fmt::Write;
+
 const REGS: [&str; 8] = ["eax", "ecx", "edx", "ebx", "esp", "ebp", "esi", "edi"];
 
 #[repr(C)]
@@ -675,18 +677,21 @@ fn lower(code: &[u8], pc: u64, imports: &[u32]) -> Option<Lowered> {
     Some(Lowered::new(size, 1, &text))
 }
 
+fn lower_at(image: &[u8], base: u64, sections: &[Section], address: u64,
+            imports: &[u32]) -> Option<Lowered> {
+    let rva = address.checked_sub(base)?;
+    let section = sections.iter().find(|s| rva >= s.rva && rva - s.rva < s.size)?;
+    let delta = rva - section.rva;
+    let offset = usize::try_from(section.raw.checked_add(delta)?).ok()?;
+    let available = (section.size - delta).min(15) as usize;
+    let bytes = image.get(offset..)?;
+    lower(&bytes[..bytes.len().min(available)], address, imports)
+}
+
 fn for_each_lowered(image: &[u8], base: u64, sections: &[Section], addresses: &[u64],
                     imports: &[u32], mut emit: impl FnMut(usize, Option<Lowered>)) {
     for (i, &address) in addresses.iter().enumerate() {
-        let result = address.checked_sub(base).and_then(|rva| {
-            let section = sections.iter().find(|s| rva >= s.rva && rva - s.rva < s.size)?;
-            let delta = rva - section.rva;
-            let offset = usize::try_from(section.raw.checked_add(delta)?).ok()?;
-            let available = (section.size - delta).min(15) as usize;
-            let bytes = image.get(offset..)?;
-            lower(&bytes[..bytes.len().min(available)], address, imports)
-        });
-        emit(i, result);
+        emit(i, lower_at(image, base, sections, address, imports));
     }
 }
 
@@ -750,6 +755,207 @@ pub unsafe extern "C" fn decode_deltas(data: *const u8, len: usize, base: u64,
         shift = 0;
     }
     if shift != 0 { usize::MAX } else { count }
+}
+
+// Status codes are shared by the census and IR writer.
+const BLOCK_NAMES: [&str; 4] = [
+    "blocked", "fully_supported", "supported_with_unresolved_exit", "translated_trap",
+];
+
+fn block_indices(addresses: &[u64], start: u64, end: u64) -> std::ops::Range<usize> {
+    let first = addresses.partition_point(|&address| address < start);
+    let last = first + addresses[first..].partition_point(|&address| address < end);
+    first..last
+}
+
+fn block_status(kinds: &[u8], blockers: &[u32]) -> (u32, u32) {
+    let mut blocked = kinds.is_empty();
+    let mut unresolved = false;
+    let mut trap = false;
+    let mut blocker = 0;
+    let mut multiple = false;
+    for (&kind, &form) in kinds.iter().zip(blockers) {
+        match kind {
+            0 => {
+                blocked = true;
+                if form != 0 {
+                    multiple |= blocker != 0 && blocker != form;
+                    blocker = form;
+                }
+            }
+            7 | 8 => unresolved = true,
+            3 => trap = true,
+            _ => {}
+        }
+    }
+    if blocked {
+        (0, if unresolved || multiple { 0 } else { blocker })
+    } else if unresolved {
+        (2, 0)
+    } else if trap {
+        (3, 0)
+    } else {
+        (1, 0)
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn summarize_blocks(
+    addresses: *const u64, count: usize, kinds: *const u8, blockers: *const u32,
+    bounds: *const u64, block_count: usize, output: *mut u32,
+) {
+    let addresses = std::slice::from_raw_parts(addresses, count);
+    let kinds = std::slice::from_raw_parts(kinds, count);
+    let blockers = std::slice::from_raw_parts(blockers, count);
+    let bounds = std::slice::from_raw_parts(bounds, block_count * 2);
+    for (i, bound) in bounds.chunks_exact(2).enumerate() {
+        let span = block_indices(addresses, bound[0], bound[1]);
+        let (status, blocker) = block_status(&kinds[span.clone()], &blockers[span]);
+        output.add(i * 2).write(status);
+        output.add(i * 2 + 1).write(blocker);
+    }
+}
+
+fn json_string(out: &mut String, text: &str) {
+    out.push('"');
+    for ch in text.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\x08' => out.push_str("\\b"),
+            '\x0c' => out.push_str("\\f"),
+            ch if ch < '\x20' || ch > '\x7e' => {
+                let mut units = [0u16; 2];
+                for unit in ch.encode_utf16(&mut units) {
+                    write!(out, "\\u{unit:04x}").unwrap();
+                }
+            }
+            _ => out.push(ch),
+        }
+    }
+    out.push('"');
+}
+
+fn json_addresses(out: &mut String, addresses: &[u64]) {
+    out.push('[');
+    for (i, address) in addresses.iter().enumerate() {
+        if i != 0 { out.push(','); }
+        write!(out, "{address}").unwrap();
+    }
+    out.push(']');
+}
+
+fn json_instruction(out: &mut String, address: u64, row: &Lowered) -> Option<()> {
+    let text = std::str::from_utf8(&row.text[..row.length as usize]).ok()?;
+    write!(out, "[{address},{},[", row.size).unwrap();
+    match row.kind {
+        1 => {
+            out.push_str("\"rust\"");
+            for line in text.lines() {
+                out.push(',');
+                json_string(out, line);
+            }
+        }
+        2 => write!(out, "\"ret\",{}", text.parse::<u32>().ok()?).unwrap(),
+        3 => out.push_str("\"trap\",\"int3\""),
+        4 => {
+            let (mnemonic, target) = text.split_once(' ')?;
+            json_string(out, mnemonic);
+            write!(out, ",{}", target.parse::<u32>().ok()?).unwrap();
+        }
+        5 | 6 => write!(out, "\"import\",\"{}\",{}",
+                       if row.kind == 5 { "call" } else { "jmp" }, text.parse::<u32>().ok()?).unwrap(),
+        7 | 8 => {
+            write!(out, "\"unresolved\",\"{}\",", if row.kind == 7 { "call" } else { "jmp" }).unwrap();
+            json_string(out, text);
+        }
+        _ => return None,
+    }
+    out.push_str("]]");
+    Some(())
+}
+
+#[repr(C)]
+pub struct Rendered {
+    data: *mut u8,
+    len: usize,
+    blocks: usize,
+    instructions: usize,
+    unresolved: usize,
+    traps: usize,
+}
+
+// Blocks are packed as absolute start, end, status, successor count, successors.
+// Return None if any emitted instruction still needs reference lowering.
+fn render_function(image: &[u8], base: u64, sections: &[Section], addresses: &[u64],
+                   imports: &[u32], root: u64, callees: &[u64], mut blocks: &[u64])
+                   -> Option<(String, [usize; 4])> {
+    let mut out = String::new();
+    let mut counts = [0; 4];
+    write!(&mut out, "[{root},").unwrap();
+    json_addresses(&mut out, callees);
+    out.push_str(",[");
+    while !blocks.is_empty() {
+        let header = blocks.get(..4)?;
+        let (start, end, status) = (header[0], header[1], usize::try_from(header[2]).ok()?);
+        let successor_count = usize::try_from(header[3]).ok()?;
+        let limit = 4usize.checked_add(successor_count)?;
+        let successors = blocks.get(4..limit)?;
+        blocks = blocks.get(limit..)?;
+        if status == 0 { continue; }
+        let name = BLOCK_NAMES.get(status)?;
+        if counts[0] != 0 { out.push(','); }
+        counts[0] += 1;
+        counts[2] += (status == 2) as usize;
+        counts[3] += (status == 3) as usize;
+        write!(&mut out, "[{start},{end},\"{name}\",").unwrap();
+        json_addresses(&mut out, successors);
+        out.push_str(",[");
+        for (i, index) in block_indices(addresses, start, end).enumerate() {
+            if i != 0 { out.push(','); }
+            let address = addresses[index];
+            let row = lower_at(image, base, sections, address, imports)?;
+            json_instruction(&mut out, address, &row)?;
+            counts[1] += 1;
+        }
+        out.push_str("]]");
+    }
+    out.push_str("]]");
+    Some((out, counts))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn render_ir_function(
+    image: *const u8, image_len: usize, base: u64,
+    sections: *const Section, section_count: usize,
+    addresses: *const u64, count: usize, imports: *const u32, import_count: usize,
+    root: u64, callees: *const u64, callee_count: usize,
+    blocks: *const u64, block_words: usize, output: *mut Rendered,
+) -> bool {
+    let Some((text, counts)) = render_function(
+        std::slice::from_raw_parts(image, image_len), base,
+        std::slice::from_raw_parts(sections, section_count),
+        std::slice::from_raw_parts(addresses, count),
+        std::slice::from_raw_parts(imports, import_count), root,
+        std::slice::from_raw_parts(callees, callee_count),
+        std::slice::from_raw_parts(blocks, block_words),
+    ) else { return false; };
+    let bytes = text.into_bytes().into_boxed_slice();
+    let len = bytes.len();
+    let data = Box::into_raw(bytes) as *mut u8;
+    output.write(Rendered {
+        data, len, blocks: counts[0], instructions: counts[1],
+        unresolved: counts[2], traps: counts[3],
+    });
+    true
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn free_ir(data: *mut u8, len: usize) {
+    drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(data, len)));
 }
 
 #[cfg(test)]
@@ -828,6 +1034,32 @@ mod tests {
         assert_eq!(lower(&[0xff, 0x25, 0x78, 0x56, 0x34, 0x12], 0x401000, &[slot]).unwrap().kind, 6);
         assert_eq!(lower(&[0xff, 0xd0], 0x401000, &[]).unwrap().kind, 7);
         assert_eq!(lower(&[0xff, 0xe7], 0x401000, &[]).unwrap().kind, 8);
+    }
+
+    #[test]
+    fn block_status_priorities_and_unlockable_forms() {
+        assert_eq!(block_status(&[], &[]), (0, 0));
+        assert_eq!(block_status(&[1, 2, 5], &[0, 0, 0]), (1, 0));
+        assert_eq!(block_status(&[3, 1], &[0, 0]), (3, 0));
+        assert_eq!(block_status(&[3, 7], &[0, 0]), (2, 0));
+        assert_eq!(block_status(&[0, 3, 0], &[4, 0, 4]), (0, 4));
+        assert_eq!(block_status(&[0, 0], &[4, 5]), (0, 0));
+        assert_eq!(block_status(&[0, 8], &[4, 0]), (0, 0));
+    }
+
+    #[test]
+    fn native_ir_rendering() {
+        let image = [0x90, 0xcc, 0xf7, 0xf1, 0xc3, 0x0f, 0xa2];
+        let section = Section { rva: 0, size: image.len() as u64, raw: 0 };
+        let addresses = [0x401000, 0x401001, 0x401002, 0x401004, 0x401005];
+        let blocks = [0x401000, 0x401002, 3, 0,
+                      0x401002, 0x401005, 1, 0, 0x401005, 0x401007, 0, 0];
+        let (json, counts) = render_function(&image, 0x401000, &[section], &addresses, &[],
+                                             0x401000, &[], &blocks).unwrap();
+        assert_eq!(counts, [2, 4, 0, 1]);
+        assert!(json.starts_with("[4198400,[],[[4198400,4198402,\"translated_trap\",[],[[4198400,1,[\"rust\"]],[4198401,1,[\"trap\",\"int3\"]]]]"));
+        assert!(json.contains("\\\"x86 divide by zero at 0x401002\\\""));
+        assert!(json.ends_with("[4198404,1,[\"ret\",0]]]]]]"));
     }
 
     #[test]

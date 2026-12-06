@@ -8,10 +8,10 @@ edge does not prevent already-supported code from being generated later.
 from __future__ import annotations
 
 import argparse
-import bisect
 import hashlib
 import json
 import os
+import re
 import sys
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
@@ -30,7 +30,7 @@ import lift  # noqa: E402
 from lift import pe_sections  # noqa: E402
 from startup_lift import CDECL_IMPORTS, IMPORTS, translate  # noqa: E402
 from tools.pe_imports import pe_imports  # noqa: E402
-from tools.native_lower import library as lower_library, classify_batch, decode_address_deltas  # noqa: E402
+from tools.native_lower import library as lower_library, classify_batch, decode_address_deltas, summarize_blocks  # noqa: E402
 
 def _form(instruction):
     kinds = {X86_OP_REG: "reg", X86_OP_IMM: "imm", X86_OP_MEM: "mem"}
@@ -77,27 +77,29 @@ def _classify(function):
         start = function["start"]
         expected = function.get("instruction_count", 0)
     decoder = worker_decoder()
-    decoded = supported = native_lowered = 0
     import_refs = {}
     import_thunk = None
     unsupported = Counter()
     unresolved_control = Counter()
-    instruction_status = {}
     unsupported_at = {}
     samples = {}
     if fixture_body is not None:
         addresses = [item.address for item in decoder.disasm(fixture_body, start)]
     else:
         addresses = decode_address_deltas(function["instruction_deltas"], start)
-    native = classify_batch(_IMAGE, _IMAGE_BASE, _MAPPINGS, addresses, _IAT) if fixture_body is None else None
-    for i, address in enumerate(addresses):
-        if native is not None and native[i]:
-            kind = native[i]
-            native_lowered += 1
-            decoded += 1
+    native = (bytes(classify_batch(_IMAGE, _IMAGE_BASE, _MAPPINGS, addresses, _IAT))
+              if fixture_body is None else bytes(len(addresses)))
+    kinds = bytearray(native)
+    decoded = native_lowered = len(native) - native.count(0)
+    supported = decoded - native.count(7) - native.count(8)
+    # Ordinary native instructions need no Python instruction objects or per-address status map.
+    for match in re.finditer(rb"[\x00\x05-\x08]", native):
+        i = match.start()
+        address = addresses[i]
+        kind = native[i]
+        if kind:
             if kind in (7, 8):
                 unresolved_control["call reg:4" if kind == 7 else "jmp reg:4"] += 1
-                instruction_status[address] = "unresolved"
                 continue
             if kind in (5, 6):
                 slot = int.from_bytes(_address_bytes(address, 6)[2:6], "little")
@@ -108,17 +110,15 @@ def _classify(function):
                 ref["jumps"] += kind == 6
                 if kind == 6 and expected == 1 and address == start:
                     import_thunk = slot
-            supported += 1
-            instruction_status[address] = "trap" if kind == 3 else "supported"
             continue
         body = (fixture_body[address - start:] if fixture_body is not None
                 else _address_bytes(address))
         instructions = list(decoder.disasm(body, address, count=1))
         if not instructions or instructions[0].address != address:
             unsupported["decode-failure"] += 1
-            unsupported_at[address] = "decode-failure"
+            unsupported_at[i] = "decode-failure"
             samples.setdefault("decode-failure", address)
-            instruction_status[address] = "unsupported"
+            kinds[i] = 0
             continue
         instruction = instructions[0]
         decoded += 1
@@ -147,45 +147,24 @@ def _classify(function):
                             and len(operands) == 1 and operands[0].type != X86_OP_IMM)
         if direct_control:
             supported += 1
-            instruction_status[address] = ("trap" if instruction.mnemonic == "int3"
-                                           else "supported")
+            kinds[i] = 3 if instruction.mnemonic == "int3" else 1
         elif indirect_control:
             unresolved_control[_form(instruction)] += 1
-            instruction_status[address] = "unresolved"
+            kinds[i] = 7
         else:
             try:
                 translate(instruction)
                 supported += 1
-                instruction_status[address] = "supported"
+                kinds[i] = 1
             except (KeyError, TypeError, ValueError, IndexError, AttributeError):
                 form = _form(instruction)
                 unsupported[form] += 1
-                unsupported_at[address] = form
+                unsupported_at[i] = form
                 samples.setdefault(form, address)
-                instruction_status[address] = "unsupported"
-    block_counts = Counter()
-    block_statuses = []
-    unlockable_blocks = Counter()
-    for start_delta, end_delta, _ in function.get("basic_blocks", ()):
-        first = bisect.bisect_left(addresses, start + start_delta)
-        last = bisect.bisect_left(addresses, start + end_delta, lo=first)
-        block_addresses = addresses[first:last]
-        statuses = {instruction_status.get(address, "unsupported")
-                    for address in block_addresses}
-        if not block_addresses or "unsupported" in statuses:
-            status = "blocked"
-            blockers = {unsupported_at[address] for address in block_addresses
-                        if address in unsupported_at}
-            if len(blockers) == 1 and "unresolved" not in statuses:
-                unlockable_blocks[next(iter(blockers))] += 1
-        elif "unresolved" in statuses:
-            status = "supported_with_unresolved_exit"
-        elif "trap" in statuses:
-            status = "translated_trap"
-        else:
-            status = "fully_supported"
-        block_counts[status] += 1
-        block_statuses.append(status)
+                kinds[i] = 0
+    block_statuses, unlockable_blocks = summarize_blocks(
+        start, function.get("basic_blocks", ()), addresses, kinds, unsupported_at)
+    block_counts = Counter(block_statuses)
     return {
         "start": start,
         "expected": expected,

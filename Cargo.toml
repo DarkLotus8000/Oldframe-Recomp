@@ -2,3 +2,7 @@
 name = "warframe-u51-decoder-recomp"
 version = "0.10.0"
 edition = "2021"
+
+[[test]]
+name = "native_lower"
+path = "tools/native_lower.rs"

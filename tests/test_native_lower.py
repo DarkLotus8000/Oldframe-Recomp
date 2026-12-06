@@ -260,6 +260,40 @@ class NativeLowerTests(unittest.TestCase):
                         self.assertEqual(row.size, instruction.size, body.hex())
                         self.assertEqual(as_ir(row), lower_instruction(instruction), body.hex())
 
+    def test_native_block_summary_matches_reference(self):
+        from tools.native_lower import summarize_blocks
+        from collections import Counter
+        import bisect
+        randomizer = random.Random(51)
+        for size in (0, 1, 10, 500):
+            root = 0x401000
+            addresses = [root + 3 * i for i in range(size)]
+            kinds = bytearray(randomizer.randrange(9) for _ in addresses)
+            unsupported = {i: ("cpuid" if i % 2 else "xsave") for i, kind in enumerate(kinds) if kind == 0}
+            ranges = [[0, 0, []], [0, size * 3, []]]
+            for _ in range(100):
+                first = randomizer.randrange(size * 3 + 1)
+                last = randomizer.randrange(first, size * 3 + 1)
+                ranges.append([first, last, []])
+            expected, unlockable = [], Counter()
+            for first, last, _ in ranges:
+                lo = bisect.bisect_left(addresses, root + first)
+                hi = bisect.bisect_left(addresses, root + last, lo)
+                span = kinds[lo:hi]
+                if not span or 0 in span:
+                    expected.append("blocked")
+                    blockers = {unsupported[i] for i in range(lo, hi) if i in unsupported}
+                    if len(blockers) == 1 and 7 not in span and 8 not in span:
+                        unlockable[next(iter(blockers))] += 1
+                elif 7 in span or 8 in span:
+                    expected.append("supported_with_unresolved_exit")
+                elif 3 in span:
+                    expected.append("translated_trap")
+                else:
+                    expected.append("fully_supported")
+            self.assertEqual(summarize_blocks(root, ranges, addresses, kinds, unsupported),
+                             (expected, dict(unlockable)))
+
     def test_unsupported_and_truncated_encodings_fall_back(self):
         for body in (b"", b"\x89", b"\xb8\x01", b"\xc2\x00",
                      bytes.fromhex("6650"), bytes.fromhex("8b05"),

@@ -30,7 +30,7 @@ from tools.bulk_translation import (  # noqa: E402
 from tools.pe_imports import pe_imports  # noqa: E402
 from tools.index_coverage import flowchart_gaps  # noqa: E402
 from tools import bulk_translation  # noqa: E402
-from tools.native_lower import as_ir, library as lower_library, lower_batch, decode_address_deltas  # noqa: E402
+from tools.native_lower import as_ir, library as lower_library, lower_batch, decode_address_deltas, render_ir_function  # noqa: E402
 
 _IMPORT_SLOTS = set()
 
@@ -87,9 +87,6 @@ def _lower_function(task):
         blocks.append([start, end, status, successors, instructions])
     return function_start, function.get("direct_callees", ()), blocks
 
-LOWERING_DIGEST = hashlib.sha256((inspect.getsource(lower_instruction)
-                                  + inspect.getsource(_lower_function)).encode()).hexdigest()
-
 def write_if_changed(path, content):
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.exists() and path.read_text(encoding="utf-8") == content:
@@ -97,20 +94,44 @@ def write_if_changed(path, content):
     path.write_text(content, encoding="utf-8", newline="\n")
     return True
 
+def render_function(task):
+    function, statuses = task
+    addresses = decode_address_deltas(function["instruction_deltas"], function["start"])
+    rendered = render_ir_function(bulk_translation._IMAGE, bulk_translation._IMAGE_BASE,
+                                  bulk_translation._MAPPINGS, addresses, _IMPORT_SLOTS,
+                                  function, statuses)
+    if rendered is not None:
+        return (*rendered, True)
+    row = _lower_function(task)
+    blocks = row[2]
+    return (json.dumps(row, separators=(",", ":")).encode(),
+            len(blocks), sum(len(block[4]) for block in blocks),
+            sum(block[2] == "supported_with_unresolved_exit" for block in blocks),
+            sum(block[2] == "translated_trap" for block in blocks), False)
+
 def emit_shard(task):
     output, name, key, batch = task
     rows = []
-    counts = dict.fromkeys(("functions", "blocks", "instructions", "unresolved", "traps"), 0)
-    for function_start, direct_callees, blocks in map(_lower_function, batch):
+    counts = dict.fromkeys(("functions", "blocks", "instructions", "unresolved", "traps", "native_functions"), 0)
+    for row, blocks, instructions, unresolved, traps, native in map(render_function, batch):
         counts["functions"] += 1
-        counts["blocks"] += len(blocks)
-        counts["instructions"] += sum(len(block[4]) for block in blocks)
-        counts["unresolved"] += sum(block[2] == "supported_with_unresolved_exit" for block in blocks)
-        counts["traps"] += sum(block[2] == "translated_trap" for block in blocks)
-        rows.append([function_start, direct_callees, blocks])
-    content = json.dumps(rows, separators=(",", ":")) + "\n"
-    changed = write_if_changed(output / name, content)
-    return name, changed, {"key": key, "sha256": hashlib.sha256(content.encode()).hexdigest(), **counts}
+        counts["blocks"] += blocks
+        counts["instructions"] += instructions
+        counts["unresolved"] += unresolved
+        counts["traps"] += traps
+        counts["native_functions"] += native
+        rows.append(row)
+    content = b"[" + b",".join(rows) + b"]\n"
+    path = output / name
+    changed = not path.exists() or path.read_bytes() != content
+    if changed:
+        path.write_bytes(content)
+    return name, changed, {"key": key, "sha256": hashlib.sha256(content).hexdigest(), **counts}
+
+LOWERING_DIGEST = hashlib.sha256((inspect.getsource(lower_instruction)
+                                  + inspect.getsource(_lower_function)
+                                  + inspect.getsource(render_function)
+                                  + inspect.getsource(emit_shard)).encode()).hexdigest()
 
 def load_remill_blocks(manifest_path, executable_sha, field="blocks"):
     if manifest_path is None or not manifest_path.is_file():
@@ -319,6 +340,7 @@ def generate(executable, index, semantic_cache, output, seeds, function_limit, w
         "function_limit": function_limit,
         "planned_functions": len(work),
         "generated_functions": sum(item["functions"] for item in shard_inputs.values()),
+        "native_rendered_functions": sum(item["native_functions"] for item in shard_inputs.values()),
         "generated_blocks": sum(item["blocks"] for item in shard_inputs.values()),
         "generated_instruction_instances": sum(item["instructions"] for item in shard_inputs.values()),
         "generated_unresolved_exit_blocks": sum(item["unresolved"] for item in shard_inputs.values()),

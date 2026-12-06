@@ -14,6 +14,7 @@ from tools.bulk_translation import census
 from tools.export_ida_analysis import encode_address_deltas
 from tools.generate_translation_ir import (
     blocked_worklist, generate, load_cross_version_contracts, load_remill_blocks, load_winapi_bindings, lower_instruction, main,
+    _initialize_ir_worker, _lower_function, render_function,
 )
 
 class TranslationIrTests(unittest.TestCase):
@@ -120,6 +121,31 @@ class TranslationIrTests(unittest.TestCase):
             for name in serial["shard_inputs"]:
                 self.assertEqual((root / "serial" / name).read_bytes(),
                                  (root / "parallel" / name).read_bytes())
+
+    def test_native_function_rendering_matches_reference_and_falls_back(self):
+        with TemporaryDirectory() as directory:
+            executable = Path(directory) / "Warframe.exe"
+            # nop; int3; div ecx; call [slot]; call eax; ret; call [eax]; ret; cpuid
+            code = bytes.fromhex("90ccf7f1ff1578563412ffd0c3ff10c30fa2")
+            executable.write_bytes(pe(code))
+            root = 0x401000
+            addresses = [root + offset for offset in (0, 1, 2, 4, 10, 12, 13, 15, 16)]
+            function = {"start": root, "instruction_count": len(addresses),
+                        "instruction_deltas": encode_address_deltas(addresses, root),
+                        "direct_callees": [0x12345678, root + 13],
+                        "basic_blocks": [[0, 2, [2]], [2, 13, [13]], [13, 16, []], [16, 18, []]]}
+            _initialize_ir_worker(executable, {0x12345678})
+            for statuses, native in ((["translated_trap", "supported_with_unresolved_exit", "blocked", "blocked"], True),
+                                     (["translated_trap", "supported_with_unresolved_exit", "supported_with_unresolved_exit", "blocked"], False)):
+                task = function, statuses
+                expected = _lower_function(task)
+                row, blocks, instructions, unresolved, traps, rendered = render_function(task)
+                self.assertEqual(row, json.dumps(expected, separators=(",", ":")).encode())
+                self.assertEqual(rendered, native)
+                self.assertEqual(blocks, len(expected[2]))
+                self.assertEqual(instructions, sum(len(block[4]) for block in expected[2]))
+                self.assertEqual(unresolved, statuses.count("supported_with_unresolved_exit"))
+                self.assertEqual(traps, 1)
 
     def test_supported_instruction_contains_generated_rust(self):
         lowered = self.lower("99")
