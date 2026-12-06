@@ -53,3 +53,7 @@ path = "src/bin/lua_api_evidence.rs"
 [[bin]]
 name = "oldframe-remill-audit"
 path = "src/bin/remill_audit.rs"
+
+[[bin]]
+name = "oldframe-remill-compile"
+path = "src/bin/remill_compile.rs"

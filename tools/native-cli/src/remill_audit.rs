@@ -77,8 +77,8 @@ fn inspect_text(text: &str) -> Value {
         "target_triple": triple, "defined_functions": definitions, "declared_functions": declarations})
 }
 
-fn execute(opt: &Path, path: &Path) -> std::io::Result<(bool, Vec<u8>, Vec<u8>)> {
-    let mut child = Command::new(opt).arg("-passes=verify").arg("-S").arg(path).args(["-o","-"])
+pub(crate) fn execute(command: &mut Command) -> std::io::Result<(bool, Vec<u8>, Vec<u8>)> {
+    let mut child = command
         .stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
     let mut stdout = child.stdout.take().unwrap();
     let mut stderr = child.stderr.take().unwrap();
@@ -93,7 +93,7 @@ fn execute(opt: &Path, path: &Path) -> std::io::Result<(bool, Vec<u8>, Vec<u8>)>
                 Ok(None) => {
                     let _ = child.kill();
                     let _ = child.wait();
-                    break Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "LLVM verification timed out"));
+                    break Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "LLVM tool timed out"));
                 }
                 Err(error) => {
                     let _ = child.kill();
@@ -109,7 +109,7 @@ fn execute(opt: &Path, path: &Path) -> std::io::Result<(bool, Vec<u8>, Vec<u8>)>
 }
 
 fn inspect_module(opt: &Path, path: &Path) -> Value {
-    match execute(opt, path) {
+    match execute(Command::new(opt).arg("-passes=verify").arg("-S").arg(path).args(["-o","-"])) {
         Ok((true, stdout, _)) => inspect_text(&String::from_utf8_lossy(&stdout)),
         Ok((false, stdout, stderr)) => {
             let text = String::from_utf8_lossy(if stderr.is_empty() { &stdout } else { &stderr });

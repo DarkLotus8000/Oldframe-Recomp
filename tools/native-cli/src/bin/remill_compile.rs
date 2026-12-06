@@ -1,0 +1,65 @@
+use oldframe_tools::{remill_compile, write_report};
+use serde_json::Value;
+use std::{env,fs,path::{Path,PathBuf},time::Instant};
+
+fn run() -> Result<(),Box<dyn std::error::Error>> {
+    let started = Instant::now();
+    let mut args = env::args_os().skip(1);
+    let mut manifest = PathBuf::from("target/remill-frontier/manifest.json");
+    let mut audit = PathBuf::from("target/remill-audit.json");
+    let mut output = PathBuf::from("target/remill-objects-rust");
+    let mut llc = None;
+    let mut nm = None;
+    let mut compare = None;
+    let mut limit = 64;
+    let mut workers = std::thread::available_parallelism().map_or(1,usize::from).min(4);
+    while let Some(flag) = args.next() {
+        let value = args.next().ok_or("missing option value")?;
+        match flag.to_str() {
+            Some("--manifest") => manifest = value.into(),
+            Some("--audit") => audit = value.into(),
+            Some("--output") => output = value.into(),
+            Some("--llc") => llc = Some(PathBuf::from(value)),
+            Some("--nm") => nm = Some(PathBuf::from(value)),
+            Some("--compare") => compare = Some(PathBuf::from(value)),
+            Some("--limit") => limit = value.to_str().ok_or("invalid limit")?.parse()?,
+            Some("--workers") => workers = value.to_str().ok_or("invalid workers")?.parse()?,
+            _ => return Err(format!("unknown option: {}",flag.to_string_lossy()).into()),
+        }
+    }
+    let input: Value = serde_json::from_slice(&fs::read(&manifest)?)?;
+    let audit: Value = serde_json::from_slice(&fs::read(audit)?)?;
+    let opt = audit["summary"]["llvm_opt"].as_str().map(Path::new);
+    let llc = llc.or_else(|| remill_compile::find_tool("llc",opt)).filter(|p| p.is_file()).ok_or("LLVM llc not found")?;
+    let nm = nm.or_else(|| remill_compile::find_tool("llvm-nm",opt)).filter(|p| p.is_file()).ok_or("llvm-nm not found")?;
+    let path = output.join("manifest.json");
+    let previous: Value = fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let cached = previous["objects"].as_object().cloned().unwrap_or_default();
+    let report = remill_compile::compile(&input,&audit,manifest.parent().unwrap_or(Path::new(".")),
+        &output,&llc,&nm,cached,limit,workers)?;
+    write_report(&path,&report)?;
+    if let Some(reference) = compare {
+        let expected: Value = serde_json::from_slice(&fs::read(reference)?)?;
+        let count = report["entries"].as_array().unwrap().len();
+        let expected = remill_compile::comparable(expected,count)?;
+        let actual = remill_compile::comparable(report.clone(),count)?;
+        if expected != actual {
+            if let Some(i) = expected["entries"].as_array().unwrap().iter().zip(actual["entries"].as_array().unwrap()).position(|(a,b)| a != b) {
+                eprintln!("First differing object {i}: reference {}, Rust {}",expected["entries"][i],actual["entries"][i]);
+            }
+            eprintln!("reference summary: {}\nRust summary: {}",expected["summary"],actual["summary"]);
+            return Err("Remill object report mismatch".into());
+        }
+        println!("Rust/reference Remill compile: MATCH");
+    }
+    println!("{}",serde_json::to_string_pretty(&report["summary"])?);
+    println!("Elapsed: {:.3}s",started.elapsed().as_secs_f64());
+    Ok(())
+}
+
+fn main() {
+    if let Err(error) = run() {
+        eprintln!("{error}");
+        std::process::exit(1);
+    }
+}
