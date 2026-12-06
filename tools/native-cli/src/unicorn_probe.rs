@@ -98,6 +98,62 @@ mod native {
             Ok(Engine{api:self,handle})
         }
 
+        pub(crate) fn bridge_results(&self,block:&Value,inputs:&[Vec<u32>])->Result<Vec<Vec<u32>>> {
+            use crate::remill_bridge_run::{self as bridge,FLAGS,INPUT_WIDTH,NATIVE_PC,NATIVE_BEFORE,NATIVE_AFTER,CALLEE_PC,CALLEE_BODY};
+            use crate::remill_bridge_build::unhex;
+            use std::collections::BTreeSet;
+            let start=block["start"].as_u64().ok_or("missing bridge start")?;
+            let end=block["end"].as_u64().ok_or("missing bridge end")?;
+            let body=unhex(block["body"].as_str().ok_or("missing bridge body")?)?;
+            if end!=start+body.len() as u64||body.is_empty(){return Err("invalid bridge range".into());}
+            let uc=self.engine()?;
+            uc.map(start&!0xfff,0x2000)?;
+            uc.write(start,&body)?;
+            if block["kind"]=="synthetic_call"{
+                uc.write(CALLEE_PC,&CALLEE_BODY)?;
+            }else if matches!(block["kind"].as_str(),Some("native_leaf_call"|"original_leaf_call")){
+                let leaf=&block["leaf"];
+                let pc=leaf["start"].as_u64().ok_or("missing native leaf start")?;
+                let body=unhex(leaf["body"].as_str().ok_or("missing native leaf body")?)?;
+                if body.is_empty(){return Err("empty native leaf".into());}
+                let mapped=BTreeSet::from([start&!0xfff,(start&!0xfff)+0x1000]);
+                for page in BTreeSet::from([pc&!0xfff,(pc+body.len() as u64-1)&!0xfff]).difference(&mapped){
+                    uc.map(*page,0x1000)?;
+                }
+                uc.write(pc,&body)?;
+            }
+            uc.map(u64::from(MEMORY_BASE)&!0xfff,0x1000)?;
+            uc.map(NATIVE_PC,0x1000)?;
+            uc.write(NATIVE_PC,&NATIVE_BEFORE)?;
+            uc.write(NATIVE_PC+16,&NATIVE_AFTER)?;
+            let mut results=Vec::with_capacity(inputs.len());
+            for input in inputs{
+                if input.len()!=INPUT_WIDTH{return Err("invalid bridge input width".into());}
+                let initial:Vec<_>=input[43..].iter().map(|&v|v as u8).collect();
+                uc.write(u64::from(MEMORY_BASE),&initial)?;
+                for (reg,value) in GPRS.into_iter().zip(&input[..8]){uc.set(reg,value)?;}
+                uc.set(EFLAGS,&(input[8]|2))?;
+                for (i,words) in input[11..43].chunks_exact(4).enumerate(){
+                    let value=words.iter().enumerate().fold(0u128,|v,(i,&word)|v|(u128::from(word)<<(i*32)));
+                    uc.set(XMM0+i as i32,&value)?;
+                }
+                self.check(unsafe{(self.start)(uc.handle,NATIVE_PC,NATIVE_PC+NATIVE_BEFORE.len() as u64,0,1)})?;
+                self.check(unsafe{(self.start)(uc.handle,start,end,0,100)})?;
+                let pc=uc.get32(EIP)?;
+                if u64::from(pc)!=end{return Err(format!("reference did not reach fallthrough: {pc:#x}").into());}
+                self.check(unsafe{(self.start)(uc.handle,NATIVE_PC+16,NATIVE_PC+16+NATIVE_AFTER.len() as u64,0,1)})?;
+                let mut row=Vec::with_capacity(bridge::OUTPUT_WIDTH);
+                for reg in GPRS{row.push(uc.get32(reg)?);}
+                row.extend([uc.get32(EFLAGS)?&FLAGS,pc]);
+                for i in 0..8{row.extend(bridge::words(uc.get128(XMM0+i)?));}
+                let mut bytes=[0u8;MEMORY_SIZE];
+                uc.read(u64::from(MEMORY_BASE),&mut bytes)?;
+                row.extend(bytes.into_iter().map(u32::from));
+                results.push(row);
+            }
+            Ok(results)
+        }
+
         pub fn results(&self,case:&Value,body:&[u8],inputs:&[Input],memory:bool)->Result<Vec<Vec<u128>>> {
             let address=case["address"].as_u64().ok_or("invalid probe address")?;
             let end=address+body.len() as u64;
@@ -187,6 +243,9 @@ pub(crate) struct Unicorn;
 #[cfg(not(windows))]
 impl Unicorn {
     pub fn load(_:&Path)->Result<Self> {Err("native Unicorn probe currently requires Windows".into())}
+    pub(crate) fn bridge_results(&self,_:&Value,_:&[Vec<u32>])->Result<Vec<Vec<u32>>> {
+        Err("native Unicorn probe currently requires Windows".into())
+    }
     pub fn results(&self,_:&Value,_:&[u8],_:&[Input],_:bool)->Result<Vec<Vec<u128>>> {
         Err("native Unicorn probe currently requires Windows".into())
     }

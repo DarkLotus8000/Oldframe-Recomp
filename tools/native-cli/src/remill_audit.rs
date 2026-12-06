@@ -78,18 +78,29 @@ fn inspect_text(text: &str) -> Value {
 }
 
 pub(crate) fn execute(command: &mut Command) -> std::io::Result<(bool, Vec<u8>, Vec<u8>)> {
+    execute_input(command,None,120)
+}
+
+pub(crate) fn execute_input(command:&mut Command,input:Option<Vec<u8>>,timeout:u64) -> std::io::Result<(bool,Vec<u8>,Vec<u8>)> {
+    use std::io::Write;
+    if input.is_some(){command.stdin(Stdio::piped());}
     let mut child = command
         .stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
     let mut stdout = child.stdout.take().unwrap();
     let mut stderr = child.stderr.take().unwrap();
+    let stdin=child.stdin.take();
     thread::scope(|scope| {
+        let writer=scope.spawn(move || -> std::io::Result<()> {
+            if let (Some(mut stdin),Some(input))=(stdin,input){stdin.write_all(&input)?;}
+            Ok(())
+        });
         let out = scope.spawn(move || { let mut bytes = Vec::new(); stdout.read_to_end(&mut bytes).map(|_| bytes) });
         let err = scope.spawn(move || { let mut bytes = Vec::new(); stderr.read_to_end(&mut bytes).map(|_| bytes) });
         let started = Instant::now();
         let status = loop {
             match child.try_wait() {
                 Ok(Some(status)) => break Ok(status),
-                Ok(None) if started.elapsed() < Duration::from_secs(120) => thread::sleep(Duration::from_millis(5)),
+                Ok(None) if started.elapsed() < Duration::from_secs(timeout) => thread::sleep(Duration::from_millis(5)),
                 Ok(None) => {
                     let _ = child.kill();
                     let _ = child.wait();
@@ -104,7 +115,10 @@ pub(crate) fn execute(command: &mut Command) -> std::io::Result<(bool, Vec<u8>, 
         };
         let stdout = out.join().unwrap()?;
         let stderr = err.join().unwrap()?;
-        Ok((status?.success(), stdout, stderr))
+        let written=writer.join().unwrap();
+        let status=status?;
+        if status.success(){written?;}
+        Ok((status.success(), stdout, stderr))
     })
 }
 

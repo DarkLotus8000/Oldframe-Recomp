@@ -1,0 +1,179 @@
+//! Differential execution of the mixed native/Remill x86 bridge.
+use crate::{executable_gaps::Decoder,ir_probe::{REGISTERS,MEMORY_BASE,MEMORY_SIZE},probe_vectors,
+    remill_audit::execute_input,remill_bridge_build::unhex,semantic::OperandKind,unicorn_probe::Unicorn};
+use serde_json::{json,Value};
+use std::{io::Write,path::Path,process::Command};
+
+type Result<T>=std::result::Result<T,Box<dyn std::error::Error>>;
+pub(crate) const FLAGS:u32=0xcd5;
+pub(crate) const INPUT_WIDTH:usize=43+MEMORY_SIZE;
+pub(crate) const OUTPUT_WIDTH:usize=42+MEMORY_SIZE;
+pub(crate) const NATIVE_PC:u64=0x30000;
+pub(crate) const NATIVE_BEFORE:[u8;2]=[0xf7,0xd3];
+pub(crate) const NATIVE_AFTER:[u8;2]=[0x89,0xc6];
+pub(crate) const CALLEE_PC:u64=0x403000;
+pub(crate) const CALLEE_BODY:[u8;5]=[0x89,0xc8,0xf7,0xd0,0xc3];
+
+fn register(name:&str)->Result<usize>{
+    REGISTERS.iter().position(|&reg|reg==name).ok_or_else(||format!("unknown bridge register {name}").into())
+}
+
+pub(crate) fn words(value:u128)->[u32;4]{std::array::from_fn(|i|(value>>(i*32)) as u32)}
+
+fn prepare_original_memory(block:&Value,values:&mut[u32;8],initial:&mut[u8;MEMORY_SIZE])->Result<()>{
+    let mut actual:[u32;8]=std::array::from_fn(|i|MEMORY_BASE+16+i as u32*12);
+    actual[4]=MEMORY_BASE+96;
+    *values=actual;
+    values[3]^=u32::MAX;
+    let mut cursor=MEMORY_BASE+160;
+    let mut decoder=Decoder::with_details()?;
+    let body=unhex(block["body"].as_str().ok_or("missing caller bytes")?)?;
+    let start=block["start"].as_u64().ok_or("missing caller address")?;
+    let mut offset=0;
+    while offset<body.len(){
+        let pc=start+offset as u64;
+        let insn=decoder.decode_detail(&body[offset..],pc)?.ok_or("invalid caller instruction")?;
+        offset+=insn.size;
+        if insn.mnemonic=="lea"{continue;}
+        let Some((base,disp))=insn.operands.iter().find_map(|op|match &op.kind{
+            OperandKind::Memory{base,disp,..}=>Some((base,*disp)),_=>None,
+        })else{continue;};
+        let address=i64::from(actual[register(base)?])+disp;
+        let position=address-i64::from(MEMORY_BASE);
+        if !(0..=MEMORY_SIZE as i64-4).contains(&position){return Err(format!("cannot sandbox original memory operand at {pc:#x}").into());}
+        if insn.mnemonic=="mov"{
+            if let Some(OperandKind::Register(name))=insn.operands.first().map(|op|&op.kind){
+                if let Ok(reg)=register(name){
+                    initial[position as usize..position as usize+4].copy_from_slice(&cursor.to_le_bytes());
+                    actual[reg]=cursor;
+                    cursor+=8;
+                }
+            }
+        }
+    }
+    let memory=&block["leaf"]["memory"];
+    if let Some(base)=memory["base"].as_str().filter(|&base|base!="esp"){
+        let address=i64::from(actual[register(base)?])+memory["disp"].as_i64().ok_or("missing leaf displacement")?;
+        if !(i64::from(MEMORY_BASE)..=i64::from(MEMORY_BASE)+MEMORY_SIZE as i64-4).contains(&address){
+            return Err("native leaf memory base escaped the bounded arena".into());
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn inputs(block:&Value,count:usize)->Result<Vec<Vec<u32>>>{
+    let mut rows=Vec::with_capacity(count);
+    let pc=block["start"].as_u64().ok_or("missing block start")?;
+    let kind=block["kind"].as_str().ok_or("missing block kind")?;
+    for (i,input) in probe_vectors::inputs(count,0x51,false).into_iter().enumerate(){
+        let mut values=input.registers;
+        let flags=(input.flags|((i as u32&1)<<4))&FLAGS;
+        if kind=="synthetic"{
+            values[1]=MEMORY_BASE+16+(i%16) as u32;
+            values[2]=MEMORY_BASE+128+(i%16) as u32;
+        }else if matches!(kind,"synthetic_call"|"native_leaf_call"|"original_leaf_call"){
+            values[4]=MEMORY_BASE+64+(i%16) as u32;
+            let memory=&block["leaf"]["memory"];
+            if let Some(base)=memory["base"].as_str().filter(|&base|base!="esp"){
+                let value=(i64::from(MEMORY_BASE)+144+(i%16) as i64-memory["disp"].as_i64().ok_or("missing leaf displacement")?) as u32;
+                values[register(base)?]=value^if base=="ebx"{u32::MAX}else{0};
+            }
+        }else if let Some(base)=block["memory_operand"]["base"].as_str(){
+            let memory=&block["memory_operand"];
+            let offset=if memory["aligned"]==true{16*(i%3)}else{i%16};
+            let value=(i64::from(MEMORY_BASE)+128+offset as i64-memory["disp"].as_i64().ok_or("missing memory displacement")?) as u32;
+            values[register(base)?]=value^if base=="ebx"{u32::MAX}else{0};
+        }
+        let mut initial=std::array::from_fn(|offset|offset.wrapping_mul(37).wrapping_add(i.wrapping_mul(53)) as u8);
+        if kind=="original_leaf_call"{prepare_original_memory(block,&mut values,&mut initial)?;}
+        let mut row=values.to_vec();
+        row.extend([flags,u32::try_from(pc)?,u32::try_from(i)?]);
+        row.extend(probe_vectors::xmm_inputs(i).into_iter().flat_map(words));
+        row.extend(initial.into_iter().map(u32::from));
+        rows.push(row);
+    }
+    Ok(rows)
+}
+
+fn compare(block:&Value,inputs:&[Vec<u32>],mut expected:Vec<Vec<u32>>,actual:&[Vec<u32>])->Result<Value>{
+    if expected.len()!=inputs.len()||actual.len()!=inputs.len()||expected.iter().chain(actual).any(|row|row.len()!=OUTPUT_WIDTH){
+        return Err("unexpected native results".into());
+    }
+    let mask=block["flags_mask"].as_u64().unwrap_or(u64::from(FLAGS)) as u32;
+    let mut failed=0;
+    let mut first=Value::Null;
+    for (i,(want,got)) in expected.iter_mut().zip(actual).enumerate(){
+        want[8]&=mask;
+        let mut got=got.clone();
+        got[8]&=mask;
+        if *want!=got{
+            failed+=1;
+            if first.is_null(){first=json!({"input":inputs[i],"expected":want,"actual":got});}
+        }
+    }
+    Ok(json!({"cases":inputs.len(),"passed":inputs.len()-failed,"failed":failed,"first_divergence":first}))
+}
+
+pub fn execute(build:&Value,unicorn:&Path,count:usize)->Result<Vec<Value>>{
+    if count==0{return Err("case count must be positive".into());}
+    let blocks=build["blocks"].as_array().ok_or("missing bridge blocks")?;
+    let evidence=build["evidence"].as_array().ok_or("missing bridge evidence")?;
+    if blocks.len()!=evidence.len(){return Err("bridge evidence count mismatch".into());}
+    let api=Unicorn::load(unicorn)?;
+    let mut batches=Vec::new();
+    let mut stdin=Vec::new();
+    for block in blocks{
+        let rows=inputs(block,count)?;
+        let expected=api.bridge_results(block,&rows)?;
+        for row in &rows{
+            for (i,value) in row.iter().enumerate(){
+                if i!=0{write!(stdin," ")?;}
+                write!(stdin,"{value}")?;
+            }
+            writeln!(stdin)?;
+        }
+        batches.push((rows,expected));
+    }
+    let binary=Path::new(build["binary"].as_str().ok_or("missing bridge binary")?).canonicalize()?;
+    let(ok,out,err)=execute_input(&mut Command::new(binary),Some(stdin),180)?;
+    if !ok{return Err(format!("native bridge failed: {}",String::from_utf8_lossy(&err)).into());}
+    let output=String::from_utf8(out)?;
+    let actual:Vec<Vec<u32>>=output.lines().map(|line|line.split_whitespace().map(str::parse).collect::<std::result::Result<Vec<_>,_>>()).collect::<std::result::Result<_,_>>()?;
+    if actual.len()!=count.checked_mul(blocks.len()).ok_or("case count overflow")?{return Err("unexpected native result count".into());}
+    let mut results=Vec::new();
+    for (i,(inputs,expected)) in batches.into_iter().enumerate(){
+        let mut row=evidence[i].clone();
+        let comparison=compare(&blocks[i],&inputs,expected,&actual[i*count..(i+1)*count])?;
+        row.as_object_mut().unwrap().extend(comparison.as_object().unwrap().clone());
+        results.push(row);
+    }
+    Ok(results)
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]
+    fn exact_word_order_and_bridge_memory_patterns(){
+        assert_eq!(words(0x0123456789abcdefdeadbeefcafebabe),[0xcafebabe,0xdeadbeef,0x89abcdef,0x01234567]);
+        let block=json!({"kind":"synthetic","start":0x401000});
+        let rows=inputs(&block,2).unwrap();
+        assert_eq!(rows[0].len(),INPUT_WIDTH);
+        assert_eq!(&rows[0][1..3],&[MEMORY_BASE+16,MEMORY_BASE+128]);
+        assert_eq!(&rows[0][43..47],&[0,37,74,111]);
+        assert_eq!(&rows[1][43..47],&[53,90,127,164]);
+        assert_eq!(rows[1][8]&16,16);
+    }
+
+    #[test]
+    fn comparison_masks_only_declared_undefined_flags(){
+        let block=json!({"flags_mask":0xc01});
+        let input=vec![vec![0;INPUT_WIDTH]];
+        let expected=vec![vec![0;OUTPUT_WIDTH]];
+        let mut actual=expected.clone();
+        actual[0][8]=0x40;
+        assert_eq!(compare(&block,&input,expected.clone(),&actual).unwrap()["failed"],0);
+        actual[0][9]=1;
+        assert_eq!(compare(&block,&input,expected,&actual).unwrap()["failed"],1);
+    }
+}

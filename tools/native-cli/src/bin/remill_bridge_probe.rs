@@ -1,0 +1,109 @@
+use oldframe_tools::{remill_bridge_build::{self,Inputs as BuildInputs},remill_bridge_select::{self,Inputs as SelectionInputs},
+    remill_bridge_run,remill_compile,write_report};
+use serde_json::{json,Value};
+use std::{env,fs,path::{Path,PathBuf},process::Command,time::Instant};
+
+fn read(path:&Path)->Result<Value,Box<dyn std::error::Error>>{Ok(serde_json::from_slice(&fs::read(path)?)?)}
+
+fn comparable(mut value:Value)->Value{
+    value.as_object_mut().unwrap().remove("elapsed_seconds");
+    // Synthetic objects live in separate output roots for the parity run.
+    if let Some(rows)=value["results"].as_array_mut(){
+        for row in rows{
+            if matches!(row["kind"].as_str(),Some("synthetic"|"synthetic_call"|"native_leaf_call")){
+                row["object"]=json!("<synthetic object>");
+            }
+        }
+    }
+    value
+}
+
+fn run()->Result<bool,Box<dyn std::error::Error>>{
+    let started=Instant::now();
+    let mut args=env::args_os().skip(1);
+    let installation=PathBuf::from(args.next().ok_or("missing installation directory")?);
+    let mut objects=PathBuf::from("target/remill-objects/manifest.json");
+    let mut audit=PathBuf::from("target/remill-audit.json");
+    let mut bitcode=PathBuf::from("target/remill-frontier");
+    let mut ir=PathBuf::from("target/translation-ir");
+    let mut root=PathBuf::from(r"C:\Tools\remill");
+    let mut output=PathBuf::from("target/remill-bridge-probe-rust");
+    let mut unicorn=env::var_os("UNICORN_DLL").map(PathBuf::from);
+    let (mut clang,mut reference)=(None,None);
+    let(mut count,mut limit,mut leaves,mut callers)=(64,32,8,16);
+    let mut build_only=false;
+    while let Some(flag)=args.next(){
+        if flag=="--build-only"{build_only=true;continue;}
+        let value=args.next().ok_or("missing option value")?;
+        match flag.to_str(){
+            Some("--objects")=>objects=value.into(),Some("--audit")=>audit=value.into(),
+            Some("--bitcode-dir")=>bitcode=value.into(),Some("--ir")=>ir=value.into(),
+            Some("--remill-root")=>root=value.into(),Some("--output")=>output=value.into(),
+            Some("--clang")=>clang=Some(PathBuf::from(value)),Some("--unicorn")=>unicorn=Some(PathBuf::from(value)),
+            Some("--compare")=>reference=Some(PathBuf::from(value)),
+            Some("--limit")=>limit=value.to_str().ok_or("invalid limit")?.parse()?,
+            Some("--native-leaves")=>leaves=value.to_str().ok_or("invalid leaf count")?.parse()?,
+            Some("--original-callers")=>callers=value.to_str().ok_or("invalid caller count")?.parse()?,
+            Some("--cases")=>count=value.to_str().ok_or("invalid case count")?.parse()?,
+            _=>return Err(format!("unknown option: {}",flag.to_string_lossy()).into()),
+        }
+    }
+    if count==0{return Err("case count must be positive".into());}
+    if build_only&&reference.is_some(){return Err("--compare requires execution, not --build-only".into());}
+    let expected=reference.as_deref().map(read).transpose()?;
+    let image=fs::read(installation.join("Warframe.exe"))?;
+    let object_report=read(&objects)?;
+    let audit_report=read(&audit)?;
+    let selection=remill_bridge_select::select(SelectionInputs{image:&image,objects:&object_report,audit:&audit_report,
+        object_dir:objects.parent().unwrap_or(Path::new(".")),bitcode_dir:&bitcode,ir:&ir,limit,native_leaves:leaves,original_callers:callers})?;
+    let llc=PathBuf::from(object_report["llc"].as_str().ok_or("missing llc path")?);
+    let nm=PathBuf::from(object_report["llvm_nm"].as_str().ok_or("missing llvm-nm path")?);
+    let dis=remill_compile::find_tool("llvm-dis",audit_report["summary"]["llvm_opt"].as_str().map(Path::new)).ok_or("llvm-dis not found")?;
+    let clang=clang.or_else(||remill_bridge_build::bridge_compiler(&llc)).ok_or("clang++ not found; supply --clang")?;
+    let version=Command::new(&clang).arg("--version").output()?;
+    if !version.status.success(){return Err("clang version check failed".into());}
+    let version=String::from_utf8_lossy(&version.stdout);
+    let version=version.lines().next().ok_or("empty clang version")?;
+    println!("Bridge compiler: {} ({version})",clang.display());
+    let build=remill_bridge_build::build(BuildInputs{selection:&selection,remill_root:&root,output:&output,clang:&clang,llc:&llc,dis:&dis,nm:&nm})?;
+    write_report(&output.join("build.json"),&build)?;
+    if build_only{println!("Built {}",build["binary"]);return Ok(true);}
+    let mut unicorn=unicorn.ok_or("provide --unicorn PATH or UNICORN_DLL")?;
+    if unicorn.is_dir(){
+        unicorn=["unicorn.dll","unicorn2.dll"].iter().map(|name|unicorn.join(name)).find(|path|path.is_file()).ok_or("no Unicorn DLL in directory")?;
+    }
+    let results=remill_bridge_run::execute(&build,&unicorn,count)?;
+    let existing=selection["existing"].as_array().unwrap().len();
+    let report=json!({"status":"bounded_x86_ffi_execution_probe","target":remill_bridge_build::TARGET,
+        "bridge_compiler":clang.to_string_lossy(),"bridge_compiler_version":version,
+        "existing_candidate_found":existing!=0,"existing_artifacts":existing,
+        "original_callers":selection["original_callers"].as_array().unwrap().len(),
+        "eligible_native_leaves":selection["eligible_native_leaves"].as_array().unwrap().len(),
+        "original_caller_selection":selection["original_caller_selection"],"results":results,
+        "elapsed_seconds":(started.elapsed().as_secs_f64()*1000.0).round()/1000.0});
+    write_report(&output.join("report.json"),&report)?;
+    if let Some(expected)=expected{
+        // Compiler discovery may express the same path using a different spelling.
+        let mut a=comparable(expected);
+        let mut b=comparable(report.clone());
+        let same=a["bridge_compiler"].as_str().and_then(|s|Path::new(s).canonicalize().ok())==
+            b["bridge_compiler"].as_str().and_then(|s|Path::new(s).canonicalize().ok());
+        if same{a["bridge_compiler"]=Value::Null;b["bridge_compiler"]=Value::Null;}
+        if a!=b{
+            if let Some(i)=a["results"].as_array().unwrap().iter().zip(b["results"].as_array().unwrap()).position(|(a,b)|a!=b){
+                eprintln!("First differing bridge result {i}: reference {}, Rust {}",a["results"][i],b["results"][i]);
+            }
+            return Err("Remill bridge execution report mismatch".into());
+        }
+        println!("Rust/reference Remill bridge execution: MATCH");
+    }
+    let results=report["results"].as_array().unwrap();
+    let passed=results.iter().map(|row|row["passed"].as_u64().unwrap()).sum::<u64>();
+    let failed=results.iter().map(|row|row["failed"].as_u64().unwrap()).sum::<u64>();
+    println!("{}",serde_json::to_string_pretty(&json!({"entries":results.len(),"passed":passed,"failed":failed,"elapsed_seconds":report["elapsed_seconds"]}))?);
+    Ok(failed==0)
+}
+
+fn main(){
+    match run(){Ok(true)=>{},Ok(false)=>std::process::exit(1),Err(error)=>{eprintln!("{error}");std::process::exit(1);}}
+}
