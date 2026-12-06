@@ -8,7 +8,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
-from collections import defaultdict
+from collections import Counter, defaultdict
 from time import perf_counter
 
 from capstone import Cs, CS_ARCH_X86, CS_MODE_32
@@ -325,13 +325,130 @@ def choose_existing(image, objects, audit, object_dir, bitcode_dir, limit):
         if digest(obj.read_bytes()) != row["object_sha256"] or digest(bitcode.read_bytes()) != proof["artifact_sha256"]:
             raise ValueError("selected compiled or audited artifact changed")
         selected.append({"kind": "existing", "start": row["start"], "end": row["end"], "name": name,
-                         "body": body, "object": obj, "bitcode": bitcode, "memory_operand": memory})
+                         "body": body, "object": obj, "bitcode": bitcode, "memory_operand": memory,
+                         "defined_symbols": sorted(symbols)})
         definitions.update(symbols)
         addresses.add(row["start"])
         bodies.add(body)
         if len(selected) == limit:
             break
     return selected
+
+def original_call_path(body, start, leaf):
+    """Prove bounded stack and straight-line, flag-preserving caller behavior."""
+    if not body or len(body) > 128:
+        return None
+    decoder = Cs(CS_ARCH_X86, CS_MODE_32)
+    decoder.detail = True
+    instructions = list(decoder.disasm(body, start))
+    if not instructions or sum(insn.size for insn in instructions) != len(body):
+        return None
+    stack, call_return, written = 0, None, set()
+    for insn in instructions:
+        args = insn.operands
+        if insn.addr_size != 4 or 0x66 in insn.prefix and insn.mnemonic in {"call", "push", "pop"}:
+            return None
+        if insn.mnemonic == "call":
+            if call_return is not None or len(args) != 1 or args[0].type != X86_OP_IMM:
+                return None
+            if args[0].imm != leaf["start"] or insn.size != 5:
+                return None
+            mem = leaf["memory"]
+            if mem and mem["base"] != "esp" and mem["base"] in written:
+                return None
+            if mem and mem["base"] == "esp" and not -48 <= stack - 4 + mem["disp"] <= 112:
+                return None
+            if not -48 <= stack - 4 <= 112:
+                return None
+            call_return = insn.address + insn.size
+            stack += leaf["cleanup"]
+            continue
+        if insn.mnemonic in {"push", "pop"}:
+            if len(args) != 1 or args[0].size != 4:
+                return None
+            if args[0].type == X86_OP_REG:
+                reg = insn.reg_name(args[0].reg)
+                if reg not in REGISTERS or insn.mnemonic == "pop" and reg == "esp":
+                    return None
+                if insn.mnemonic == "pop":
+                    if reg == "esi":
+                        return None
+                    written.add(reg)
+            elif insn.mnemonic != "push" or args[0].type != X86_OP_IMM:
+                return None
+            offset = stack - 4 if insn.mnemonic == "push" else stack
+            if not -48 <= offset <= 112:
+                return None
+            stack += -4 if insn.mnemonic == "push" else 4
+            continue
+        if not register_only(bytes(insn.bytes), insn.address):
+            return None
+        _, writes = insn.regs_access()
+        # Canonicalize partial-register writes when checking the leaf's base.
+        for reg in writes:
+            name = insn.reg_name(reg)
+            if name in {"esp", "sp", "esi", "si"}:
+                return None
+            for full in REGISTERS:
+                if name == full or name == full[1:] or full in {"eax", "ebx", "ecx", "edx"} and name in {full[1] + "l", full[1] + "h"}:
+                    written.add(full)
+    return call_return
+
+def choose_original_callers(image, objects, audit, object_dir, bitcode_dir, leaves, existing, limit):
+    base, mappings = pe_sections(image)
+    by_address = {leaf["start"]: leaf for leaf in leaves}
+    evidence = {(row["start"], row["end"]): row for row in audit["entries"]}
+    selected, counts = [], Counter()
+    definitions = {"_" + CALLEE_NAME} | {f"_sub_{leaf['start']:x}" for leaf in leaves}
+    addresses = {SYNTHETIC_PC, CALL_PC, CALLEE_PC, *by_address}
+    for block in existing:
+        addresses.add(block["start"])
+        definitions.update(block["defined_symbols"])
+    for row in sorted(objects["entries"], key=lambda r: (r["end"] - r["start"], r["start"])):
+        if row["status"] not in {"compiled", "reused"} or row["object_format"] != "COFF-x86":
+            continue
+        undefined = set(row["undefined_symbols"])
+        guest = undefined - HELPERS
+        if len(guest) != 1:
+            continue
+        symbol = next(iter(guest))
+        if not re.fullmatch(r"_sub_[0-9a-fA-F]+", symbol):
+            continue
+        leaf = by_address.get(int(symbol[5:], 16))
+        if leaf is None:
+            continue
+        counts["references_eligible_leaf"] += 1
+        if "___remill_missing_block" not in undefined:
+            counts["no_fallthrough_helper"] += 1
+            continue
+        name = f"sub_{row['start']:x}"
+        symbols = set(row["defined_symbols"])
+        if "_" + name not in symbols or row["start"] in addresses or symbols & definitions:
+            counts["symbol_collision"] += 1
+            continue
+        body = image_slice(image, mappings, base, row["start"], row["end"])
+        if row["start"] < leaf["start"] + len(leaf["body"]) and leaf["start"] < row["end"]:
+            counts["overlapping_caller_and_callee"] += 1
+            continue
+        return_pc = original_call_path(body, row["start"], leaf)
+        if return_pc is None:
+            counts["outside_bounded_caller_model"] += 1
+            continue
+        proof = evidence.get((row["start"], row["end"]), {})
+        if proof.get("llvm_status") != "verified":
+            counts["not_audited"] += 1
+            continue
+        obj, bitcode = object_dir / row["object"], bitcode_dir / proof["bitcode"]
+        if digest(obj.read_bytes()) != row["object_sha256"] or digest(bitcode.read_bytes()) != proof["artifact_sha256"]:
+            raise ValueError("selected original caller artifact changed")
+        selected.append({"kind": "original_leaf_call", "start": row["start"], "end": row["end"],
+                         "name": name, "body": body, "object": obj, "bitcode": bitcode,
+                         "leaf": leaf, "return_pc": return_pc})
+        definitions.update(symbols)
+        addresses.add(row["start"])
+        if len(selected) == limit:
+            break
+    return selected, dict(counts)
 
 def native_steps(leaves=()):
     decoder = Cs(CS_ARCH_X86, CS_MODE_32)
@@ -371,10 +488,11 @@ def probe_inputs(block, count):
     uc.mem_write(block["start"], block["body"])
     if block["kind"] == "synthetic_call":
         uc.mem_write(CALLEE_PC, CALLEE_BODY)
-    elif block["kind"] == "native_leaf_call":
+    elif block["kind"] in {"native_leaf_call", "original_leaf_call"}:
         leaf = block["leaf"]
-        page = leaf["start"] & ~0xfff
-        uc.mem_map(page, 0x2000)
+        mapped = {block["start"] & ~0xfff, (block["start"] & ~0xfff) + 0x1000}
+        for page in {leaf["start"] & ~0xfff, (leaf["start"] + len(leaf["body"]) - 1) & ~0xfff} - mapped:
+            uc.mem_map(page, 0x1000)
         uc.mem_write(leaf["start"], leaf["body"])
     uc.mem_map(BASE & ~0xfff, 0x1000)
     uc.mem_map(NATIVE_PC, 0x1000)
@@ -386,7 +504,7 @@ def probe_inputs(block, count):
         flags = (flags | ((i & 1) << 4)) & FLAGS
         if block["kind"] == "synthetic":
             values[1], values[2] = BASE + 16 + i % 16, BASE + 128 + i % 16
-        elif block["kind"] in {"synthetic_call", "native_leaf_call"}:
+        elif block["kind"] in {"synthetic_call", "native_leaf_call", "original_leaf_call"}:
             values[4] = BASE + 64 + i % 16
             memory = block.get("leaf", {}).get("memory")
             if memory and memory["base"] != "esp":
@@ -443,12 +561,15 @@ def dispatch_source(blocks):
     if len(names) != len(blocks):
         raise ValueError("duplicate guest entry address")
     lines = [f'extern "C" Memory *{name}(State &, addr_t, Memory *);' for name in names.values()]
+    returns = defaultdict(set)
     for block in blocks:
-        if block.get("kind") == "native_leaf_call":
-            leaf = block["leaf"]["start"]
-            lines += [f'extern "C" Memory *sub_{leaf:x}(State &state, addr_t pc, Memory *memory) {{',
-                      f"    return dispatch_native_leaf(state, pc, memory, {leaf:#x}, {block['start'] + 5:#x});",
-                      "}"]
+        if "leaf" in block:
+            returns[block["leaf"]["start"]].add(block.get("return_pc", block["start"] + 5))
+    for leaf, addresses in sorted(returns.items()):
+        lines += [f'extern "C" Memory *sub_{leaf:x}(State &state, addr_t pc, Memory *memory) {{',
+                  f"    static const addr_t returns[] = {{{', '.join(hex(pc) for pc in sorted(addresses))}}};",
+                  f"    return dispatch_native_leaf(state, pc, memory, {leaf:#x}, returns, sizeof(returns) / sizeof(returns[0]));",
+                  "}"]
     lines += ["", "static Memory *dispatch(State &state, addr_t pc, Memory *memory) {", "    switch (pc) {"]
     lines += [f"    case {pc:#x}: return {name}(state, pc, memory);" for pc, name in sorted(names.items())]
     lines += ["    default: return nullptr;", "    }", "}"]
@@ -464,7 +585,7 @@ def inspect_block(block, dis, nm):
     required = {"___remill_missing_block"}
     if block["kind"] == "synthetic_call":
         required.add("_" + CALLEE_NAME)
-    elif block["kind"] == "native_leaf_call":
+    elif "leaf" in block:
         required.add(f"_sub_{block['leaf']['start']:x}")
     if not required <= set(undefined) <= HELPERS | required:
         raise ValueError(f"unimplemented or missing probe dependency: {undefined}")
@@ -508,7 +629,8 @@ def build_and_run(blocks, args, dis, nm, clang):
     if object_format(shim.read_bytes()) != "COFF-x86":
         raise ValueError("bridge object is not x86 COFF")
     native = directory / "native_steps.rs"
-    native.write_text(native_steps([block["leaf"] for block in blocks if "leaf" in block]), encoding="utf-8")
+    leaves = {block["leaf"]["start"]: block["leaf"] for block in blocks if "leaf" in block}
+    native.write_text(native_steps(leaves.values()), encoding="utf-8")
     run(["rustc", "--edition=2021", "--target", TARGET, "-O",
          ROOT / "tools/remill_bridge_probe.rs", "-C", f"link-arg={shim.resolve()}",
          *[f"-Clink-arg={block['object'].resolve()}" for block in blocks], "-o", binary],
@@ -553,10 +675,11 @@ def main(argv=None):
     parser.add_argument("--clang", type=Path)
     parser.add_argument("--cases", type=int, default=64)
     parser.add_argument("--ir", type=Path, default=Path("target/translation-ir"))
-    parser.add_argument("--native-leaves", type=int, default=8, help="maximum actual native IR callees")
+    parser.add_argument("--native-leaves", type=int, default=8, help="maximum synthetic callers of actual native IR")
+    parser.add_argument("--original-callers", type=int, default=16, help="maximum eligible existing caller artifacts")
     parser.add_argument("--limit", type=int, default=32, help="maximum existing artifacts; 0 selects all eligible")
     args = parser.parse_args(argv)
-    if args.cases < 1 or args.limit < 0 or args.native_leaves < 0:
+    if args.cases < 1 or min(args.limit, args.native_leaves, args.original_callers) < 0:
         parser.error("--cases must be positive and --limit nonnegative")
     started = perf_counter()
     image = (args.installation / "Warframe.exe").read_bytes()
@@ -577,7 +700,12 @@ def main(argv=None):
     call = lift_synthetic(lifter, llc, dis, args.output / "synthetic-call",
                           CALL_PC, CALL_BODY, "synthetic_call")
     existing = choose_existing(image, objects, audit, args.objects.parent, args.bitcode_dir, args.limit)
-    leaves = select_native_leaves(image, objects, args.ir, args.native_leaves) if args.native_leaves else []
+    eligible = select_native_leaves(image, objects, args.ir, None) if args.native_leaves or args.original_callers else []
+    leaves = eligible[:args.native_leaves]
+    originals, caller_counts = choose_original_callers(
+        image, objects, audit, args.objects.parent, args.bitcode_dir, eligible, existing, args.original_callers
+    ) if args.original_callers else ([], {})
+    print(f"Eligible native leaves: {len(eligible)}; selected original callers: {len(originals)}", flush=True)
     leaf_calls = []
     for i, leaf in enumerate(leaves):
         pc = LEAF_CALL_BASE + i * 0x1000
@@ -586,21 +714,28 @@ def main(argv=None):
         lifted = lift_synthetic(lifter, llc, dis, args.output / f"native-leaf-{leaf['start']:x}",
                                 pc, body, "native_leaf_call")
         leaf_calls.append({**lifted, "leaf": leaf})
-    blocks = [synthetic, call, *leaf_calls, *existing]
-    print(f"Linking {len(blocks)} entries ({len(existing)} existing artifacts) in one x86 executable", flush=True)
+    blocks = [synthetic, call, *leaf_calls, *existing, *originals]
+    print(f"Linking {len(blocks)} entries ({len(existing) + len(originals)} existing artifacts) in one x86 executable", flush=True)
     results = build_and_run(blocks, args, dis, nm, clang)
     report = {"status": "bounded_x86_ffi_execution_probe", "target": TARGET,
               "bridge_compiler": str(clang), "bridge_compiler_version": compiler_version,
-              "existing_candidate_found": bool(existing), "existing_artifacts": len(existing), "results": results,
+              "existing_candidate_found": bool(existing), "existing_artifacts": len(existing), "original_callers": len(originals),
+              "eligible_native_leaves": len(eligible), "original_caller_selection": caller_counts,
+              "results": results,
               "elapsed_seconds": round(perf_counter() - started, 3)}
     (args.output / "report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     print(json.dumps({"existing_candidate_found": bool(existing), "existing_artifacts": len(existing),
                       "existing_instruction_bytes": sum(len(block["body"]) for block in existing),
                       "native_callee_cases": results[1]["cases"],
                       "native_callee_passed": results[1]["passed"],
-                      "actual_native_callees": len(leaves),
+                      "eligible_native_leaves": len(eligible),
+                      "actual_native_callees": len({row["native_leaf"] for row in results if row["native_leaf"]}),
                       "actual_native_callee_cases": sum(row["cases"] for row in results if row["native_leaf"]),
                       "actual_native_callee_passed": sum(row["passed"] for row in results if row["native_leaf"]),
+                      "original_callers": len(originals),
+                      "original_caller_selection": caller_counts,
+                      "original_caller_cases": sum(row["cases"] for row in results if row["kind"] == "original_leaf_call"),
+                      "original_caller_passed": sum(row["passed"] for row in results if row["kind"] == "original_leaf_call"),
                       "first_divergences": [{"start": row["start"], "failed": row["failed"],
                                              "first_divergence": row["first_divergence"]}
                                             for row in results if row["failed"]][:3],

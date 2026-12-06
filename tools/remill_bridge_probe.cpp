@@ -33,12 +33,16 @@ extern "C" uint32_t oldframe_native_callee(uint32_t *regs, Memory *memory);
 extern "C" uint32_t oldframe_native_leaf(uint32_t pc, uint32_t *regs, Memory *memory);
 
 static Memory *dispatch_native_leaf(State &state, addr_t pc, Memory *memory,
-                                    addr_t entry, addr_t expected_return) {
+                                    addr_t entry, const addr_t *returns, size_t count) {
     if (pc != entry) std::abort();
     uint32_t regs[8];
     read_gprs(state, regs);
     uint32_t return_pc = oldframe_native_leaf(pc, regs, memory);
-    if (return_pc != expected_return) std::abort();
+    bool known_return = false;
+    for (size_t i = 0; i < count; ++i) {
+        known_return |= return_pc == returns[i];
+    }
+    if (!known_return) std::abort();
     write_gprs(state, regs);
     state.gpr.rip.dword = return_pc;
     return memory;

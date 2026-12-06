@@ -3,7 +3,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from tools.remill_bridge_probe import entry_signature, register_only, native_steps, clang_version, lift_synthetic, dispatch_source, bounded_memory_operand, xmm_words, CALL_PC, CALL_BODY, CALLEE_PC, leaf_function
+from tools.remill_bridge_probe import entry_signature, register_only, native_steps, clang_version, lift_synthetic, dispatch_source, bounded_memory_operand, xmm_words, CALL_PC, CALL_BODY, CALLEE_PC, leaf_function, original_call_path
 
 class RemillBridgeProbeTests(unittest.TestCase):
     def test_entry_signature_requires_ordinary_c_abi(self):
@@ -60,6 +60,25 @@ class RemillBridgeProbeTests(unittest.TestCase):
         self.assertIn("leaf_501000", native_steps([leaf]))
         rows[0][2] = ["rust", "r.eax = 0;"]
         self.assertIsNone(leaf_function(root, blocks, body))
+
+    def test_original_caller_stack_and_leaf_base(self):
+        root = 0x501000
+        target = 0x502000
+        leaf = {"start": target, "cleanup": 4, "memory": {"base": "ecx", "disp": 0}}
+        def call_at(pc):
+            return b"\xe8" + (target - pc - 5).to_bytes(4, "little", signed=True)
+        self.assertEqual(original_call_path(b"\x50" + call_at(root + 1) + b"\x90", root, leaf), root + 6)
+        self.assertIsNone(original_call_path(b"\x59" + call_at(root + 1), root, leaf))
+        self.assertIsNone(original_call_path(b"\x50" * 13 + call_at(root + 13), root, leaf))
+        self.assertIsNone(original_call_path(call_at(root) + b"\xc3", root, leaf))
+
+    def test_native_leaf_wrapper_shared_by_multiple_callers(self):
+        leaf = {"start": 0x502000}
+        blocks = [{"start": 0x501000, "name": "sub_501000", "leaf": leaf, "return_pc": 0x501006},
+                  {"start": 0x503000, "name": "sub_503000", "leaf": leaf, "return_pc": 0x503005}]
+        source = dispatch_source(blocks)
+        self.assertEqual(source.count('Memory *sub_502000('), 1)
+        self.assertIn("0x501006, 0x503005", source)
 
     def test_synthetic_call_target(self):
         self.assertEqual(CALL_BODY[0], 0xe8)
