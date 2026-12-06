@@ -39,7 +39,7 @@ pub fn find_opt() -> Option<PathBuf> {
     None
 }
 
-fn function_name(line: &str) -> Option<(&str, &str)> {
+pub(crate) fn function_name(line: &str) -> Option<(&str, &str)> {
     let line = line.trim_start_matches(' ');
     let (kind, body) = if let Some(body) = line.strip_prefix("define ") { ("define", body) }
         else { ("declare", line.strip_prefix("declare ")?) };

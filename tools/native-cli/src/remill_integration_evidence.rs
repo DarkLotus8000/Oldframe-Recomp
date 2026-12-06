@@ -1,0 +1,352 @@
+//! Guest dispatch and runtime symbol evidence; not execution or ABI verification.
+use crate::{remill_audit::{execute,function_name},winapi_abi::{sdk_lib_dirs,sdk_libraries,path_key,library_name}};
+use serde_json::{json,Value};
+use sha2::{Digest,Sha256};
+use std::{collections::{BTreeMap,BTreeSet},fs,io::{Read,Seek,SeekFrom},
+    path::{Path,PathBuf},process::Command,sync::atomic::{AtomicUsize,Ordering},thread};
+
+type Result<T> = std::result::Result<T,Box<dyn std::error::Error>>;
+type Names = BTreeSet<String>;
+type Evidence = BTreeMap<String,Vec<Value>>;
+
+fn digest(data: &[u8]) -> String { format!("{:x}",Sha256::digest(data)) }
+
+fn read_json(path: &Path) -> Result<Value> { Ok(serde_json::from_slice(&fs::read(path)?)?) }
+
+fn llvm_name(symbol: &str) -> &str { symbol.strip_prefix('_').unwrap_or(symbol) }
+
+fn signature_lines(text: &str,wanted: &Names) -> BTreeMap<String,BTreeSet<String>> {
+    let attributes: BTreeMap<_,_> = text.lines().filter_map(|line| {
+        let (number,value) = line.strip_prefix("attributes #")?.split_once(" = ")?;
+        Some((number,value))
+    }).collect();
+    let mut result = BTreeMap::<String,BTreeSet<String>>::new();
+    for line in text.lines() {
+        let line = line.trim();
+        let Some((_,name)) = function_name(line) else { continue; };
+        let name = name.trim_matches('"');
+        if !wanted.contains(name) { continue; }
+        let line = line.strip_suffix('{').unwrap_or(line).trim_end();
+        let mut expanded = String::new();
+        let mut remaining = line;
+        while let Some(i) = remaining.find('#') {
+            expanded.push_str(&remaining[..i]);
+            let tail = &remaining[i+1..];
+            let length = tail.bytes().take_while(u8::is_ascii_digit).count();
+            if length > 0 && !tail[length..].chars().next().is_some_and(|c| c.is_alphanumeric() || c == '_') {
+                if let Some(value) = attributes.get(&tail[..length]) { expanded.push_str(value); }
+                else { expanded.push_str(&remaining[i..i+1+length]); }
+                remaining = &tail[length..];
+            } else {
+                expanded.push('#');
+                remaining = tail;
+            }
+        }
+        expanded.push_str(remaining);
+        result.entry(name.to_owned()).or_default().insert(expanded);
+    }
+    result
+}
+
+fn signature_samples(audit: &Value,wanted: &Names,limit: usize) -> BTreeMap<String,Names> {
+    let mut selected = BTreeMap::<String,Names>::new();
+    let mut counts = BTreeMap::<String,usize>::new();
+    for row in audit["entries"].as_array().into_iter().flatten() {
+        if row["llvm_status"] != "verified" { continue; }
+        let Some(key) = row["inspection_key"].as_str() else {continue;};
+        let info = &audit["inspections"][key];
+        let names: BTreeSet<_> = ["declared_functions","defined_functions"].into_iter()
+            .flat_map(|field| info[field].as_array().into_iter().flatten().filter_map(Value::as_str)).collect();
+        for name in names {
+            let name = name.trim_matches('"');
+            if !wanted.contains(name) { continue; }
+            let count = counts.entry(name.to_owned()).or_default();
+            if *count < limit {
+                if let Some(path) = row["bitcode"].as_str() {
+                    selected.entry(path.to_owned()).or_default().insert(name.to_owned());
+                    *count += 1;
+                }
+            }
+        }
+    }
+    selected
+}
+
+fn inspect_signatures(dis: &Path,directory: &Path,audit: &Value,wanted: &Names,workers: usize) -> (Evidence,Vec<Value>,usize) {
+    let selected: Vec<_> = signature_samples(audit,wanted,3).into_iter().collect();
+    let expected: BTreeMap<_,_> = audit["entries"].as_array().into_iter().flatten()
+        .filter_map(|row| Some((row["bitcode"].as_str()?,row["artifact_sha256"].as_str()?))).collect();
+    let cursor = AtomicUsize::new(0);
+    let mut rows = thread::scope(|scope| {
+        let mut handles = Vec::new();
+        for _ in 0..workers.max(1).min(selected.len().max(1)) {
+            let (selected,expected,cursor) = (&selected,&expected,&cursor);
+            handles.push(scope.spawn(move || {
+                let mut results = Vec::new();
+                loop {
+                    let i = cursor.fetch_add(1,Ordering::Relaxed);
+                    let Some((relative,names)) = selected.get(i) else {break;};
+                    let path = directory.join(relative);
+                    let result = (|| -> std::result::Result<_,String> {
+                        let data = fs::read(&path).map_err(|e| e.to_string())?;
+                        if expected.get(relative.as_str()).copied() != Some(digest(&data).as_str()) {
+                            return Err("bitcode changed since audit".into());
+                        }
+                        let (success,stdout,stderr) = execute(Command::new(dis).arg(&path).args(["-o","-"])).map_err(|e| e.to_string())?;
+                        if !success {
+                            let text = String::from_utf8_lossy(&stderr);
+                            return Err(text.chars().rev().take(1000).collect::<Vec<_>>().into_iter().rev().collect());
+                        }
+                        Ok(signature_lines(&String::from_utf8_lossy(&stdout),names))
+                    })();
+                    results.push((i,result));
+                }
+                results
+            }));
+        }
+        handles.into_iter().flat_map(|handle| handle.join().unwrap()).collect::<Vec<_>>()
+    });
+    rows.sort_by_key(|(i,_)| *i);
+    let mut signatures = BTreeMap::<String,BTreeMap<String,Vec<String>>>::new();
+    let mut errors = Vec::new();
+    for (i,result) in rows {
+        let relative = &selected[i].0;
+        match result {
+            Ok(result) => for (name,lines) in result {
+                for line in lines { signatures.entry(name.clone()).or_default().entry(line).or_default().push(relative.clone()); }
+            },
+            Err(error) => errors.push(json!({"bitcode":relative,"error":error})),
+        }
+    }
+    let evidence = signatures.into_iter().map(|(name,lines)| (name,lines.into_iter().map(|(line,modules)|
+        json!({"llvm_declaration_or_definition":line,"sample_modules":modules})).collect())).collect();
+    (evidence,errors,selected.len())
+}
+
+fn directory_entries(path: &Path) -> Vec<PathBuf> {
+    fs::read_dir(path).ok().into_iter().flatten().filter_map(|entry| entry.ok().map(|entry| entry.path())).collect()
+}
+
+fn walk(path: &Path,files: &mut Vec<PathBuf>) {
+    if let Ok(entries) = fs::read_dir(path) {
+        for entry in entries.flatten() {
+            if entry.file_type().is_ok_and(|ty| ty.is_dir()) { walk(&entry.path(),files); }
+            else if entry.path().is_file() { files.push(entry.path()); }
+        }
+    }
+}
+
+fn header_evidence(roots: &[PathBuf],names: &Names) -> Result<Evidence> {
+    let mut results = Evidence::new();
+    let mut visited = BTreeSet::new();
+    for root in roots {
+        let mut files = Vec::new();
+        walk(root,&mut files);
+        files.sort_by_key(|path| path_key(path));
+        for path in files {
+            if !path.extension().and_then(|s| s.to_str()).is_some_and(|s|
+                matches!(s.to_ascii_lowercase().as_str(),"h"|"hpp"|"inc"|"c"|"cpp")) { continue; }
+            if !visited.insert(path_key(&path.canonicalize()?)) { continue; }
+            let bytes = fs::read(&path)?;
+            let text = String::from_utf8_lossy(&bytes);
+            let lines: Vec<_> = text.lines().collect();
+            for (i,line) in lines.iter().enumerate() {
+                let words: BTreeSet<_> = line.split(|c: char| !c.is_alphanumeric() && c != '_')
+                    .filter(|word| names.contains(*word)).collect();
+                for word in words {
+                    let rows = results.entry(word.to_owned()).or_default();
+                    if rows.len() < 8 {
+                        rows.push(json!({"path":library_name(&path),"line":i+1,
+                            "excerpt":lines[i.saturating_sub(2)..(i+4).min(lines.len())].join("\n")}));
+                    }
+                }
+            }
+        }
+    }
+    Ok(results)
+}
+
+fn dispatch_worklist(dependencies: &[Value],objects: &Value,ir: &Path) -> Result<Vec<Value>> {
+    let mut wanted = BTreeMap::new();
+    for row in dependencies {
+        if row["availability"] == "not_defined_in_batch" {
+            wanted.insert(row["guest_address"].as_u64().ok_or("missing guest address")?,row);
+        }
+    }
+    let manifest = read_json(&ir.join("manifest.json"))?;
+    let mut by_shard = BTreeMap::<String,BTreeSet<u64>>::new();
+    for &address in wanted.keys() {
+        by_shard.entry(format!("shard_{:04x}.json",address >> 16)).or_default().insert(address);
+    }
+    let mut native = BTreeMap::new();
+    for (name,addresses) in by_shard {
+        let metadata = &manifest["shard_inputs"][&name];
+        if metadata.is_null() {continue;}
+        let data = fs::read(ir.join(&name))?;
+        if metadata["sha256"] != digest(&data) {return Err(format!("IR shard content mismatch: {name}").into());}
+        let shard: Value = serde_json::from_slice(&data)?;
+        for function in shard.as_array().ok_or("invalid IR shard")? {
+            let root = function[0].as_u64().ok_or("invalid function root")?;
+            if !addresses.contains(&root) {continue;}
+            for block in function[2].as_array().ok_or("invalid IR blocks")? {
+                if block[0].as_u64() == Some(root) && block[4][0][0].as_u64() == Some(root) {
+                    native.insert(root,json!({"shard":name,"start":block[0],"end":block[1],"block_status":block[2]}));
+                    break;
+                }
+            }
+        }
+    }
+    let mut remill = BTreeMap::<u64,Vec<Value>>::new();
+    for row in objects["entries"].as_array().ok_or("missing objects")? {
+        let start = row["start"].as_u64().ok_or("invalid object start")?;
+        if matches!(row["status"].as_str(),Some("compiled"|"reused")) && wanted.contains_key(&start) {
+            remill.entry(start).or_default().push(json!({"start":row["start"],"end":row["end"],
+                "object":row["object"],"defined_symbols":row["defined_symbols"]}));
+        }
+    }
+    let mut outside = BTreeMap::<u64,Vec<Value>>::new();
+    for row in read_json(&ir.join("outside_flowchart.json"))?.as_array().ok_or("invalid outside flowchart")? {
+        let address = row["address"].as_u64().ok_or("invalid outside address")?;
+        if wanted.contains_key(&address) {
+            outside.entry(address).or_default().push(json!({"function":row["function"],"status":row["status"]}));
+        }
+    }
+    let mut result = Vec::new();
+    for (address,dependency) in wanted {
+        let providers = remill.remove(&address).unwrap_or_default();
+        let native_entry = native.remove(&address);
+        let isolated = outside.remove(&address).unwrap_or_default();
+        let status = if native_entry.is_some() {"native_ir_entry"} else if !providers.is_empty() {"remill_range_at_entry"}
+            else if !isolated.is_empty() {"isolated_instruction_at_entry"} else {"entry_artifact_not_found"};
+        result.push(json!({"address":address,"symbol":dependency["symbol"],"referencing_objects":dependency["referencing_objects"],
+            "target_kind":dependency["target_kind"],"status":status,"native_ir":native_entry,"remill_objects":providers,"outside_flowchart":isolated}));
+    }
+    result.sort_by_key(|r| (std::cmp::Reverse(r["referencing_objects"].as_u64().unwrap_or_default()),r["address"].as_u64().unwrap()));
+    Ok(result)
+}
+
+fn archive_symbols(path: &Path,wanted: &Names) -> Result<Names> {
+    let mut matches = Names::new();
+    let mut stream = fs::File::open(path)?;
+    let mut magic = [0;8];
+    if stream.read_exact(&mut magic).is_err() || &magic != b"!<arch>\n" {return Ok(matches);}
+    let mut header = [0;60];
+    if stream.read_exact(&mut header).is_err() || std::str::from_utf8(&header[..16])?.trim() != "/" || &header[58..] != b"\x60\n" {
+        return Ok(matches);
+    }
+    let size: usize = std::str::from_utf8(&header[48..58])?.trim().parse()?;
+    if size < 4 || size as u64 > stream.metadata()?.len().saturating_sub(68) {return Err("invalid archive linker member size".into());}
+    let mut body = vec![0;size];
+    stream.read_exact(&mut body)?;
+    let count = u32::from_be_bytes(body[..4].try_into().unwrap()) as usize;
+    if count > (size-4)/4 {return Err("invalid archive linker symbol count".into());}
+    let names: Vec<_> = body[4+4*count..].splitn(count+1,|&b| b == 0).collect();
+    if names.len() <= count {return Err("truncated archive linker names".into());}
+    for (i,raw) in names[..count].iter().enumerate() {
+        let name: String = raw.iter().map(|&b| if b.is_ascii() {char::from(b)} else {'\u{fffd}'}).collect();
+        if !wanted.contains(&name) {continue;}
+        let offset = u32::from_be_bytes(body[4+i*4..8+i*4].try_into().unwrap());
+        stream.seek(SeekFrom::Start(u64::from(offset)))?;
+        if stream.read_exact(&mut header).is_err() || &header[58..] != b"\x60\n" {continue;}
+        let mut obj = [0;8];
+        if stream.read_exact(&mut obj).is_err() {continue;}
+        let offset = if obj.starts_with(b"\0\0\xff\xff") {6} else {0};
+        if u16::from_le_bytes(obj[offset..offset+2].try_into().unwrap()) == 0x14c {matches.insert(name);}
+    }
+    Ok(matches)
+}
+
+pub fn library_paths(extra_dirs: &[PathBuf],extra_files: &[PathBuf],dis: &Path) -> Result<Vec<PathBuf>> {
+    let mut dirs = sdk_lib_dirs();
+    dirs.extend_from_slice(extra_dirs);
+    for version in directory_entries(Path::new(r"D:\Windows Kits\10\Lib")) {
+        dirs.extend([version.join("um/x86"),version.join("ucrt/x86")]);
+    }
+    if let Some(path) = std::env::var_os("VCToolsInstallDir").filter(|s| !s.is_empty()) {
+        dirs.push(PathBuf::from(path).join("lib/x86"));
+    }
+    for (variable,default) in [("ProgramFiles",r"C:\Program Files"),("ProgramFiles(x86)",r"C:\Program Files (x86)")] {
+        let root = PathBuf::from(std::env::var_os(variable).unwrap_or_else(|| default.into())).join("Microsoft Visual Studio");
+        for version in directory_entries(&root) {
+            for edition in directory_entries(&version) {
+                for tools in directory_entries(&edition.join("VC/Tools/MSVC")) {dirs.push(tools.join("lib/x86"));}
+            }
+        }
+    }
+    let mut extra = extra_files.to_vec();
+    if let Some(root) = dis.parent().and_then(Path::parent) {
+        for version in directory_entries(&root.join("lib/clang")) {
+            for library in directory_entries(&version.join("lib/windows")) {
+                let name = library.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+                if name.contains("i386") && name.ends_with(".lib") {extra.push(library);}
+            }
+        }
+    }
+    Ok(sdk_libraries(&dirs,&extra)?.into_iter().filter(|p| p.is_file()).collect())
+}
+
+pub fn report(dependencies: &Value,objects: &Value,audit: &Value,bitcode: &Path,ir: &Path,dis: &Path,
+              remill_root: &Path,libraries: &[PathBuf],workers: usize) -> Result<Value> {
+    let categories = dependencies["categories"].as_object().ok_or("missing dependency categories")?;
+    let mut helpers = Names::new();
+    let mut other = Names::new();
+    for (category,rows) in categories {
+        if category == "guest_address" {continue;}
+        for row in rows.as_array().ok_or("invalid dependency category")? {
+            if row["availability"] != "not_defined_in_batch" {continue;}
+            let symbol = row["symbol"].as_str().ok_or("missing symbol")?.to_owned();
+            if category.starts_with("remill_") {helpers.insert(symbol);} else {other.insert(symbol);}
+        }
+    }
+    let names = helpers.union(&other).map(|s| llvm_name(s).to_owned()).collect();
+    let (signatures,errors,sampled) = inspect_signatures(dis,bitcode,audit,&names,workers);
+    let roots: Vec<_> = ["include","install/include","lib/Arch/Runtime","lib/Arch/X86/Runtime"]
+        .into_iter().map(|p| remill_root.join(p)).collect();
+    let headers = header_evidence(&roots,&helpers.iter().map(|s| llvm_name(s).to_owned()).collect())?;
+    let dispatch = dispatch_worklist(dependencies["categories"]["guest_address"].as_array().map(Vec::as_slice).unwrap_or_default(),objects,ir)?;
+    let mut providers = BTreeMap::<String,Vec<String>>::new();
+    let mut library_errors = Vec::new();
+    for library in libraries {
+        match archive_symbols(library,&other) {
+            Ok(symbols) => for symbol in symbols {providers.entry(symbol).or_default().push(library_name(library));},
+            Err(error) => library_errors.push(json!({"library":library_name(library),"error":error.to_string()})),
+        }
+    }
+    let runtime: Vec<_> = helpers.union(&other).map(|symbol| json!({"symbol":symbol,
+        "llvm_samples":signatures.get(llvm_name(symbol)).map(Vec::as_slice).unwrap_or_default(),
+        "remill_source_evidence":headers.get(llvm_name(symbol)).map(Vec::as_slice).unwrap_or_default(),
+        "x86_library_candidates":providers.get(symbol).map(Vec::as_slice).unwrap_or_default()})).collect();
+    let mut entry_counts = BTreeMap::<&str,usize>::new();
+    for row in &dispatch {*entry_counts.entry(row["status"].as_str().unwrap()).or_default() += 1;}
+    Ok(json!({"executable_sha256":dependencies["executable_sha256"],"status":"integration_evidence_not_verified_abi_or_dispatch",
+        "summary":{"guest_dispatch_targets":dispatch.len(),"guest_entry_artifacts":entry_counts,"remill_helpers":helpers.len(),
+            "other_runtime_symbols":other.len(),"sampled_llvm_modules":sampled,"llvm_sample_errors":errors.len(),
+            "helpers_with_llvm_signatures":helpers.iter().filter(|s| signatures.contains_key(llvm_name(s))).count(),
+            "helpers_with_source_evidence":helpers.iter().filter(|s| headers.contains_key(llvm_name(s))).count(),
+            "other_symbols_with_x86_library_candidates":providers.len(),
+            "other_symbols_without_library_candidates":other.iter().filter(|s| !providers.contains_key(*s)).collect::<Vec<_>>(),
+            "x86_libraries_scanned":libraries.len(),"library_scan_errors":library_errors.len()},
+        "runtime_symbols":runtime,"guest_dispatch":dispatch,"llvm_sample_errors":errors,"library_scan_errors":library_errors}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn signatures_expand_module_local_attributes() {
+        let text = "declare i32 @__remill_read_memory_32(ptr, i32) #3\nattributes #3 = { nounwind }\n";
+        let wanted = Names::from(["__remill_read_memory_32".into()]);
+        let lines = signature_lines(text,&wanted);
+        assert_eq!(lines["__remill_read_memory_32"],Names::from(["declare i32 @__remill_read_memory_32(ptr, i32) { nounwind }".into()]));
+        assert!(signature_lines(text,&Names::new()).is_empty());
+    }
+
+    #[test]
+    fn sample_limit_uses_existing_audit_evidence() {
+        let audit = json!({"entries":(0..5).map(|i| json!({"llvm_status":"verified","inspection_key":"a","bitcode":format!("{i}.bc")})).collect::<Vec<_>>(),
+            "inspections":{"a":{"declared_functions":["helper"],"defined_functions":[]}}});
+        let selected = signature_samples(&audit,&Names::from(["helper".into()]),2);
+        assert_eq!(selected.keys().map(String::as_str).collect::<Vec<_>>(),vec!["0.bc","1.bc"]);
+    }
+}

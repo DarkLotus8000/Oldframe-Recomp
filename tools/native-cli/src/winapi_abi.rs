@@ -87,7 +87,7 @@ pub fn sdk_lib_dirs() -> Vec<PathBuf> {
     ["um/x86", "ucrt/x86"].into_iter().map(|name| version.join(name)).filter(|path| path.is_dir()).collect()
 }
 
-fn path_key(path: &Path) -> Vec<String> {
+pub(crate) fn path_key(path: &Path) -> Vec<String> {
     path.components().map(|part| {
         let name = part.as_os_str().to_string_lossy();
         if cfg!(windows) { name.to_lowercase() } else { name.into_owned() }
@@ -110,7 +110,7 @@ pub fn sdk_libraries(dirs: &[PathBuf], extra: &[PathBuf]) -> Result<Vec<PathBuf>
     Ok(paths.into_values().collect())
 }
 
-fn library_name(path: &Path) -> String {
+pub(crate) fn library_name(path: &Path) -> String {
     // Match pathlib's normalized Windows path spelling, including separators.
     let normalized: PathBuf = path.components().collect();
     let text = normalized.to_string_lossy();
