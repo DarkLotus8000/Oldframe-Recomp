@@ -226,8 +226,8 @@ def translate(insn):
         return [f"let pushed = {value(insn, operands[0])};",
                 "r.esp = r.esp.wrapping_sub(4);", "m.write32(r.esp, pushed);"]
     if op == "pop":
-        return [store(insn, operands[0], "m.read32(r.esp)"),
-                "r.esp = r.esp.wrapping_add(4);"]
+        return ["let popped = m.read32(r.esp);", "r.esp = r.esp.wrapping_add(4);",
+                store(insn, operands[0], "popped")]
     if op == "cmovae":
         assignment = store(insn, operands[0], value(insn, operands[1]))
         return [f"if !r.carry {{ {assignment} }}"]

@@ -117,5 +117,20 @@ class NativeIrProbeTests(unittest.TestCase):
             failures, _ = run_probe([wrong], inputs, Path(directory), memory=True)
         self.assertIn("memory", failures[0]["first_divergence"]["differences"])
 
+    @unittest.skipUnless(shutil.which("rustc") and importlib.util.find_spec("unicorn"),
+                         "requires rustc and Unicorn")
+    def test_stack_pointer_aliasing(self):
+        decoder = Cs(CS_ARCH_X86, CS_MODE_32)
+        decoder.detail = True
+        cases = []
+        # PUSH ESP, POP ESP, PUSH [ESP], POP [ESP], POP [ESP+4], POP [ESP-4].
+        for body in ("54", "5c", "ff3424", "8f0424", "8f442404", "8f4424fc"):
+            insn = next(decoder.disasm(bytes.fromhex(body), 0x401000))
+            cases.append({"address": insn.address, "bytes": body, "mnemonic": insn.mnemonic,
+                          "form": insn.mnemonic, "lines": translate(insn), "memory": memory_operand(insn)})
+        with TemporaryDirectory() as directory:
+            failures, _ = run_probe(cases, list(test_inputs(64, 81)), Path(directory), memory=True)
+        self.assertEqual(failures, [], msg=str(failures[:1]))
+
 if __name__ == "__main__":
     unittest.main()

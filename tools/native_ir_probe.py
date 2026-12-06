@@ -107,7 +107,9 @@ def select_cases(image, ir, limit, per_form, group="integer"):
     decoder = Cs(CS_ARCH_X86, CS_MODE_32)
     decoder.detail = True
     manifest = json.loads((ir / "manifest.json").read_text(encoding="utf-8"))
-    mnemonics = SHIFT_OPS if group == "shifts" else MEMORY_OPS if group == "memory" else SAFE_OPS
+    mnemonics = {"integer": SAFE_OPS, "shifts": SHIFT_OPS, "memory": MEMORY_OPS,
+                 "stack": STACK_OPS}[group]
+    memory = group in ("memory", "stack")
     examined = set()
     forms = Counter()
     cases = []
@@ -121,7 +123,7 @@ def select_cases(image, ir, limit, per_form, group="integer"):
                     if operation[0] != "rust":
                         continue
                     lines = operation[1:]
-                    if any("xmm" in line or "x87_" in line or (group != "memory" and "m." in line) for line in lines):
+                    if any("xmm" in line or "x87_" in line or (not memory and "m." in line) for line in lines):
                         continue
                     rva = address - base
                     body = next((image[offset + rva - start:offset + rva - start + size]
@@ -133,7 +135,7 @@ def select_cases(image, ir, limit, per_form, group="integer"):
                     insn = next(decoder.disasm(body, address, count=1), None)
                     if insn is None or insn.size != size or insn.mnemonic not in mnemonics:
                         continue
-                    allowed = (X86_OP_REG, X86_OP_IMM, X86_OP_MEM) if group == "memory" else (X86_OP_REG, X86_OP_IMM)
+                    allowed = (X86_OP_REG, X86_OP_IMM, X86_OP_MEM) if memory else (X86_OP_REG, X86_OP_IMM)
                     if any(arg.type not in allowed
                            or arg.type == X86_OP_REG and insn.reg_name(arg.reg) not in GPR_NAMES
                            for arg in insn.operands):
@@ -142,7 +144,7 @@ def select_cases(image, ir, limit, per_form, group="integer"):
                         {X86_OP_REG: "reg", X86_OP_IMM: "imm", X86_OP_MEM: "mem"}[arg.type] + str(arg.size * 8)
                         for arg in insn.operands)
                     extra = {}
-                    if group == "memory":
+                    if memory:
                         spec = memory_operand(insn)
                         if spec is None:
                             continue
@@ -340,7 +342,7 @@ def main(argv=None):
     parser.add_argument("--ir", type=Path, default=Path("target/translation-ir"))
     parser.add_argument("--analysis-index", type=Path, default=Path("target/ida-analysis.json"))
     parser.add_argument("--output", type=Path)
-    parser.add_argument("--group", choices=("integer", "shifts", "memory"), default="integer")
+    parser.add_argument("--group", choices=("integer", "shifts", "memory", "stack"), default="integer")
     parser.add_argument("--limit", type=int, default=256)
     parser.add_argument("--per-form", type=int, default=4)
     parser.add_argument("--cases", type=int, default=40)
@@ -358,7 +360,8 @@ def main(argv=None):
     if not cases:
         parser.error("no eligible integer IR instructions")
     inputs = list((shift_inputs if args.group == "shifts" else test_inputs)(args.cases, args.seed))
-    failures, forms = run_probe(cases, inputs, args.output, args.group == "memory")
+    memory = args.group in ("memory", "stack")
+    failures, forms = run_probe(cases, inputs, args.output, memory)
     total = len(cases) * len(inputs)
     failed = sum(row["failed_cases"] for row in failures)
     summary = {"selected_instruction_addresses": len(cases), "instruction_forms": len(forms),
@@ -367,8 +370,8 @@ def main(argv=None):
                "failing_forms": {form: stats for form, stats in forms.items() if stats["failed_cases"]}}
     payload = {"status": "bounded_native_ir_differential_probe", "executable_sha256": sha,
                "group": args.group, "seed": args.seed, "modeled_flags": FLAGS, "register_order": REGISTERS,
-               "memory_base": MEMORY_BASE if args.group == "memory" else None,
-               "memory_size": MEMORY_SIZE if args.group == "memory" else 0,
+               "memory_base": MEMORY_BASE if memory else None,
+               "memory_size": MEMORY_SIZE if memory else 0,
                "summary": summary, "forms": forms, "selected_addresses": [row["address"] for row in cases],
                "divergences": failures}
     (args.output / "report.json").write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
