@@ -11,8 +11,8 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
     let mut args=env::args_os().skip(1);
     let installation=PathBuf::from(args.next().ok_or("missing installation directory")?);
     let mut index=PathBuf::from("target/ida-analysis.json");
-    let mut cache=PathBuf::from("target/bulk-translation-cache-rust.json");
-    let mut report=PathBuf::from("target/bulk-translation-report-rust.json");
+    let mut cache=PathBuf::from("target/bulk-translation-cache.json");
+    let mut report=PathBuf::from("target/bulk-translation-report.json");
     let mut compare_cache=None;
     let mut compare_report=None;
     let mut workers=std::thread::available_parallelism().map_or(1,usize::from).min(12);

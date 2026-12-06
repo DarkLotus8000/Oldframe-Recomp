@@ -20,7 +20,7 @@ from lift import pe_sections, translate  # noqa: E402
 from startup_lift import translate as startup_translate  # noqa: E402
 from tools.native_ir_probe import REGISTERS, GPR_NAMES, XMM_REGISTERS, xmm_inputs, test_inputs  # noqa: E402
 from tools.remill_tools import external_symbols, find_tool, object_format  # noqa: E402
-from tools.remill_frontier import image_slice  # noqa: E402
+from lift import image_slice  # noqa: E402
 from tools.remill_symbols import guest_address, symbol_category  # noqa: E402
 
 TARGET = "i686-pc-windows-msvc"

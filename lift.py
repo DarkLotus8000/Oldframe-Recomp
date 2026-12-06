@@ -78,6 +78,17 @@ CONDITIONS = {
 }
 TERMINATORS = {*CONDITIONS, "call", "int3", "jmp", "ret"}
 
+def image_slice(image, mappings, image_base, start, end):
+    if end <= start:
+        return None
+    start_rva, end_rva = start - image_base, end - image_base
+    for rva, size, offset in mappings:
+        if rva <= start_rva and end_rva <= rva + size:
+            begin = offset + start_rva - rva
+            if begin + end - start <= len(image):
+                return image[begin:begin + end - start]
+    return None
+
 def pe_sections(image):
     """Read the preferred image base and the PE32 section mappings."""
     pe = unpack_from("<I", image, 0x3C)[0]

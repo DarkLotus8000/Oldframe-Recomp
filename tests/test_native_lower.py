@@ -7,7 +7,29 @@ from capstone import Cs, CS_ARCH_X86, CS_MODE_32
 from tools.native_lower import as_ir, classify_batch, decode_address_deltas, lower_batch
 from analysis_index import decode_address_deltas as reference_deltas
 from tools.export_ida_analysis import encode_address_deltas
-from tools.generate_translation_ir import lower_instruction
+import lift
+from startup_lift import translate
+from capstone.x86 import X86_OP_IMM, X86_OP_MEM
+
+_IMPORT_SLOTS = set()
+
+def lower_instruction(instruction):
+    """Return compact generated IR while keeping unresolved exits explicit."""
+    operands = instruction.operands
+    if instruction.mnemonic == "ret":
+        return ["ret", operands[0].imm if operands else 0]
+    if instruction.mnemonic == "int3":
+        return ["trap", "int3"]
+    if instruction.mnemonic in {"call", "jmp", *lift.CONDITIONS}:
+        if len(operands) == 1 and operands[0].type == X86_OP_IMM:
+            return [instruction.mnemonic, operands[0].imm]
+        if (instruction.mnemonic in {"call", "jmp"} and len(operands) == 1
+                and operands[0].type == X86_OP_MEM and not operands[0].mem.base
+                and not operands[0].mem.index and not operands[0].mem.segment
+                and operands[0].mem.disp & 0xffffffff in _IMPORT_SLOTS):
+            return ["import", instruction.mnemonic, operands[0].mem.disp & 0xffffffff]
+        return ["unresolved", instruction.mnemonic, instruction.op_str]
+    return ["rust", *translate(instruction)]
 
 class NativeLowerTests(unittest.TestCase):
     def test_exact_native_lowering_matches_reference(self):
@@ -250,7 +272,7 @@ class NativeLowerTests(unittest.TestCase):
                 kinds = classify_batch(body, 0x400000, [(0x1000, len(body), 0)],
                                        [0x401000], slots)
                 self.assertEqual(kinds, bytes([row.kind]))
-                with patch("tools.generate_translation_ir._IMPORT_SLOTS", set(slots)):
+                with patch(__name__ + "._IMPORT_SLOTS", set(slots)):
                     if slots and instruction.mnemonic not in ("call", "jmp"):
                         self.assertEqual(row.kind, 0, body.hex())
                     elif not slots and body[:2] in (b"\xff\x15", b"\xff\x25"):

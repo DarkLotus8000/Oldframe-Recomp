@@ -11,8 +11,8 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
     let mut args=env::args_os().skip(1);
     let installation=PathBuf::from(args.next().ok_or("missing installation directory")?);
     let mut index=PathBuf::from("target/ida-analysis.json");
-    let mut cache=PathBuf::from("target/bulk-translation-cache-rust.json");
-    let mut output=PathBuf::from("target/translation-ir-rust");
+    let mut cache=PathBuf::from("target/bulk-translation-cache.json");
+    let mut output=PathBuf::from("target/translation-ir");
     let mut remill=PathBuf::from("target/remill-frontier/manifest.json");
     let mut donor=PathBuf::from("target/cross-version-matches.json");
     let mut winapi=PathBuf::from("target/winapi-bindings.json");

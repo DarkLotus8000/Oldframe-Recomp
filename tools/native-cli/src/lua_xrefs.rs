@@ -196,4 +196,16 @@ mod tests {
         calls[0]["file_offsets"] = json!([0x221]);
         assert!(locate(&image,&index,&calls).is_err());
     }
+
+    #[test]
+    fn pointer_scan_checks_all_byte_alignments_and_large_hit_sets() {
+        let mut body = vec![0;5003];
+        body.extend([0x12,0x34,0x56,0x78]);
+        let section = FileSection {start:0x1000,raw:0,size:body.len(),body:&body,executable:false};
+        let targets = Targets::from([(0,BTreeSet::new()),(0x78563412,BTreeSet::new())]);
+        let hits = pointer_locations(&[section],&targets);
+        assert_eq!(hits.len(),5001);
+        assert_eq!(hits[&(0x1000+5003)],0x78563412);
+        assert_eq!(hits[&0x1001],0);
+    }
 }

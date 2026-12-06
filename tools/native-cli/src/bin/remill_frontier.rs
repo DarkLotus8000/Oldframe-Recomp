@@ -40,7 +40,7 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
     let coverage:Value=serde_json::from_slice(&fs::read(coverage)?)?;
     let tool=Sha256::digest(fs::read(&remill)?);
     let key=remill_frontier::selection_key(&index_bytes,&cache_bytes,&coverage,&image,&tool,limit);
-    let manifest=manifest.unwrap_or_else(|| output.join("manifest-rust.json"));
+    let manifest=manifest.unwrap_or_else(|| output.join("manifest.json"));
     let previous:Value=fs::read(&manifest).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     let reused=remill_frontier::reusable(&previous,&key,&output);
     let mut report=if reused {previous} else {
