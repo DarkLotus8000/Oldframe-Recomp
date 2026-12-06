@@ -240,4 +240,18 @@ mod tests {
         assert!(unique_candidates(&[candidate(1, "a"), candidate(3, "c")], &[candidate(2, "b")], &donor).is_empty());
         assert!(unique_candidates(&[candidate(1, "a")], &[candidate(2, "b"), candidate(2, "b")], &donor).is_empty());
     }
+
+    #[test]
+    fn constant_changes_and_internal_targets_are_not_normalized() {
+        let mut decoder = Decoder::new().unwrap();
+        let body = [0xe8,0,1,0,0,0xb8,1,0,0,0,0xc3];
+        let get = |body: &[u8], decoder: &mut Decoder| fingerprint(body,0x401000,3,None,decoder).unwrap().1.unwrap().normalized_sha256;
+        let expected = get(&body,&mut decoder);
+        let mut other = body;
+        other[2] = 2;
+        assert_eq!(expected,get(&other,&mut decoder));
+        other[6] = 2;
+        assert_ne!(expected,get(&other,&mut decoder));
+        assert_eq!(fingerprint(&[0xe8,0,0,0,0,0x90,0xc3],0x401000,3,None,&mut decoder).unwrap().0,"no_external_rel32");
+    }
 }

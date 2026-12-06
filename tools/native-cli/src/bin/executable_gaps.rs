@@ -7,7 +7,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = env::args_os().skip(1);
     let installation = PathBuf::from(args.next().ok_or("usage: oldframe-executable-gaps INSTALLATION [--analysis-index PATH] [--output PATH] [--compare PATH]")?);
     let mut index_path = PathBuf::from("target/ida-analysis.json");
-    let mut output = PathBuf::from("target/executable-gaps-rust.json");
+    let mut output = PathBuf::from("target/executable-gaps.json");
     let mut compare = None;
     while let Some(flag) = args.next() {
         let value = args.next().ok_or("missing option value")?;

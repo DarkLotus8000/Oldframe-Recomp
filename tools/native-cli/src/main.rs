@@ -6,7 +6,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = env::args_os().skip(1);
     let installation = PathBuf::from(args.next().ok_or("usage: oldframe-index-coverage INSTALLATION [--analysis-index PATH] [--output PATH] [--compare PATH]")?);
     let mut index_path = PathBuf::from("target/ida-analysis.json");
-    let mut output = PathBuf::from("target/index-coverage-rust.json");
+    let mut output = PathBuf::from("target/index-coverage.json");
     let mut compare = None;
     while let Some(flag) = args.next() {
         match flag.to_str() {

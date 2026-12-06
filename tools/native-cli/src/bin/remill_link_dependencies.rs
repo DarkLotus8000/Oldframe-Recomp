@@ -9,7 +9,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut objects = PathBuf::from("target/remill-objects/manifest.json");
     let mut index_path = PathBuf::from("target/ida-analysis.json");
     let mut bindings = PathBuf::from("target/winapi-bindings.json");
-    let mut output = PathBuf::from("target/remill-link-dependencies-rust.json");
+    let mut output = PathBuf::from("target/remill-link-dependencies.json");
     let mut compare = None;
     while let Some(flag) = args.next() {
         let value = args.next().ok_or("missing option value")?;

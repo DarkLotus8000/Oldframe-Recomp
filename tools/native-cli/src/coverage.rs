@@ -222,4 +222,21 @@ mod tests {
         assert_eq!(report["call_targets"][0], json!({"address": 40, "referencing_functions": 2, "category": "not_indexed", "caller_samples": [10, 20]}));
         assert_eq!(report["indirect_target_evidence"], json!([{"address": 12, "targets": [20, 30]}]));
     }
+
+    #[test]
+    fn duplicate_instruction_instances_are_not_unique_addresses() {
+        let index: Index = serde_json::from_value(json!({"executable_sha256": "fixture", "functions": [
+            {"start": 10, "instruction_deltas": STANDARD.encode([0,2,2]), "basic_blocks": [[0,3,[]]],
+             "direct_callees": [20,12,30,40], "indirect_sites": [{"address":12,"resolved_targets":[20]}]},
+            {"start": 20, "instruction_deltas": STANDARD.encode([0,15]), "basic_blocks": [[0,1,[]]],
+             "direct_callees": [40], "indirect_sites": [{"address":12,"resolved_targets":[30]},{"address":20,"resolved_targets":[]}]}
+        ]})).unwrap();
+        let report = coverage(&index, &BTreeSet::from([30])).unwrap();
+        assert_eq!(report["indexed_instruction_instances"],5);
+        assert_eq!(report["unique_indexed_instruction_addresses"],4);
+        assert_eq!(report["duplicate_instruction_instances"],1);
+        assert_eq!(report["unique_indirect_sites"],2);
+        assert_eq!(report["indirect_sites_with_indexed_target_evidence"],1);
+        assert_eq!(report["indirect_target_candidate_categories"],json!({"function_entry":1,"import_slot":1}));
+    }
 }
