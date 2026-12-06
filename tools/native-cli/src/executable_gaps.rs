@@ -72,7 +72,7 @@ impl Decoder {
             Ok(Some(Instruction {
                 mnemonic:CStr::from_ptr(row.mnemonic.as_ptr()).to_string_lossy().into_owned(),
                 operands_text:CStr::from_ptr(row.op_str.as_ptr()).to_string_lossy().into_owned(),
-                size:usize::from(row.size),operands,
+                size:usize::from(row.size),prefix:x86.prefix,address_size:x86.addr_size,operands,
             }))
         }
     }

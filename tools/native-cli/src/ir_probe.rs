@@ -1,0 +1,185 @@
+//! Select exact, bounded original instructions from verified IR shard contents.
+use crate::{executable_gaps::Decoder,pe::FileMappings,semantic::{Instruction,OperandKind}};
+use serde_json::{json,Value};
+use sha2::{Digest,Sha256};
+use std::{collections::{BTreeMap,HashSet},fs,path::Path};
+
+type Result<T> = std::result::Result<T,Box<dyn std::error::Error>>;
+
+pub const REGISTERS:[&str;8]=["eax","ecx","edx","ebx","esp","ebp","esi","edi"];
+pub const XMM_REGISTERS:[&str;8]=["xmm0","xmm1","xmm2","xmm3","xmm4","xmm5","xmm6","xmm7"];
+pub const FLAGS:[(&str,u32);6]=[("carry",1),("parity",4),("zero",0x40),("sign",0x80),("direction",0x400),("overflow",0x800)];
+pub const MODELED_FLAGS:u32=0xcc5;
+pub const MEMORY_BASE:u32=0x20800;
+pub const MEMORY_SIZE:usize=256;
+
+fn integer(op:&str)->bool {
+    matches!(op,"mov"|"movzx"|"movsx"|"not"|"cdq"|"cld"|"std"|"nop"|"add"|"sub"|"cmp"|
+        "inc"|"dec"|"neg"|"adc"|"sbb"|"and"|"or"|"xor"|"test"|"imul"|"setb"|"setne"|"sete"|"cmovae")
+}
+pub(crate) fn shift(op:&str)->bool {matches!(op,"shl"|"shr"|"sar"|"shld"|"shrd")}
+fn stack(op:&str)->bool {matches!(op,"push"|"pop"|"leave")}
+fn vector(op:&str)->bool {
+    matches!(op,"movaps"|"movups"|"movdqa"|"movq"|"movss"|"movsd"|"movlpd"|"pxor"|"xorps"|"xorpd"|"andps"|"shufps"|"unpcklps")
+}
+fn gpr(name:&str)->bool {
+    REGISTERS.contains(&name) || matches!(name,"ax"|"cx"|"dx"|"bx"|"sp"|"bp"|"si"|"di"|"al"|"cl"|"dl"|"bl"|"ah"|"ch"|"dh"|"bh")
+}
+
+pub fn valid_group(group:&str)->bool {matches!(group,"integer"|"shifts"|"memory"|"stack"|"sse")}
+pub fn has_memory(group:&str)->bool {matches!(group,"memory"|"stack"|"sse")}
+
+fn memory_operand(insn:&Instruction,simd:bool)->Option<Value> {
+    let operands:Vec<_>=insn.operands.iter().filter(|arg|matches!(arg.kind,OperandKind::Memory{..})).collect();
+    let stack=stack(&insn.mnemonic);
+    if stack {
+        if insn.prefix.contains(&0x66) || insn.operands.iter().any(|arg|arg.size!=4) {return None;}
+    } else if operands.len()!=1 && !(simd && operands.is_empty()) {return None;}
+    if operands.is_empty() {return Some(json!({"stack":stack}));}
+    if operands.len()!=1 || !(if simd {matches!(operands[0].size,4|8|16)} else {matches!(operands[0].size,1|2|4)}) {return None;}
+    let OperandKind::Memory{segment,base,index,scale,disp}=&operands[0].kind else {return None;};
+    if !segment.is_empty() || (base.is_empty() && index.is_empty()) || insn.address_size!=4 {return None;}
+    if [base,index].iter().any(|name|!name.is_empty() && !REGISTERS.contains(&name.as_str())) {return None;}
+    if simd && (base.is_empty() || base==index) {return None;}
+    if stack && (index=="esp" || (base=="esp" && (!index.is_empty() || disp.unsigned_abs()>32))) {return None;}
+    Some(json!({"base":(!base.is_empty()).then_some(base),"index":(!index.is_empty()).then_some(index),
+        "scale":scale,"disp":disp,"stack":stack,"aligned":simd}))
+}
+
+fn shift_count(insn:&Instruction)->Option<Value> {
+    match &insn.operands.last()?.kind {
+        OperandKind::Immediate(v)=>Some(json!(v&31)),
+        OperandKind::Register(name) if name=="cl"=>Some(json!("cl")),
+        _=>None,
+    }
+}
+
+fn hex(body:&[u8])->String {
+    use std::fmt::Write;
+    let mut result=String::with_capacity(body.len()*2);
+    for byte in body {write!(result,"{byte:02x}").unwrap();}
+    result
+}
+
+fn candidate(insn:&Instruction,address:u64,body:&[u8],lines:&[Value],group:&str)->Option<Value> {
+    let op=insn.mnemonic.as_str();
+    let simd=group=="sse";
+    let memory=has_memory(group);
+    if !match group {
+        "integer"=>integer(op),"shifts"=>shift(op),"memory"=>integer(op)||shift(op)||stack(op)||op=="lea",
+        "stack"=>stack(op),"sse"=>vector(op),_=>false,
+    } {return None;}
+    let mut registers=Vec::new();
+    let mut forms=Vec::new();
+    for operand in &insn.operands {
+        let kind=match &operand.kind {
+            OperandKind::Register(name)=>{
+                if !gpr(name) && !(simd && XMM_REGISTERS.contains(&name.as_str())) {return None;}
+                registers.push(name.as_str());
+                "reg"
+            }
+            OperandKind::Immediate(_)=>"imm",
+            OperandKind::Memory{..} if memory=>"mem",
+            _=>return None,
+        };
+        forms.push(format!("{kind}{}",u16::from(operand.size)*8));
+    }
+    if simd && !registers.iter().any(|name|XMM_REGISTERS.contains(name)) {return None;}
+    let mut form=format!("{op} {}",forms.join(","));
+    let mut row=json!({"address":address,"bytes":hex(body),"mnemonic":op,"operands":insn.operands_text,"lines":lines});
+    if memory {
+        let spec=memory_operand(insn,simd)?;
+        let base=spec["base"].as_str();
+        let index=spec["index"].as_str();
+        form.push_str(match (base,index) {
+            (Some(_),Some(_))=>" base+index",(Some(_),None)=>" base",(None,Some(_))=>" index",_=>" implicit",
+        });
+        if op=="pop" && insn.operands_text=="esp" {form.push_str(" esp");}
+        if spec["stack"]==true && base==Some("esp") {form.push_str(" esp-base");}
+        row["memory"]=spec;
+        if simd {row["sse"]=json!(true);}
+    }
+    if shift(op) {
+        if insn.operands.first()?.size!=4 {return None;}
+        let count=shift_count(insn)?;
+        form.push_str(" count=");
+        form.push_str(if count=="cl" {"cl"} else if count==0 {"0"} else if count==1 {"1"} else {"2-31"});
+        row["shift_count"]=count;
+    }
+    row["form"]=json!(form);
+    Some(row)
+}
+
+pub fn select_cases(image:&[u8],ir:&Path,limit:usize,per_form:usize,group:&str)->Result<Vec<Value>> {
+    if !valid_group(group) || limit==0 || per_form==0 {return Err("invalid probe selection options".into());}
+    let mapped=FileMappings::new(image)?;
+    let mut decoder=Decoder::with_details()?;
+    let manifest:Value=serde_json::from_slice(&fs::read(ir.join("manifest.json"))?)?;
+    let shards=manifest["shard_inputs"].as_object().ok_or("missing IR shard inventory")?;
+    let mut examined=HashSet::new();
+    let mut forms=BTreeMap::<String,usize>::new();
+    let mut cases=Vec::new();
+    for (name,metadata) in shards {
+        let data=fs::read(ir.join(name))?;
+        if metadata["sha256"]!=format!("{:x}",Sha256::digest(&data)) {return Err(format!("IR shard content mismatch: {name}").into());}
+        let functions:Value=serde_json::from_slice(&data)?;
+        for function in functions.as_array().ok_or("invalid IR shard")? {
+            for block in function[2].as_array().ok_or("invalid IR function")? {
+                for instruction in block[4].as_array().ok_or("invalid IR block")? {
+                    let operation=instruction[2].as_array().ok_or("invalid IR instruction")?;
+                    if operation.first().and_then(Value::as_str)!=Some("rust") {continue;}
+                    let lines=&operation[1..];
+                    if lines.iter().any(|line|{
+                        let line=line.as_str().unwrap_or_default();
+                        (group!="sse" && line.contains("xmm")) || line.contains("x87_") || (!has_memory(group) && line.contains("m."))
+                    }) {continue;}
+                    let address=instruction[0].as_u64().ok_or("missing instruction address")?;
+                    let size=instruction[1].as_u64().ok_or("missing instruction size")?;
+                    if size==0 || size>15 {continue;}
+                    let Some(end)=address.checked_add(size) else {continue;};
+                    let Some(body)=mapped.exact_body(address,end) else {continue;};
+                    if !examined.insert(body) {continue;}
+                    let Some(insn)=decoder.decode_detail(body,address)? else {continue;};
+                    if insn.size as u64!=size {continue;}
+                    let Some(row)=candidate(&insn,address,body,lines,group) else {continue;};
+                    let count=forms.entry(row["form"].as_str().unwrap().to_owned()).or_default();
+                    if *count>=per_form {continue;}
+                    *count+=1;
+                    cases.push(row);
+                    if cases.len()==limit {return Ok(cases);}
+                }
+            }
+        }
+    }
+    Ok(cases)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn classify(body:&[u8],group:&str)->Option<Value> {
+        let mut decoder=Decoder::with_details().unwrap();
+        let instruction=decoder.decode_detail(body,0x401000).unwrap()?;
+        candidate(&instruction,0x401000,body,&[],group)
+    }
+
+    #[test]
+    fn bounded_memory_selection_matches_reference() {
+        let row=classify(&[0x8b,0x44,0x8b,0xf0],"memory").unwrap();
+        assert_eq!(row["form"],"mov reg32,mem32 base+index");
+        assert_eq!(row["memory"],json!({"base":"ebx","index":"ecx","scale":4,"disp":-16,"stack":false,"aligned":false}));
+        assert!(classify(&[0x64,0x8b,0x00],"memory").is_none());
+        assert!(classify(&[0xa1,0,0x10,0x40,0],"memory").is_none());
+        assert!(classify(&[0x66,0x50],"stack").is_none());
+        assert_eq!(classify(&[0x5c],"stack").unwrap()["form"],"pop reg32 implicit esp");
+        assert_eq!(classify(&[0x0f,0x28,0xc1],"sse").unwrap()["memory"],json!({"stack":false}));
+        assert!(classify(&[0x0f,0x28,0x04,0x00],"sse").is_none());
+    }
+
+    #[test]
+    fn shift_count_classes_and_operand_widths() {
+        assert_eq!(classify(&[0xd3,0xe0],"shifts").unwrap()["shift_count"],"cl");
+        assert_eq!(classify(&[0xc1,0xe0,0x20],"shifts").unwrap()["form"],"shl reg32,imm8 count=0");
+        assert!(classify(&[0x66,0xd1,0xe0],"shifts").is_none());
+    }
+}

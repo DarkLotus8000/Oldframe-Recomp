@@ -33,6 +33,8 @@ pub(crate) struct Instruction {
     pub mnemonic: String,
     pub operands_text: String,
     pub size: usize,
+    pub prefix: [u8;4],
+    pub address_size: u8,
     pub operands: Vec<Operand>,
 }
 

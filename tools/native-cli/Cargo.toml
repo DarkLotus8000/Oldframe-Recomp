@@ -81,3 +81,7 @@ path = "src/bin/bulk_translation.rs"
 [[bin]]
 name = "oldframe-translation-ir"
 path = "src/bin/translation_ir.rs"
+
+[[bin]]
+name = "oldframe-ir-probe-select"
+path = "src/bin/ir_probe_select.rs"
