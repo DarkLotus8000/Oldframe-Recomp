@@ -197,7 +197,6 @@ mod native {
         }
     }
 
-
     #[cfg(test)]
     mod trace_tests {
         use super::*;
