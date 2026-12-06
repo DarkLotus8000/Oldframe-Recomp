@@ -196,6 +196,32 @@ pub fn coverage(index: &Index, imports: &BTreeSet<u64>) -> Result<Value> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn signed_address_round_trip_full_u32_range() {
+        use base64::{engine::general_purpose::STANDARD,Engine};
+        let mut state=51u32;
+        let mut values=vec![0,0xffffffff,0,0x80000000,0x80000000];
+        for _ in 0..5000 {
+            state=state.wrapping_mul(1664525).wrapping_add(1013904223);
+            values.push(u64::from(state));
+        }
+        let base=0x400000u64;
+        let mut previous=base;
+        let mut data=Vec::new();
+        for &address in &values{
+            let delta=address as i64-previous as i64;
+            let mut value=((delta<<1)^(delta>>63)) as u64;
+            while value>=128{
+                data.push((value as u8&127)|128);
+                value>>=7;
+            }
+            data.push(value as u8);
+            previous=address;
+        }
+        assert_eq!(decode(&STANDARD.encode(data),base).unwrap(),values);
+        assert!(decode("gA==",0).is_err());
+    }
+
     use super::*;
 
     #[test]

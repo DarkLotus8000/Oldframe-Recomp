@@ -14,6 +14,11 @@ fn cache_key(executable:&Path,index:&Path,seeds:&[u64],excluded:&BTreeSet<u64>,l
     Ok(format!("{:x}",digest.finalize()))
 }
 
+fn cached_plan(path: &Path, key: &str) -> Option<worklist::Plan> {
+    let entry: Cache = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+    (entry.key == key).then_some(entry.plan)
+}
+
 fn address(value: &str) -> Result<u64, std::num::ParseIntError> {
     if let Some(hex) = value.strip_prefix("0x").or_else(|| value.strip_prefix("0X")) {
         u64::from_str_radix(hex, 16)
@@ -49,11 +54,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     if seeds.is_empty() { return Err("at least one --seed is required".into()); }
     let executable=installation.join("Warframe.exe");
     let key=cache.as_deref().map(|_|cache_key(&executable,&index_path,&seeds,&excluded,limit)).transpose()?;
-    let cached=cache.as_deref().and_then(|path|fs::read(path).ok()).and_then(|data|serde_json::from_slice::<Cache>(&data).ok())
-        .filter(|entry|Some(&entry.key)==key.as_ref());
+    let cached=cache.as_deref().zip(key.as_deref()).and_then(|(path,key)|cached_plan(path,key));
     let cache_hit=cached.is_some();
     let (_, index) = load_inputs(&installation, &index_path)?;
-    let plan = cached.map(|entry|entry.plan).unwrap_or_else(||worklist::plan(&index, &seeds, &excluded, limit));
+    let plan = cached.unwrap_or_else(||worklist::plan(&index, &seeds, &excluded, limit));
     if let (Some(path),Some(key))=(cache.as_deref(),key){write_report(path,&serde_json::to_value(Cache{key,plan:plan.clone()})?)?;}
     let mut report = serde_json::to_value(&plan)?;
     if cache.is_some(){report["cache_hit"]=serde_json::json!(cache_hit);}
@@ -71,5 +75,38 @@ fn main() {
     if let Err(error) = run() {
         eprintln!("{error}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn worklist_cache_tracks_index_content_and_plan_inputs() {
+        let directory=env::temp_dir().join(format!("oldframe-worklist-cache-{}",std::process::id()));
+        fs::create_dir_all(&directory).unwrap();
+        let executable=directory.join("Warframe.exe");
+        let index=directory.join("index.json");
+        let cache=directory.join("plan.json");
+        fs::write(&executable,b"exe").unwrap();
+        fs::write(&index,b"index1").unwrap();
+        let seeds=[1];
+        let excluded=BTreeSet::new();
+        let key=cache_key(&executable,&index,&seeds,&excluded,None).unwrap();
+        assert!(cached_plan(&cache,&key).is_none());
+        let plan=worklist::Plan{work:vec![1,2],cycles:vec![],missing:vec![]};
+        write_report(&cache,&serde_json::to_value(Cache{key:key.clone(),plan:plan.clone()}).unwrap()).unwrap();
+        assert_eq!(cached_plan(&cache,&key),Some(plan));
+        fs::write(&index,b"index2").unwrap();
+        let changed=cache_key(&executable,&index,&seeds,&excluded,None).unwrap();
+        assert_ne!(key,changed);
+        assert!(cached_plan(&cache,&changed).is_none());
+        assert_ne!(changed,cache_key(&executable,&index,&seeds,&excluded,Some(1)).unwrap());
+        assert_ne!(changed,cache_key(&executable,&index,&[2],&excluded,None).unwrap());
+        assert_ne!(changed,cache_key(&executable,&index,&seeds,&BTreeSet::from([2]),None).unwrap());
+        fs::write(&cache,b"{").unwrap();
+        assert!(cached_plan(&cache,&key).is_none());
+        fs::remove_dir_all(directory).unwrap();
     }
 }

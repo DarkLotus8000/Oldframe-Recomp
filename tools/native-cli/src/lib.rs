@@ -86,4 +86,24 @@ mod tests {
         assert_eq!(compare_values(&json!({"a": 1, "b": [2, 3]}), &json!({"b": [3, 2], "c": 1})),
                    Err("report mismatch in: a, b, c".into()));
     }
+
+    #[test]
+    fn index_requires_exact_instruction_metadata_and_identity() {
+        let directory = std::env::temp_dir().join(format!("oldframe-index-validation-{}", std::process::id()));
+        fs::create_dir_all(&directory).unwrap();
+        let image = b"fixture executable";
+        fs::write(directory.join("Warframe.exe"), image).unwrap();
+        let path = directory.join("index.json");
+        let mut index = json!({"executable_sha256":format!("{:x}",Sha256::digest(image)),
+            "functions":[{"start":1,"instruction_deltas":"","basic_blocks":[]}]});
+        write_report(&path,&index).unwrap();
+        assert!(load_inputs(&directory,&path).is_ok());
+        index["executable_sha256"]=json!("other");
+        write_report(&path,&index).unwrap();
+        assert!(load_inputs(&directory,&path).err().unwrap().to_string().contains("different executable"));
+        index["functions"][0].as_object_mut().unwrap().remove("instruction_deltas");
+        write_report(&path,&index).unwrap();
+        assert!(load_inputs(&directory,&path).err().unwrap().to_string().contains("instruction_deltas"));
+        fs::remove_dir_all(directory).unwrap();
+    }
 }
