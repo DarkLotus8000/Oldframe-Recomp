@@ -46,6 +46,7 @@ fn batch(request:&Request,classify:bool)->Result<Value>{
 }
 
 fn summarize(request:&Request)->Result<Value>{
+    if request.kinds.len()!=request.addresses.len(){return Err("instruction kind count mismatch".into());}
     let bounds:Vec<_>=request.blocks.iter().flat_map(|(start,end,_)|[
         request.root.checked_add_signed(*start),request.root.checked_add_signed(*end)]).collect::<Option<_>>().ok_or("block address overflow")?;
     let mut names=Vec::<String>::new();
@@ -78,6 +79,7 @@ fn render(request:&Request)->Result<Value>{
     let mut words=Vec::new();
     for (block,status) in blocks.iter().zip(statuses){
         let block=block.as_array().ok_or("invalid basic block")?;
+        if block.len()!=3{return Err("invalid basic block length".into());}
         let start=request.root.checked_add_signed(block[0].as_i64().ok_or("invalid block start")?).ok_or("block start overflow")?;
         let end=request.root.checked_add_signed(block[1].as_i64().ok_or("invalid block end")?).ok_or("block end overflow")?;
         let code=["blocked","fully_supported","supported_with_unresolved_exit","translated_trap"].iter().position(|name|name==status).ok_or("invalid block status")?;
@@ -119,4 +121,41 @@ fn main()->Result<()>{
         output.flush()?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn request(value:Value)->Result<Value>{
+        execute(&serde_json::from_value(value)?)
+    }
+
+    #[test]
+    fn protocol_preserves_unsupported_encodings(){
+        for body in [&[][..],&[0x89],&[0xb8,1],&[0xc2,0],&[0x66,0x50],&[0x8b,5],
+            &[0x8b,4,0x4d,0x78,0x56,0x34,0x12],&[0x0f,0xa2],&[0xe8,0,0,0,0x80],&[0x70,0],
+            &[0x66,0x83,0xc0,0xff],&[0x66,0xb8,0xff,0xff],&[0xd1,0xc0],&[0x64,0x8a,0]]{
+            let result=request(json!({"operation":"lower","image":STANDARD.encode(body),"base":0x400000,
+                "mappings":[[0,body.len(),0]],"addresses":[0x400000]})).unwrap();
+            assert_eq!(result[0]["kind"],0,"{body:02x?}");
+        }
+    }
+
+    #[test]
+    fn protocol_rejects_mismatched_metadata(){
+        assert!(request(json!({"operation":"summarize","addresses":[1],"kinds":[],"blocks":[[0,1,[]]]})).is_err());
+        assert!(request(json!({"operation":"render","function":{"basic_blocks":[[]]},
+            "statuses":["blocked"]})).is_err());
+        assert!(request(json!({"operation":"decode","encoded":"gA=="})).is_err());
+    }
+
+    #[test]
+    fn protocol_block_summary_preserves_priorities_and_blocker_counts(){
+        let result=request(json!({"operation":"summarize","root":0x401000,
+            "addresses":[0x401000,0x401003,0x401006,0x401009,0x40100c,0x40100f],
+            "kinds":[0,3,7,1,0,0],"unsupported":[[0,"cpuid"],[4,"xsave"],[5,"xsave"]],
+            "blocks":[[0,0,[]],[0,6,[]],[3,6,[]],[3,9,[]],[9,12,[]],[12,18,[]],[0,18,[]]]})).unwrap();
+        assert_eq!(result,json!({"statuses":[0,0,3,2,1,0,0],"unlockable":{"cpuid":1,"xsave":1}}));
+    }
 }
