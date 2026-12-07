@@ -156,6 +156,9 @@ fn audit_one(row: &Value, mapped: &FileMappings<'_>, tool_digest: &[u8], directo
     if !artifact.starts_with(b"BC\xc0\xde") && !artifact.starts_with(b"\xde\xc0\x17\x0b") {
         return status(result,"invalid_bitcode_header");
     }
+    if row["artifact_sha256"].as_str().is_some_and(|expected|expected!=artifact_digest){
+        return status(result,"artifact_digest_mismatch");
+    }
     result["artifact_status"] = json!("input_key_and_header_match");
     let Some(opt) = opt else { result["llvm_status"] = json!("not_checked"); return Ok(result); };
     let inspection_key = key(&artifact_digest,verifier);

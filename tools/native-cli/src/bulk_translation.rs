@@ -222,6 +222,22 @@ pub fn translator_digest() -> String {
         include_str!("../../fixture_imports.json"),include_str!("../Cargo.toml"),include_str!("../Cargo.lock")]))
 }
 
+fn current_entry(row:&Value,function:&Value,hash:&str)->bool{
+    row["content_sha256"]==hash &&
+        row["result"]["block_statuses"].as_array().zip(function["basic_blocks"].as_array())
+            .is_some_and(|(statuses,blocks)|statuses.len()==blocks.len())
+}
+
+pub fn cache_current(index:&Value,cache:&Value)->bool{
+    if cache["executable_sha256"]!=index["executable_sha256"] ||
+        cache["translator_sha256"]!=translator_digest(){return false;}
+    let Some(functions)=index["functions"].as_array()else{return false;};
+    let Some(rows)=cache["functions"].as_object()else{return false;};
+    rows.len()==functions.len()&&functions.iter().all(|function|
+        function["start"].as_u64().and_then(|root|rows.get(&root.to_string()))
+            .is_some_and(|row|current_entry(row,function,&content(function))))
+}
+
 pub fn census(image:&[u8],index:&Value,previous:&Value,workers:usize) -> Result<(Value,Value)> {
     let sha=digest(image);
     if index["executable_sha256"]!=sha {return Err("analysis index belongs to a different executable".into());}
@@ -242,7 +258,7 @@ pub fn census(image:&[u8],index:&Value,previous:&Value,workers:usize) -> Result<
     for (i,function) in functions.iter().enumerate() {
         let root=function["start"].as_u64().ok_or("missing function start")?.to_string();
         let hash=content(function);
-        if let Some(row)=previous.and_then(|rows|rows.get(&root)).filter(|row|row["content_sha256"]==hash) {
+        if let Some(row)=previous.and_then(|rows|rows.get(&root)).filter(|row|current_entry(row,function,&hash)) {
             entries.insert(root,row.clone());
             hits+=1;
         } else {tasks.push((i,root,hash));}
@@ -339,6 +355,16 @@ mod tests {
         ]});
         let (report,cache)=census(&image,&index,&Value::Null,1).unwrap();
         let (again,reused)=census(&image,&index,&cache,2).unwrap();
+        assert!(cache_current(&index,&cache));
+        let mut changed=index.clone();
+        changed["functions"][0]["name"]=json!("changed");
+        assert!(!cache_current(&changed,&cache));
+        let mut damaged=cache.clone();
+        let root=index["functions"][0]["start"].as_u64().unwrap().to_string();
+        damaged["functions"][&root]["result"]["block_statuses"]=json!(null);
+        assert!(!cache_current(&index,&damaged));
+        let (repaired,_)=census(&image,&index,&damaged,1).unwrap();
+        assert_eq!(repaired["cache_misses"],1);
         assert_eq!(report["cache_misses"],1);
         assert_eq!(again["cache_hits"],1);
         assert_eq!(comparable(report).unwrap(),comparable(again).unwrap());

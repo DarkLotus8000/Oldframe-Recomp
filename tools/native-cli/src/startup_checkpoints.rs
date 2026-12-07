@@ -65,8 +65,12 @@ impl Contracts{
     pub fn validate_inventory(&self,plans:&[Option<Plan>])->Result<()>{
         let mut counts=BTreeMap::new();
         let mut continuous=std::collections::BTreeSet::new();
+        let mut cases=std::collections::BTreeSet::new();
         for plan in plans.iter().flatten(){
             if let Some(name)=&plan.count{
+                if !cases.insert((plan.label.as_str(),plan.arguments.to_string())){
+                    return Err(format!("duplicate fixture checkpoint {}: {}",plan.label,plan.arguments));
+                }
                 *counts.entry(name.clone()).or_default()+=1;
             }else if !continuous.insert(plan.label.as_str()){
                 return Err(format!("duplicate continuous checkpoint {}",plan.label));

@@ -12,7 +12,7 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
     let installation=PathBuf::from(args.next().ok_or("missing installation directory")?);
     let mut index=PathBuf::from("target/ida-analysis.json");
     let mut cache=PathBuf::from("target/bulk-translation-cache.json");
-    let mut output=PathBuf::from("target/translation-ir");
+    let mut output=None;
     let mut remill=PathBuf::from("target/remill-frontier/manifest.json");
     let mut donor=PathBuf::from("target/cross-version-matches.json");
     let mut winapi=PathBuf::from("target/winapi-bindings.json");
@@ -25,7 +25,7 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
         match flag.to_str() {
             Some("--analysis-index")=>index=value.into(),
             Some("--semantic-cache")=>cache=value.into(),
-            Some("--output")=>output=value.into(),
+            Some("--output")=>output=Some(PathBuf::from(value)),
             Some("--remill-manifest")=>remill=value.into(),
             Some("--cross-version-matches")=>donor=value.into(),
             Some("--winapi-manifest")=>winapi=value.into(),
@@ -42,11 +42,17 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
         }
     }
     if limit==Some(0) {return Err("function limit must be positive".into());}
-    if compare.as_ref()==Some(&output) {return Err("use a separate output directory for parity verification".into());}
+    let output=output.unwrap_or_else(||translation_ir::default_output(&seeds,limit));
+    if let Some(reference)=&compare{
+        if reference==&output || (reference.exists()&&output.exists()&&reference.canonicalize()?==output.canonicalize()?){
+            return Err("use a separate output directory for parity verification".into());
+        }
+    }
+    translation_ir::validate_output_scope(&output,&seeds,limit)?;
     let image=fs::read(installation.join("Warframe.exe"))?;
     let index=read(&index)?;
     let mut previous=read(&cache).unwrap_or_default();
-    if previous["executable_sha256"]!=index["executable_sha256"] || previous["translator_sha256"]!=bulk_translation::translator_digest() {
+    if !bulk_translation::cache_current(&index,&previous) {
         println!("Refreshing stale semantic cache before IR generation");
         let (_,fresh)=bulk_translation::census(&image,&index,&previous,workers)?;
         if let Some(parent)=cache.parent().filter(|p|!p.as_os_str().is_empty()) {fs::create_dir_all(parent)?;}

@@ -140,7 +140,7 @@ fn remill(path:&Path,sha:&str,field:&str) -> Result<Vec<Value>> {
     for row in manifest[field].as_array().into_iter().flatten() {
         if row["status"]=="failed" {continue;}
         let bitcode=path.parent().unwrap_or(Path::new(".")).join(row["bitcode"].as_str().ok_or("missing bitcode path")?);
-        if !fs::metadata(&bitcode).is_ok_and(|m|m.is_file() && m.len()>0) {
+        if !crate::remill_frontier::artifact_matches(&bitcode,row) {
             return Err(format!("missing Remill bitcode for {:#x}",number(row,"start")).into());
         }
         rows.push(json!({"start":row["start"],"end":row["end"],"blockers":row["blockers"],
@@ -254,8 +254,26 @@ pub struct Inputs<'a> {
     pub workers:usize,
 }
 
+pub fn default_output(seeds:&[u64],limit:Option<usize>)->std::path::PathBuf{
+    if seeds.is_empty()&&limit.is_none(){return "target/translation-ir".into();}
+    let key=content(&json!([seeds,limit]));
+    std::path::PathBuf::from("target/translation-ir-focused").join(&key[..16])
+}
+
+pub fn validate_output_scope(output:&Path,seeds:&[u64],limit:Option<usize>)->Result<()>{
+    let manifest=output.join("manifest.json");
+    if manifest.exists(){
+        let previous=read(&manifest)?;
+        if previous["seeds"]!=json!(seeds)||previous["function_limit"]!=json!(limit){
+            return Err(format!("IR output {} belongs to a different generation scope; use a separate --output",output.display()).into());
+        }
+    }
+    Ok(())
+}
+
 pub fn generate(input:Inputs<'_>) -> Result<Value> {
     let Inputs{image,index,cache,output,remill_manifest,donor_matches,winapi_manifest,seeds,limit,workers}=input;
+    validate_output_scope(output,seeds,limit)?;
     let sha=digest(image);
     let translator=bulk_translation::translator_digest();
     if index["executable_sha256"]!=sha {return Err("analysis index belongs to a different executable".into());}
@@ -399,6 +417,19 @@ pub fn compare(reference:&Path,output:&Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn focused_scope_cannot_replace_full_output(){
+        let root=std::env::temp_dir().join(format!("oldframe-ir-scope-{}",std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("manifest.json"),br#"{"seeds":[],"function_limit":null}"#).unwrap();
+        assert!(validate_output_scope(&root,&[],None).is_ok());
+        assert!(validate_output_scope(&root,&[0x401000],Some(1)).is_err());
+        assert!(validate_output_scope(&root,&[],Some(1)).is_err());
+        assert_ne!(default_output(&[],None),default_output(&[0x401000],None));
+        assert_ne!(default_output(&[1],Some(1)),default_output(&[1],Some(2)));
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn fallback_ir_preserves_control_and_native_rendered_flag() {

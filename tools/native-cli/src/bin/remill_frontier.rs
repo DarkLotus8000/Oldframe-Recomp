@@ -38,13 +38,17 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
     if index.executable_sha256!=format!("{:x}",Sha256::digest(&image)) {return Err("analysis index belongs to a different executable".into());}
     let cache:Value=serde_json::from_slice(&cache_bytes)?;
     let coverage:Value=serde_json::from_slice(&fs::read(coverage)?)?;
+    let full_index:Value=serde_json::from_slice(&index_bytes)?;
+    if !oldframe_tools::bulk_translation::cache_current(&full_index,&cache){
+        return Err("stale semantic cache; run oldframe-bulk-translation before frontier selection".into());
+    }
     let tool=Sha256::digest(fs::read(&remill)?);
     let key=remill_frontier::selection_key(&index_bytes,&cache_bytes,&coverage,&image,&tool,limit);
     let manifest=manifest.unwrap_or_else(|| output.join("manifest.json"));
     let previous:Value=fs::read(&manifest).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     let reused=remill_frontier::reusable(&previous,&key,&output);
     let mut report=if reused {previous} else {
-        remill_frontier::report(&image,&index,&cache,&coverage,&remill,&output,&tool,&key,limit,workers)?
+        remill_frontier::report(&image,&index,&cache,&coverage,&remill,&output,&tool,&key,limit,workers,&previous)?
     };
     if let Some(reference)=compare {
         let expected:Value=serde_json::from_slice(&fs::read(&reference)?)?;

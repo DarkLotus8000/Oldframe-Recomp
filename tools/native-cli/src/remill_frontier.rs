@@ -134,9 +134,17 @@ fn hex(data:&[u8]) -> String {
     output
 }
 
-fn present(path:&Path) -> bool {fs::metadata(path).is_ok_and(|m| m.is_file() && m.len()>0)}
+fn artifact_digest(path:&Path)->Option<String>{
+    let bytes=fs::read(path).ok()?;
+    if bytes.len()<=4||(!bytes.starts_with(b"BC\xc0\xde")&&!bytes.starts_with(b"\xde\xc0\x17\x0b")){return None;}
+    Some(hex(&Sha256::digest(&bytes)))
+}
 
-fn lift_one(remill:&Path,output:&Path,tool_digest:&[u8],candidate:&Candidate<'_>) -> Result<Value> {
+pub fn artifact_matches(path:&Path,row:&Value)->bool{
+    artifact_digest(path).is_some_and(|digest|row["artifact_sha256"].as_str().is_none_or(|expected|expected==digest))
+}
+
+fn lift_one(remill:&Path,output:&Path,tool_digest:&[u8],candidate:&Candidate<'_>,known:&BTreeMap<String,String>) -> Result<Value> {
     let mut hash = Sha256::new();
     hash.update(tool_digest);
     hash.update(candidate.start.to_le_bytes());
@@ -145,25 +153,32 @@ fn lift_one(remill:&Path,output:&Path,tool_digest:&[u8],candidate:&Candidate<'_>
     let relative = Path::new(&key[..2]).join(format!("{key}.bc"));
     let destination = output.join(&relative);
     let mut result = json!({"start":candidate.start,"end":candidate.end,"blockers":candidate.blockers});
-    let successful = |mut result:Value,status:&str| {
+    let successful = |mut result:Value,status:&str,digest:String| {
         result["status"] = json!(status);
         result["bitcode"] = json!(library_name(&relative));
         result["sha256"] = json!(key);
+        result["artifact_sha256"] = json!(digest);
         Ok(result)
     };
-    if present(&destination) {return successful(result,"reused");}
+    if let Some(digest)=artifact_digest(&destination){
+        if known.get(&key).is_none_or(|expected|expected==&digest){return successful(result,"reused",digest);}
+    }
+    if destination.exists(){fs::remove_file(&destination).map_err(|e|e.to_string())?;}
     fs::create_dir_all(destination.parent().unwrap()).map_err(|e| e.to_string())?;
     let temporary = destination.with_extension(format!("{}.tmp",std::process::id()));
+    if temporary.exists(){fs::remove_file(&temporary).map_err(|e|e.to_string())?;}
     let start = candidate.start;
     let run = execute(Command::new(remill).args(["--arch=x86","--os=windows"])
         .arg(format!("--address={start}")).arg(format!("--entry_address={start}"))
         .arg(format!("--bytes={}",hex(candidate.body))).arg(format!("--bc_out={}",temporary.display()))
         .arg("--logtostderr"));
-    let error = match run {
-        Ok((true,_,_)) if present(&temporary) => {
-            fs::rename(&temporary,&destination).map_err(|e| e.to_string())?;
-            return successful(result,"generated");
+    if matches!(&run,Ok((true,_,_))){
+        if let Some(digest)=artifact_digest(&temporary){
+            fs::rename(&temporary,&destination).map_err(|e|e.to_string())?;
+            return successful(result,"generated",digest);
         }
+    }
+    let error = match run {
         Ok((_,stdout,stderr)) => String::from_utf8_lossy(if stderr.is_empty() {&stdout} else {&stderr})
             .trim().lines().last().unwrap_or("no bitcode output").to_owned(),
         Err(error) if error.kind()==std::io::ErrorKind::TimedOut => "Remill timed out".to_owned(),
@@ -175,7 +190,7 @@ fn lift_one(remill:&Path,output:&Path,tool_digest:&[u8],candidate:&Candidate<'_>
     Ok(result)
 }
 
-fn lift_batch(remill:&Path,output:&Path,tool_digest:&[u8],candidates:&[Candidate<'_>],workers:usize) -> Result<Vec<Value>> {
+fn lift_batch(remill:&Path,output:&Path,tool_digest:&[u8],candidates:&[Candidate<'_>],workers:usize,known:&BTreeMap<String,String>) -> Result<Vec<Value>> {
     let cursor = AtomicUsize::new(0);
     let mut rows = thread::scope(|scope| {
         let mut handles = Vec::new();
@@ -186,7 +201,7 @@ fn lift_batch(remill:&Path,output:&Path,tool_digest:&[u8],candidates:&[Candidate
                 loop {
                     let i = cursor.fetch_add(1,Ordering::Relaxed);
                     let Some(candidate) = candidates.get(i) else {break;};
-                    rows.push((i,lift_one(remill,output,tool_digest,candidate)?));
+                    rows.push((i,lift_one(remill,output,tool_digest,candidate,known)?));
                 }
                 Ok(rows)
             }));
@@ -215,11 +230,11 @@ pub fn selection_key(index:&[u8],cache:&[u8],report:&Value,image:&[u8],tool:&[u8
 pub fn reusable(previous:&Value,key:&str,output:&Path) -> bool {
     previous["selection_key"] == key && ["blocks","outside_instructions"].iter().all(|field|
         previous[*field].as_array().is_some_and(|rows| rows.iter().all(|row|
-            row["status"]!="failed" && row["bitcode"].as_str().is_some_and(|p| present(&output.join(p))))))
+            matches!(row["status"].as_str(),Some("generated"|"reused")) && row["artifact_sha256"].is_string() && row["bitcode"].as_str().is_some_and(|p| artifact_matches(&output.join(p),row)))))
 }
 
 pub fn report(image:&[u8],index:&Index,cache:&Value,coverage:&Value,remill:&Path,output:&Path,tool:&[u8],
-    selection_key:&str,limit:usize,workers:usize) -> Result<Value> {
+    selection_key:&str,limit:usize,workers:usize,previous:&Value) -> Result<Value> {
     if coverage["executable_sha256"]!=index.executable_sha256 {return Err("coverage report belongs to a different executable".into());}
     if cache["executable_sha256"]!=index.executable_sha256 {return Err("semantic cache belongs to a different executable".into());}
     let selection = select(image,index,cache,coverage,limit)?;
@@ -228,8 +243,11 @@ pub fn report(image:&[u8],index:&Index,cache:&Value,coverage:&Value,remill:&Path
         let names:BTreeSet<_> = row["owners"].as_array().unwrap().iter().filter_map(|row| row["reason"].as_str()).collect();
         for name in names {*reasons.entry(name).or_default()+=1;}
     }
-    let blocks = lift_batch(remill,output,tool,&selection.blocks,workers)?;
-    let outside = lift_batch(remill,output,tool,&selection.outside,workers)?;
+    let known:BTreeMap<String,String>=["blocks","outside_instructions"].iter()
+        .flat_map(|field|previous[*field].as_array().into_iter().flatten())
+        .filter_map(|row|Some((row["sha256"].as_str()?.to_owned(),row["artifact_sha256"].as_str()?.to_owned()))).collect();
+    let blocks = lift_batch(remill,output,tool,&selection.blocks,workers,&known)?;
+    let outside = lift_batch(remill,output,tool,&selection.outside,workers,&known)?;
     let count = |rows:&[Value],status:&str| rows.iter().filter(|r| r["status"]==status).count();
     Ok(json!({"executable_sha256":index.executable_sha256,"remill_sha256":hex(tool),"selection_key":selection_key,
         "selected_blocks":blocks.len(),"eligible_block_ranges":selection.eligible,
@@ -248,6 +266,7 @@ pub fn comparable(mut report:Value) -> Result<Value> {
     for field in ["blocks","outside_instructions"] {
         for row in report[field].as_array_mut().ok_or("missing frontier rows")? {
             if matches!(row["status"].as_str(),Some("generated"|"reused")) {row["status"]=json!("available");}
+            row.as_object_mut().ok_or("invalid frontier row")?.remove("artifact_sha256");
         }
     }
     Ok(report)
@@ -256,6 +275,21 @@ pub fn comparable(mut report:Value) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn artifact_reuse_checks_header_and_recorded_digest(){
+        let root=std::env::temp_dir().join(format!("oldframe-remill-artifact-{}",std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let file=root.join("block.bc");
+        fs::write(&file,b"invalid").unwrap();
+        assert!(!artifact_matches(&file,&json!({})));
+        fs::write(&file,b"BC\xc0\xdebody").unwrap();
+        let row=json!({"artifact_sha256":artifact_digest(&file).unwrap()});
+        assert!(artifact_matches(&file,&row));
+        fs::write(&file,b"BC\xc0\xdeother").unwrap();
+        assert!(!artifact_matches(&file,&row));
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn duplicate_ranges_merge_priority_and_blockers() {
