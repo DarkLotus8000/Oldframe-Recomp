@@ -10,7 +10,7 @@ import subprocess
 import hashlib
 import json
 from unicorn import Uc, UC_ARCH_X86, UC_MODE_32
-from tools.startup_trace import configure_trace, execute_reference, prepare_trace_library
+from tools.startup_trace import configure_trace, execute_reference, prepare_trace_library, dirty_page_hashes as native_dirty_page_hashes
 from unicorn.x86_const import (UC_X86_REG_ESP, UC_X86_REG_EIP, UC_X86_REG_EAX,
                               UC_X86_REG_EBP, UC_X86_REG_ECX, UC_X86_REG_ESI, UC_X86_REG_FS, UC_X86_REG_GDTR,
                               UC_X86_REG_CS, UC_X86_REG_DS, UC_X86_REG_SS, UC_X86_REG_ES)
@@ -83,26 +83,8 @@ WINMAIN_REGISTRATION_GLOBALS = (
 
 def dirty_page_hashes(before, after, live_stack, page_size=0x1000):
     detailed = os.environ.get('OLDFRAME_VERIFY_DIRTY_PAGE')
-    detailed_page = int(detailed, 16) if detailed else None
-    pages = []
-    for address in range(0, min(len(before), len(after)), page_size):
-        old = before[address:address+page_size]
-        new = bytearray(after[address:address+page_size])
-        if address < live_stack and address + len(new) > 0x10000:
-            start = max(0, 0x10000-address)
-            end = min(len(new), live_stack-address)
-            new[start:end] = old[start:end]
-        new = bytes(new)
-        if old == new:
-            continue
-        value = 0xcbf29ce484222325
-        for old_byte, new_byte in zip(old, new):
-            changed = old_byte != new_byte
-            for byte in (int(changed), new_byte if changed else 0):
-                value = ((value ^ byte) * 0x100000001b3) & 0xffffffffffffffff
-        suffix = f':{new.hex()}' if address == detailed_page else ''
-        pages.append(f'{address:08x}:{value:016x}{suffix}')
-    return ','.join(pages)
+    return native_dirty_page_hashes(before, after, live_stack, page_size,
+                                  int(detailed, 16) if detailed else None)
 
 def original(image, initial, entropy, stop=CHECKPOINT, variant=0, previous=0xffffffff, runtime_variant=None, allocator_variant=None, locale_case=False, environment_variant=None, argv_case=False, envp_case=False, cinit_case=False, preinitializer_case=False, atexit_case=False, constructor_case=False, constructor_two_case=False, constructor_three_case=False, constructor_four_case=False, constructor_eight_case=False, constructor_nine_case=False, constructor_twelve_case=False, constructor_twenty_two_case=False, constructor_twenty_two_seed=0, constructor_twenty_four_case=False, constructor_twenty_five_case=False, constructor_thirty_two_case=False, constructor_thirty_three_case=False, constructor_thirty_seven_case=False, constructor_forty_one_case=False, constructor_forty_three_case=False, constructor_forty_four_case=False, constructor_forty_five_case=False, constructor_forty_six_case=False, constructor_forty_seven_case=False, constructor_forty_eight_case=False, constructor_forty_nine_case=False, constructor_fifty_case=False, constructor_fifty_one_case=False, constructor_fifty_two_case=False, constructor_fifty_three_case=False, constructor_fifty_five_case=False, constructor_fifty_six_case=False, constructor_fifty_seven_case=False, constructor_fifty_eight_case=False, constructor_fifty_nine_case=False, constructor_sixty_case=False, constructor_sixty_one_case=False, constructor_sixty_two_case=False, constructor_sixty_five_case=False, constructor_seventy_three_case=False, constructor_seventy_four_case=False, constructor_eighty_seven_case=False, constructor_ninety_one_case=False, constructor_ninety_two_case=False, constructor_one_hundred_two_case=False, constructor_one_hundred_ten_case=False, constructor_one_hundred_eleven_case=False, constructor_one_hundred_sixteen_case=False, constructor_one_hundred_seventeen_case=False, constructor_one_hundred_twenty_eight_case=False, constructor_one_hundred_twenty_nine_case=False, constructor_one_hundred_thirty_case=False, constructor_one_hundred_thirty_one_case=False, constructor_one_hundred_thirty_seven_case=False, constructor_one_hundred_forty_three_case=False, constructor_one_hundred_forty_four_case=False, constructor_one_hundred_forty_five_case=False, constructor_one_hundred_forty_six_case=False, constructor_one_hundred_forty_seven_case=False, constructor_one_hundred_forty_eight_case=False, constructor_one_hundred_fifty_case=False, constructor_one_hundred_fifty_four_case=False, constructor_one_hundred_fifty_six_case=False, constructor_one_hundred_sixty_four_case=False, constructor_one_hundred_sixty_eight_case=False, constructor_one_hundred_seventy_eight_case=False, constructor_one_hundred_eighty_five_case=False, constructor_one_hundred_eighty_seven_case=False, constructor_two_hundred_twenty_nine_case=False, constructor_two_hundred_thirty_three_case=False, constructor_two_hundred_sixty_seven_case=False, constructor_two_hundred_sixty_eight_case=False, constructor_two_hundred_eighty_four_case=False, constructor_three_hundred_five_case=False, constructor_three_hundred_twenty_one_case=False, constructor_three_hundred_twenty_six_case=False, constructor_three_hundred_thirty_six_case=False, constructor_three_hundred_forty_case=False, constructor_three_hundred_forty_five_case=False, constructor_three_hundred_fifty_four_case=False, constructor_three_hundred_eighty_eight_case=False, constructor_four_hundred_case=False, constructor_four_hundred_one_case=False, constructor_four_hundred_sixteen_case=False, constructor_four_hundred_fifty_four_case=False, constructor_four_hundred_fifty_five_case=False, constructor_four_hundred_fifty_six_case=False, constructor_four_hundred_fifty_seven_case=False, constructor_four_hundred_fifty_eight_case=False, constructor_four_hundred_fifty_nine_case=False, constructor_four_hundred_sixty_case=False, constructor_four_hundred_sixty_five_case=False, constructor_four_hundred_sixty_six_case=False, constructor_four_hundred_seventy_one_case=False, constructor_batch_case=False, dirty_memory=False, checkpoint_globals=(), checkpoint_stack_ranges=(), checkpoint_pointer_ranges=(), checkpoint_registers=(), checkpoint_eax_size=0):
     base, sections = pe_sections(image)
@@ -3305,40 +3287,6 @@ def verify_batches(image, output_lines, dirty_selector, jobs, trace_library=None
             merge(pool.map(verify_worker, batches))
     return counts, visited, worker_seconds
 
-def export_dirty_reference(directory):
-    import base64
-    import random
-    directory = Path(directory)
-    directory.mkdir(parents=True, exist_ok=True)
-    rng = random.Random(51)
-    cases, expected = [], []
-    old_detail = os.environ.get('OLDFRAME_VERIFY_DIRTY_PAGE')
-    try:
-        for index in range(12):
-            size = 0x12000 + index
-            before = bytes(rng.getrandbits(8) for _ in range(size))
-            after = bytearray(before)
-            for offset in (0x100, 0xffff, 0x10000, 0x10001, 0x11000, size-1):
-                after[offset] ^= 0xff
-            page_size = 0x1000 if index % 2 == 0 else 0x800
-            stack = 0x10000 + index
-            detail = 0x10000 if index % 3 == 0 else None
-            if detail is None:
-                os.environ.pop('OLDFRAME_VERIFY_DIRTY_PAGE', None)
-            else:
-                os.environ['OLDFRAME_VERIFY_DIRTY_PAGE'] = hex(detail)
-            cases.append({'before': base64.b64encode(before).decode(),
-                          'after': base64.b64encode(after).decode(),
-                          'live_stack': stack, 'page_size': page_size, 'detailed': detail})
-            expected.append(dirty_page_hashes(before, after, stack, page_size))
-    finally:
-        if old_detail is None:
-            os.environ.pop('OLDFRAME_VERIFY_DIRTY_PAGE', None)
-        else:
-            os.environ['OLDFRAME_VERIFY_DIRTY_PAGE'] = old_detail
-    for name, data in [('dirty-input', cases), ('dirty-reference', expected)]:
-        (directory / f'{name}.json').write_text(json.dumps(data) + '\n', encoding='utf-8')
-
 def main():
     started = perf_counter()
     parser = argparse.ArgumentParser(description=__doc__)
@@ -3398,9 +3346,6 @@ def main():
     constructor_total = coverage['constructor_total']
     if missing:
         print(f'INFO: {len(missing)} translated instructions are explicitly not execution-verified')
-    export = os.environ.get('OLDFRAME_EXPORT_VERIFICATION')
-    if export:
-        export_dirty_reference(export)
     print(f'PASS: {counts["cases"]} cookie, {counts["frame_cases"]} frame, {counts["runtime_cases"]} runtime, {counts["allocator_cases"]} allocator, {counts["locale_cases"]} locale, {counts["environment_cases"]} environment, {counts["argv_cases"]} argv, {counts["envp_cases"]} envp, {counts["cinit_cases"]} cinit, {counts["preinitializer_cases"]} preinitializer, {counts["atexit_cases"]} atexit, {constructor_total} constructor original-x86 comparisons; {len(code)} fixture-scope translated, {len(code)-len(missing)} execution-verified; production-only code not included.')
 
     print(f'Timing: coverage validation {perf_counter() - coverage_start:.3f}s; total {perf_counter() - started:.3f}s')

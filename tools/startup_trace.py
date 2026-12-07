@@ -3,14 +3,19 @@
 import ctypes
 import importlib
 from pathlib import Path
-from tools.rust_tool import build_library
+from functools import lru_cache
+import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE = ROOT / "tools/startup_trace.rs"
-OUTPUT = ROOT / "target/startup-trace"
 
+@lru_cache(maxsize=1)
 def prepare_trace_library():
-    return build_library(SOURCE, OUTPUT)
+    return Path(subprocess.check_output(
+        ['cargo', 'run', '--quiet', '--release', '--offline', '--locked',
+         '--manifest-path', ROOT / 'tools/native-cli/Cargo.toml',
+         '--target-dir', ROOT / 'target/native-cli',
+         '--bin', 'oldframe-startup-verification', '--', '--trace-library',
+         str(ctypes.sizeof(ctypes.c_void_p) * 8)], cwd=ROOT, text=True).strip())
 
 def unicorn_binding():
     # Unicorn 2.1's Python binding exposes the C API and exception-aware
@@ -28,6 +33,23 @@ class NativeTrace:
         self.library.trace_addresses.restype = ctypes.POINTER(ctypes.c_uint64)
         self.library.trace_free.argtypes = [ctypes.c_void_p]
         self.library.trace_free.restype = None
+        self.library.trace_dirty_pages.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_size_t,
+                                                  ctypes.c_size_t, ctypes.c_size_t, ctypes.c_size_t]
+        self.library.trace_dirty_pages.restype = ctypes.c_void_p
+        self.library.trace_free_text.argtypes = [ctypes.c_void_p]
+        self.library.trace_free_text.restype = None
+
+    def dirty_pages(self, before, after, live_stack, page_size, detailed):
+        if len(before) != len(after):
+            raise ValueError('snapshot lengths differ')
+        pointer = self.library.trace_dirty_pages(before, after, len(before), live_stack, page_size,
+                                                 ctypes.c_size_t(-1).value if detailed is None else detailed)
+        if not pointer:
+            raise ValueError('native dirty-page hashing failed')
+        try:
+            return ctypes.string_at(pointer).decode('ascii')
+        finally:
+            self.library.trace_free_text(pointer)
 
     def execute(self, uc, hook, events, start, end, budget):
         from unicorn import UC_HOOK_CODE, UcError
@@ -63,6 +85,14 @@ native_trace = None
 def configure_trace(path):
     global native_trace
     native_trace = NativeTrace(path) if path else None
+
+@lru_cache(maxsize=1)
+def snapshot_library():
+    return NativeTrace(prepare_trace_library())
+
+def dirty_page_hashes(before, after, live_stack, page_size=0x1000, detailed=None):
+    library = native_trace if native_trace is not None else snapshot_library()
+    return library.dirty_pages(bytes(before), bytes(after), live_stack, page_size, detailed)
 
 def execute_reference(uc, hook, events, start, end, budget):
     if native_trace is not None:

@@ -5,6 +5,14 @@ use std::{env,fs,path::PathBuf};
 fn run()->Result<(),Box<dyn std::error::Error>>{
     let mut args=env::args_os().skip(1);
     let first=args.next().ok_or("missing verification reference directory or --coverage")?;
+    if first=="--trace-library"{
+        let width=args.next().ok_or("missing host pointer width")?;
+        let width=width.to_str().ok_or("invalid host pointer width")?.parse()?;
+        if args.next().is_some(){return Err("unexpected argument".into());}
+        let root=env::current_dir()?;
+        println!("{}",startup_verification::build_trace_library(&root,width)?.display());
+        return Ok(());
+    }
     if first=="--coverage"{
         let input=PathBuf::from(args.next().ok_or("missing coverage input")?);
         let output=PathBuf::from(args.next().ok_or("missing coverage output")?);
