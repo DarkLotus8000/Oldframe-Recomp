@@ -429,7 +429,12 @@ STOPS = {0xF23011, 0xF23016, 0xF17C56, 0xF22EB4, 0xF17C67,
 COOKIE = 0x1310B30
 # Function roots admitted by a conservative control-flow scan. Direct callees
 # remain explicit execution boundaries until they are promoted to this set.
-PRODUCTION_ONLY_ROOTS = (0xF25852, 0xF256B8, 0xF196D0)
+PRODUCTION_ONLY_ROOTS = (0xF180B1, 0xF18111, 0xF25852, 0xF256B8, 0xF18C3A, 0xF19300,
+                         0xF196D0, 0xF1ABF0,
+                         0xF227C4, 0xF22B2E, 0xF22C70, 0xF22CE9,
+                         0xF2521F, 0xF253AF, 0xF25453, 0xF254CF, 0xF25BA9, 0xF25D90,
+                         0xF26470, 0xF264B0, 0xF26500, 0xF26890, 0xF28C15,
+                         0xF307CD, 0xF30820, 0xF31D2E, 0xF31E15)
 FIXTURE_IMPORTS = {0xF25852: ('initialize_ctype', 0)}
 AUTO_FUNCTION_ROOTS = (
     *PRODUCTION_ONLY_ROOTS,
@@ -1382,7 +1387,13 @@ def generate_startup(image, report=None, analysis_index_path=None, analysis_expa
                 'dependency_cache_hit': cache_hit,
                 'returning_functions': len(returning_targets),
             }
-    code = discover(image, ENTRY, RANGES, startup_stops(image), IMPORTS,
+    production_stops = set(startup_stops(image))
+    for root in PRODUCTION_ONLY_ROOTS:
+        end = function_ends.get(root)
+        if end is not None:
+            production_stops.difference_update(range(root, end))
+    production_imports = set(IMPORTS) - set(PRODUCTION_ONLY_ROOTS)
+    code = discover(image, ENTRY, RANGES, production_stops, production_imports,
                     indirect_targets=indirect_targets,
                     auto_function_roots=auto_roots, returning_targets=returning_targets,
                     function_ends=function_ends, report=report)
@@ -1421,9 +1432,11 @@ def generate_startup(image, report=None, analysis_index_path=None, analysis_expa
              f'for _ in 0..{TRANSLATED_STARTUP_EXECUTION_BUDGET} {{',
              'if pc == 0x401140 && m.dirty_baseline.as_ref().is_some_and(Vec::is_empty) { m.dirty_baseline = Some(m.bytes.clone()); }',
              'if pc == stop { m.stack = r.esp; m.frame = r.ebp; m.eax = r.eax; m.ecx = r.ecx; m.esi = r.esi; return Ok(()); }',
-             # Keep the existing deterministic ctype fixture out of production.
-             'if !m.production && pc == 0xf25852 { r.eax = m.import(pc, r.esp + 4, r.ecx)?; pc = m.read32(r.esp); r.esp += 4; continue; }',
              'let dispatch = match pc >> 14 {']
+    for target in sorted(set(PRODUCTION_ONLY_ROOTS) & set(IMPORTS)):
+        argc = IMPORTS[target][1]
+        cleanup = 1 if target in CDECL_IMPORTS else argc + 1
+        lines.insert(-1, f'if !m.production && pc == {target:#x} {{ r.eax = m.import(pc, r.esp + 4, r.ecx)?; pc = m.read32(r.esp); r.esp += {cleanup * 4}; continue; }}')
     lines += [f'{bucket:#x} => {name}::execute(&mut r, m, &mut pc, stop),' for bucket, name in module_names.items()]
     lines += ['_ => Ok(Dispatch::Miss),', ' }?;',
               'match dispatch {',
@@ -1468,7 +1481,7 @@ def generate_startup(image, report=None, analysis_index_path=None, analysis_expa
                                  'r.eax = value as u32;', 'r.edx = (value >> 32) as u32;',
                                  'r.x87_st0 = r.x87_st1;', 'r.x87_st1 = 0.0;',
                                  f'pc = {following:#x};']
-                    elif target in IMPORTS:
+                    elif target in IMPORTS and target not in PRODUCTION_ONLY_ROOTS:
                         argc = IMPORTS[target][1]
                         cleanup = 1 if target in CDECL_IMPORTS else argc + 1
                         body += ['r.esp -= 4;', f'm.write32(r.esp, {following:#x});',
@@ -1490,7 +1503,7 @@ def generate_startup(image, report=None, analysis_index_path=None, analysis_expa
                     body += [f'let target = {lift.value(insn, args[0])};', 'r.esp -= 4;',
                              f'm.write32(r.esp, {following:#x});', 'match target {']
                     for target in indirect_targets[pc]:
-                        if target in IMPORTS:
+                        if target in IMPORTS and target not in PRODUCTION_ONLY_ROOTS:
                             argc = IMPORTS[target][1]
                             cleanup = 1 if target in CDECL_IMPORTS else argc + 1
                             body.append(f'{target:#x} => {{ r.eax = m.import(target, r.esp + 4, r.ecx)?; r.esp += {cleanup*4}; pc = {following:#x}; }},')
@@ -1528,7 +1541,7 @@ def generate_startup(image, report=None, analysis_index_path=None, analysis_expa
                     target = INDIRECT_IMPORTS[pc]
                     expected = INDIRECT_IMPORT_TARGETS.get(pc, target)
                     body.append(f'if {lift.value(insn, args[0])} != {expected:#x} {{ return Err(format!("unresolved indirect jump at {pc:#x}")); }}')
-                if target in IMPORTS:
+                if target in IMPORTS and target not in PRODUCTION_ONLY_ROOTS:
                     body += tail_import_lines(target)
                 else:
                     body += [f'pc = {target:#x};']

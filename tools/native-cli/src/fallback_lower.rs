@@ -232,6 +232,10 @@ fn basic(insn:&Instruction) -> Option<Vec<String>> {
         "not"=>lines![s(0,&format!("!{}",v(0)?))?],
         "leave"=>lines!["r.esp = r.ebp;","r.ebp = m.read32(r.esp);","r.esp += 4;"],
         "cdq"=>lines!["r.edx = if r.eax & 0x80000000 != 0 { u32::MAX } else { 0 };"],
+        "fnclex"=>vec![],
+        "xchg" if two && reg(0).is_some() && reg(1).is_some() && arg(0)?.size==arg(1)?.size && matches!(arg(0)?.size,1|2|4)=>
+            lines![format!("let xchg_left = {};",v(0)?),format!("let xchg_right = {};",v(1)?),
+                s(0,"xchg_right")?,s(1,"xchg_left")?],
         "mov"|"movzx"=>lines![s(0,&v(1)?)?],
         "movsx"=>lines![s(0,&format!("({} as {}) as i32 as u32",v(1)?,if arg(1)?.size==1 {"i8"} else {"i16"}))?],
         "movq"|"movlpd"|"movsd" if two && reg(0)==Some("xmm0")=>{
@@ -373,5 +377,15 @@ mod tests {
         let division=lower(&[0xf7,0xf1]).unwrap();
         assert_eq!(division[2],"let quotient = dividend.checked_div(divisor).ok_or(\"x86 divide by zero at 0x401000\")?;");
         assert!(lower(&[0x0f,0xa2]).is_none());
+    }
+
+    #[test]
+    fn xchg_reads_both_registers_before_writing_either() {
+        assert_eq!(lower(&[0x94]).unwrap(),lines!["let xchg_left = r.esp;","let xchg_right = r.eax;",
+            "r.esp = xchg_right;","r.eax = xchg_left;"]);
+        assert_eq!(lower(&[0x86,0xe0]).unwrap(),lines!["let xchg_left = u32::from(r.eax as u8);",
+            "let xchg_right = u32::from((r.eax >> 8) as u8);","r.eax = (r.eax & !0xff) | ((xchg_right) & 0xff);",
+            "r.eax = (r.eax & !0xff00) | (((xchg_left) & 0xff) << 8);"]);
+        assert!(lower(&[0xdb,0xe2]).unwrap().is_empty());
     }
 }

@@ -194,6 +194,17 @@ def translate(insn):
         return ["r.esp = r.ebp;", "r.ebp = m.read32(r.esp);", "r.esp += 4;"]
     if op == "cdq":
         return ["r.edx = if r.eax & 0x80000000 != 0 { u32::MAX } else { 0 };"]
+    if op == "fnclex":
+        # The bounded startup state has no modeled x87 exception flags.
+        return []
+    if (op == "xchg" and len(operands) == 2
+            and all(operand.type == X86_OP_REG for operand in operands)
+            and operands[0].size == operands[1].size
+            and operands[0].size in (1, 2, 4)):
+        return [f"let xchg_left = {value(insn, operands[0])};",
+                f"let xchg_right = {value(insn, operands[1])};",
+                store(insn, operands[0], "xchg_right"),
+                store(insn, operands[1], "xchg_left")]
     if op in ("mov", "movzx"):
         return [store(insn, operands[0], value(insn, operands[1]))]
     if op == "movsx":

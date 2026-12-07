@@ -26,7 +26,7 @@ Reuse cached analysis and batch address worklists; query only relevant functions
 - Generate modular code; write only changed outputs. Edit generators, not generated files. Use content-based invalidation and regenerate disposable caches instead of versions, migration or backward compatibility.
 - Separate production guest state, real Windows APIs, allocation and resource lifetimes from fixtures. Use actual process paths/arguments, original defaults and no-argument launch; inject no options.
 - Work autonomously through recoverable failures. Avoid redundant builds, replays, analysis, large outputs and Git operations; report necessary desktop checks separately.
-- At most one blank line between code sections throughout source, tests, documentation and generated code. Use one space between sentences in comments, docstrings and documentation. Preserve indentation and meaningful string contents. Run `py tools\check_formatting.py` after edits. Keep Python tests in `tests/` and native Rust tests alongside their implementations. Keep docs concise: unique technical evidence and one current checkpoint, not session logs. Use Git history/generated reports.
+- At most one blank line between code sections throughout source, tests, documentation and generated code. Use one space between sentences in comments, docstrings and documentation. Preserve indentation and meaningful string contents. Run `cargo run --offline --locked --quiet --manifest-path tools\native-cli\Cargo.toml --bin oldframe-format` after edits. Keep Python tests in `tests/` and native Rust tests alongside their implementations. Keep docs concise: unique technical evidence and one current checkpoint, not session logs. Use Git history/generated reports.
 
 ## Validation
 

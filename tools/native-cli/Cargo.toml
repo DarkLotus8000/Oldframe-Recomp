@@ -113,3 +113,7 @@ path = "src/bin/native_lower.rs"
 [[bin]]
 name = "oldframe-startup-index"
 path = "src/bin/startup_index.rs"
+
+[[bin]]
+name = "oldframe-format"
+path = "src/bin/format.rs"

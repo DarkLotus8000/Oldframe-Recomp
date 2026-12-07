@@ -70,6 +70,20 @@ class DiscoveryTests(unittest.TestCase):
         self.assertIn('<< 8', load_body)
         self.assertIn('(r.edx >> 8) as u8', compare_body)
 
+    def test_xchg_reads_both_registers_before_writing_either(self):
+        decoder = Cs(CS_ARCH_X86, CS_MODE_32)
+        decoder.detail = True
+        instruction = next(decoder.disasm(bytes.fromhex('94'), 0xf196eb))
+        self.assertEqual(translate(instruction), [
+            'let xchg_left = r.esp;', 'let xchg_right = r.eax;',
+            'r.esp = xchg_right;', 'r.eax = xchg_left;'])
+
+    def test_fnclex_is_bounded_to_unmodeled_exception_flags(self):
+        decoder = Cs(CS_ARCH_X86, CS_MODE_32)
+        decoder.detail = True
+        instruction = next(decoder.disasm(bytes.fromhex('dbe2'), 0xf18126))
+        self.assertEqual(translate(instruction), [])
+
     def test_sse_lane_arithmetic_and_unpack_translation(self):
         decoder = Cs(CS_ARCH_X86, CS_MODE_32)
         decoder.detail = True

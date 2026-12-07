@@ -1135,7 +1135,7 @@ impl Memory {
     }
 
     #[cfg(windows)]
-    fn production_import(&mut self, slot: u32, stack: u32, _ecx: u32) -> Result<u32, String> {
+    fn production_import(&mut self, slot: u32, stack: u32, ecx: u32) -> Result<u32, String> {
         #[repr(C)]
         struct StartupInfoW {
             cb: u32,
@@ -1181,6 +1181,7 @@ impl Memory {
             fn GetStdHandle(kind: u32) -> isize;
             fn GetFileType(handle: isize) -> u32;
             fn SetHandleCount(count: u32) -> u32;
+            fn GetModuleFileNameA(module: isize, filename: *mut u8, size: u32) -> u32;
             fn GetCommandLineA() -> *const u8;
             fn GetEnvironmentStringsW() -> *mut u16;
             fn FreeEnvironmentStringsW(value: *mut u16) -> i32;
@@ -1217,6 +1218,20 @@ impl Memory {
             fn TryEnterCriticalSection(section: *mut std::ffi::c_void) -> i32;
         }
         match slot {
+            0xf1f0dc => {
+                let pointer = self.read32(stack);
+                let index = self.production_allocations.iter()
+                    .position(|(address, _)| *address == pointer)
+                    .ok_or_else(|| format!("free of unknown guest allocation {pointer:#x}"))?;
+                self.production_allocations.swap_remove(index);
+                Ok(0)
+            }
+            0xf17ba1 => {
+                if ecx != self.read32(COOKIE) {
+                    return Err("security cookie mismatch".into());
+                }
+                Ok(ecx)
+            }
             0x10a7268 => {
                 let mut value = 0u64;
                 unsafe { GetSystemTimeAsFileTime(&mut value) };
@@ -1257,6 +1272,23 @@ impl Memory {
                 GetFileType(self.production_host_handle(self.read32(stack))?)
             }),
             0x10a72d0 => Ok(unsafe { SetHandleCount(self.read32(stack)) }),
+            0x10a72dc => {
+                let module = self.read32(stack);
+                let destination = self.read32(stack + 4);
+                let size = self.read32(stack + 8);
+                if module != 0 {
+                    return Err("GetModuleFileNameA received a non-process module".into());
+                }
+                let capacity = self.locale_output_size(destination, size as i32, 1)?;
+                let mut filename = vec![0u8; capacity];
+                let result = unsafe { GetModuleFileNameA(0, filename.as_mut_ptr(), size) };
+                if result != 0 {
+                    let copied = if result < size { result as usize + 1 } else { result as usize };
+                    self.bytes[destination as usize..destination as usize + copied]
+                        .copy_from_slice(&filename[..copied]);
+                }
+                Ok(result)
+            }
             0x10a7278 => {
                 let source = unsafe { GetCommandLineA() };
                 if source.is_null() {

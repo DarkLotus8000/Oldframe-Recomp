@@ -3,6 +3,7 @@ pub mod coverage;
 pub mod cross_version_match;
 pub mod discovery_frontier;
 pub mod executable_gaps;
+pub mod formatting;
 pub mod ir_probe;
 mod probe_vectors;
 mod unicorn_probe;
