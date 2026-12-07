@@ -11,17 +11,22 @@ fn run()->Result<(),Box<dyn std::error::Error>>{
         let mut unicorn=None;
         let mut jobs=std::env::var("OLDFRAME_VERIFY_JOBS").map_or_else(
             |_|Ok::<usize,std::num::ParseIntError>(std::thread::available_parallelism().map_or(1,usize::from).min(12)),|s|s.parse())?;
+        let mut native_jobs=std::env::var("OLDFRAME_VERIFY_NATIVE_JOBS").map_or_else(
+            |_|Ok::<usize,std::num::ParseIntError>(std::thread::available_parallelism().map_or(1,usize::from).min(6)),|s|s.parse())?;
+        let mut summary=false;
         while let Some(flag)=args.next(){
+            if flag=="--summary"{summary=true;continue;}
             let value=args.next().ok_or("missing option value")?;
             match flag.to_str(){
                 Some("--native")=>native=value.into(),
                 Some("--unicorn")=>unicorn=Some(PathBuf::from(value)),
                 Some("--jobs")=>jobs=value.to_str().ok_or("invalid worker count")?.parse()?,
+                Some("--native-jobs")=>native_jobs=value.to_str().ok_or("invalid native worker count")?.parse()?,
                 _=>return Err(format!("unknown option: {}",flag.to_string_lossy()).into()),
             }
         }
         let unicorn=oldframe_tools::unicorn_location::resolve(unicorn.as_deref())?;
-        return startup_verify_run::verify(startup_verify_run::Options{executable,native,unicorn,jobs});
+        return startup_verify_run::verify(startup_verify_run::Options{executable,native,unicorn,jobs,native_jobs,summary});
     }
     if first=="--find-unicorn"{
         if args.next().is_some(){return Err("unexpected argument".into());}

@@ -30,7 +30,7 @@ Reuse cached analysis and batch address worklists; query only relevant functions
 
 ## Validation
 
-Run `tools\verify-all.cmd` for the full native tooling, startup generation and independent execution gate. Existing saved comparison data is retained under the ignored reference directory.
+Run `tools\verify-all.cmd` for full native tooling, generation and independent execution. Add `--reference` after the game path only when checking exact historical output; legitimate translation growth does not require the old snapshot to match. The gate prints compact checkpoint summaries and stores per-case results in `target/startup-verification/checkpoint-results.txt`. Set `OLDFRAME_VERIFY_NATIVE_JOBS=1` for serial translated checkpoints, or `OLDFRAME_VERIFY_JOBS=1` for serial reference execution. Use targeted checkpoints for focused changes and full verification at milestones.
 
 Install dependencies as in README. Run focused, debug or release verification as appropriate; use README's preview check for rendering changes.
 
@@ -48,7 +48,7 @@ tools\generate.cmd "D:\Warframe 2012\Warframe.exe" --analysis-index target\ida-a
 
 Use `--analysis-expand N` for bounded admission and `oldframe-discovery-frontier` for unresolved dependencies until automated.
 
-Run the full automation pipeline with `tools\automation.cmd "D:\Warframe 2012"` (requires the cached EE index, WinMD and donor Lua catalog; optional second argument overrides catalog path). Lua source is recovered locally under ignored `target/lua-scripts`. For focused iteration run the relevant tools only; IR supports dependency seeds/limits and `REMILL_LIMIT` controls batch size (default 0 = all eligible blocked candidates). Remill bitcode and donor names remain unverified evidence until independently validated.
+Run the full automation pipeline with `tools\automation.cmd "D:\Warframe 2012"` (requires the cached EE index, WinMD and donor Lua catalog; optional second argument overrides catalog path). Lua source is recovered locally under ignored `target/lua-scripts`. For focused iteration run the relevant tools only; IR supports dependency seeds/limits with scope-specific output directories; `REMILL_LIMIT` controls batch size (default 0 = all eligible blocked candidates). Remill bitcode and donor names remain unverified evidence until independently validated.
 
 ## IDA index refresh
 

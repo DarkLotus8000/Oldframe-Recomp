@@ -212,8 +212,7 @@ impl Plan{
         }
         for ((name,actual),wanted) in self.fields.iter().zip(&self.actual).zip(expected){
             if actual!=wanted{
-                if self.batch.is_some(){return Err(batch_difference(&self.description,name,actual,wanted));}
-                return Err(format!("{} first differing field: {name} actual={actual} original={wanted}",self.description));
+                return Err(batch_difference(&self.description,name,actual,wanted));
             }
         }
         Ok(format!("{} original-x86=MATCH",self.message))

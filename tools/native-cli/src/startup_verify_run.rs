@@ -14,6 +14,8 @@ pub struct Options{
     pub native:PathBuf,
     pub unicorn:PathBuf,
     pub jobs:usize,
+    pub native_jobs:usize,
+    pub summary:bool,
 }
 
 struct Row{
@@ -41,10 +43,44 @@ fn select_lines(output:&str,only:Option<&str>)->Result<Vec<String>>{
     Ok(lines)
 }
 
-fn partitions(count:usize,jobs:usize)->Vec<Vec<usize>>{
-    let mut groups=vec![Vec::new();jobs];
-    for index in 0..count{groups[(index/4)%jobs].push(index);}
-    groups
+fn merge_shards(outputs:&[String])->Result<String>{
+    let mut groups=BTreeMap::<usize,Vec<&str>>::new();
+    for output in outputs{
+        let mut current=None;
+        for line in output.lines(){
+            if let Some(index)=line.strip_prefix("OLDFRAME_CHECKPOINT_GROUP "){
+                let index=index.parse::<usize>()?;
+                if groups.insert(index,Vec::new()).is_some(){return Err(format!("duplicate native checkpoint group {index}").into());}
+                current=Some(index);
+            }else{
+                let index=current.ok_or("native output before first group marker")?;
+                groups.get_mut(&index).unwrap().push(line);
+            }
+        }
+        if current.is_none(){return Err("empty native checkpoint shard".into());}
+    }
+    let mut merged=String::new();
+    for (expected,(index,lines)) in groups.into_iter().enumerate(){
+        if index!=expected||lines.is_empty(){return Err(format!("missing or empty native checkpoint group {expected}").into());}
+        for line in lines{merged.push_str(line);merged.push('\n');}
+    }
+    Ok(merged)
+}
+
+fn native_output(native:&std::path::Path,root:&std::path::Path,jobs:usize)->Result<String>{
+    let outputs=std::thread::scope(|scope|->Result<Vec<String>>{
+        let handles:Vec<_>=(0..jobs).map(|shard|scope.spawn(move||->std::result::Result<String,String>{
+            let output=Command::new(native).args([".","--startup"]).current_dir(root)
+                .env("OLDFRAME_VERIFY_NATIVE_SHARDS",jobs.to_string())
+                .env("OLDFRAME_VERIFY_NATIVE_SHARD",shard.to_string()).output().map_err(|e|e.to_string())?;
+            if !output.status.success(){return Err(format!("native startup shard {shard} failed: {}\n{}",output.status,String::from_utf8_lossy(&output.stderr)));}
+            String::from_utf8(output.stdout).map_err(|e|e.to_string())
+        })).collect();
+        let mut outputs=Vec::with_capacity(jobs);
+        for handle in handles{outputs.push(handle.join().map_err(|_|"native checkpoint worker panicked")??);}
+        Ok(outputs)
+    })?;
+    if jobs==1{Ok(outputs.into_iter().next().unwrap())}else{merge_shards(&outputs)}
 }
 
 fn aggregate(rows:Vec<Row>,lines:&[String],plans:&[Option<Plan>])->Result<Aggregate>{
@@ -86,7 +122,7 @@ fn reference_budget()->Result<usize>{
 
 pub fn verify(options:Options)->Result<()>{
     let started=Instant::now();
-    if options.jobs==0{return Err("--jobs must be positive".into());}
+    if options.jobs==0||options.native_jobs==0||options.native_jobs>32{return Err("--jobs must be positive and --native-jobs must be 1..32".into());}
     let root=std::env::current_dir()?;
     let executable=options.executable.canonicalize()?;
     let native=options.native.canonicalize()?;
@@ -96,10 +132,10 @@ pub fn verify(options:Options)->Result<()>{
     let dirty=std::env::var("OLDFRAME_VERIFY_DIRTY_CHECKPOINT").unwrap_or_else(|_|"0".into());
     let only=std::env::var("OLDFRAME_VERIFY_ONLY_CHECKPOINT").ok().filter(|v|!v.is_empty());
     let native_start=Instant::now();
-    let output=Command::new(native).args([".","--startup"]).current_dir(&root).output()?;
-    if !output.status.success(){return Err(format!("native startup failed: {}\n{}",output.status,String::from_utf8_lossy(&output.stderr)).into());}
-    println!("Timing: native startup checkpoints {:.3}s",native_start.elapsed().as_secs_f64());
-    let lines=select_lines(std::str::from_utf8(&output.stdout)?,only.as_deref())?;
+    let native_jobs=if only.is_some(){1}else{options.native_jobs};
+    let output=native_output(&native,&root,native_jobs)?;
+    println!("Timing: native startup checkpoints {:.3}s ({native_jobs} worker(s))",native_start.elapsed().as_secs_f64());
+    let lines=select_lines(&output,only.as_deref())?;
     if lines.is_empty(){return Err("native startup returned no checkpoints".into());}
     let jobs=if only.is_some(){1}else{options.jobs.min(lines.len().div_ceil(4)).max(1)};
     println!("Verifying {} native output lines with {jobs} reference worker(s)",lines.len());
@@ -117,13 +153,16 @@ pub fn verify(options:Options)->Result<()>{
     fs::create_dir_all(&directory)?;
     let budget=reference_budget()?;
     let dll=options.unicorn;
+    let cursor=std::sync::atomic::AtomicUsize::new(0);
     let rows=std::thread::scope(|scope|->Result<Vec<Row>>{
-        let handles:Vec<_>=partitions(lines.len(),jobs).into_iter().map(|indices|{
-            let (dll,image,layout,plans)=(&dll,&image,&layout,&plans);
+        let handles:Vec<_>=(0..jobs).map(|_|{
+            let (dll,image,layout,plans,cursor)=(&dll,&image,&layout,&plans,&cursor);
             scope.spawn(move||->std::result::Result<Vec<Row>,String>{
                 let api=crate::unicorn_probe::Unicorn::load(dll).map_err(|e|e.to_string())?;
-                let mut rows=Vec::with_capacity(indices.len());
-                for index in indices{
+                let mut rows=Vec::new();
+                loop{
+                    let index=cursor.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
+                    if index>=plans.len(){break;}
                     let started=Instant::now();
                     let (expected,visited)=if let Some(plan)=&plans[index]{
                         let mut arguments=plan.arguments.clone();
@@ -150,7 +189,13 @@ pub fn verify(options:Options)->Result<()>{
     println!("Rust original-x86 execution: {count} checkpoints");
     let result=aggregate(rows,&lines,&plans)?;
     println!("Original PE mapping: validated executable SHA-256 and section layout");
-    for message in &result.messages{println!("{message}");}
+    if options.summary&&only.is_none(){
+        let log=directory.join("checkpoint-results.txt");
+        fs::write(&log,result.messages.join("\n")+"\n")?;
+        println!("{} matched checkpoints; full results: {}",result.messages.len(),log.display());
+    }else{
+        for message in &result.messages{println!("{message}");}
+    }
     println!("Timing: reference comparisons {:.3}s wall; {:.3}s summed worker time",reference_start.elapsed().as_secs_f64(),result.seconds);
     if let Some(label)=only{
         if result.messages.len()!=1{return Err("targeted checkpoint was not verified".into());}
@@ -183,8 +228,7 @@ mod tests{
     }
 
     #[test]
-    fn workers_partition_and_merge_in_original_order(){
-        assert_eq!(partitions(9,2),vec![vec![0,1,2,3,8],vec![4,5,6,7]]);
+    fn workers_merge_in_original_order(){
         let line="STARTUP_COOKIE_READY initial=bb40e64e entropy=12345678 cookie=12345678 complement=edcba987 stack=00020000 calls=";
         let lines=vec![line.to_owned(),line.to_owned()];
         let contracts=Contracts::load();
@@ -196,6 +240,16 @@ mod tests{
         assert_eq!(result.seconds,0.5);
         assert!(aggregate(vec![row(0)],&lines,&plans).is_err());
         assert!(aggregate(vec![row(0),row(0)],&lines,&plans).is_err());
+    }
+
+    #[test]
+    fn native_shards_preserve_serial_group_order(){
+        let outputs=["OLDFRAME_CHECKPOINT_GROUP 0\nA\nB\nOLDFRAME_CHECKPOINT_GROUP 2\nD\n".into(),
+            "OLDFRAME_CHECKPOINT_GROUP 1\nC\n".into()];
+        assert_eq!(merge_shards(&outputs).unwrap(),"A\nB\nC\nD\n");
+        assert!(merge_shards(&outputs[..1]).is_err());
+        assert!(merge_shards(&[outputs[0].clone(),outputs[0].clone()]).is_err());
+        assert!(merge_shards(&["unmarked output\n".into()]).is_err());
     }
 
     #[test]
