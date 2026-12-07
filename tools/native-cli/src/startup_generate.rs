@@ -190,7 +190,7 @@ pub fn generate(input:Inputs<'_>)->Result<Value>{
         let additional=crate::production_admission::validated_addresses(&image,index_digest.as_deref().ok_or("admission requires an index")?,
             Path::new("target/translation-ir"),&manifest)?;
         if additional.iter().any(|pc|imports.contains(pc)||policy.fixture_imports.contains_key(pc)||policy.special_boundaries.contains(pc)||
-            policy.stops.contains(pc)){
+            production_stops.contains(pc)){
             return Err("admitted leaf overlaps a reserved fixture or import boundary".into());
         }
         crate::production_admission::check_overlap(&image,&addresses,&additional)?;

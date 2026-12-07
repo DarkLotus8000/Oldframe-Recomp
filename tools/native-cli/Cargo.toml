@@ -141,3 +141,7 @@ path = "src/bin/startup_generate.rs"
 [[bin]]
 name = "oldframe-cache-lift"
 path = "src/bin/cache_lift.rs"
+
+[[bin]]
+name = "oldframe-production-iterate"
+path = "src/bin/production_iterate.rs"
