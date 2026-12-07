@@ -26,7 +26,9 @@ fn hex(bytes:&[u8])->String{bytes.iter().map(|b|format!("{b:02x}")).collect()}
 fn run()->Result<()>{
     let started=Instant::now();
     let mut args=env::args_os().skip(1);
-    let database=PathBuf::from(args.next().ok_or("missing saved IDA database")?).canonicalize()?;
+    let database_path=std::path::absolute(PathBuf::from(args.next().ok_or("missing saved IDA database")?))?;
+    let database=database_path.canonicalize()?;
+    if !database.is_file(){return Err(format!("not an IDA database file: {}",database_path.display()).into());}
     let executable=PathBuf::from(args.next().ok_or("missing original executable")?).canonicalize()?;
     let output=PathBuf::from(args.next().ok_or("missing index output")?);
     let reference=match args.next(){
@@ -41,7 +43,10 @@ fn run()->Result<()>{
     }
     let digest=file_hash(&executable)?;
     let identity=hex(&file_hash(&database)?);
-    let db=IDB::open_with(&database,false,false)?;
+    // IDA expects a regular filesystem path, not Rust's Windows verbatim canonical path.
+    println!("Opening IDA database: {}",database_path.display());
+    let db=IDB::open_with(&database_path,false,false).map_err(|error|
+        format!("cannot open IDA database {}: {error}; close IDA and release MCP database leases",database_path.display()))?;
     if db.meta().input_file_sha256()!=digest{return Err("database belongs to a different executable".into());}
     let mut functions=Vec::with_capacity(db.function_count());
     for (_,function) in db.functions(){

@@ -29,7 +29,7 @@ set "UNICORN_PATH="
 for /f "delims=" %%I in ('cargo run --quiet --release --offline --locked --manifest-path "%MANIFEST%" --target-dir "%NATIVE_TARGET%" --bin oldframe-startup-verification -- --find-unicorn') do set "UNICORN_PATH=%%I"
 if not defined UNICORN_PATH exit /b 1
 set "UNICORN_DLL=%UNICORN_PATH%"
-cargo test --quiet --release --offline --locked --manifest-path "%MANIFEST%" --target-dir "%NATIVE_TARGET%" || exit /b 1
+cargo test --quiet --release --offline --locked --manifest-path "%MANIFEST%" --target-dir "%NATIVE_TARGET%" --lib --bin oldframe-native-lower --bin oldframe-worklist || exit /b 1
 
 echo === Integrated native startup generation ===
 if defined CHECK_REFERENCE if exist target\startup-policy.json set "OLDFRAME_COMPARE_STARTUP_POLICY=target\startup-policy.json"
