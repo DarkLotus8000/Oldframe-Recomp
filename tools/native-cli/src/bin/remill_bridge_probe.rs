@@ -97,6 +97,7 @@ fn run()->Result<bool,Box<dyn std::error::Error>>{
             .filter(|row|row["kind"]=="native_leaf_call"&&row["native_leaf"]==format!("{root:#x}")).collect();
         if matching.len()!=1||matching[0]["cases"]!=count{return Err("targeted leaf execution inventory mismatch".into());}
         let passed=matching[0]["failed"]==0&&matching[0]["passed"]==count;
+        report["admission_identity"]=oldframe_tools::production_admission::proof_identity(&image,&oldframe_tools::production_admission::digest(&fs::read(&index)?));
         report["targeted_leaf"]=json!({"address":format!("{root:#x}"),"bounded_cases":count,
             "passed":passed,"production_admitted":false,"candidate":selection["native_leaves"][0]});
     }

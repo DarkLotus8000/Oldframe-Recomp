@@ -97,12 +97,14 @@ pub struct Inputs<'a>{
     pub expand:usize,
     pub output:&'a Path,
     pub fixture_only:bool,
+    pub admissions:Option<&'a Path>,
     pub compare:Option<&'a Path>,
     pub compare_stages:Option<&'a Path>,
 }
 
 pub fn generate(input:Inputs<'_>)->Result<Value>{
-    let Inputs{executable,policy,index_path,cache,expand,output,fixture_only,compare,compare_stages}=input;
+    let Inputs{executable,policy,index_path,cache,expand,output,fixture_only,admissions,compare,compare_stages}=input;
+    if admissions.is_some()&&(fixture_only||compare.is_some()||compare_stages.is_some()){return Err("experimental admission requires indexed production generation without historical comparison".into());}
     let image=fs::read(executable)?;
     let digest=format!("{:x}",Sha256::digest(&image));
     if digest!=policy.executable_sha256{return Err("startup requires the verified U5.1 executable SHA-256".into());}
@@ -183,6 +185,19 @@ pub fn generate(input:Inputs<'_>)->Result<Value>{
     let mut addresses=parse::<Addresses>(&production["addresses"])?;
     addresses.extend(parse::<Addresses>(&fixture["addresses"])?);
     let mut report=production["report"].clone();
+    if let Some(path)=admissions{
+        let manifest:Value=serde_json::from_slice(&fs::read(path)?)?;
+        let additional=crate::production_admission::validated_addresses(&image,index_digest.as_deref().ok_or("admission requires an index")?,
+            Path::new("target/translation-ir"),&manifest)?;
+        if additional.iter().any(|pc|imports.contains(pc)||policy.fixture_imports.contains_key(pc)||policy.special_boundaries.contains(pc)||
+            policy.stops.contains(pc)){
+            return Err("admitted leaf overlaps a reserved fixture or import boundary".into());
+        }
+        crate::production_admission::check_overlap(&image,&addresses,&additional)?;
+        report["experimental_admitted_instructions"]=json!(additional.difference(&addresses).count());
+        report["experimental_leaf_count"]=json!(manifest["leaves"].as_array().ok_or("missing admitted leaves")?.len());
+        addresses.extend(additional);
+    }
     report["executable_sha256"]=json!(digest);
     report["analysis_index_sha256"]=json!(index_digest);
     report["production_discovered_instructions"]=json!(production["addresses"].as_array().unwrap().len());

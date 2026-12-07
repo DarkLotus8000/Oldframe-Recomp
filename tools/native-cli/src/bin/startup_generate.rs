@@ -10,10 +10,12 @@ fn run()->Result<(),Box<dyn std::error::Error>>{
     let(mut index,mut cache,mut compare,mut compare_stages)=(None,None,None,None);
     let(mut expand,mut fixture_only)=(0,false);
     let mut compare_cache=None;
+    let mut admissions=None;
     while let Some(flag)=args.next(){
         if flag=="--fixture-only"{fixture_only=true;continue;}
         let value=args.next().ok_or("missing option value")?;
         match flag.to_str(){
+            Some("--admissions")=>admissions=Some(PathBuf::from(value)),
             Some("--policy")=>policy=serde_json::from_slice(&fs::read(PathBuf::from(value))?)?,
             Some("--compare-cache")=>compare_cache=Some(PathBuf::from(value)),
             Some("--output")=>output=value.into(),Some("--report")=>report=value.into(),
@@ -37,7 +39,7 @@ fn run()->Result<(),Box<dyn std::error::Error>>{
         println!("Rust/reference cache lift: MATCH (generator comment excluded)");
     }
     let result=startup_generate::generate(Inputs{executable:&executable,policy:&policy,index_path:index.as_deref(),
-        cache:cache.as_deref(),expand,output:&output,fixture_only,compare:compare.as_deref(),compare_stages:compare_stages.as_deref()})?;
+        cache:cache.as_deref(),expand,output:&output,fixture_only,admissions:admissions.as_deref(),compare:compare.as_deref(),compare_stages:compare_stages.as_deref()})?;
     if let Some(source)=cache_source{
         let target=output.join("lifted.rs");
         if fs::read(&target).ok().as_deref()!=Some(source.as_bytes()){fs::write(target,source)?;}
