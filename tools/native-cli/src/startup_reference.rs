@@ -824,5 +824,7 @@ mod early_tests{
         assert!(EarlyCase::parse(&json!({"stop":0xf17be5,"variant":6,"previous":0})).is_err());
         assert_eq!(EarlyCase::parse(&json!({"allocator_variant":4})).unwrap(),EarlyCase::Allocator(4));
         assert_eq!(EarlyCase::parse(&json!({"locale_case":true})).unwrap(),EarlyCase::Locale);
+        assert_eq!(EarlyCase::parse(&json!({"stop":0x401140,"runtime_variant":34,"constructor_batch_case":true})).unwrap(),EarlyCase::Batch(0x401140));
+        assert_eq!(EarlyCase::parse(&json!({"stop":0x401140,"runtime_variant":34,"native_constructor_number":22})).unwrap(),EarlyCase::Specialized{stop:0x401140,number:22});
     }
 }

@@ -143,3 +143,44 @@ fn specialized_constructor_evidence(uc:&Engine<'_>,number:u32,next:u32,calls:&[u
     result.push(json!(calls));
     Ok(json!(result))
 }
+
+#[cfg(test)]
+mod constructor_evidence_tests{
+    use super::*;
+
+    #[test]
+    fn all_specialized_contracts_capture_the_ordered_fields(){
+        let Some(path)=std::env::var_os("UNICORN_DLL")else{return;};
+        let api=Unicorn::load(Path::new(&path)).unwrap();
+        let uc=api.engine().unwrap();
+        uc.map(0,0x2000000).unwrap();
+        uc.set(ESP,&0x20000u32).unwrap();
+        uc.set(EBP,&0x1fffcu32).unwrap();
+        uc.set(EAX,&42u32).unwrap();
+        write_word(&uc,0x1359da8,0x80000^0xa5a55a5a).unwrap();
+        write_word(&uc,0x1359da4,0x80000^0xa5a55a5a).unwrap();
+        write_word(&uc,0x131ad88,0x80000).unwrap();
+        let contracts:Value=serde_json::from_str(include_str!("../../startup_specialized.json")).unwrap();
+        let mut count=0;
+        for (label,contract) in contracts.as_object().unwrap(){
+            let Some(number)=label.strip_prefix("STARTUP_CONSTRUCTOR_").and_then(|v|v.strip_suffix("_READY"))else{continue;};
+            let result=specialized_constructor_evidence(&uc,number.parse().unwrap(),0x80000,&[0x1234]).unwrap();
+            let fields=contract["fields"].as_array().unwrap();
+            let values=result.as_array().unwrap();
+            assert_eq!(values.len(),fields.len(),"{label}");
+            assert_eq!(&values[..3],&[json!(0x20000),json!(0x1fffc),json!(42)]);
+            assert_eq!(values.last(),Some(&json!([0x1234])));
+            for (field,value) in fields.iter().zip(values){
+                let field=field.as_str().unwrap();
+                assert!(match field.split_once(':').unwrap().0{
+                    "hex"|"decimal"|"hex-first8"|"hex-rest8"=>value.is_u64(),
+                    "text"=>value.is_string(),
+                    "list"|"strict-list"=>value.is_array(),
+                    _=>false,
+                },"{label}: {field}");
+            }
+            count+=1;
+        }
+        assert_eq!(count,81);
+    }
+}

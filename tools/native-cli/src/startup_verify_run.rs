@@ -175,7 +175,7 @@ pub fn verify(options:Options)->Result<()>{
             let chunk_size=rows.len().div_ceil(jobs).max(1);
             early=std::thread::scope(|scope|->Result<usize>{
                 let handles:Vec<_>=rows.chunks_mut(chunk_size).map(|chunk|{
-                    let (dll,image,layout,plans,lines)=(&dll,&image,&layout,&plans,&lines);
+                    let (dll,image,layout,plans)=(&dll,&image,&layout,&plans);
                     scope.spawn(move||->std::result::Result<usize,String>{
                         let api=crate::unicorn_probe::Unicorn::load(dll).map_err(|e|e.to_string())?;
                         let mut count=0;
@@ -189,14 +189,15 @@ pub fn verify(options:Options)->Result<()>{
                                     }
                                 }
                                 let (expected,visited)=api.early_reference(image,layout,&arguments,budget)
-                                    .map_err(|error|format!("{}: {error}",lines[row.index]))?;
+                                    .map_err(|error|format!("checkpoint {} {}: {error}",row.index,plan.label))?;
                                 if row.expected.as_ref()!=Some(&expected){
                                     let field=expected.as_array().and_then(|values|row.expected.as_ref().and_then(Value::as_array)
                                         .and_then(|other|values.iter().zip(other).position(|(a,b)|a!=b)));
-                                    return Err(format!("native/Python reference evidence mismatch: {} (field {field:?})",lines[row.index]));
+                                    let name=field.and_then(|i|plan.fields.get(i)).map(String::as_str).unwrap_or("field count");
+                                    return Err(format!("native/Python reference evidence mismatch: checkpoint {} {} ({name})",row.index,plan.label));
                                 }
                                 if row.visited!=visited{
-                                    return Err(format!("native/Python reference coverage mismatch: {} ({} versus {} addresses)",lines[row.index],visited.len(),row.visited.len()));
+                                    return Err(format!("native/Python reference coverage mismatch: checkpoint {} {} ({} versus {} addresses)",row.index,plan.label,visited.len(),row.visited.len()));
                                 }
                                 row.expected=Some(expected);
                                 row.visited=visited;
@@ -212,6 +213,7 @@ pub fn verify(options:Options)->Result<()>{
                 Ok(count)
             })?;
         }
+        if early!=planned{return Err(format!("native reference inventory mismatch: expected {planned}, got {early}").into());}
         println!("Native/Python original-x86 execution: MATCH ({early} checkpoints)");
     }
     let result=aggregate(rows,&lines,&plans)?;
