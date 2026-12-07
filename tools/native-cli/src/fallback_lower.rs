@@ -194,7 +194,7 @@ pub(crate) fn translate(insn:&Instruction,pc:u64) -> Option<Vec<String>> {
             "r.xmm0 = (r.xmm0 & (!0u128 << 32)) | u128::from(value.to_bits());"],
         "comiss" if two=>{
             if !xmm(0) {return None;}
-            lines![format!("let lhs = f32::from_bits(r.{} as u32);",reg(0)?),format!("let rhs = f32::from_bits({});",f(1,32)?),
+            lines![format!("let lhs = f32::from_bits(r.{} as u32);",reg(0)?),format!("let rhs = f32::from_bits({} as u32);",f(1,32)?),
                 "let unordered = lhs.is_nan() || rhs.is_nan();","r.carry = unordered || lhs < rhs;",
                 "r.zero = unordered || lhs == rhs;","r.parity = unordered;","r.overflow = false;","r.sign = false;"]
         }
@@ -367,6 +367,16 @@ mod tests {
             "let rhs = f32::from_bits(r.xmm1 as u32);","let result = (lhs + rhs).to_bits();",
             "r.xmm0 = (r.xmm0 & (!0u128 << 32)) | u128::from(result);"]);
         assert!(lower(&[0x65,0xa1,0,0,0,0]).is_none());
+    }
+
+    #[test]
+    fn comiss_preserves_reference_casts_for_memory_and_register_operands() {
+        let memory=lower(&[0x0f,0x2f,0x44,0x24,0x14]).unwrap();
+        assert_eq!(memory[0],"let lhs = f32::from_bits(r.xmm0 as u32);");
+        assert_eq!(memory[1],"let rhs = f32::from_bits(m.read32(r.esp.wrapping_add(0x14u32)) as u32);");
+        let register=lower(&[0x0f,0x2f,0xc1]).unwrap();
+        assert_eq!(register[1],"let rhs = f32::from_bits(r.xmm1 as u32 as u32);");
+        assert_eq!(memory[2..],register[2..]);
     }
 
     #[test]
