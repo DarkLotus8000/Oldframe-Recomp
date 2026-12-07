@@ -48,8 +48,14 @@ set "OLDFRAME_COMPARE_STARTUP_POLICY="
 
 echo === Runtime tests and independent x86 checkpoint verification ===
 cargo test --quiet --offline --locked --lib || exit /b 1
-cargo build --offline --locked --bins || exit /b 1
-call tools\verify-native.cmd "%GAME_ROOT%\Warframe.exe" --native target\debug\warframe-u51-decoder-recomp.exe --summary || exit /b 1
+set "RUNTIME_PROFILE=debug"
+if /i "%OLDFRAME_VERIFY_PROFILE%"=="release" (
+    cargo build --release --offline --locked --bins || exit /b 1
+    set "RUNTIME_PROFILE=release"
+) else (
+    cargo build --offline --locked --bins || exit /b 1
+)
+call tools\verify-native.cmd "%GAME_ROOT%\Warframe.exe" --native target\%RUNTIME_PROFILE%\warframe-u51-decoder-recomp.exe --summary || exit /b 1
 echo === Saved independent dirty-memory and coverage oracle ===
 if defined CHECK_REFERENCE if exist "%REFERENCE%\verification\coverage-reference.json" (
     cargo run --release --offline --locked --manifest-path "%MANIFEST%" --target-dir "%NATIVE_TARGET%" --bin oldframe-startup-verification -- --compare-current "%REFERENCE%\verification\coverage-reference.json" || exit /b 1

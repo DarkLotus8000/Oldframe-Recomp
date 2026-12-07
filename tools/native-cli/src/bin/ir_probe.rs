@@ -49,6 +49,8 @@ fn run()->Result<(),Box<dyn std::error::Error>> {
     let mut summary=report["summary"].clone();
     summary["elapsed_seconds"]=serde_json::json!(started.elapsed().as_secs_f64());
     println!("{}",serde_json::to_string_pretty(&summary)?);
+    let failed=summary["failed_cases"].as_u64().ok_or("missing failed case count")?;
+    if failed!=0{return Err(format!("{group}: {failed} differential cases failed; details: {}",output.join("report.json").display()).into());}
     Ok(())
 }
 

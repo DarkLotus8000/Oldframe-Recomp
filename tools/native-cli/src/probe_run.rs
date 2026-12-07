@@ -99,6 +99,7 @@ pub fn run(options:Options<'_>)->Result<Value> {
         stats["cases"]=json!(stats["cases"].as_u64().unwrap()+count as u64);
         let body=unhex(case["bytes"].as_str().ok_or("missing instruction bytes")?)?;
         let expected=api.results(case,&body,&batches[i],memory)?;
+        if expected.len()!=count{return Err(format!("original-x86 result count mismatch at {}: expected {count}, got {}",case["address"],expected.len()).into());}
         let mut first=None;
         let mut failed=0usize;
         for (j,(want,got)) in expected.iter().zip(&actual[i*count..(i+1)*count]).enumerate() {
