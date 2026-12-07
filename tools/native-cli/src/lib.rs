@@ -36,6 +36,9 @@ pub mod worklist;
 pub mod startup_index;
 pub mod startup_scan;
 pub mod startup_discovery;
+pub mod startup_verification;
+#[path = "../../../src/dirty_pages.rs"]
+mod dirty_pages;
 
 use serde_json::Value;
 use sha2::{Digest, Sha256};

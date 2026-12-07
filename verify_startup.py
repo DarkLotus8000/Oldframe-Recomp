@@ -8,6 +8,7 @@ from pathlib import Path
 import struct
 import subprocess
 import hashlib
+import json
 from unicorn import Uc, UC_ARCH_X86, UC_MODE_32
 from tools.startup_trace import configure_trace, execute_reference, prepare_trace_library
 from unicorn.x86_const import (UC_X86_REG_ESP, UC_X86_REG_EIP, UC_X86_REG_EAX,
@@ -3224,102 +3225,8 @@ def verify_lines(image, output_lines, dirty_selector):
     return counts, visited, messages, perf_counter() - started
 
 def validate_case_counts(counts):
-    expected = {
-        'cases': 6,
-        'frame_cases': 12,
-        'runtime_cases': 34,
-        'allocator_cases': 6,
-        'locale_cases': 1,
-        'environment_cases': 2,
-        'argv_cases': 1,
-        'envp_cases': 1,
-        'cinit_cases': 1,
-        'preinitializer_cases': 1,
-        'atexit_cases': 1,
-        'constructor_cases': 1,
-        'constructor_two_cases': 1,
-        'constructor_three_cases': 1,
-        'constructor_four_cases': 1,
-        'constructor_eight_cases': 1,
-        'constructor_nine_cases': 1,
-        'constructor_twelve_cases': 1,
-        'constructor_twenty_two_cases': 3,
-        'constructor_twenty_four_cases': 1,
-        'constructor_twenty_five_cases': 1,
-        'constructor_thirty_two_cases': 1,
-        'constructor_thirty_three_cases': 1,
-        'constructor_thirty_seven_cases': 1,
-        'constructor_forty_one_cases': 1,
-        'constructor_forty_three_cases': 1,
-        'constructor_forty_four_cases': 1,
-        'constructor_forty_five_cases': 2,
-        'constructor_forty_six_cases': 1,
-        'constructor_forty_seven_cases': 1,
-        'constructor_forty_eight_cases': 1,
-        'constructor_forty_nine_cases': 1,
-        'constructor_fifty_cases': 1,
-        'constructor_fifty_one_cases': 1,
-        'constructor_fifty_two_cases': 1,
-        'constructor_fifty_three_cases': 1,
-        'constructor_fifty_five_cases': 1,
-        'constructor_fifty_six_cases': 1,
-        'constructor_fifty_seven_cases': 2,
-        'constructor_fifty_eight_cases': 1,
-        'constructor_fifty_nine_cases': 1,
-        'constructor_sixty_cases': 2,
-        'constructor_sixty_one_cases': 1,
-        'constructor_sixty_two_cases': 1,
-        'constructor_sixty_five_cases': 1,
-        'constructor_seventy_three_cases': 1,
-        'constructor_seventy_four_cases': 1,
-        'constructor_eighty_seven_cases': 1,
-        'constructor_ninety_one_cases': 1,
-        'constructor_ninety_two_cases': 1,
-        'constructor_one_hundred_two_cases': 1,
-        'constructor_one_hundred_ten_cases': 1,
-        'constructor_one_hundred_eleven_cases': 1,
-        'constructor_one_hundred_sixteen_cases': 1,
-        'constructor_one_hundred_seventeen_cases': 1,
-        'constructor_one_hundred_twenty_eight_cases': 1,
-        'constructor_one_hundred_twenty_nine_cases': 1,
-        'constructor_one_hundred_thirty_cases': 1,
-        'constructor_one_hundred_thirty_one_cases': 2,
-        'constructor_one_hundred_thirty_seven_cases': 2,
-        'constructor_one_hundred_forty_three_cases': 2,
-        'constructor_one_hundred_forty_four_cases': 2,
-        'constructor_one_hundred_forty_five_cases': 1,
-        'constructor_one_hundred_forty_six_cases': 1,
-        'constructor_one_hundred_forty_seven_cases': 1,
-        'constructor_one_hundred_forty_eight_cases': 1,
-        'constructor_one_hundred_fifty_cases': 2,
-        'constructor_one_hundred_fifty_four_cases': 1,
-        'constructor_one_hundred_fifty_six_cases': 1,
-        'constructor_one_hundred_sixty_four_cases': 1,
-        'constructor_one_hundred_sixty_eight_cases': 1,
-        'constructor_one_hundred_seventy_eight_cases': 1,
-        'constructor_one_hundred_eighty_five_cases': 1,
-        'constructor_one_hundred_eighty_seven_cases': 1,
-        'constructor_two_hundred_twenty_nine_cases': 1,
-        'constructor_two_hundred_thirty_three_cases': 1,
-        'constructor_two_hundred_sixty_seven_cases': 1,
-        'constructor_two_hundred_sixty_eight_cases': 1,
-        'constructor_two_hundred_eighty_four_cases': 1,
-        'constructor_three_hundred_five_cases': 1,
-        'constructor_three_hundred_twenty_one_cases': 1,
-        'constructor_three_hundred_twenty_six_cases': 1,
-        'constructor_three_hundred_thirty_six_cases': 1,
-        'constructor_three_hundred_forty_cases': 1,
-        'constructor_three_hundred_forty_five_cases': 1,
-        'constructor_three_hundred_fifty_four_cases': 1,
-        'constructor_three_hundred_eighty_eight_cases': 1,
-        'constructor_four_hundred_cases': 1,
-        'constructor_four_hundred_one_cases': 1,
-        'constructor_four_hundred_sixteen_cases': 1,
-        'constructor_four_hundred_fifty_four_cases': 1,
-        'constructor_four_hundred_fifty_five_cases': 1,
-        'batched_constructor_cases': len(BATCHED_CONSTRUCTOR_CHECKPOINTS),
-    }
-    for name, total in expected.items():
+    expected = json.loads((Path(__file__).resolve().parent / 'tools/startup_case_counts.json').read_text(encoding='utf-8'))
+    for name, total in expected:
         if counts[name] != total:
             raise RuntimeError(f'expected {total} {name}, got {counts[name]}')
 
@@ -3359,6 +3266,40 @@ def verify_batches(image, output_lines, dirty_selector, jobs, trace_library=None
                                  initargs=(image, dirty_selector, trace_library)) as pool:
             merge(pool.map(verify_worker, batches))
     return counts, visited, worker_seconds
+
+def export_dirty_reference(directory):
+    import base64
+    import random
+    directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    rng = random.Random(51)
+    cases, expected = [], []
+    old_detail = os.environ.get('OLDFRAME_VERIFY_DIRTY_PAGE')
+    try:
+        for index in range(12):
+            size = 0x12000 + index
+            before = bytes(rng.getrandbits(8) for _ in range(size))
+            after = bytearray(before)
+            for offset in (0x100, 0xffff, 0x10000, 0x10001, 0x11000, size-1):
+                after[offset] ^= 0xff
+            page_size = 0x1000 if index % 2 == 0 else 0x800
+            stack = 0x10000 + index
+            detail = 0x10000 if index % 3 == 0 else None
+            if detail is None:
+                os.environ.pop('OLDFRAME_VERIFY_DIRTY_PAGE', None)
+            else:
+                os.environ['OLDFRAME_VERIFY_DIRTY_PAGE'] = hex(detail)
+            cases.append({'before': base64.b64encode(before).decode(),
+                          'after': base64.b64encode(after).decode(),
+                          'live_stack': stack, 'page_size': page_size, 'detailed': detail})
+            expected.append(dirty_page_hashes(before, after, stack, page_size))
+    finally:
+        if old_detail is None:
+            os.environ.pop('OLDFRAME_VERIFY_DIRTY_PAGE', None)
+        else:
+            os.environ['OLDFRAME_VERIFY_DIRTY_PAGE'] = old_detail
+    for name, data in [('dirty-input', cases), ('dirty-reference', expected)]:
+        (directory / f'{name}.json').write_text(json.dumps(data) + '\n', encoding='utf-8')
 
 def main():
     started = perf_counter()
@@ -3419,6 +3360,17 @@ def main():
         print(f'INFO: {len(missing)} translated instructions are explicitly not execution-verified')
     constructor_total = sum(count for name, count in counts.items()
                             if name.startswith('constructor_') or name == 'batched_constructor_cases')
+    export = os.environ.get('OLDFRAME_EXPORT_VERIFICATION')
+    if export:
+        directory = Path(export)
+        export_dirty_reference(directory)
+        data = {'counts': counts, 'code': sorted(code), 'visited': sorted(visited),
+                'allowed': sorted(TRANSLATED_UNVERIFIED), 'ranges': TRANSLATED_UNVERIFIED_RANGES}
+        reference = {'fixture_scope_translated': len(code),
+                     'execution_verified': len(code)-len(missing), 'missing': sorted(missing),
+                     'constructor_total': constructor_total}
+        for name, value in [('coverage-input', data), ('coverage-reference', reference)]:
+            (directory / f'{name}.json').write_text(json.dumps(value) + '\n', encoding='utf-8')
     print(f'PASS: {counts["cases"]} cookie, {counts["frame_cases"]} frame, {counts["runtime_cases"]} runtime, {counts["allocator_cases"]} allocator, {counts["locale_cases"]} locale, {counts["environment_cases"]} environment, {counts["argv_cases"]} argv, {counts["envp_cases"]} envp, {counts["cinit_cases"]} cinit, {counts["preinitializer_cases"]} preinitializer, {counts["atexit_cases"]} atexit, {constructor_total} constructor original-x86 comparisons; {len(code)} fixture-scope translated, {len(code)-len(missing)} execution-verified; production-only code not included.')
 
     print(f'Timing: coverage validation {perf_counter() - coverage_start:.3f}s; total {perf_counter() - started:.3f}s')

@@ -3868,35 +3868,9 @@ fn run_batch_state_checkpoint(label: &str, dirty_selector: &str, stop: u32) -> R
 }
 
 fn dirty_page_hashes(before: &[u8], after: &[u8], live_stack: usize) -> String {
-    const PAGE_SIZE: usize = 0x1000;
     let detailed_page = std::env::var("OLDFRAME_VERIFY_DIRTY_PAGE")
         .ok().and_then(|value| usize::from_str_radix(value.trim_start_matches("0x"), 16).ok());
-    before.chunks(PAGE_SIZE).zip(after.chunks(PAGE_SIZE)).enumerate()
-        .filter_map(|(page, (old, new))| {
-            let address = page * PAGE_SIZE;
-            let mut bytes = new.to_vec();
-            if address < live_stack && address + bytes.len() > 0x10000 {
-                let start = 0x10000usize.saturating_sub(address);
-                let end = live_stack.min(address + bytes.len()) - address;
-                bytes[start..end].copy_from_slice(&old[start..end]);
-            }
-            if old == bytes { return None; }
-            let hash = old.iter().zip(&bytes).fold(
-                0xcbf29ce484222325u64,
-                |hash, (old_byte, new_byte)| {
-                    let changed = old_byte != new_byte;
-                    [u8::from(changed), if changed { *new_byte } else { 0 }]
-                        .into_iter().fold(hash, |hash, byte|
-                            (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3))
-                });
-            if detailed_page == Some(address) {
-                let contents = bytes.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
-                Some(format!("{address:08x}:{hash:016x}:{contents}"))
-            } else {
-                Some(format!("{address:08x}:{hash:016x}"))
-            }
-        })
-        .collect::<Vec<_>>().join(",")
+    crate::dirty_pages::dirty_page_hashes(before, after, live_stack, 0x1000, detailed_page)
 }
 
 fn run_seh_checkpoints() -> Result<(), String> {
