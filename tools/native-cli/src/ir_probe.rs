@@ -97,7 +97,7 @@ pub(crate) fn candidate(insn:&Instruction,address:u64,body:&[u8],lines:&[Value],
         form.push_str(match (base,index) {
             (Some(_),Some(_))=>" base+index",(Some(_),None)=>" base",(None,Some(_))=>" index",_=>" implicit",
         });
-        if stack && insn.prefix.contains(&0x66){form.push_str(" operand16");}
+        if stack(op) && insn.prefix.contains(&0x66){form.push_str(" operand16");}
         if op=="pop" && insn.operands_text=="esp" {form.push_str(" esp");}
         if spec["stack"]==true && base==Some("esp") {form.push_str(" esp-base");}
         row["memory"]=spec;
