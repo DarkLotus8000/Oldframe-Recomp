@@ -2,6 +2,7 @@
 use crate::{remill_audit::execute,remill_bridge_abi::{self,inspect},remill_bridge_sources,
     remill_compile::{find_tool,object_format},winapi_abi::library_name};
 use serde_json::{json,Value};
+use sha2::{Digest,Sha256};
 use std::{collections::BTreeSet,env,fs,path::{Path,PathBuf},process::Command};
 
 type Result<T>=std::result::Result<T,Box<dyn std::error::Error>>;
@@ -79,23 +80,38 @@ fn validate_bitcode(path:&Path)->Result<()>{
     Ok(())
 }
 
-fn lift_synthetic(block:&Value,lifter:&Path,llc:&Path,dis:&Path,directory:&Path)->Result<Value>{
+fn artifact_hash(path:&Path)->Result<String>{Ok(format!("{:x}",Sha256::digest(fs::read(path)?)))}
+
+fn lift_synthetic(block:&Value,lifter:&Path,llc:&Path,dis:&Path,directory:&Path,tool_key:&str)->Result<Value>{
     fs::create_dir_all(directory)?;
     let (bitcode,object,temporary)=(directory.join("lifted.bc"),directory.join("lifted.obj"),directory.join("lifted.tmp"));
-    for path in [&bitcode,&object,&temporary]{fresh_output(path)?;}
+    let stamp=directory.join("lift-cache.json");
     let pc=block["start"].as_u64().ok_or("missing synthetic address")?;
     let body=block["body"].as_str().ok_or("missing synthetic bytes")?;
     let bytes=unhex(body)?;
     let name=block["name"].as_str().ok_or("missing synthetic name")?;
-    let absolute=env::current_dir()?.join(&temporary);
-    run(Command::new(lifter).args(["--arch=x86","--os=windows"])
+    let key=format!("{:x}",Sha256::digest(serde_json::to_vec(&(tool_key,block))?));
+    let previous:Value=fs::read(&stamp).ok().and_then(|bytes|serde_json::from_slice(&bytes).ok()).unwrap_or_default();
+    let reuse=previous["key"]==key &&
+        artifact_hash(&bitcode).ok().is_some_and(|hash|previous["bitcode_sha256"]==hash) &&
+        artifact_hash(&object).ok().is_some_and(|hash|previous["object_sha256"]==hash);
+    if !reuse{
+        for path in [&bitcode,&object,&temporary]{fresh_output(path)?;}
+        let absolute=env::current_dir()?.join(&temporary);
+        run(Command::new(lifter).args(["--arch=x86","--os=windows"])
         .arg(format!("--address={pc}")).arg(format!("--entry_address={pc}"))
         .arg(format!("--bytes={body}")).arg(format!("--bc_out={}",absolute.display())).arg("--logtostderr"))?;
     validate_bitcode(&temporary)?;
     remill_bridge_abi::check_module(dis,&temporary,name)?;
     fs::rename(&temporary,&bitcode)?;
     run(Command::new(llc).args(["-O2","-filetype=obj"]).arg(&bitcode).arg("-o").arg(&object))?;
-    if object_format(&fs::read(&object)?)!="COFF-x86"{return Err("synthetic object is not x86 COFF".into());}
+        if object_format(&fs::read(&object)?)!="COFF-x86"{return Err("synthetic object is not x86 COFF".into());}
+        crate::write_report(&stamp,&json!({"key":key,"bitcode_sha256":artifact_hash(&bitcode)?,"object_sha256":artifact_hash(&object)?}))?;
+    }else{
+        validate_bitcode(&bitcode)?;
+        remill_bridge_abi::check_module(dis,&bitcode,name)?;
+        if object_format(&fs::read(&object)?)!="COFF-x86"{return Err("cached synthetic object is not x86 COFF".into());}
+    }
     let mut result=block.clone();
     result["end"]=json!(pc+bytes.len() as u64);
     result["bitcode"]=json!(library_name(&bitcode));
@@ -140,6 +156,10 @@ pub fn build(input:Inputs<'_>)->Result<Value>{
     }
     let sources=remill_bridge_sources::plan(selection)?;
     let lifter=remill_root.join("install/bin/remill-lift-17.exe");
+    let mut hash=Sha256::new();
+    for path in [&lifter,llc,dis]{hash.update(artifact_hash(path)?.as_bytes());}
+    for source in [include_bytes!("remill_bridge_build.rs").as_slice(),include_bytes!("remill_bridge_abi.rs").as_slice(),include_bytes!("../Cargo.lock").as_slice()]{hash.update(Sha256::digest(source));}
+    let tool_key=format!("{:x}",hash.finalize());
     let mut blocks=Vec::new();
     for row in sources["synthetic_artifacts"].as_array().ok_or("missing synthetic plan")?{
         let directory=match row["kind"].as_str(){
@@ -148,7 +168,7 @@ pub fn build(input:Inputs<'_>)->Result<Value>{
             Some("native_leaf_call")=>output.join(format!("native-leaf-{:x}",row["leaf"]["start"].as_u64().ok_or("missing leaf address")?)),
             _=>return Err("invalid synthetic kind".into()),
         };
-        blocks.push(lift_synthetic(row,&lifter,llc,dis,&directory)?);
+        blocks.push(lift_synthetic(row,&lifter,llc,dis,&directory,&tool_key)?);
     }
     for field in ["existing","original_callers"]{
         blocks.extend(selection[field].as_array().ok_or("missing selected blocks")?.iter().cloned());

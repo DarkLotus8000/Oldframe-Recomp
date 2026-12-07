@@ -9,10 +9,12 @@ fn run()->Result<(),Box<dyn std::error::Error>> {
     let mut ir=PathBuf::from("target/translation-ir");
     let mut output=None;
     let mut compare=None;
+    let mut reuse=false;
     let mut unicorn=env::var_os("UNICORN_DLL").map(PathBuf::from);
     let mut group="integer".to_owned();
     let(mut limit,mut per_form,mut count,mut seed)=(256,4,40,0x51i64);
     while let Some(flag)=args.next(){
+        if flag=="--reuse-evidence"{reuse=true;continue;}
         let value=args.next().ok_or("missing option value")?;
         match flag.to_str(){
             Some("--analysis-index")=>index=value.into(),
@@ -41,7 +43,9 @@ fn run()->Result<(),Box<dyn std::error::Error>> {
             return Err("use a separate probe output for parity verification".into());
         }
     }
-    let report=probe_run::run(Options{image:&image,cases:&cases,group:&group,count,seed,output:&output,unicorn:&unicorn})?;
+    if reuse&&compare.is_some(){return Err("historical comparison requires fresh execution".into());}
+    let (report,reused)=probe_run::run_with_evidence(Options{image:&image,cases:&cases,group:&group,count,seed,output:&output,unicorn:&unicorn},reuse)?;
+    println!("IR differential evidence: {}",if reused{"reused exact prior successful evidence"}else{"fresh execution"});
     if let Some(reference)=compare{
         compare_report(&reference,&report)?;
         println!("Rust/reference {group} differential IR probe: MATCH");

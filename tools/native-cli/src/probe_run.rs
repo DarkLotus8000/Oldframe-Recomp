@@ -26,12 +26,16 @@ fn native_results(cases:&[Value],batches:&[Vec<Input>],output:&Path,memory:bool)
     let mut hash=Sha256::new();
     hash.update(rendered.as_bytes());hash.update(&compiler.stdout);hash.update(b"-O");
     let key=format!("{:x}",hash.finalize());
-    if !binary.is_file() || fs::read_to_string(&stamp).ok().is_none_or(|old|old.trim()!=key) ||
+    let binary_digest=fs::read(&binary).ok().map(|bytes|format!("{:x}",Sha256::digest(bytes)));
+    let valid_stamp=binary_digest.as_ref().is_some_and(|digest|
+        fs::read_to_string(&stamp).ok().is_some_and(|old|old.trim()==format!("{key} {digest}")));
+    if !valid_stamp ||
         fs::read_to_string(&source).ok().as_deref()!=Some(rendered.as_str()) {
         fs::write(&source,&rendered)?;
         let status=Command::new("rustc").arg("-O").arg(&source).arg("-o").arg(&binary).status()?;
         if !status.success(){return Err("native probe compilation failed".into());}
-        fs::write(&stamp,format!("{key}\n"))?;
+        let digest=format!("{:x}",Sha256::digest(fs::read(&binary)?));
+        fs::write(&stamp,format!("{key} {digest}\n"))?;
     }
     let simd=cases.iter().any(|case|case["sse"]==true);
     let mut child=Command::new(binary.canonicalize()?).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
@@ -75,6 +79,38 @@ pub struct Options<'a> {
     pub seed:i64,
     pub output:&'a Path,
     pub unicorn:&'a Path,
+}
+
+pub fn run_with_evidence(options:Options<'_>,reuse:bool)->Result<(Value,bool)>{
+    let compiler=Command::new("rustc").args(["--version","--verbose"]).output()?;
+    if !compiler.status.success(){return Err("rustc version check failed".into());}
+    let mut hash=Sha256::new();
+    for input in [options.image,fs::read(options.unicorn)?.as_slice(),compiler.stdout.as_slice(),
+        include_bytes!("probe_run.rs"),include_bytes!("probe_vectors.rs"),include_bytes!("unicorn_probe.rs"),
+        include_bytes!("ir_probe.rs"),include_bytes!("semantic.rs"),include_bytes!("fallback_lower.rs"),
+        include_bytes!("../../native_lower.rs"),include_bytes!("../Cargo.lock")]{
+        hash.update(Sha256::digest(input));
+    }
+    hash.update(Sha256::digest(serde_json::to_vec(&(options.group,options.count,options.seed,options.cases))?));
+    let key=format!("{:x}",hash.finalize());
+    let report_path=options.output.join("report.json");
+    let stamp_path=options.output.join("evidence.json");
+    if reuse{
+        if let (Ok(bytes),Ok(stamp))=(fs::read(&report_path),fs::read(&stamp_path)){
+            if let Ok(stamp)=serde_json::from_slice::<Value>(&stamp){
+                if stamp["key"]==key && stamp["report_sha256"]==format!("{:x}",Sha256::digest(&bytes)){
+                    let report:Value=serde_json::from_slice(&bytes)?;
+                    if report["summary"]["failed_cases"]==0 &&
+                        report["summary"]["executed_cases"]==options.cases.len()*options.count{
+                        return Ok((report,true));
+                    }
+                }
+            }
+        }
+    }
+    let report=run(options)?;
+    write_report(&stamp_path,&json!({"key":key,"report_sha256":format!("{:x}",Sha256::digest(fs::read(report_path)?))}))?;
+    Ok((report,false))
 }
 
 pub fn run(options:Options<'_>)->Result<Value> {

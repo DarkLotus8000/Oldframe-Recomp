@@ -9,9 +9,11 @@ set "UNICORN_PATH="
 for /f "delims=" %%I in ('cargo run --quiet --release --offline --locked --manifest-path "%MANIFEST%" --target-dir "%NATIVE_TARGET%" --bin oldframe-startup-verification -- --find-unicorn') do set "UNICORN_PATH=%%I"
 if not defined UNICORN_PATH exit /b 1
 set "UNICORN_DLL=%UNICORN_PATH%"
+set "REUSE_EVIDENCE="
+if /i "%~2"=="--reuse-evidence" set "REUSE_EVIDENCE=--reuse-evidence"
 for %%G in (integer shifts memory stack sse) do (
     echo === Independent IR probe: %%G ===
-    cargo run --quiet --release --offline --locked --manifest-path "%MANIFEST%" --target-dir "%NATIVE_TARGET%" --bin oldframe-ir-probe -- "%GAME_ROOT%" --group %%G || exit /b 1
+    cargo run --quiet --release --offline --locked --manifest-path "%MANIFEST%" --target-dir "%NATIVE_TARGET%" --bin oldframe-ir-probe -- "%GAME_ROOT%" --group %%G %REUSE_EVIDENCE% || exit /b 1
 )
 echo === Independent Remill bridge probe ===
 cargo run --quiet --release --offline --locked --manifest-path "%MANIFEST%" --target-dir "%NATIVE_TARGET%" --bin oldframe-remill-bridge-probe -- "%GAME_ROOT%" || exit /b 1
