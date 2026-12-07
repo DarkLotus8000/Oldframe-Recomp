@@ -22,7 +22,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let report = executable_gaps::inventory(&image, &index)?;
     if let Some(path) = compare {
         let mut reference: Value = serde_json::from_slice(&fs::read(path)?)?;
-        // Python-specific cache identity is not part of the coverage evidence.
+        // Implementation-specific cache identity is not part of the coverage evidence.
         reference.as_object_mut().ok_or("expected reference report object")?.remove("input_key");
         if reference != report {
             let keys: Vec<_> = report.as_object().unwrap().keys()

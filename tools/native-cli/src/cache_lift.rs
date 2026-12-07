@@ -136,7 +136,7 @@ pub fn render(image:&[u8])->Result<String>{
         };
     }
     out!(0;
-        "// Derived locally from the verified U5.1 executable by lift.py.",
+        "// Derived locally from the verified U5.1 executable by oldframe-cache-lift.",
         "use super::Memory;",
         "#[derive(Default)]",
         "struct Registers { eax: u32, ebx: u32, ecx: u32, edx: u32, esi: u32, edi: u32, ebp: u32, esp: u32, xmm0: u128, carry: bool, zero: bool, parity: bool, sign: bool, overflow: bool }",

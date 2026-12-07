@@ -70,6 +70,28 @@ pub fn write_report(path: &Path, report: &Value) -> Result<(), Box<dyn std::erro
     Ok(())
 }
 
+/// Compare generated source byte-for-byte, allowing only the generator name in the first provenance comment to change.
+pub fn generated_source_matches(reference:&[u8],actual:&[u8])->bool{
+    if reference==actual{return true;}
+    fn split(bytes:&[u8])->Option<(&[u8],&[u8])>{
+        let end=bytes.iter().position(|&b|b==b'\n')?;
+        Some((&bytes[..end],&bytes[end+1..]))
+    }
+    let Some((a,body_a))=split(reference)else{return false;};
+    let Some((b,body_b))=split(actual)else{return false;};
+    for (prefix,suffix) in [
+        (b"// Generated locally by ".as_slice(),b"; do not edit.".as_slice()),
+        (b"// Derived locally from the verified U5.1 executable by ".as_slice(),b".".as_slice()),
+    ]{
+        let valid=|line:&[u8]|{
+            line.len()>prefix.len()+suffix.len()&&line.starts_with(prefix)&&line.ends_with(suffix)&&
+                line[prefix.len()..line.len()-suffix.len()].iter().all(|c|c.is_ascii_alphanumeric()||matches!(c,b'-'|b'_'|b'.'))
+        };
+        if valid(a)&&valid(b)&&body_a==body_b{return true;}
+    }
+    false
+}
+
 pub fn compare_report(path: &Path, report: &Value) -> Result<(), Box<dyn std::error::Error>> {
     let reference: Value = serde_json::from_slice(&fs::read(path)?)?;
     compare_values(&reference, report).map_err(Into::into)
@@ -92,6 +114,16 @@ fn compare_values(reference: &Value, report: &Value) -> Result<(), String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn generator_provenance_does_not_hide_body_changes(){
+        let a=b"// Generated locally by reference-tool; do not edit.\nfn a() {}\n";
+        let b=b"// Generated locally by oldframe-startup-generate; do not edit.\nfn a() {}\n";
+        assert!(generated_source_matches(a,b));
+        assert!(!generated_source_matches(a,b"// Generated locally by oldframe-startup-generate; do not edit.\nfn b() {}\n"));
+        assert!(!generated_source_matches(a,b"// unrelated comment\nfn a() {}\n"));
+        assert!(!generated_source_matches(b"binary",b"binary!"));
+    }
 
     #[test]
     fn report_comparison_checks_values_not_key_order() {

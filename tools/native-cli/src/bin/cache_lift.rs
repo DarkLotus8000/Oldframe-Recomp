@@ -16,14 +16,14 @@ fn run()->Result<(),Box<dyn std::error::Error>>{
     let source=cache_lift::render(&fs::read(executable)?)?;
     if let Some(reference)=compare{
         let expected=fs::read(reference)?;
-        if expected.as_slice()!=source.as_bytes(){
+        if !oldframe_tools::generated_source_matches(&expected,source.as_bytes()){
             let offset=expected.iter().zip(source.as_bytes()).position(|(a,b)|a!=b).unwrap_or(expected.len().min(source.len()));
             let line=expected[..offset].iter().filter(|&&b|b==b'\n').count();
-            eprintln!("Python: {}",String::from_utf8_lossy(&expected).lines().nth(line).unwrap_or("<end>"));
+            eprintln!("Reference: {}",String::from_utf8_lossy(&expected).lines().nth(line).unwrap_or("<end>"));
             eprintln!("Rust:   {}",source.lines().nth(line).unwrap_or("<end>"));
             return Err(format!("cache lift mismatch at line {}, byte {offset}",line+1).into());
         }
-        println!("Rust/reference cache lift: MATCH");
+        println!("Rust/reference cache lift: MATCH (generator comment excluded)");
     }
     if let Some(parent)=output.parent().filter(|path|!path.as_os_str().is_empty()){fs::create_dir_all(parent)?;}
     if fs::read(&output).ok().as_deref()!=Some(source.as_bytes()){fs::write(output,source)?;}

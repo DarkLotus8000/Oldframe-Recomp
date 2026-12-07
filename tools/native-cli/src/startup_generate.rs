@@ -195,7 +195,7 @@ pub fn generate(input:Inputs<'_>)->Result<Value>{
     let files=startup_emit::render(&image,&emission)?;
     if let Some(reference)=compare{
         startup_emit::compare_files(reference,&files)?;
-        println!("Rust startup orchestration/reference emission: MATCH ({} files)",files.len());
+        println!("Rust startup orchestration/reference emission: MATCH ({} files; generator comment excluded)",files.len());
     }
     startup_emit::write_files(output,&files)?;
     println!("Startup: {} reachable instructions, PE {:#x} -> file table 0xf21e42",addresses.len(),policy.entry);

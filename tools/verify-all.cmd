@@ -51,4 +51,4 @@ if exist "%REFERENCE%\verification\dirty-reference.json" if exist "%REFERENCE%\v
 echo === Final formatting and whitespace gate ===
 cargo run --release --offline --locked --manifest-path "%MANIFEST%" --target-dir "%NATIVE_TARGET%" --bin oldframe-format || exit /b 1
 git diff --check || exit /b 1
-echo PASS: startup Rust migration validation
+echo PASS: full Rust validation

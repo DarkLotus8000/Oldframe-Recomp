@@ -6,7 +6,7 @@ use std::{collections::{BTreeMap,BTreeSet},fmt::Write,fs,path::Path};
 
 type Result<T>=std::result::Result<T,String>;
 type Files=BTreeMap<String,Vec<u8>>;
-const GENERATED:&str="// Generated locally by lift.py; do not edit.";
+const GENERATED:&str="// Generated locally by oldframe-startup-generate; do not edit.";
 const COMPLETE:&str="m.stack = r.esp; m.frame = r.ebp; m.eax = r.eax; m.ecx = r.ecx; m.esi = r.esi; return Ok(());";
 
 #[derive(Deserialize)]
@@ -268,7 +268,7 @@ fn mismatch(name:&str,original:&[u8],data:&[u8])->String{
     let line=original[..offset].iter().filter(|&&b|b==b'\n').count()+1;
     let mut message=format!("startup emission mismatch: {name}, byte {offset}, line {line}");
     if name.ends_with(".rs"){
-        for (label,bytes) in [("Python",original),("Rust",data)]{
+        for (label,bytes) in [("Reference",original),("Rust",data)]{
             let text=String::from_utf8_lossy(bytes);
             let lines:Vec<_>=text.lines().collect();
             let index=line.saturating_sub(1).min(lines.len());
@@ -279,7 +279,7 @@ fn mismatch(name:&str,original:&[u8],data:&[u8])->String{
             }
         }
     }else{
-        message.push_str(&format!(" (Python {} bytes, Rust {} bytes)",original.len(),data.len()));
+        message.push_str(&format!(" (Reference {} bytes, Rust {} bytes)",original.len(),data.len()));
     }
     message
 }
@@ -289,7 +289,7 @@ pub fn compare_files(reference:&Path,files:&Files)->Result<()>{
     let mut count=0;
     for (name,data) in files{
         let original=fs::read(reference.join(name)).map_err(|e|format!("{name}: {e}"))?;
-        if original.as_slice()!=data.as_slice(){
+        if original.as_slice()!=data.as_slice()&&!(name.ends_with(".rs")&&crate::generated_source_matches(&original,data)){
             count+=1;
             if mismatches.len()<8{mismatches.push(mismatch(name,&original,data));}
         }
@@ -313,7 +313,7 @@ mod tests{
     fn mismatch_shows_both_instruction_bodies(){
         let text=mismatch("chunk.rs",b"0x401000 => { // mov eax, 1\nr.eax = 1;\n},\n",b"0x401000 => { // mov eax, 1\nr.eax = 2;\n},\n");
         assert!(text.contains("line 2"));
-        assert!(text.contains("Python:"));
+        assert!(text.contains("Reference:"));
         assert!(text.contains("Rust:"));
         assert!(text.contains("r.eax = 1;"));
         assert!(text.contains("r.eax = 2;"));

@@ -1,4 +1,4 @@
-//! Operand-level admission rules of the existing Python fallback translator.
+//! Operand-level admission rules of the native fallback translator.
 //! This is semantic support evidence, not execution verification or generated IR.
 #[derive(Clone,Debug)]
 pub(crate) enum OperandKind {

@@ -30,6 +30,8 @@ Reuse cached analysis and batch address worklists; query only relevant functions
 
 ## Validation
 
+Run `tools\verify-all.cmd` for the full native tooling, startup generation and independent execution gate. Existing saved comparison data is retained under the ignored reference directory.
+
 Install dependencies as in README. Run focused, debug or release verification as appropriate; use README's preview check for rendering changes.
 
 ```cmd

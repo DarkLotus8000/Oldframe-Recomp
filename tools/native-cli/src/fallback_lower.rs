@@ -1,4 +1,4 @@
-//! Text-compatible fallback lowering formerly performed by lift.py and startup_lift.py.
+//! Text-compatible native fallback lowering.
 use super::{Instruction,Operand,OperandKind};
 
 macro_rules! lines {
