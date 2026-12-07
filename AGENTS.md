@@ -60,7 +60,7 @@ set "PATH=%IDADIR%;%PATH%"
 cargo run --release --manifest-path tools\ida-export\Cargo.toml -- "C:\Tools\IDA-Databases\Warframe-U5.1.i64" "D:\Warframe 2012\Warframe.exe" target\ida-analysis-rust.json --compare target\ida-analysis.json
 ```
 
-Only replace `target/ida-analysis.json` after exact comparison passes. The standalone exporter uses native SDK bindings; initial local validation remains required.
+Only replace `target/ida-analysis.json` after exact comparison passes. The native SDK exporter passed exact index parity for 44,130 functions and 3,956,350 indexed instructions (16.369 s). The Windows SDK binding linker warnings remain upstream; do not suppress them or treat this as unrestricted ABI validation.
 
 ## Git
 

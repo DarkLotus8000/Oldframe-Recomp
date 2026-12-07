@@ -1,5 +1,5 @@
 use oldframe_tools::{compare_report,remill_compile,remill_integration_evidence,write_report};
-use serde_json::Value;
+use serde_json::{json,Value};
 use sha2::{Digest,Sha256};
 use std::{env,fs,path::{Path,PathBuf},time::Instant};
 
@@ -36,10 +36,12 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
             _ => return Err(format!("unknown option: {}",flag.to_string_lossy()).into()),
         }
     }
-    let dependencies: Value = serde_json::from_slice(&fs::read(dependencies)?)?;
+    let dependencies_bytes=fs::read(&dependencies)?;
+    let dependencies: Value = serde_json::from_slice(&dependencies_bytes)?;
     let objects_bytes = fs::read(objects)?;
     let objects: Value = serde_json::from_slice(&objects_bytes)?;
-    let audit: Value = serde_json::from_slice(&fs::read(audit)?)?;
+    let audit_bytes=fs::read(&audit)?;
+    let audit: Value = serde_json::from_slice(&audit_bytes)?;
     if dependencies["executable_sha256"] != objects["executable_sha256"] || dependencies["executable_sha256"] != audit["executable_sha256"] {
         return Err("input reports belong to different executables".into());
     }
@@ -49,7 +51,14 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
     let opt = audit["summary"]["llvm_opt"].as_str().map(Path::new);
     let dis = dis.or_else(|| remill_compile::find_tool("llvm-dis",opt)).filter(|p| p.is_file()).ok_or("llvm-dis not found")?;
     let libraries = remill_integration_evidence::library_paths(&dirs,&extra,&dis)?;
-    let report = remill_integration_evidence::report(&dependencies,&objects,&audit,&bitcode,&ir,&dis,&remill_root,&libraries,workers)?;
+    let mut report = remill_integration_evidence::report(&dependencies,&objects,&audit,&bitcode,&ir,&dis,&remill_root,&libraries,workers)?;
+    report["source_sha256"]=json!({
+        "analysis_index":dependencies["source_sha256"]["analysis_index"],
+        "objects":format!("{:x}",Sha256::digest(&objects_bytes)),
+        "dependencies":format!("{:x}",Sha256::digest(&dependencies_bytes)),
+        "audit":format!("{:x}",Sha256::digest(&audit_bytes)),
+        "ir":format!("{:x}",Sha256::digest(fs::read(ir.join("manifest.json"))?))
+    });
     if let Some(reference) = compare {
         compare_report(&reference,&report)?;
         println!("Rust/reference Remill integration evidence: MATCH");

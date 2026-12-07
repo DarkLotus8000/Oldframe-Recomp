@@ -141,7 +141,7 @@ fn artifact_digest(path:&Path)->Option<String>{
 }
 
 pub fn artifact_matches(path:&Path,row:&Value)->bool{
-    artifact_digest(path).is_some_and(|digest|row["artifact_sha256"].as_str().is_none_or(|expected|expected==digest))
+    artifact_digest(path).is_some_and(|digest|row["artifact_sha256"].as_str().is_some_and(|expected|expected==digest))
 }
 
 fn lift_one(remill:&Path,output:&Path,tool_digest:&[u8],candidate:&Candidate<'_>,known:&BTreeMap<String,String>) -> Result<Value> {
@@ -161,7 +161,7 @@ fn lift_one(remill:&Path,output:&Path,tool_digest:&[u8],candidate:&Candidate<'_>
         Ok(result)
     };
     if let Some(digest)=artifact_digest(&destination){
-        if known.get(&key).is_none_or(|expected|expected==&digest){return successful(result,"reused",digest);}
+        if known.get(&key).is_some_and(|expected|expected==&digest){return successful(result,"reused",digest);}
     }
     if destination.exists(){fs::remove_file(&destination).map_err(|e|e.to_string())?;}
     fs::create_dir_all(destination.parent().unwrap()).map_err(|e| e.to_string())?;
@@ -284,6 +284,7 @@ mod tests {
         fs::write(&file,b"invalid").unwrap();
         assert!(!artifact_matches(&file,&json!({})));
         fs::write(&file,b"BC\xc0\xdebody").unwrap();
+        assert!(!artifact_matches(&file,&json!({})));
         let row=json!({"artifact_sha256":artifact_digest(&file).unwrap()});
         assert!(artifact_matches(&file,&row));
         fs::write(&file,b"BC\xc0\xdeother").unwrap();

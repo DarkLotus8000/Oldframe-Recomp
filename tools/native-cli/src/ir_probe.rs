@@ -115,6 +115,7 @@ pub fn select_cases(image:&[u8],ir:&Path,limit:usize,per_form:usize,group:&str)-
     let mapped=FileMappings::new(image)?;
     let mut decoder=Decoder::with_details()?;
     let manifest:Value=serde_json::from_slice(&fs::read(ir.join("manifest.json"))?)?;
+    crate::translation_ir::validate_manifest(&manifest,&format!("{:x}",Sha256::digest(image)))?;
     let shards=manifest["shard_inputs"].as_object().ok_or("missing IR shard inventory")?;
     let mut examined=HashSet::new();
     let mut forms=BTreeMap::<String,usize>::new();

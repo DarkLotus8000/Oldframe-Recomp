@@ -33,7 +33,20 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         let optional=|path:PathBuf|->Result<Value,Box<dyn std::error::Error>>{
             if path.exists(){Ok(serde_json::from_slice(&fs::read(path)?)?)}else{Ok(Value::Null)}
         };
-        let report=discovery_frontier::agent_worklist(&startup,&ida,&optional(cache)?,&optional(integration)?,blocker)?;
+        let mut evidence=optional(integration)?;
+        if !evidence.is_null(){
+            let matches=|path:&str,field:&str|fs::read(path).ok().is_some_and(|bytes|
+                evidence["source_sha256"][field]==format!("{:x}",Sha256::digest(&bytes)));
+            if evidence["source_sha256"]["analysis_index"]!=format!("{:x}",Sha256::digest(&index_bytes))||
+                !matches("target/remill-objects/manifest.json","objects")||
+                !matches("target/remill-link-dependencies.json","dependencies")||
+                !matches("target/remill-audit.json","audit")||
+                !matches("target/translation-ir/manifest.json","ir"){
+                eprintln!("Ignoring stale integration evidence; refresh with tools\\prepare-integration.cmd");
+                evidence=Value::Null;
+            }
+        }
+        let report=discovery_frontier::agent_worklist(&startup,&ida,&optional(cache)?,&evidence,blocker)?;
         let output=output.unwrap_or_else(||PathBuf::from("target/agent-worklist.json"));
         write_report(&output,&report)?;
         println!("{}",serde_json::to_string_pretty(&discovery_frontier::compact_worklist(&report,limit)?)?);

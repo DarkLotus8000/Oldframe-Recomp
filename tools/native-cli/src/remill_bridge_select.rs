@@ -263,6 +263,8 @@ pub fn select(input:Inputs<'_>)->Result<Value>{
     let Inputs{image,objects,audit,object_dir,bitcode_dir,ir,limit,native_leaves,original_callers}=input;
     let sha=digest(image);
     if objects["executable_sha256"]!=sha||audit["executable_sha256"]!=sha{return Err("reports belong to a different executable".into());}
+    let manifest:Value=serde_json::from_slice(&fs::read(ir.join("manifest.json"))?)?;
+    crate::translation_ir::validate_manifest(&manifest,&sha)?;
     let mapped=FileMappings::new(image)?;
     let mut decoder=Decoder::with_details()?;
     let entries=objects["entries"].as_array().ok_or("missing object entries")?;

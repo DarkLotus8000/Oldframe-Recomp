@@ -287,6 +287,9 @@ pub fn library_paths(extra_dirs: &[PathBuf],extra_files: &[PathBuf],dis: &Path) 
 
 pub fn report(dependencies: &Value,objects: &Value,audit: &Value,bitcode: &Path,ir: &Path,dis: &Path,
               remill_root: &Path,libraries: &[PathBuf],workers: usize) -> Result<Value> {
+    let manifest=read_json(&ir.join("manifest.json"))?;
+    let sha=dependencies["executable_sha256"].as_str().ok_or("missing executable identity")?;
+    crate::translation_ir::validate_manifest(&manifest,sha)?;
     let categories = dependencies["categories"].as_object().ok_or("missing dependency categories")?;
     let mut helpers = Names::new();
     let mut other = Names::new();
