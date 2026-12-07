@@ -1144,6 +1144,7 @@ def discover(image, entry, ranges, stops, imports, limit=None, indirect_targets=
     decoder.detail = True
     resolved_calls = (set(imports) | set(stops) | set(XMM_BOUNDARIES)
                       | set(U64_DIV_BOUNDARIES) | set(X87_I64_BOUNDARIES))
+    original_stops = stops
     # A caller advances past an automatic child only when that child's complete
     # reachable body has no unresolved direct-call frontier.
     incomplete = set(auto_function_roots)
@@ -1262,6 +1263,10 @@ def discover(image, entry, ranges, stops, imports, limit=None, indirect_targets=
             translate(insn)  # Reject unsupported instructions before writing output.
             pending.append(following)
     lift.validate_signed_branches(decoded.values())
+    export = os.environ.get('OLDFRAME_EXPORT_DISCOVERY')
+    original_report = report
+    if export and report is None:
+        report = {}
     if report is not None:
         report.update({
             'discovered_instructions': len(decoded),
@@ -1280,6 +1285,31 @@ def discover(image, entry, ranges, stops, imports, limit=None, indirect_targets=
             ],
             'explicit_stop_addresses': [f'{address:#010x}' for address in sorted(set(stops) - auto_boundaries)],
         })
+    if export:
+        directory = Path(export)
+        directory.mkdir(parents=True, exist_ok=True)
+        label = 'production' if original_report is not None else 'fixture'
+        config = {
+            'executable_sha256': hashlib.sha256(image).hexdigest(),
+            'entry': entry, 'ranges': ranges, 'stops': sorted(original_stops),
+            'imports': sorted(imports), 'limit': limit,
+            'byte_limit': AUTO_FUNCTION_BYTE_LIMIT,
+            'indirect_targets': indirect_targets, 'indirect_imports': sorted(INDIRECT_IMPORTS),
+            'auto_function_roots': auto_function_roots,
+            'returning_targets': sorted(returning_targets),
+            'function_ends': function_ends, 'automatic_ends': AUTO_FUNCTION_ENDS,
+            'returning_call_sites': sorted(VERIFIED_RETURNING_CALL_SITES),
+            'special_boundaries': sorted(XMM_BOUNDARIES | U64_DIV_BOUNDARIES | X87_I64_BOUNDARIES),
+        }
+        fields = ('discovered_instructions', 'translated_instructions',
+                  'execution_verified_instructions', 'automatic_function_roots',
+                  'completed_automatic_functions', 'automatic_scope_scans',
+                  'automatic_dependency_passes', 'naive_scope_scans', 'avoided_scope_scans',
+                  'unresolved_direct_targets', 'automatic_scan_errors', 'explicit_stop_addresses')
+        reference = {'addresses': sorted(decoded), 'report': {key: report[key] for key in fields}}
+        for suffix, data in [('config', config), ('reference', reference)]:
+            (directory / f'{label}-{suffix}.json').write_text(
+                json.dumps(data, indent=2) + '\n', encoding='utf-8')
     return decoded
 
 def fixture_startup_code(image, indirect_targets, auto_roots):

@@ -1,0 +1,284 @@
+//! Reachable startup discovery, preserving explicit boundaries and conservative call admission.
+use crate::{executable_gaps::Decoder,pe::FileMappings,semantic::{self,Instruction,OperandKind}};
+use serde::Deserialize;
+use serde_json::{json,Value};
+use sha2::{Digest,Sha256};
+use std::collections::{BTreeMap,BTreeSet};
+
+type Result<T>=std::result::Result<T,String>;
+type Addresses=BTreeSet<u64>;
+
+#[derive(Deserialize)]
+pub struct Config {
+    executable_sha256:String,
+    entry:u64,
+    ranges:Vec<[u64;2]>,
+    stops:Addresses,
+    imports:Addresses,
+    limit:usize,
+    byte_limit:u64,
+    indirect_targets:BTreeMap<u64,Vec<u64>>,
+    indirect_imports:Addresses,
+    auto_function_roots:Vec<u64>,
+    returning_targets:Addresses,
+    function_ends:BTreeMap<u64,u64>,
+    automatic_ends:BTreeMap<u64,u64>,
+    returning_call_sites:Addresses,
+    special_boundaries:Addresses,
+}
+
+fn branch(op:&str)->bool{
+    semantic::control(op)&&!matches!(op,"ret"|"int3")
+}
+
+fn immediate(insn:&Instruction)->Option<u64>{
+    match insn.operands.first()?.kind{
+        OperandKind::Immediate(v)=>Some(v as u64),
+        _=>None,
+    }
+}
+
+fn absolute_import(insn:&Instruction,imports:&Addresses)->bool{
+    matches!(insn.operands.first().map(|operand|&operand.kind),
+        Some(OperandKind::Memory{base,index,segment,disp,..}) if base.is_empty()&&index.is_empty()&&segment.is_empty()&&imports.contains(&(*disp as u64)))
+}
+
+fn validate(insn:&Instruction,pc:u64)->Result<()>{
+    semantic::translate(insn,pc).map(|_|()).ok_or_else(||format!("unsupported instruction {} at {pc:#x}",insn.mnemonic))
+}
+
+fn decode(mapped:&FileMappings<'_>,decoder:&mut Decoder,pc:u64,limit:usize,context:&str)->Result<Instruction>{
+    let bytes=mapped.address_bytes(pc);
+    decoder.decode_detail(&bytes[..bytes.len().min(limit)],pc)?.ok_or_else(||format!("incomplete instruction {context}at {pc:#x}"))
+}
+
+fn scope(mapped:&FileMappings<'_>,decoder:&mut Decoder,config:&Config,root:u64,resolved:&Addresses)->Result<(Addresses,Addresses)>{
+    let mut pending=vec![root];
+    let(mut addresses,mut calls)=(Addresses::new(),Addresses::new());
+    let end=root.checked_add(config.byte_limit).ok_or("automatic scope overflow")?;
+    while let Some(pc)=pending.pop(){
+        if addresses.contains(&pc)||config.stops.contains(&pc)||config.automatic_ends.get(&root)==Some(&pc){continue;}
+        if pc<root||pc>=end{return Err(format!("automatic function scope escaped {root:#x} at {pc:#x}"));}
+        if mapped.address_bytes(pc).is_empty(){return Err(format!("automatic function scope reached unmapped address {pc:#x}"));}
+        let insn=decode(mapped,decoder,pc,15,&format!("in automatic function {root:#x} "))?;
+        addresses.insert(pc);
+        let op=insn.mnemonic.as_str();
+        let following=pc+insn.size as u64;
+        if op=="ret"{continue;}
+        if !branch(op){
+            validate(&insn,pc)?;
+            pending.push(following);
+            continue;
+        }
+        let Some(target)=immediate(&insn) else{
+            if matches!(op,"call"|"jmp")&&config.indirect_imports.contains(&pc){
+                if op=="call"{pending.push(following);}
+                continue;
+            }
+            if op=="call"{
+                if let Some(targets)=config.indirect_targets.get(&pc){
+                    let unresolved:Vec<_>=targets.iter().copied().filter(|target|!resolved.contains(target)).collect();
+                    if unresolved.is_empty(){pending.push(following);}
+                    calls.extend(unresolved);
+                    continue;
+                }
+            }
+            return Err(format!("unresolved {op} in automatic function {root:#x} at {pc:#x}: {}",insn.operands_text));
+        };
+        if op=="call"{
+            let local=config.function_ends.get(&root).is_some_and(|&end|root<=target&&target<end);
+            if local{pending.extend([target,following]);}
+            else{
+                if resolved.contains(&target)||config.returning_targets.contains(&target){pending.push(following);}
+                if !resolved.contains(&target){
+                    calls.insert(target);
+                    if config.returning_call_sites.contains(&pc)&&!config.returning_targets.contains(&target){pending.push(following);}
+                }
+            }
+        }else if op=="jmp"&&resolved.contains(&target){
+        }else if root<=target&&target<end{
+            pending.push(target);
+            if op!="jmp"{pending.push(following);}
+        }else{
+            if !resolved.contains(&target){calls.insert(target);}
+            if op!="jmp"{pending.push(following);}
+        }
+    }
+    Ok((addresses,calls))
+}
+
+fn signed_branches(decoded:&BTreeMap<u64,Instruction>)->Result<()>{
+    let by_end:BTreeMap<_,_>=decoded.iter().map(|(&pc,insn)|(pc+insn.size as u64,pc)).collect();
+    let targets:Addresses=decoded.values().filter(|insn|semantic::control(&insn.mnemonic)&&insn.mnemonic!="ret")
+        .filter_map(immediate).collect();
+    for (&pc,insn) in decoded{
+        let op=insn.mnemonic.as_str();
+        if !matches!(op,"jge"|"jl"|"jns"){continue;}
+        let mut previous=by_end.get(&pc);
+        while let Some(&address)=previous{
+            if !matches!(decoded[&address].mnemonic.as_str(),"mov"|"lea"){break;}
+            previous=by_end.get(&address);
+        }
+        let valid=previous.is_some_and(|address|{
+            let producer=decoded[address].mnemonic.as_str();
+            if op=="jns"{matches!(producer,"test"|"inc"|"dec")}else{producer=="cmp"}
+        });
+        if !valid||targets.contains(&pc){return Err(format!("unsupported signed flag producer at {pc:#x}"));}
+    }
+    Ok(())
+}
+
+pub fn discover(image:&[u8],config:&Config)->Result<Value>{
+    if format!("{:x}",Sha256::digest(image))!=config.executable_sha256{return Err("discovery configuration belongs to a different executable".into());}
+    let mapped=FileMappings::new(image)?;
+    let mut decoder=Decoder::with_details()?;
+    let mut resolved:Addresses=config.imports.union(&config.stops).copied().collect();
+    resolved.extend(&config.special_boundaries);
+    let mut incomplete:Addresses=config.auto_function_roots.iter().copied().collect();
+    let mut failed=BTreeMap::new();
+    let(mut scans,mut passes)=(0,0);
+    loop{
+        passes+=1;
+        let mut completed=Addresses::new();
+        for &root in &incomplete{
+            match scope(&mapped,&mut decoder,config,root,&resolved){
+                Ok((_,boundaries))=>{
+                    scans+=1;
+                    if boundaries.is_empty(){completed.insert(root);}
+                }
+                Err(error)=>{failed.insert(root,error);}
+            }
+        }
+        let new:Addresses=completed.difference(&resolved).copied().collect();
+        if new.is_empty(){break;}
+        resolved.extend(&new);
+        incomplete.retain(|root|!new.contains(root)&&!failed.contains_key(root));
+    }
+    let(mut automatic,mut boundaries)=(Addresses::new(),Addresses::new());
+    for &root in &config.auto_function_roots{
+        if failed.contains_key(&root){continue;}
+        match scope(&mapped,&mut decoder,config,root,&resolved){
+            Ok((addresses,calls))=>{
+                scans+=1;
+                automatic.extend(addresses);
+                boundaries.extend(calls);
+            }
+            Err(error)=>{failed.insert(root,error);}
+        }
+    }
+    boundaries.extend(failed.keys());
+    boundaries.retain(|pc|!automatic.contains(pc)&&(failed.contains_key(pc)||!config.ranges.iter().any(|&[lo,hi]|lo<=*pc&&*pc<hi)));
+    let stops:Addresses=config.stops.union(&boundaries).copied().collect();
+    let mut pending=vec![config.entry];
+    let mut decoded=BTreeMap::new();
+    let mut occupied=BTreeMap::new();
+    while let Some(pc)=pending.pop(){
+        if stops.contains(&pc)||decoded.contains_key(&pc){continue;}
+        if decoded.len()>=config.limit{return Err(format!("discovery budget exceeded at {pc:#x}"));}
+        let end=config.ranges.iter().find_map(|&[lo,hi]|(lo<=pc&&pc<hi).then_some(hi))
+            .or_else(||automatic.contains(&pc).then_some(pc+15))
+            .ok_or_else(||format!("unresolved control-flow target {pc:#x} outside startup scope"))?;
+        if mapped.address_bytes(pc).is_empty(){return Err(format!("unmapped instruction at {pc:#x}"));}
+        let insn=decode(&mapped,&mut decoder,pc,(end-pc).min(15) as usize,"")?;
+        for byte in pc..pc+insn.size as u64{
+            if let Some(previous)=occupied.insert(byte,pc){return Err(format!("overlapping instruction at {pc:#x} with {previous:#x}"));}
+        }
+        let op=insn.mnemonic.as_str();
+        let following=pc+insn.size as u64;
+        if op!="ret"{
+            if branch(op){
+                if let Some(target)=immediate(&insn){
+                    if !((matches!(op,"call"|"jmp")&&config.imports.contains(&target))||
+                        (op=="call"&&config.special_boundaries.contains(&target))){pending.push(target);}
+                }else if (op=="call"&&absolute_import(&insn,&config.imports))||
+                    (matches!(op,"call"|"jmp")&&config.indirect_imports.contains(&pc)&&
+                        matches!(insn.operands.first().map(|o|&o.kind),Some(OperandKind::Register(_)))){
+                }else if let Some(targets)=config.indirect_targets.get(&pc).filter(|_|op=="call"){
+                    pending.extend(targets.iter().filter(|target|!config.imports.contains(target)));
+                }else{return Err(format!("unresolved {op} at {pc:#x}: {}",insn.operands_text));}
+                if op!="jmp"&&!(op=="call"&&automatic.contains(&pc)&&!automatic.contains(&following)){pending.push(following);}
+            }else{
+                validate(&insn,pc)?;
+                pending.push(following);
+            }
+        }
+        decoded.insert(pc,insn);
+    }
+    signed_branches(&decoded)?;
+    let naive=config.auto_function_roots.len()*(passes+1);
+    let roots:Addresses=config.auto_function_roots.iter().copied().collect();
+    let addresses:Vec<_>=decoded.keys().copied().collect();
+    Ok(json!({"addresses":addresses,"report":{
+        "discovered_instructions":decoded.len(),"translated_instructions":decoded.len(),"execution_verified_instructions":null,
+        "automatic_function_roots":config.auto_function_roots.len(),"completed_automatic_functions":roots.intersection(&resolved).count(),
+        "automatic_scope_scans":scans,"automatic_dependency_passes":passes,"naive_scope_scans":naive,"avoided_scope_scans":naive-scans,
+        "unresolved_direct_targets":boundaries.iter().map(|pc|format!("{pc:#010x}")).collect::<Vec<_>>(),
+        "automatic_scan_errors":failed.iter().map(|(root,error)|json!({"root":format!("{root:#010x}"),"error":error})).collect::<Vec<_>>(),
+        "explicit_stop_addresses":stops.difference(&boundaries).map(|pc|format!("{pc:#010x}")).collect::<Vec<_>>()
+    }}))
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    fn fixture(code:&[u8])->(Vec<u8>,Config){
+        let mut image=crate::pe::tests::fixture();
+        image[0x200..0x200+code.len()].copy_from_slice(code);
+        let config=serde_json::from_value(json!({"executable_sha256":format!("{:x}",Sha256::digest(&image)),
+            "entry":0x401000,"ranges":[[0x401000,0x401000+code.len()]],"stops":[],"imports":[],"limit":100,
+            "byte_limit":0x100,"indirect_targets":{},"indirect_imports":[],"auto_function_roots":[],"returning_targets":[],
+            "function_ends":{},"automatic_ends":{},"returning_call_sites":[],"special_boundaries":[]})).unwrap();
+        (image,config)
+    }
+
+    #[test]
+    fn branch_discovery_rejects_overlap_and_unsupported_flags(){
+        let(image,config)=fixture(&[0x75,1,0xb8,0,0,0,0,0xc3]);
+        assert!(discover(&image,&config).unwrap_err().contains("overlapping"));
+        let(image,config)=fixture(&[0x83,0xc0,1,0x7c,0,0xc3]);
+        assert!(discover(&image,&config).unwrap_err().contains("signed flag producer"));
+        let(image,config)=fixture(&[0x83,0xf8,0x24,0x7c,0,0xc3]);
+        assert_eq!(discover(&image,&config).unwrap()["addresses"],json!([0x401000,0x401003,0x401005]));
+    }
+
+    #[test]
+    fn incomplete_child_blocks_only_its_caller(){
+        let mut code=vec![0x90;0x30];
+        code[..6].copy_from_slice(&[0xe8,0x0b,0,0,0,0xc3]);
+        code[0x10..0x16].copy_from_slice(&[0xe8,0xeb,0x0f,0,0,0xc3]);
+        let(image,mut config)=fixture(&code);
+        config.ranges=vec![[0x401000,0x40100a]];
+        config.auto_function_roots=vec![0x401000,0x401010];
+        assert_eq!(discover(&image,&config).unwrap()["addresses"],json!([0x401000,0x401010]));
+        config.returning_targets.insert(0x401010);
+        assert_eq!(discover(&image,&config).unwrap()["addresses"],json!([0x401000,0x401005,0x401010]));
+    }
+
+    #[test]
+    fn explicit_scope_and_stops_preserve_unresolved_edges(){
+        let(image,mut config)=fixture(&[0xeb,0x7f]);
+        assert!(discover(&image,&config).unwrap_err().contains("0x401081"));
+        config.stops.insert(0x401081);
+        assert_eq!(discover(&image,&config).unwrap()["addresses"],json!([0x401000]));
+        config.limit=0;
+        assert!(discover(&image,&config).unwrap_err().contains("budget"));
+    }
+
+    #[test]
+    fn local_calls_and_returning_edges_keep_boundaries_distinct(){
+        let mut code=vec![0x90;0x20];
+        code[..6].copy_from_slice(&[0xe8,0x0b,0,0,0,0xc3]);
+        code[0x10]=0xc3;
+        let(image,mut config)=fixture(&code);
+        config.function_ends.insert(0x401000,0x401011);
+        let mapped=FileMappings::new(&image).unwrap();
+        let(mut addresses,mut boundaries)=scope(&mapped,&mut Decoder::with_details().unwrap(),&config,0x401000,&Addresses::new()).unwrap();
+        assert_eq!(addresses,Addresses::from([0x401000,0x401005,0x401010]));
+        assert!(boundaries.is_empty());
+        config.function_ends.clear();
+        config.returning_call_sites.insert(0x401000);
+        (addresses,boundaries)=scope(&mapped,&mut Decoder::with_details().unwrap(),&config,0x401000,&Addresses::new()).unwrap();
+        assert_eq!(addresses,Addresses::from([0x401000,0x401005]));
+        assert_eq!(boundaries,Addresses::from([0x401010]));
+    }
+}

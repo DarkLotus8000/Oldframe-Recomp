@@ -121,3 +121,7 @@ path = "src/bin/format.rs"
 [[bin]]
 name = "oldframe-startup-scan"
 path = "src/bin/startup_scan.rs"
+
+[[bin]]
+name = "oldframe-startup-discovery"
+path = "src/bin/startup_discovery.rs"
