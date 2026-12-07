@@ -1,6 +1,6 @@
 //! Native orchestration of independent original-x86 checkpoint workers.
 use crate::{startup_checkpoints::{Contracts,Plan},startup_generate::{self,Inputs,Policy},
-    startup_verification::{self,build_trace_library},write_report};
+    startup_verification::{self,build_trace_library},pe::FileMappings,write_report};
 use serde::Deserialize;
 use serde_json::{json,Value};
 use sha2::{Digest,Sha256};
@@ -88,7 +88,9 @@ pub fn verify(options:Options)->Result<()>{
     let root=std::env::current_dir()?;
     let executable=options.executable.canonicalize()?;
     let native=options.native.canonicalize()?;
-    if format!("{:x}",Sha256::digest(fs::read(&executable)?))!=DIGEST{return Err("reference executable hash mismatch".into());}
+    let image=fs::read(&executable)?;
+    if format!("{:x}",Sha256::digest(&image))!=DIGEST{return Err("reference executable hash mismatch".into());}
+    let layout=FileMappings::new(&image)?.reference_layout();
     let dirty=std::env::var("OLDFRAME_VERIFY_DIRTY_CHECKPOINT").unwrap_or_else(|_|"0".into());
     let only=std::env::var("OLDFRAME_VERIFY_ONLY_CHECKPOINT").ok().filter(|v|!v.is_empty());
     let native_start=Instant::now();
@@ -108,6 +110,10 @@ pub fn verify(options:Options)->Result<()>{
     let reference_start=Instant::now();
     let contracts=Contracts::load();
     let plans=lines.iter().map(|line|contracts.plan(line,&dirty)).collect::<std::result::Result<Vec<_>,_>>()?;
+    for (line,plan) in lines.iter().zip(&plans){
+        if line.starts_with("STARTUP_")&&plan.is_none(){return Err(format!("unverified native checkpoint: {line}").into());}
+    }
+    if only.is_none(){contracts.validate_inventory(&plans)?;}
     let planned=plans.iter().filter(|p|p.is_some()).count();
     println!("Native checkpoint plans: {planned}");
     let directory=root.join("target/startup-verification");
@@ -120,7 +126,7 @@ pub fn verify(options:Options)->Result<()>{
         let output=worker_dir.join(format!("{worker}-output.json"));
         let rows:Vec<_>=indices.iter().map(|&index|json!({"index":index,"arguments":plans[index].as_ref().map(|plan|&plan.arguments)})).collect();
         write_report(&input,&json!({"executable":executable,"trace_library":trace,"python_trace":options.python_trace,
-            "rows":rows}))?;
+            "layout":layout,"rows":rows}))?;
         workers.push((input,output));
     }
     let rows=std::thread::scope(|scope|->Result<Vec<Row>>{
@@ -136,6 +142,7 @@ pub fn verify(options:Options)->Result<()>{
         Ok(rows)
     })?;
     let result=aggregate(rows,&lines,&plans)?;
+    println!("Native/reference PE mapping: MATCH");
     for message in &result.messages{println!("{message}");}
     println!("Timing: reference comparisons {:.3}s wall; {:.3}s summed worker time",reference_start.elapsed().as_secs_f64(),result.seconds);
     if let Some(label)=only{

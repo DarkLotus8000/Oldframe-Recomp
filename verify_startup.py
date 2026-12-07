@@ -3,11 +3,10 @@ from time import perf_counter
 import os
 from pathlib import Path
 import struct
-import subprocess
 import sys
 import json
 from unicorn import Uc, UC_ARCH_X86, UC_MODE_32
-from tools.startup_trace import configure_trace, execute_reference, prepare_trace_library, dirty_page_hashes as native_dirty_page_hashes
+from tools.startup_trace import configure_trace, execute_reference, dirty_page_hashes as native_dirty_page_hashes
 from unicorn.x86_const import (UC_X86_REG_ESP, UC_X86_REG_EIP, UC_X86_REG_EAX,
                               UC_X86_REG_EBP, UC_X86_REG_ECX, UC_X86_REG_ESI, UC_X86_REG_FS, UC_X86_REG_GDTR,
                               UC_X86_REG_CS, UC_X86_REG_DS, UC_X86_REG_SS, UC_X86_REG_ES)
@@ -16,7 +15,6 @@ ENTRY = 0xF17D46
 CHECKPOINT = 0xF17BD9
 PE_READY = 0xF17C4D
 COOKIE = 0x1310B30
-DIGEST = '614c08f25b531d590c5aa6d9cf35b1e406e83d35fbd50e61188f19247fb176ae'
 ROOT = Path(__file__).resolve().parent
 _fixture_imports = json.loads((ROOT / 'tools/fixture_imports.json').read_text(encoding='utf-8'))
 IMPORTS = {address: (name, slots) for address, name, slots, cdecl in _fixture_imports}
@@ -54,12 +52,10 @@ def dirty_page_hashes(before, after, live_stack, page_size=0x1000):
     return native_dirty_page_hashes(before, after, live_stack, page_size,
                                   int(detailed, 16) if detailed else None)
 
-def original(image, initial, entropy, stop=CHECKPOINT, variant=0, previous=0xffffffff, runtime_variant=None, allocator_variant=None, locale_case=False, environment_variant=None, argv_case=False, envp_case=False, cinit_case=False, preinitializer_case=False, atexit_case=False, constructor_case=False, constructor_two_case=False, constructor_three_case=False, constructor_four_case=False, constructor_eight_case=False, constructor_nine_case=False, constructor_twelve_case=False, constructor_twenty_two_case=False, constructor_twenty_two_seed=0, constructor_twenty_four_case=False, constructor_twenty_five_case=False, constructor_thirty_two_case=False, constructor_thirty_three_case=False, constructor_thirty_seven_case=False, constructor_forty_one_case=False, constructor_forty_three_case=False, constructor_forty_four_case=False, constructor_forty_five_case=False, constructor_forty_six_case=False, constructor_forty_seven_case=False, constructor_forty_eight_case=False, constructor_forty_nine_case=False, constructor_fifty_case=False, constructor_fifty_one_case=False, constructor_fifty_two_case=False, constructor_fifty_three_case=False, constructor_fifty_five_case=False, constructor_fifty_six_case=False, constructor_fifty_seven_case=False, constructor_fifty_eight_case=False, constructor_fifty_nine_case=False, constructor_sixty_case=False, constructor_sixty_one_case=False, constructor_sixty_two_case=False, constructor_sixty_five_case=False, constructor_seventy_three_case=False, constructor_seventy_four_case=False, constructor_eighty_seven_case=False, constructor_ninety_one_case=False, constructor_ninety_two_case=False, constructor_one_hundred_two_case=False, constructor_one_hundred_ten_case=False, constructor_one_hundred_eleven_case=False, constructor_one_hundred_sixteen_case=False, constructor_one_hundred_seventeen_case=False, constructor_one_hundred_twenty_eight_case=False, constructor_one_hundred_twenty_nine_case=False, constructor_one_hundred_thirty_case=False, constructor_one_hundred_thirty_one_case=False, constructor_one_hundred_thirty_seven_case=False, constructor_one_hundred_forty_three_case=False, constructor_one_hundred_forty_four_case=False, constructor_one_hundred_forty_five_case=False, constructor_one_hundred_forty_six_case=False, constructor_one_hundred_forty_seven_case=False, constructor_one_hundred_forty_eight_case=False, constructor_one_hundred_fifty_case=False, constructor_one_hundred_fifty_four_case=False, constructor_one_hundred_fifty_six_case=False, constructor_one_hundred_sixty_four_case=False, constructor_one_hundred_sixty_eight_case=False, constructor_one_hundred_seventy_eight_case=False, constructor_one_hundred_eighty_five_case=False, constructor_one_hundred_eighty_seven_case=False, constructor_two_hundred_twenty_nine_case=False, constructor_two_hundred_thirty_three_case=False, constructor_two_hundred_sixty_seven_case=False, constructor_two_hundred_sixty_eight_case=False, constructor_two_hundred_eighty_four_case=False, constructor_three_hundred_five_case=False, constructor_three_hundred_twenty_one_case=False, constructor_three_hundred_twenty_six_case=False, constructor_three_hundred_thirty_six_case=False, constructor_three_hundred_forty_case=False, constructor_three_hundred_forty_five_case=False, constructor_three_hundred_fifty_four_case=False, constructor_three_hundred_eighty_eight_case=False, constructor_four_hundred_case=False, constructor_four_hundred_one_case=False, constructor_four_hundred_sixteen_case=False, constructor_four_hundred_fifty_four_case=False, constructor_four_hundred_fifty_five_case=False, constructor_four_hundred_fifty_six_case=False, constructor_four_hundred_fifty_seven_case=False, constructor_four_hundred_fifty_eight_case=False, constructor_four_hundred_fifty_nine_case=False, constructor_four_hundred_sixty_case=False, constructor_four_hundred_sixty_five_case=False, constructor_four_hundred_sixty_six_case=False, constructor_four_hundred_seventy_one_case=False, constructor_batch_case=False, dirty_memory=False, checkpoint_globals=(), checkpoint_stack_ranges=(), checkpoint_pointer_ranges=(), checkpoint_registers=(), checkpoint_eax_size=0):
-    base, sections = pe_sections(image)
+def original(image, initial, entropy, stop=CHECKPOINT, variant=0, previous=0xffffffff, runtime_variant=None, allocator_variant=None, locale_case=False, environment_variant=None, argv_case=False, envp_case=False, cinit_case=False, preinitializer_case=False, atexit_case=False, constructor_case=False, constructor_two_case=False, constructor_three_case=False, constructor_four_case=False, constructor_eight_case=False, constructor_nine_case=False, constructor_twelve_case=False, constructor_twenty_two_case=False, constructor_twenty_two_seed=0, constructor_twenty_four_case=False, constructor_twenty_five_case=False, constructor_thirty_two_case=False, constructor_thirty_three_case=False, constructor_thirty_seven_case=False, constructor_forty_one_case=False, constructor_forty_three_case=False, constructor_forty_four_case=False, constructor_forty_five_case=False, constructor_forty_six_case=False, constructor_forty_seven_case=False, constructor_forty_eight_case=False, constructor_forty_nine_case=False, constructor_fifty_case=False, constructor_fifty_one_case=False, constructor_fifty_two_case=False, constructor_fifty_three_case=False, constructor_fifty_five_case=False, constructor_fifty_six_case=False, constructor_fifty_seven_case=False, constructor_fifty_eight_case=False, constructor_fifty_nine_case=False, constructor_sixty_case=False, constructor_sixty_one_case=False, constructor_sixty_two_case=False, constructor_sixty_five_case=False, constructor_seventy_three_case=False, constructor_seventy_four_case=False, constructor_eighty_seven_case=False, constructor_ninety_one_case=False, constructor_ninety_two_case=False, constructor_one_hundred_two_case=False, constructor_one_hundred_ten_case=False, constructor_one_hundred_eleven_case=False, constructor_one_hundred_sixteen_case=False, constructor_one_hundred_seventeen_case=False, constructor_one_hundred_twenty_eight_case=False, constructor_one_hundred_twenty_nine_case=False, constructor_one_hundred_thirty_case=False, constructor_one_hundred_thirty_one_case=False, constructor_one_hundred_thirty_seven_case=False, constructor_one_hundred_forty_three_case=False, constructor_one_hundred_forty_four_case=False, constructor_one_hundred_forty_five_case=False, constructor_one_hundred_forty_six_case=False, constructor_one_hundred_forty_seven_case=False, constructor_one_hundred_forty_eight_case=False, constructor_one_hundred_fifty_case=False, constructor_one_hundred_fifty_four_case=False, constructor_one_hundred_fifty_six_case=False, constructor_one_hundred_sixty_four_case=False, constructor_one_hundred_sixty_eight_case=False, constructor_one_hundred_seventy_eight_case=False, constructor_one_hundred_eighty_five_case=False, constructor_one_hundred_eighty_seven_case=False, constructor_two_hundred_twenty_nine_case=False, constructor_two_hundred_thirty_three_case=False, constructor_two_hundred_sixty_seven_case=False, constructor_two_hundred_sixty_eight_case=False, constructor_two_hundred_eighty_four_case=False, constructor_three_hundred_five_case=False, constructor_three_hundred_twenty_one_case=False, constructor_three_hundred_twenty_six_case=False, constructor_three_hundred_thirty_six_case=False, constructor_three_hundred_forty_case=False, constructor_three_hundred_forty_five_case=False, constructor_three_hundred_fifty_four_case=False, constructor_three_hundred_eighty_eight_case=False, constructor_four_hundred_case=False, constructor_four_hundred_one_case=False, constructor_four_hundred_sixteen_case=False, constructor_four_hundred_fifty_four_case=False, constructor_four_hundred_fifty_five_case=False, constructor_four_hundred_fifty_six_case=False, constructor_four_hundred_fifty_seven_case=False, constructor_four_hundred_fifty_eight_case=False, constructor_four_hundred_fifty_nine_case=False, constructor_four_hundred_sixty_case=False, constructor_four_hundred_sixty_five_case=False, constructor_four_hundred_sixty_six_case=False, constructor_four_hundred_seventy_one_case=False, constructor_batch_case=False, dirty_memory=False, checkpoint_globals=(), checkpoint_stack_ranges=(), checkpoint_pointer_ranges=(), checkpoint_registers=(), checkpoint_eax_size=0, layout=None):
+    base, pe, header_size, sections = (layout['base'], layout['pe_offset'], layout['header_size'], layout['sections'])
     uc = Uc(UC_ARCH_X86, UC_MODE_32)
     uc.mem_map(0, 0x2000000)
-    pe = struct.unpack_from('<I', image, 60)[0]
-    header_size = struct.unpack_from('<I', image, pe+24+60)[0]
     uc.mem_write(base, image[:header_size])
     for rva, size, offset in sections:
         uc.mem_write(base+rva, image[offset:offset+size])
@@ -1276,6 +1272,13 @@ def original(image, initial, entropy, stop=CHECKPOINT, variant=0, previous=0xfff
 def reference_worker(input_path, output_path):
     request = json.loads(Path(input_path).read_text(encoding='utf-8'))
     image = Path(request['executable']).read_bytes()
+    layout = request['layout']
+    base, sections = pe_sections(image)
+    pe = struct.unpack_from('<I', image, 60)[0]
+    header_size = struct.unpack_from('<I', image, pe+24+60)[0]
+    if (base, pe, header_size, sections) != (layout['base'], layout['pe_offset'],
+                                             layout['header_size'], [tuple(row) for row in layout['sections']]):
+        raise RuntimeError('Rust/reference PE mapping mismatch')
     configure_trace(None if request['python_trace'] else request['trace_library'])
     rows = []
     for row in request['rows']:
@@ -1284,7 +1287,7 @@ def reference_worker(input_path, output_path):
             arguments = row['arguments']
             arguments.setdefault('initial', 0xbb40e64e)
             arguments.setdefault('entropy', 0x12345678)
-            expected, trace = original(image, **arguments)
+            expected, trace = original(image, layout=layout, **arguments)
         else:
             expected, trace = None, set()
         rows.append({'index': row['index'], 'visited': sorted(trace),
@@ -1295,9 +1298,4 @@ if __name__ == '__main__':
     if len(sys.argv) == 4 and sys.argv[1] == '--worker':
         reference_worker(sys.argv[2], sys.argv[3])
     else:
-        raise SystemExit(subprocess.call([
-            'cargo', 'run', '--release', '--offline', '--locked',
-            '--manifest-path', str(ROOT / 'tools/native-cli/Cargo.toml'),
-            '--target-dir', str(ROOT / 'target/native-cli'),
-            '--bin', 'oldframe-startup-verification', '--', '--verify',
-            *sys.argv[1:], '--python', sys.executable], cwd=ROOT))
+        raise SystemExit('Use tools/verify-native.cmd to run startup verification.')

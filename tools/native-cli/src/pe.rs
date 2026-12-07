@@ -113,6 +113,11 @@ impl<'a> FileMappings<'a> {
 
     pub(crate) fn base(&self)->u64{self.pe.base}
 
+    pub(crate) fn reference_layout(&self)->Value{
+        json!({"base":self.pe.base,"pe_offset":self.pe.optional-24,"header_size":self.pe.headers,
+            "sections":self.pe.sections})
+    }
+
     pub(crate) fn entry_point(&self)->Result<u64>{
         Ok(self.pe.base+u64::from(dword(self.pe.data,self.pe.optional+16)?))
     }

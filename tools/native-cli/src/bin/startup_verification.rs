@@ -32,6 +32,14 @@ fn run()->Result<(),Box<dyn std::error::Error>>{
         println!("{}",startup_verification::build_trace_library(&root,width)?.display());
         return Ok(());
     }
+    if first=="--compare-current"{
+        let reference=PathBuf::from(args.next().ok_or("missing saved coverage report")?);
+        if args.next().is_some(){return Err("unexpected argument".into());}
+        let current:Value=serde_json::from_slice(&fs::read("target/startup-verification/coverage.json")?)?;
+        compare_report(&reference,&current)?;
+        println!("Current execution coverage/reference: MATCH");
+        return Ok(());
+    }
     if first=="--coverage"{
         let input=PathBuf::from(args.next().ok_or("missing coverage input")?);
         let output=PathBuf::from(args.next().ok_or("missing coverage output")?);

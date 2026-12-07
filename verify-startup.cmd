@@ -8,6 +8,6 @@ cargo run --offline --locked --quiet --manifest-path tools\native-cli\Cargo.toml
 py -m unittest discover -s tests -t . || exit /b 1
 cargo test --offline || exit /b 1
 cargo build --release --offline || exit /b 1
-py verify_startup.py "%GAME_ROOT%\Warframe.exe" || exit /b 1
+call tools\verify-native.cmd "%GAME_ROOT%\Warframe.exe" || exit /b 1
 target\release\warframe-u51-decoder-recomp.exe "%GAME_ROOT%" || exit /b 1
 target\release\warframe-u51-decoder-recomp.exe "%GAME_ROOT%" --asset-info || exit /b 1

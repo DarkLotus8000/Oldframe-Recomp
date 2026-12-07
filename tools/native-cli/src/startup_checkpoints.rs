@@ -62,6 +62,22 @@ impl Contracts{
             serde_json::from_str(include_str!("../../startup_specialized.json")).expect("invalid specialized checkpoint contracts"))
     }
 
+    pub fn validate_inventory(&self,plans:&[Option<Plan>])->Result<()>{
+        let mut counts=BTreeMap::new();
+        let mut continuous=std::collections::BTreeSet::new();
+        for plan in plans.iter().flatten(){
+            if let Some(name)=&plan.count{
+                *counts.entry(name.clone()).or_default()+=1;
+            }else if !continuous.insert(plan.label.as_str()){
+                return Err(format!("duplicate continuous checkpoint {}",plan.label));
+            }
+        }
+        let missing:Vec<_>=self.0.keys().filter(|label|!continuous.contains(label.as_str())).collect();
+        if !missing.is_empty(){return Err(format!("missing continuous checkpoints: {missing:?}"));}
+        crate::startup_verification::validate_counts(&counts)?;
+        Ok(())
+    }
+
     pub fn plan(&self,line:&str,dirty_selector:&str)->Result<Option<Plan>>{
         let mut words=line.split_whitespace();
         let Some(label)=words.next() else{return Ok(None);};
@@ -105,7 +121,7 @@ impl Contracts{
                     "decimal"=>json!(get(key)?.parse::<u32>().map_err(|e|format!("{label}: {key}: {e}"))?),
                     "hex-first8"|"hex-rest8"=>{
                         let value=get(key)?;
-                        let part=if kind=="hex-first8"{value.get(..8)}else{value.get(8..)}.ok_or("short timer field")?;
+                        let part=(if kind=="hex-first8"{value.get(..8)}else{value.get(8..)}).ok_or("short timer field")?;
                         json!(u32::from_str_radix(part,16).map_err(|e|format!("{label}: {key}: {e}"))?)
                     }
                     "text"=>json!(get(key)?),
@@ -251,6 +267,9 @@ mod tests{
     fn continuous_checkpoint_parsing_and_strict_comparison(){
         let contracts=Contracts::load();
         assert_eq!(contracts.0.len(),132);
+        assert_eq!(contracts.1.len(),92);
+        assert_eq!(BATCHED_CONSTRUCTORS.len(),93);
+        assert!(contracts.validate_inventory(&[]).is_err());
         let line="STARTUP_WINMAIN_ENTERED stop=401000 stack=20000 frame=1 eax=2 next=3 state=ab heap=cd callbacks=ef dirty=- calls=10,20";
         let plan=contracts.plan(line,"winmain").unwrap().unwrap();
         assert_eq!(plan.arguments["dirty_memory"],true);
