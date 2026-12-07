@@ -81,12 +81,15 @@ struct Memory {
     production: bool,
     production_heap: isize,
     production_allocations: Vec<(u32, u32)>,
+    production_virtual_allocations: Vec<(u32, u32)>,
+    production_virtual_top: u32,
     production_kernel32: isize,
     production_encoded_pointers: Vec<(u32, u32)>,
     production_critical_sections: Vec<(u32, Box<[usize; 8]>)>,
     production_handles: Vec<(u32, isize)>,
     production_fls_indices: Vec<u32>,
     production_tls_indices: Vec<u32>,
+    production_exception_filter: u32,
 }
 impl Memory {
     fn new(production: bool) -> Self {
@@ -125,12 +128,15 @@ impl Memory {
             production,
             production_heap: 0,
             production_allocations: Vec::new(),
+            production_virtual_allocations: Vec::new(),
+            production_virtual_top: 0x400000,
             production_kernel32: 0,
             production_encoded_pointers: Vec::new(),
             production_critical_sections: Vec::new(),
             production_handles: Vec::new(),
             production_fls_indices: Vec::new(),
             production_tls_indices: Vec::new(),
+            production_exception_filter: 0,
         };
         memory
     }
@@ -243,6 +249,19 @@ impl Memory {
             let end = start.checked_add(count).ok_or("guest memset range overflow")?;
             self.bytes.get_mut(start..end).ok_or("guest memset outside mapped memory")?.fill(value);
         }
+        Ok(destination)
+    }
+
+    fn guest_copy(&mut self, stack: u32) -> Result<u32, String> {
+        let destination = self.read32(stack);
+        let source = self.read32(stack + 4);
+        let count = self.read32(stack + 8);
+        let source_end = source.checked_add(count).ok_or("guest copy source overflow")?;
+        let destination_end = destination.checked_add(count).ok_or("guest copy destination overflow")?;
+        if source_end as usize > self.bytes.len() || destination_end as usize > self.bytes.len() {
+            return Err("guest copy exceeds memory".into());
+        }
+        self.bytes.copy_within(source as usize..source_end as usize, destination as usize);
         Ok(destination)
     }
 
@@ -791,13 +810,7 @@ impl Memory {
                 self.game_allocations.push((ptr, requested + 1));
                 Ok(ecx)
             }
-            0xf18440 | 0xf17d50 => {
-                let destination = self.read32(stack);
-                let source = self.read32(stack + 4);
-                let count = self.read32(stack + 8) as usize;
-                self.bytes.copy_within(source as usize..source as usize + count, destination as usize);
-                Ok(destination)
-            }
+            0xf18440 | 0xf17d50 => self.guest_copy(stack),
             0x415ae0 => {
                 let source = self.read32(stack);
                 let source_ptr = self.read32(source);
@@ -1211,6 +1224,19 @@ impl Memory {
             default_character: [u8; 2],
             lead_byte: [u8; 12],
         }
+        #[repr(C)]
+        struct SystemInfo {
+            architecture: [u16; 2],
+            page_size: u32,
+            minimum_address: *mut std::ffi::c_void,
+            maximum_address: *mut std::ffi::c_void,
+            active_processor_mask: usize,
+            processor_count: u32,
+            processor_type: u32,
+            allocation_granularity: u32,
+            processor_level: u16,
+            processor_revision: u16,
+        }
         #[link(name = "kernel32")]
         extern "system" {
             fn GetSystemTimeAsFileTime(value: *mut u64);
@@ -1218,6 +1244,8 @@ impl Memory {
             fn GetCurrentProcessId() -> u32;
             fn GetCurrentThreadId() -> u32;
             fn GetTickCount() -> u32;
+            fn IsProcessorFeaturePresent(feature: u32) -> i32;
+            fn SleepEx(milliseconds: u32, alertable: i32) -> u32;
             fn GetLastError() -> u32;
             fn SetLastError(value: u32);
             fn GetVersion() -> u32;
@@ -1225,6 +1253,7 @@ impl Memory {
             fn GetOEMCP() -> u32;
             fn IsValidCodePage(code_page: u32) -> i32;
             fn GetCPInfo(code_page: u32, info: *mut CpInfo) -> i32;
+            fn GetSystemInfo(info: *mut SystemInfo);
             fn GetStartupInfoW(value: *mut StartupInfoW);
             fn GetStdHandle(kind: u32) -> isize;
             fn GetFileType(handle: isize) -> u32;
@@ -1298,6 +1327,13 @@ impl Memory {
             0x10a7138 => Ok(unsafe { GetCurrentProcessId() }),
             0x10a7154 => Ok(unsafe { GetCurrentThreadId() }),
             0x10a7304 => Ok(unsafe { GetTickCount() }),
+            0x10a7308 => Ok(unsafe { IsProcessorFeaturePresent(self.read32(stack)) } as u32),
+            0x10a7090 => Ok(unsafe { SleepEx(self.read32(stack), self.read32(stack + 4) as i32) }),
+            0x10a7160 => {
+                let previous = self.production_exception_filter;
+                self.production_exception_filter = self.read32(stack);
+                Ok(previous)
+            }
             0x10a70b0 => Ok(unsafe { GetVersion() }),
             0x10a7280 => {
                 let destination = self.read32(stack);
@@ -1590,6 +1626,7 @@ impl Memory {
                 Ok(result)
             }
             0xf18390 => self.guest_memset(stack),
+            0xf18440 | 0xf17d50 => self.guest_copy(stack),
             0x10a7088 => {
                 let index = unsafe { TlsAlloc() };
                 if index != u32::MAX {
@@ -1713,6 +1750,15 @@ impl Memory {
                 let size = self.read32(stack + 8);
                 self.production_allocate(size, flags & 8 != 0)
             }
+            0x10a730c => {
+                if self.read32(stack) != self.heap_result || self.production_heap == 0 {
+                    return Err("HeapSize received an unknown guest heap handle".into());
+                }
+                let pointer = self.read32(stack + 8);
+                self.production_allocations.iter().find(|(address, _)| *address == pointer)
+                    .map(|(_, size)| *size)
+                    .ok_or_else(|| format!("HeapSize received an unknown guest allocation {pointer:#x}"))
+            }
             0x10a7314 => Ok(unsafe { GetACP() }),
             0x10a7318 => Ok(unsafe { GetOEMCP() }),
             0x10a731c => Ok(unsafe { IsValidCodePage(self.read32(stack)) } as u32),
@@ -1732,6 +1778,52 @@ impl Memory {
                     }
                 }
                 Ok(result as u32)
+            }
+            0x10a70d0 => {
+                let destination = self.read32(stack);
+                let mut info: SystemInfo = unsafe { std::mem::zeroed() };
+                unsafe { GetSystemInfo(&mut info) };
+                self.bytes[destination as usize..destination as usize + 36].fill(0);
+                self.write16(destination, u32::from(info.architecture[0]));
+                self.write16(destination + 2, u32::from(info.architecture[1]));
+                self.write32(destination + 4, info.page_size);
+                self.write32(destination + 8, u32::try_from(info.minimum_address as usize).unwrap_or(0x10000));
+                self.write32(destination + 12, u32::try_from(info.maximum_address as usize).unwrap_or(0x7ffeffff));
+                self.write32(destination + 16, info.active_processor_mask as u32);
+                self.write32(destination + 20, info.processor_count);
+                self.write32(destination + 24, info.processor_type);
+                self.write32(destination + 28, info.allocation_granularity);
+                self.write16(destination + 32, u32::from(info.processor_level));
+                self.write16(destination + 34, u32::from(info.processor_revision));
+                Ok(0)
+            }
+            0x10a7168 => {
+                let requested = self.read32(stack);
+                let size = self.read32(stack + 4);
+                let allocation_type = self.read32(stack + 8);
+                let protection = self.read32(stack + 12);
+                if requested != 0 || !matches!(allocation_type, 0x3000 | 0x103000) || protection != 4 {
+                    return Err(format!("unsupported VirtualAlloc contract address={requested:#x} type={allocation_type:#x} protection={protection:#x}"));
+                }
+                let size = size.max(1).checked_add(0xfff).ok_or("guest virtual allocation overflow")? & !0xfff;
+                let top_down = allocation_type & 0x100000 != 0;
+                let pointer = if top_down {
+                    self.production_virtual_top.checked_sub(size).ok_or("production guest virtual arena exhausted")?
+                } else {
+                    self.heap_next.checked_add(0xfff).ok_or("guest virtual allocation overflow")? & !0xfff
+                };
+                let end = pointer.checked_add(size).ok_or("guest virtual allocation overflow")?;
+                if pointer < self.heap_next || end > self.production_virtual_top {
+                    return Err("production guest virtual arena exhausted".into());
+                }
+                self.bytes[pointer as usize..end as usize].fill(0);
+                if top_down {
+                    self.production_virtual_top = pointer;
+                } else {
+                    self.heap_next = end;
+                }
+                self.production_virtual_allocations.push((pointer, size));
+                Ok(pointer)
             }
             _ => Err(format!("unimplemented production import slot {slot:#x}")),
         }
@@ -4249,6 +4341,20 @@ mod tests {
         assert!(m.guest_memset(stack).is_err());
     }
 
+    #[test]
+    fn guest_copy_bounds_and_preserves_observed_overlap() {
+        let mut m = Memory::new(false);
+        let stack = INITIAL_STACK;
+        m.bytes[0x300..0x308].copy_from_slice(b"abcdefgh");
+        for (index, value) in [0x302, 0x300, 6].into_iter().enumerate() {
+            m.write32(stack + index as u32 * 4, value);
+        }
+        assert_eq!(m.guest_copy(stack).unwrap(), 0x302);
+        assert_eq!(&m.bytes[0x300..0x308], b"ababcdef");
+        m.write32(stack + 4, u32::MAX - 1);
+        assert!(m.guest_copy(stack).is_err());
+    }
+
     #[cfg(windows)]
     #[test]
     fn production_thread_slots_and_last_error() {
@@ -4331,6 +4437,39 @@ mod tests {
         assert_eq!(m.production_import(0xf1f0dc, stack, 0).unwrap(), 0);
         assert!(m.production_import(0xf1f0dc, stack, 0).is_err());
         assert_eq!(m.production_allocations, vec![(second, 16)]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn production_exception_filter_preserves_guest_registration() {
+        let mut m = Memory::new(true);
+        let stack = INITIAL_STACK;
+        m.write32(stack, 0xf1f1f1);
+        assert_eq!(m.production_import(0x10a7160, stack, 0).unwrap(), 0);
+        m.write32(stack, 0xf2f2f2);
+        assert_eq!(m.production_import(0x10a7160, stack, 0).unwrap(), 0xf1f1f1);
+        m.write32(stack, 0);
+        assert_eq!(m.production_import(0x10a7160, stack, 0).unwrap(), 0xf2f2f2);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn production_virtual_allocations_use_guest_pages() {
+        let mut m = Memory::new(true);
+        let stack = INITIAL_STACK;
+        for (index, value) in [0, 0x1001, 0x3000, 4].into_iter().enumerate() {
+            m.write32(stack + index as u32 * 4, value);
+        }
+        let pointer = m.production_import(0x10a7168, stack, 0).unwrap();
+        assert_eq!(pointer & 0xfff, 0);
+        assert_eq!(m.production_virtual_allocations, vec![(pointer, 0x2000)]);
+        assert!(m.bytes[pointer as usize..pointer as usize + 0x2000].iter().all(|value| *value == 0));
+        m.write32(stack + 8, 0x103000);
+        let top_down = m.production_import(0x10a7168, stack, 0).unwrap();
+        assert_eq!(top_down, 0x3fe000);
+        assert_eq!(m.production_virtual_top, top_down);
+        m.write32(stack + 12, 0x20);
+        assert!(m.production_import(0x10a7168, stack, 0).is_err());
     }
 
     #[cfg(windows)]

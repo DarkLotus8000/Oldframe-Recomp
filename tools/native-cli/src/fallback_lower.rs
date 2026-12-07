@@ -127,6 +127,13 @@ pub(crate) fn translate(insn:&Instruction,pc:u64) -> Option<Vec<String>> {
         "fild" if one && mem(0) && size(0)==8=>lines!["r.x87_st1 = r.x87_st0;",
             format!("r.x87_st0 = m.read64({}) as i64 as f64;",m(0)?)],
         "fchs"=>lines!["r.x87_st0 = -r.x87_st0;"],
+        "wait"=>lines![format!("if r.x87_exception_pending {{ return Err(\"pending x87 exception at {pc:#x}\".into()); }}")],
+        "fldcw" if one && mem(0) && size(0)==2=>lines![format!("r.x87_control = m.read16({}) as u16;",m(0)?)],
+        "fnstcw" if one && mem(0) && size(0)==2=>lines![format!("m.write16({}, u32::from(r.x87_control));",m(0)?)],
+        "stmxcsr" if one && mem(0) && size(0)==4=>lines![format!("m.write32({}, r.mxcsr);",m(0)?)],
+        "ldmxcsr" if one && mem(0) && size(0)==4=>lines![format!("let mxcsr = m.read32({});",m(0)?),
+            format!("if mxcsr & 0xffff0000 != 0 {{ return Err(\"unsupported MXCSR reserved bits at {pc:#x}\".into()); }}"),
+            "r.mxcsr = mxcsr;"],
         "faddp" if insn.operands_text=="st(1)"=>lines!["r.x87_st0 = r.x87_st1 + r.x87_st0;","r.x87_st1 = 0.0;"],
         "fmul" if one && mem(0) && size(0)==4=>lines![format!("r.x87_st0 *= f64::from(f32::from_bits(m.read32({})));",m(0)?)],
         "movss" if two && xmm(0) && mem(1)=>lines![format!("r.{} = u128::from(m.read32({}));",reg(0)?,m(1)?)],
@@ -188,6 +195,15 @@ pub(crate) fn translate(insn:&Instruction,pc:u64) -> Option<Vec<String>> {
         }
         "cld"=>lines!["r.direction = false;"],
         "std"=>lines!["r.direction = true;"],
+        "repne scasb"=>lines!["while r.ecx != 0 {","    let lhs = r.eax as u8;","    let rhs = m.read8(r.edi) as u8;",
+            "    let (result, carry) = lhs.overflowing_sub(rhs);","    r.carry = carry;","    r.zero = result == 0;",
+            "    r.parity = result.count_ones() & 1 == 0;","    r.sign = result & 0x80 != 0;",
+            "    r.overflow = ((lhs ^ rhs) & (lhs ^ result) & 0x80) != 0;",
+            "    r.edi = if r.direction { r.edi.wrapping_sub(1) } else { r.edi.wrapping_add(1) };",
+            "    r.ecx = r.ecx.wrapping_sub(1);","    if r.zero { break; }","}"],
+        "rep stosd"=>lines!["let count = r.ecx;","for _ in 0..count {","    m.write32(r.edi, r.eax);",
+            "    r.edi = if r.direction { r.edi.wrapping_sub(4) } else { r.edi.wrapping_add(4) };","}","r.ecx = 0;"],
+        "int3"=>lines![format!("return Err(\"guest breakpoint at {pc:#x}\".into());")],
         "rep movsd"=>lines!["let count = r.ecx;","for _ in 0..count {","    let value = m.read32(r.esi);",
             "    m.write32(r.edi, value);","    if r.direction {","        r.esi = r.esi.wrapping_sub(4);",
             "        r.edi = r.edi.wrapping_sub(4);","    } else {","        r.esi = r.esi.wrapping_add(4);",
@@ -240,6 +256,7 @@ pub(crate) fn basic(insn:&Instruction) -> Option<Vec<String>> {
         "leave"=>lines!["r.esp = r.ebp;","r.ebp = m.read32(r.esp);","r.esp += 4;"],
         "cdq"=>lines!["r.edx = if r.eax & 0x80000000 != 0 { u32::MAX } else { 0 };"],
         "fnclex"=>vec![],
+        "pause"=>vec![],
         "xchg" if two && reg(0).is_some() && reg(1).is_some() && arg(0)?.size==arg(1)?.size && matches!(arg(0)?.size,1|2|4)=>
             lines![format!("let xchg_left = {};",v(0)?),format!("let xchg_right = {};",v(1)?),
                 s(0,"xchg_right")?,s(1,"xchg_left")?],
@@ -278,7 +295,8 @@ pub(crate) fn basic(insn:&Instruction) -> Option<Vec<String>> {
             }
         }
         "cmovae"=>lines![format!("if !r.carry {{ {} }}",s(0,&v(1)?)?)],
-        "setb"|"setne"|"sete"=>lines![s(0,match op {"setb"=>"u32::from(r.carry)","setne"=>"u32::from(!r.zero)",_=>"u32::from(r.zero)"})?],
+        "setb"|"setne"|"sete"|"sets"=>lines![s(0,match op {"setb"=>"u32::from(r.carry)",
+            "setne"=>"u32::from(!r.zero)","sets"=>"u32::from(r.sign)",_=>"u32::from(r.zero)"})?],
         "inc"|"dec"=>{
             let lhs=v(0)?;
             let bits=bits();
@@ -424,6 +442,36 @@ mod tests {
             "let xchg_right = u32::from((r.eax >> 8) as u8);","r.eax = (r.eax & !0xff) | ((xchg_right) & 0xff);",
             "r.eax = (r.eax & !0xff00) | (((xchg_left) & 0xff) << 8);"]);
         assert!(lower(&[0xdb,0xe2]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn floating_control_state_is_explicit() {
+        assert_eq!(lower(&[0x9b]).unwrap(),lines!["if r.x87_exception_pending { return Err(\"pending x87 exception at 0x401000\".into()); }"]);
+        assert_eq!(lower(&[0xd9,0x6d,0xf8]).unwrap(),lines!["r.x87_control = m.read16(r.ebp.wrapping_add(0xfffffff8u32)) as u16;"]);
+        assert_eq!(lower(&[0xd9,0x7d,0xf8]).unwrap(),lines!["m.write16(r.ebp.wrapping_add(0xfffffff8u32), u32::from(r.x87_control));"]);
+        assert_eq!(lower(&[0x0f,0xae,0x5d,0xf0]).unwrap(),lines!["m.write32(r.ebp.wrapping_add(0xfffffff0u32), r.mxcsr);"]);
+        assert_eq!(lower(&[0x0f,0xae,0x55,0x08]).unwrap(),lines!["let mxcsr = m.read32(r.ebp.wrapping_add(0x8u32));",
+            "if mxcsr & 0xffff0000 != 0 { return Err(\"unsupported MXCSR reserved bits at 0x401000\".into()); }","r.mxcsr = mxcsr;"]);
+    }
+
+    #[test]
+    fn repne_scasb_preserves_repeat_and_direction_semantics() {
+        assert_eq!(lower(&[0xf2,0xae]).unwrap(),lines!["while r.ecx != 0 {","    let lhs = r.eax as u8;",
+            "    let rhs = m.read8(r.edi) as u8;","    let (result, carry) = lhs.overflowing_sub(rhs);",
+            "    r.carry = carry;","    r.zero = result == 0;","    r.parity = result.count_ones() & 1 == 0;",
+            "    r.sign = result & 0x80 != 0;","    r.overflow = ((lhs ^ rhs) & (lhs ^ result) & 0x80) != 0;",
+            "    r.edi = if r.direction { r.edi.wrapping_sub(1) } else { r.edi.wrapping_add(1) };",
+            "    r.ecx = r.ecx.wrapping_sub(1);","    if r.zero { break; }","}"]);
+    }
+
+    #[test]
+    fn repeated_store_and_breakpoint_are_explicit() {
+        assert_eq!(lower(&[0xf3,0xab]).unwrap(),lines!["let count = r.ecx;","for _ in 0..count {",
+            "    m.write32(r.edi, r.eax);","    r.edi = if r.direction { r.edi.wrapping_sub(4) } else { r.edi.wrapping_add(4) };",
+            "}","r.ecx = 0;"]);
+        assert_eq!(lower(&[0xcc]).unwrap(),lines!["return Err(\"guest breakpoint at 0x401000\".into());"]);
+        assert!(lower(&[0xf3,0x90]).unwrap().is_empty());
+        assert_eq!(lower(&[0x0f,0x98,0xc0]).unwrap(),lines!["r.eax = (r.eax & !0xff) | ((u32::from(r.sign)) & 0xff);"]);
     }
 
     #[test]

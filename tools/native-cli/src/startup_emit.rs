@@ -139,6 +139,7 @@ fn lower(config:&Config,pc:u64,insn:&Instruction)->Result<Vec<String>>{
             "    } else {","        r.esi = r.esi.wrapping_add(4);","        r.edi = r.edi.wrapping_add(4);","    }","    r.ecx -= 1;","}",
             format!("if r.ecx == 0 {{ pc = {following:#x}; }}")],
         "ret"=>lines!["pc = m.read32(r.esp);",format!("r.esp += {};",4+immediate.unwrap_or_default())],
+        "int3"=>lines![format!("return Err(\"guest breakpoint at {pc:#x}\".into());")],
         "jmp"=>{
             let mut body=Vec::new();
             let target=if let Some(target)=immediate{target}else{

@@ -24,6 +24,8 @@ pub struct Policy{
     automatic_roots:Vec<u64>,
     automatic_ends:BTreeMap<u64,u64>,
     returning_call_sites:Addresses,
+    #[serde(default)]
+    returning_targets:Addresses,
     special_boundaries:Addresses,
     constructor_table:[u64;2],
     assertion_roots:Vec<u64>,
@@ -50,7 +52,7 @@ impl Policy{
         let expected:Value=serde_json::from_slice(&fs::read(path)?)?;
         let mut actual=serde_json::to_value(self)?;
         // The historical generation policy predates the verification exception fields.
-        for key in ["translated_unverified","translated_unverified_ranges"]{
+        for key in ["returning_targets","translated_unverified","translated_unverified_ranges"]{
             if expected.get(key).is_none(){actual.as_object_mut().unwrap().remove(key);}
         }
         crate::compare_values(&expected,&actual)?;
@@ -138,6 +140,7 @@ pub fn generate(input:Inputs<'_>)->Result<Value>{
         let (metadata,metadata_hit)=startup_index::cached_metadata(&image,&loaded,index_digest.as_deref().unwrap(),metadata_path.as_deref())?;
         println!("Startup index metadata: {}",if metadata_hit{"reused"}else{"generated"});
         returning=parse(&metadata["returning_functions"])?;
+        returning.extend(policy.returning_targets.iter().copied());
         ends=parse::<Vec<(u64,u64)>>(&metadata["function_ends"])?.into_iter().collect();
         let excluded:Addresses=imports.union(&stops).copied().filter(|pc|!production_roots.contains(pc)).collect();
         let limit=(expand!=0).then_some(expand);
