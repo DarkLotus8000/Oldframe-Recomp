@@ -317,7 +317,7 @@ pub fn compare_cache(expected:&Value,actual:&Value) -> Result<()> {
 
 pub fn comparable(mut report:Value) -> Result<Value> {
     let map=report.as_object_mut().ok_or("invalid census report")?;
-    for field in ["cache_hits","cache_misses","elapsed_seconds","instructions_per_second"] {map.remove(field);}
+    for field in ["cache_hits","cache_misses","elapsed_seconds","instructions_per_second","analysis_index_sha256","translator_sha256"] {map.remove(field);}
     // Counter ties reflect the reference's insertion order, not semantic evidence.
     if let Some(rows)=report["unresolved_indirect_forms"].as_array_mut() {
         rows.sort_by_key(|row|row["form"].as_str().unwrap_or_default().to_owned());

@@ -1,5 +1,6 @@
 use oldframe_tools::{bulk_translation,write_report};
 use serde_json::{json,Value};
+use sha2::{Digest,Sha256};
 use std::{env,fs,path::{Path,PathBuf},time::Instant};
 
 fn read(path:&Path) -> Result<Value,Box<dyn std::error::Error>> {
@@ -29,9 +30,12 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
         }
     }
     let image=fs::read(installation.join("Warframe.exe"))?;
-    let index=read(&index)?;
+    let index_bytes=fs::read(&index)?;
+    let index:Value=serde_json::from_slice(&index_bytes)?;
     let previous=read(&cache).unwrap_or_default();
     let (mut result,new_cache)=bulk_translation::census(&image,&index,&previous,workers)?;
+    result["analysis_index_sha256"]=json!(format!("{:x}",Sha256::digest(&index_bytes)));
+    result["translator_sha256"]=new_cache["translator_sha256"].clone();
     if let Some(reference)=compare_cache {
         bulk_translation::compare_cache(&read(&reference)?,&new_cache)?;
         println!("Rust/reference semantic function cache: MATCH");

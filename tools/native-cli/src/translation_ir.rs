@@ -267,6 +267,13 @@ pub fn validate_output_scope(output:&Path,seeds:&[u64],limit:Option<usize>)->Res
         if previous["seeds"]!=json!(seeds)||previous["function_limit"]!=json!(limit){
             return Err(format!("IR output {} belongs to a different generation scope; use a separate --output",output.display()).into());
         }
+    }else if (!seeds.is_empty()||limit.is_some())&&output.is_dir(){
+        for entry in fs::read_dir(output)?{
+            let name=entry?.file_name();
+            if name.to_str().is_some_and(|v|v.starts_with("shard_")&&v.ends_with(".json")){
+                return Err("existing IR shards have no scope manifest; use a separate --output for focused generation".into());
+            }
+        }
     }
     Ok(())
 }
@@ -428,6 +435,9 @@ mod tests {
         assert!(validate_output_scope(&root,&[],Some(1)).is_err());
         assert_ne!(default_output(&[],None),default_output(&[0x401000],None));
         assert_ne!(default_output(&[1],Some(1)),default_output(&[1],Some(2)));
+        fs::remove_file(root.join("manifest.json")).unwrap();
+        fs::write(root.join("shard_0040.json"),"[]").unwrap();
+        assert!(validate_output_scope(&root,&[1],None).is_err());
         fs::remove_dir_all(root).unwrap();
     }
 

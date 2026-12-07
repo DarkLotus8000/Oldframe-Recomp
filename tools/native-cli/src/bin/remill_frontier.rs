@@ -38,6 +38,10 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
     if index.executable_sha256!=format!("{:x}",Sha256::digest(&image)) {return Err("analysis index belongs to a different executable".into());}
     let cache:Value=serde_json::from_slice(&cache_bytes)?;
     let coverage:Value=serde_json::from_slice(&fs::read(coverage)?)?;
+    if coverage["analysis_index_sha256"]!=format!("{:x}",Sha256::digest(&index_bytes))||
+        coverage["translator_sha256"]!=cache["translator_sha256"]{
+        return Err("stale semantic coverage report; run oldframe-bulk-translation before frontier selection".into());
+    }
     let full_index:Value=serde_json::from_slice(&index_bytes)?;
     if !oldframe_tools::bulk_translation::cache_current(&full_index,&cache){
         return Err("stale semantic cache; run oldframe-bulk-translation before frontier selection".into());
