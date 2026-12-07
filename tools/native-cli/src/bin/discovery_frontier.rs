@@ -9,6 +9,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let ida = PathBuf::from(args.next().ok_or("missing IDA index")?);
     let (mut compare,mut limit,mut blocker,mut output)=(None,None,None,None);
     let mut runtime_log=None;
+    let mut runtime_binary=None;
     let mut cache=PathBuf::from("target/bulk-translation-cache.json");
     let mut integration=PathBuf::from("target/remill-integration-evidence.json");
     while let Some(flag)=args.next(){
@@ -19,6 +20,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             Some("--blocker")=>blocker=Some(discovery_frontier::address(value.to_str().ok_or("invalid blocker")?)?),
             Some("--output")=>output=Some(PathBuf::from(value)),
             Some("--runtime-log")=>runtime_log=Some(PathBuf::from(value)),
+            Some("--probe-production")=>runtime_binary=Some(PathBuf::from(value)),
             Some("--semantic-cache")=>cache=value.into(),
             Some("--integration")=>integration=value.into(),
             _=>return Err(format!("unknown option: {}",flag.to_string_lossy()).into()),
@@ -48,6 +50,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 evidence=Value::Null;
             }
         }
+        if let Some(binary)=runtime_binary{
+            if runtime_log.is_some()||blocker.is_some(){return Err("choose only one runtime blocker source".into());}
+            let path=PathBuf::from("target/production-probe.log");
+            discovery_frontier::probe_production(&binary,&path)?;
+            runtime_log=Some(path);
+        }
         let mut observed=None;
         if let Some(path)=runtime_log{
             if blocker.is_some(){return Err("--blocker and --runtime-log are mutually exclusive".into());}
@@ -64,7 +72,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         println!("Full worklist: {}",output.display());
         return Ok(());
     }
-    if blocker.is_some()||output.is_some()||runtime_log.is_some(){return Err("--blocker and --output require --agent-limit".into());}
+    if blocker.is_some()||output.is_some()||runtime_log.is_some()||runtime_binary.is_some(){return Err("runtime blocker and output options require --agent-limit".into());}
     let result = discovery_frontier::report(&startup, &ida)?;
     if let Some(reference) = compare {
         compare_report(&reference, &result)?;

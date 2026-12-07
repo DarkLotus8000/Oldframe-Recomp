@@ -199,11 +199,13 @@ pub fn generate(input:Inputs<'_>)->Result<Value>{
         "cdecl":policy.cdecl,"production_roots":production_roots,"indirect_targets":targets,
         "indirect_imports":policy.indirect_imports,"indirect_expected":policy.indirect_expected,
         "indirect_variants":policy.indirect_variants,"u64_div":policy.u64_div,"x87_i64":policy.x87_i64}))?;
-    let files=startup_emit::render(&image,&emission)?;
+    let mut files=startup_emit::render(&image,&emission)?;
     if let Some(reference)=compare{
         startup_emit::compare_files(reference,&files)?;
         println!("Rust startup orchestration/reference emission: MATCH ({} files; generator comment excluded)",files.len());
     }
+    startup_emit::instrument_dispatch(&mut files)?;
+    if compare.is_some(){println!("Native dispatcher observation added after historical emission comparison");}
     startup_emit::write_files(output,&files)?;
     println!("Startup: {} reachable instructions, PE {:#x} -> file table 0xf21e42",addresses.len(),policy.entry);
     Ok(report)

@@ -241,6 +241,16 @@ pub fn render(image:&[u8],config:&Config)->Result<Files>{
     Ok(files)
 }
 
+/// Add observation only at the dispatcher boundary; historical emission parity is checked before this step.
+pub fn instrument_dispatch(files:&mut Files)->Result<()>{
+    let main=files.get_mut("startup_lifted.rs").ok_or("missing startup dispatcher")?;
+    let text=std::str::from_utf8(main).map_err(|e|e.to_string())?;
+    let marker="if pc == 0x401140 &&";
+    if text.matches(marker).count()!=1{return Err("unexpected startup dispatcher observation point".into());}
+    *main=text.replacen(marker,&format!("m.observe_dispatch(pc);\n{marker}"),1).into_bytes();
+    Ok(())
+}
+
 pub fn write_files(output:&Path,files:&Files)->std::io::Result<usize>{
     let mut changed=0;
     for (name,data) in files{

@@ -67,12 +67,27 @@ fn merge_shards(outputs:&[String])->Result<String>{
     Ok(merged)
 }
 
-fn native_output(native:&std::path::Path,root:&std::path::Path,jobs:usize)->Result<String>{
+fn extract_dispatch(output:&str)->Result<(String,BTreeSet<u64>)>{
+    let mut lines=Vec::new();
+    let mut trace=None;
+    for line in output.lines(){
+        if let Some(values)=line.strip_prefix("OLDFRAME_DISPATCH_TRACE "){
+            if trace.is_some(){return Err("duplicate native dispatch trace".into());}
+            trace=Some(values.split(',').map(|value|u64::from_str_radix(value,16)).collect::<std::result::Result<BTreeSet<_>,_>>()?);
+        }else{lines.push(line);}
+    }
+    let trace=trace.ok_or("missing native dispatch trace; regenerate startup and rebuild the runtime")?;
+    if trace.is_empty(){return Err("empty native dispatch trace".into());}
+    Ok((lines.join("\n")+"\n",trace))
+}
+
+fn native_output(native:&std::path::Path,root:&std::path::Path,jobs:usize)->Result<(String,BTreeSet<u64>)>{
     let outputs=std::thread::scope(|scope|->Result<Vec<String>>{
         let handles:Vec<_>=(0..jobs).map(|shard|scope.spawn(move||->std::result::Result<String,String>{
             let output=Command::new(native).args([".","--startup"]).current_dir(root)
                 .env("OLDFRAME_VERIFY_NATIVE_SHARDS",jobs.to_string())
-                .env("OLDFRAME_VERIFY_NATIVE_SHARD",shard.to_string()).output().map_err(|e|e.to_string())?;
+                .env("OLDFRAME_VERIFY_NATIVE_SHARD",shard.to_string())
+                .env("OLDFRAME_VERIFY_NATIVE_TRACE","1").output().map_err(|e|e.to_string())?;
             if !output.status.success(){return Err(format!("native startup shard {shard} failed: {}\n{}",output.status,String::from_utf8_lossy(&output.stderr)));}
             String::from_utf8(output.stdout).map_err(|e|e.to_string())
         })).collect();
@@ -80,7 +95,15 @@ fn native_output(native:&std::path::Path,root:&std::path::Path,jobs:usize)->Resu
         for handle in handles{outputs.push(handle.join().map_err(|_|"native checkpoint worker panicked")??);}
         Ok(outputs)
     })?;
-    if jobs==1{Ok(outputs.into_iter().next().unwrap())}else{merge_shards(&outputs)}
+    let mut visited=BTreeSet::new();
+    let mut clean=Vec::with_capacity(outputs.len());
+    for output in outputs{
+        let (lines,trace)=extract_dispatch(&output)?;
+        visited.extend(trace);
+        clean.push(lines);
+    }
+    let merged=if jobs==1{clean.into_iter().next().unwrap()}else{merge_shards(&clean)?};
+    Ok((merged,visited))
 }
 
 fn aggregate(rows:Vec<Row>,lines:&[String],plans:&[Option<Plan>])->Result<Aggregate>{
@@ -133,7 +156,7 @@ pub fn verify(options:Options)->Result<()>{
     let only=std::env::var("OLDFRAME_VERIFY_ONLY_CHECKPOINT").ok().filter(|v|!v.is_empty());
     let native_start=Instant::now();
     let native_jobs=if only.is_some(){1}else{options.native_jobs};
-    let output=native_output(&native,&root,native_jobs)?;
+    let (output,native_visited)=native_output(&native,&root,native_jobs)?;
     println!("Timing: native startup checkpoints {:.3}s ({native_jobs} worker(s))",native_start.elapsed().as_secs_f64());
     let lines=select_lines(&output,only.as_deref())?;
     if lines.is_empty(){return Err("native startup returned no checkpoints".into());}
@@ -207,6 +230,20 @@ pub fn verify(options:Options)->Result<()>{
     policy.apply_environment()?;
     let fixture=startup_generate::generate(Inputs{executable:&executable,policy:&policy,index_path:None,cache:None,expand:0,
         output:&root.join("src"),fixture_only:true,compare:None,compare_stages:None})?;
+    let code:BTreeSet<u64>=serde_json::from_value(fixture["addresses"].clone())?;
+    let native_scope:BTreeSet<_>=code.intersection(&native_visited).copied().collect();
+    let reference_scope:BTreeSet<_>=code.intersection(&result.visited).copied().collect();
+    let common:BTreeSet<_>=native_scope.intersection(&reference_scope).copied().collect();
+    let reference_only:Vec<_>=reference_scope.difference(&native_scope).copied().collect();
+    let native_only:Vec<_>=native_scope.difference(&reference_scope).copied().collect();
+    write_report(&directory.join("dispatch-observations.json"),&json!({
+        "status":"observed_dispatch_addresses_not_instruction_path_equivalence",
+        "executable_sha256":DIGEST,"native_dispatch_observed":native_scope.len(),
+        "reference_observed":reference_scope.len(),"common_observed":common.len(),
+        "reference_only":reference_only,"native_only":native_only,"common":common
+    }))?;
+    println!("Dispatch observations: {} common, {} reference-only, {} native-only (includes stop boundaries and summarized helpers)",
+        common.len(),reference_only.len(),native_only.len());
     let input=json!({"counts":result.counts,"code":fixture["addresses"],"visited":result.visited,
         "allowed":fixture["allowed"],"ranges":fixture["ranges"]});
     write_report(&directory.join("coverage-input.json"),&input)?;
@@ -225,6 +262,15 @@ mod tests{
     fn row(index:usize)->Row{
         Row{index,visited:BTreeSet::from([1,index as u64+2]),
             expected:Some(json!([0x12345678u32,0xedcba987u32,0x20000,[]])),seconds:0.25}
+    }
+
+    #[test]
+    fn dispatch_observations_are_separated_from_checkpoint_output(){
+        let (lines,addresses)=extract_dispatch("STARTUP_CASE x\nOLDFRAME_DISPATCH_TRACE 1,3,ff\n").unwrap();
+        assert_eq!(lines,"STARTUP_CASE x\n");
+        assert_eq!(addresses,BTreeSet::from([1,3,255]));
+        assert!(extract_dispatch("STARTUP_CASE x\n").is_err());
+        assert!(extract_dispatch("OLDFRAME_DISPATCH_TRACE 1\nOLDFRAME_DISPATCH_TRACE 2\n").is_err());
     }
 
     #[test]

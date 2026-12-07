@@ -7,6 +7,24 @@ const STARTUP_FIXTURE_POINTER_XOR: u32 = 0xa5a55a5a;
 const INITIAL_STACK: u32 = 0x20000;
 const ENTROPY_XOR: u32 = 0x11223344 ^ 0x55667788 ^ 0x1234 ^ 0x5678 ^ 0x01020304 ^ 0x05060708;
 
+// Optional, process-local observations; no fixture state is shared between checkpoints.
+thread_local! {
+    static DISPATCH_TRACE: std::cell::RefCell<Option<Vec<u64>>> = const { std::cell::RefCell::new(None) };
+}
+
+fn trace_addresses(words:&[u64])->Vec<u32>{
+    let mut result=Vec::new();
+    for (index,&word) in words.iter().enumerate(){
+        let mut bits=word;
+        while bits!=0{
+            let bit=bits.trailing_zeros();
+            result.push(index as u32*64+bit);
+            bits&=bits-1;
+        }
+    }
+    result
+}
+
 struct Memory {
     bytes: Vec<u8>,
     entropy: u32,
@@ -96,6 +114,16 @@ impl Memory {
             production_tls_indices: Vec::new(),
         };
         memory
+    }
+
+    #[inline]
+    fn observe_dispatch(&self,pc:u32){
+        if self.production{return;}
+        DISPATCH_TRACE.with(|trace|{
+            if let Some(words)=trace.borrow_mut().as_mut(){
+                if let Some(word)=words.get_mut(pc as usize/64){*word|=1u64<<(pc%64);}
+            }
+        });
     }
 
     fn load_image(&mut self) {
@@ -1753,6 +1781,21 @@ pub fn run_production() -> Result<(), String> {
 }
 
 pub fn run_checkpoints() -> Result<(), String> {
+    let tracing=std::env::var_os("OLDFRAME_VERIFY_NATIVE_TRACE").is_some();
+    if tracing{DISPATCH_TRACE.with(|trace|*trace.borrow_mut()=Some(vec![0;0x1400000/64]));}
+    let result=run_checkpoint_groups();
+    if tracing{
+        let words=DISPATCH_TRACE.with(|trace|trace.borrow_mut().take()).ok_or("missing dispatch observations")?;
+        if result.is_ok(){
+            let addresses=trace_addresses(&words);
+            let line=addresses.iter().map(|pc|format!("{pc:x}")).collect::<Vec<_>>().join(",");
+            println!("OLDFRAME_DISPATCH_TRACE {line}");
+        }
+    }
+    result
+}
+
+fn run_checkpoint_groups() -> Result<(), String> {
     if let Some(label) = std::env::var("OLDFRAME_VERIFY_ONLY_CHECKPOINT").ok().filter(|v|!v.is_empty()) {
         let (dirty_selector, stop) = selected_checkpoint_spec(&label)
             .ok_or_else(|| format!("unsupported targeted startup checkpoint: {label}"))?;

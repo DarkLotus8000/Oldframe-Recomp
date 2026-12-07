@@ -131,6 +131,21 @@ pub fn agent_worklist(startup:&Value,ida:&Value,cache:&Value,integration:&Value,
         "candidate_count":rows.len(),"candidates":rows}))
 }
 
+pub fn probe_production(binary:&std::path::Path,log:&std::path::Path)->std::result::Result<(),Box<dyn std::error::Error>>{
+    let binary=binary.canonicalize()?;
+    let (success,stdout,stderr)=crate::remill_audit::execute_input(
+        std::process::Command::new(&binary).current_dir(binary.parent().ok_or("missing runtime directory")?),None,30)
+        .map_err(|error|format!("production probe failed: {error}"))?;
+    let mut output=String::from_utf8_lossy(&stdout).into_owned();
+    output.push('\n');
+    output.push_str(&String::from_utf8_lossy(&stderr));
+    if let Some(parent)=log.parent().filter(|p|!p.as_os_str().is_empty()){std::fs::create_dir_all(parent)?;}
+    std::fs::write(log,&output)?;
+    if success{return Err("production returned success; no unresolved startup blocker established".into());}
+    if production_blocker(&output).is_none(){return Err(format!("unrecognized production failure; see {}",log.display()).into());}
+    Ok(())
+}
+
 pub fn production_blocker(log:&str)->Option<(u64,&str)>{
     for line in log.lines().rev(){
         let Some(error)=line.strip_prefix("[Error] ")else{continue;};
