@@ -1,10 +1,29 @@
-use oldframe_tools::{compare_report,startup_verification,write_report};
+use oldframe_tools::{compare_report,startup_verification,startup_verify_run,write_report};
 use serde_json::Value;
 use std::{env,fs,path::PathBuf};
 
 fn run()->Result<(),Box<dyn std::error::Error>>{
     let mut args=env::args_os().skip(1);
     let first=args.next().ok_or("missing verification reference directory or --coverage")?;
+    if first=="--verify"{
+        let executable=PathBuf::from(args.next().ok_or("missing original executable")?);
+        let mut native=PathBuf::from("target/release/warframe-u51-decoder-recomp.exe");
+        let mut python="py".into();
+        let mut jobs=std::env::var("OLDFRAME_VERIFY_JOBS").map_or_else(
+            |_|Ok::<usize,std::num::ParseIntError>(std::thread::available_parallelism().map_or(1,usize::from).min(12)),|s|s.parse())?;
+        let mut python_trace=false;
+        while let Some(flag)=args.next(){
+            if flag=="--python-trace"{python_trace=true;continue;}
+            let value=args.next().ok_or("missing option value")?;
+            match flag.to_str(){
+                Some("--native")=>native=value.into(),
+                Some("--python")=>python=value,
+                Some("--jobs")=>jobs=value.to_str().ok_or("invalid worker count")?.parse()?,
+                _=>return Err(format!("unknown option: {}",flag.to_string_lossy()).into()),
+            }
+        }
+        return startup_verify_run::verify(startup_verify_run::Options{executable,native,python,jobs,python_trace});
+    }
     if first=="--trace-library"{
         let width=args.next().ok_or("missing host pointer width")?;
         let width=width.to_str().ok_or("invalid host pointer width")?.parse()?;

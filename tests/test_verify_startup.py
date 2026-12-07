@@ -1,13 +1,11 @@
-import io
 import unittest
 from collections import Counter
-from contextlib import redirect_stdout
 from unittest.mock import patch
 
-from verify_startup import verify_batches, verify_lines
+from verify_startup import verify_lines
 
 class StartupVerificationTests(unittest.TestCase):
-    def test_batch_preserves_counts_coverage_and_output(self):
+    def test_reference_preserves_counts_coverage_and_output(self):
         lines = [
             'STARTUP_COOKIE_READY initial=bb40e64e entropy=12345678 cookie=12345678 complement=edcba987 stack=00020000 calls=',
             'unrelated output',
@@ -19,17 +17,6 @@ class StartupVerificationTests(unittest.TestCase):
             self.assertEqual(counts, Counter(cases=5))
             self.assertEqual(visited, result[1])
             self.assertEqual(messages, [lines[0] + ' original-x86=MATCH'] * 5)
-            with redirect_stdout(io.StringIO()) as output:
-                batch_counts, batch_visited, _ = verify_batches(b'', lines, '0', 1)
-            self.assertEqual(batch_counts, counts)
-            self.assertEqual(batch_visited, visited)
-            self.assertEqual(output.getvalue().splitlines(), messages)
-
-    def test_parallel_dispatch_of_independent_batches(self):
-        with redirect_stdout(io.StringIO()):
-            counts, visited, _ = verify_batches(b'', ['unrelated output'] * 9, '0', 2)
-        self.assertEqual(counts, Counter())
-        self.assertEqual(visited, set())
 
 if __name__ == '__main__':
     unittest.main()

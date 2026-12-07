@@ -1,0 +1,198 @@
+//! Native orchestration of independent original-x86 checkpoint workers.
+use crate::{startup_checkpoints::{Contracts,Plan},startup_generate::{self,Inputs,Policy},
+    startup_verification::{self,build_trace_library},write_report};
+use serde::Deserialize;
+use serde_json::{json,Value};
+use sha2::{Digest,Sha256};
+use std::{collections::{BTreeMap,BTreeSet},ffi::OsString,fs,path::{Path,PathBuf},
+    process::Command,time::Instant};
+
+type Result<T>=std::result::Result<T,Box<dyn std::error::Error>>;
+const DIGEST:&str="614c08f25b531d590c5aa6d9cf35b1e406e83d35fbd50e61188f19247fb176ae";
+
+pub struct Options{
+    pub executable:PathBuf,
+    pub native:PathBuf,
+    pub python:OsString,
+    pub jobs:usize,
+    pub python_trace:bool,
+}
+
+#[derive(Deserialize)]
+struct Row{
+    index:usize,
+    counts:BTreeMap<String,usize>,
+    visited:BTreeSet<u64>,
+    messages:Vec<String>,
+    expected:Option<Value>,
+    seconds:f64,
+}
+
+#[derive(Default)]
+struct Aggregate{
+    counts:BTreeMap<String,usize>,
+    visited:BTreeSet<u64>,
+    messages:Vec<String>,
+    seconds:f64,
+}
+
+fn select_lines(output:&str,only:Option<&str>)->Result<Vec<String>>{
+    let mut lines:Vec<_>=output.lines().map(str::to_owned).collect();
+    if let Some(label)=only{
+        let prefix=format!("{label} ");
+        lines.retain(|line|line.starts_with(&prefix));
+        if lines.len()!=1{return Err(format!("expected exactly one native checkpoint named {label}, got {}",lines.len()).into());}
+    }
+    Ok(lines)
+}
+
+fn partitions(count:usize,jobs:usize)->Vec<Vec<usize>>{
+    let mut groups=vec![Vec::new();jobs];
+    for index in 0..count{groups[(index/4)%jobs].push(index);}
+    groups
+}
+
+fn aggregate(rows:Vec<Row>,lines:&[String],plans:&[Option<Plan>])->Result<Aggregate>{
+    let mut ordered=BTreeMap::new();
+    for row in rows{
+        if row.index>=lines.len()||ordered.insert(row.index,row).is_some(){return Err("duplicate or unknown worker result index".into());}
+    }
+    if ordered.len()!=lines.len(){return Err(format!("expected {} worker results, got {}",lines.len(),ordered.len()).into());}
+    let mut result=Aggregate::default();
+    for (index,row) in ordered{
+        if let Some(plan)=&plans[index]{
+            let expected=row.expected.as_ref().ok_or("missing original-x86 checkpoint evidence")?;
+            if !row.counts.is_empty()||!row.messages.is_empty(){return Err("planned checkpoint returned unexpected legacy results".into());}
+            result.messages.push(plan.compare(expected)?);
+        }else{
+            if row.expected.is_some(){return Err("unexpected planned checkpoint evidence".into());}
+            if lines[index].starts_with("STARTUP_")&&row.messages.is_empty(){
+                return Err(format!("unverified native checkpoint: {}",lines[index]).into());
+            }
+            result.messages.extend(row.messages);
+        }
+        for (name,count) in row.counts{*result.counts.entry(name).or_default()+=count;}
+        result.visited.extend(row.visited);
+        result.seconds+=row.seconds;
+    }
+    Ok(result)
+}
+
+fn run_worker(root:&Path,python:&OsString,input:&Path,output:&Path)->Result<Vec<Row>>{
+    let _=fs::remove_file(output);
+    let status=Command::new(python).arg(root.join("verify_startup.py")).arg("--worker")
+        .arg(input).arg(output).current_dir(root).status()?;
+    if !status.success(){return Err(format!("original-x86 worker failed: {status} ({})",input.display()).into());}
+    Ok(serde_json::from_slice(&fs::read(output)?)?)
+}
+
+pub fn verify(options:Options)->Result<()>{
+    let started=Instant::now();
+    if options.jobs==0{return Err("--jobs must be positive".into());}
+    let root=std::env::current_dir()?;
+    let executable=options.executable.canonicalize()?;
+    let native=options.native.canonicalize()?;
+    if format!("{:x}",Sha256::digest(fs::read(&executable)?))!=DIGEST{return Err("reference executable hash mismatch".into());}
+    let dirty=std::env::var("OLDFRAME_VERIFY_DIRTY_CHECKPOINT").unwrap_or_else(|_|"0".into());
+    let only=std::env::var("OLDFRAME_VERIFY_ONLY_CHECKPOINT").ok().filter(|v|!v.is_empty());
+    let native_start=Instant::now();
+    let output=Command::new(native).args([".","--startup"]).current_dir(&root).output()?;
+    if !output.status.success(){return Err(format!("native startup failed: {}\n{}",output.status,String::from_utf8_lossy(&output.stderr)).into());}
+    println!("Timing: native startup checkpoints {:.3}s",native_start.elapsed().as_secs_f64());
+    let lines=select_lines(std::str::from_utf8(&output.stdout)?,only.as_deref())?;
+    if lines.is_empty(){return Err("native startup returned no checkpoints".into());}
+    let jobs=if only.is_some(){1}else{options.jobs.min(lines.len().div_ceil(4)).max(1)};
+    println!("Verifying {} native output lines with {jobs} reference worker(s)",lines.len());
+    let trace_start=Instant::now();
+    let width=Command::new(&options.python).args(["-c","import struct; print(struct.calcsize('P') * 8)"]).output()?;
+    if !width.status.success(){return Err("could not determine Python host pointer width".into());}
+    let width=std::str::from_utf8(&width.stdout)?.trim().parse()?;
+    let trace=build_trace_library(&root,width)?;
+    println!("Trace backend: {}; preparation {:.3}s",if options.python_trace{"Python"}else{"Rust"},trace_start.elapsed().as_secs_f64());
+    let reference_start=Instant::now();
+    let contracts=Contracts::load();
+    let plans=lines.iter().map(|line|contracts.plan(line,&dirty)).collect::<std::result::Result<Vec<_>,_>>()?;
+    let planned=plans.iter().filter(|p|p.is_some()).count();
+    println!("Native checkpoint plans: {planned}");
+    let directory=root.join("target/startup-verification");
+    fs::create_dir_all(&directory)?;
+    let worker_dir=directory.join(format!("workers-{}",std::process::id()));
+    fs::create_dir_all(&worker_dir)?;
+    let mut workers=Vec::new();
+    for (worker,indices) in partitions(lines.len(),jobs).into_iter().enumerate(){
+        let input=worker_dir.join(format!("{worker}-input.json"));
+        let output=worker_dir.join(format!("{worker}-output.json"));
+        let rows:Vec<_>=indices.iter().map(|&index|json!({"index":index,"line":lines[index],
+            "arguments":plans[index].as_ref().map(|plan|&plan.arguments)})).collect();
+        write_report(&input,&json!({"executable":executable,"trace_library":trace,"python_trace":options.python_trace,
+            "dirty_selector":dirty,"rows":rows}))?;
+        workers.push((input,output));
+    }
+    let rows=std::thread::scope(|scope|->Result<Vec<Row>>{
+        let handles:Vec<_>=workers.iter().map(|(input,output)|{
+            let root=&root;
+            let python=&options.python;
+            scope.spawn(move||run_worker(root,python,input,output).map_err(|e|e.to_string()))
+        }).collect();
+        let mut rows=Vec::new();
+        for handle in handles{
+            rows.extend(handle.join().map_err(|_|"reference worker thread panicked")??);
+        }
+        Ok(rows)
+    })?;
+    let result=aggregate(rows,&lines,&plans)?;
+    for message in &result.messages{println!("{message}");}
+    println!("Timing: reference comparisons {:.3}s wall; {:.3}s summed worker time",reference_start.elapsed().as_secs_f64(),result.seconds);
+    if let Some(label)=only{
+        if result.messages.len()!=1{return Err("targeted checkpoint was not verified".into());}
+        println!("PASS: targeted original-x86 comparison for {label}");
+        fs::remove_dir_all(worker_dir)?;
+        return Ok(());
+    }
+    let coverage_start=Instant::now();
+    let mut policy=Policy::builtin();
+    policy.apply_environment()?;
+    let fixture=startup_generate::generate(Inputs{executable:&executable,policy:&policy,index_path:None,cache:None,expand:0,
+        output:&root.join("src"),fixture_only:true,compare:None,compare_stages:None})?;
+    let input=json!({"counts":result.counts,"code":fixture["addresses"],"visited":result.visited,
+        "allowed":fixture["allowed"],"ranges":fixture["ranges"]});
+    write_report(&directory.join("coverage-input.json"),&input)?;
+    let coverage=startup_verification::report(&input)?;
+    write_report(&directory.join("coverage.json"),&coverage)?;
+    println!("INFO: {} translated instructions are explicitly not execution-verified",coverage["missing"].as_array().unwrap().len());
+    println!("PASS: {} original-x86 checkpoint comparisons; {} constructor comparisons; {} fixture-scope translated, {} execution-verified; production-only code not included.",
+        result.messages.len(),coverage["constructor_total"],coverage["fixture_scope_translated"],coverage["execution_verified"]);
+    println!("Timing: coverage validation {:.3}s; total {:.3}s",coverage_start.elapsed().as_secs_f64(),started.elapsed().as_secs_f64());
+    fs::remove_dir_all(worker_dir)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    fn row(index:usize,count:usize)->Row{
+        Row{index,counts:BTreeMap::from([("cases".into(),count)]),visited:BTreeSet::from([1,index as u64+2]),
+            messages:vec![format!("line {index}")],expected:None,seconds:0.25}
+    }
+
+    #[test]
+    fn workers_partition_and_merge_in_original_order(){
+        assert_eq!(partitions(9,2),vec![vec![0,1,2,3,8],vec![4,5,6,7]]);
+        let lines=vec!["a".into(),"b".into()];
+        let plans=vec![None,None];
+        let result=aggregate(vec![row(1,2),row(0,1)],&lines,&plans).unwrap();
+        assert_eq!(result.counts["cases"],3);
+        assert_eq!(result.visited,BTreeSet::from([1,2,3]));
+        assert_eq!(result.messages,["line 0","line 1"]);
+        assert_eq!(result.seconds,0.5);
+        assert!(aggregate(vec![row(0,1)],&lines,&plans).is_err());
+        assert!(aggregate(vec![row(0,1),row(0,1)],&lines,&plans).is_err());
+    }
+
+    #[test]
+    fn targeted_checkpoint_requires_exactly_one_match(){
+        assert_eq!(select_lines("A x=1\nAB x=2\n",Some("A")).unwrap(),["A x=1"]);
+        assert!(select_lines("AB x=2\n",Some("A")).is_err());
+        assert!(select_lines("A x=1\nA x=2\n",Some("A")).is_err());
+    }
+}

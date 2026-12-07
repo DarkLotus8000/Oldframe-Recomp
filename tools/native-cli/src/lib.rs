@@ -41,6 +41,7 @@ pub mod startup_discovery;
 pub mod startup_emit;
 pub mod startup_generate;
 pub mod startup_verification;
+pub mod startup_verify_run;
 #[path = "../../../src/dirty_pages.rs"]
 mod dirty_pages;
 
