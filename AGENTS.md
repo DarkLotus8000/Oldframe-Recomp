@@ -50,7 +50,15 @@ Run the full automation pipeline with `tools\automation.cmd "D:\Warframe 2012"` 
 
 ## IDA index refresh
 
-Use the separate `tools/ida-export` Cargo package with IDA Pro 9.5 and compatible LLVM/Clang. Close the database in IDA and release MCP leases before opening it. Export to a separate file and compare against an existing index from the same database before replacing established evidence. The normal toolchain does not depend on the IDA SDK.
+Use the separate `tools/ida-export` Cargo package with IDA Pro 9.5 and compatible LLVM/Clang. Close the database in IDA and release MCP leases before opening it. Export to a separate file and compare against an existing index from the same database before replacing established evidence. The normal toolchain does not depend on the IDA SDK. For the existing U5.1 database:
+
+```cmd
+set "IDADIR=C:\Program Files\IDA Professional 9.5"
+set "PATH=%IDADIR%;%PATH%"
+cargo run --release --manifest-path tools\ida-export\Cargo.toml -- "C:\Tools\IDA-Databases\Warframe-U5.1.i64" "D:\Warframe 2012\Warframe.exe" target\ida-analysis-rust.json --compare target\ida-analysis.json
+```
+
+Only replace `target/ida-analysis.json` after exact comparison passes. The standalone exporter uses native SDK bindings; initial local validation remains required.
 
 ## Git
 

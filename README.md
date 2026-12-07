@@ -24,4 +24,6 @@ Asset preview after building (Esc to close; use `--asset-info` for headless veri
 target\release\warframe-u51-decoder-recomp.exe "D:\Warframe 2012" --window
 ```
 
+For regenerating the saved IDA analysis index, see the native exporter instructions in [AGENTS.md](AGENTS.md).
+
 [Development instructions](AGENTS.md) · [Technical reference and current checkpoint](INTERNALS.md)
