@@ -182,21 +182,53 @@ pub fn build(input:Inputs<'_>)->Result<Value>{
     fs::write(&native,sources["native_steps"].as_str().ok_or("missing native source")?)?;
     let root=Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let absolute=|path:&Path|->Result<PathBuf>{Ok(env::current_dir()?.join(path))};
-    fresh_output(&shim)?;
-    fresh_output(&binary)?;
-    run(Command::new(clang).arg(format!("--target={TARGET}")).args(["-std=c++17","-O2","-DADDRESS_SIZE_BITS=32","-DREMILL_DISABLE_INT128"])
-        .arg(format!("-DPROBE_STATE_BYTES={size}")).arg(format!("-DPROBE_STATE_ALIGN={alignment}"))
-        .arg("-I").arg(absolute(&directory)?).arg("-I").arg(remill_root.join("install/include"))
-        .arg("-I").arg(remill_root.join("include")).arg("-c").arg(root.join("tools/remill_bridge_probe.cpp")).arg("-o").arg(&shim))?;
-    if object_format(&fs::read(&shim)?)!="COFF-x86"{return Err("bridge object is not x86 COFF".into());}
-    let mut command=Command::new("rustc");
-    command.args(["--edition=2021","--target",TARGET,"-O"]).arg(root.join("tools/remill_bridge_probe.rs"))
-        .arg("-C").arg(format!("link-arg={}",absolute(&shim)?.display()));
-    for block in &blocks{
-        command.arg(format!("-Clink-arg={}",absolute(Path::new(block["object"].as_str().ok_or("missing object")?))?.display()));
+    let cpp=root.join("tools/remill_bridge_probe.cpp");
+    let rust=root.join("tools/remill_bridge_probe.rs");
+    let clang_command=||->Result<Command>{
+        let mut command=Command::new(clang);
+        command.arg(format!("--target={TARGET}")).args(["-std=c++17","-O2","-DADDRESS_SIZE_BITS=32","-DREMILL_DISABLE_INT128"])
+            .arg(format!("-DPROBE_STATE_BYTES={size}")).arg(format!("-DPROBE_STATE_ALIGN={alignment}"))
+            .arg("-I").arg(absolute(&directory)?).arg("-I").arg(remill_root.join("install/include"))
+            .arg("-I").arg(remill_root.join("include"));
+        Ok(command)
+    };
+    // Preprocessor output fingerprints the actual transitive C++ headers and configuration.
+    let preprocessed=run(clang_command()?.args(["-E","-P"]).arg(&cpp))?;
+    let rust_version=run(Command::new("rustc").args(["--version","--verbose"]))?;
+    let target_libdir=run(Command::new("rustc").args(["--print","target-libdir","--target",TARGET]))?;
+    let mut hash=Sha256::new();
+    for input in [preprocessed.as_bytes(),rust_version.as_bytes(),target_libdir.as_bytes(),
+        fs::read(&rust)?.as_slice(),fs::read(&native)?.as_slice(),include_bytes!("remill_bridge_build.rs")]{
+        hash.update(Sha256::digest(input));
     }
-    run(command.arg("-o").arg(&binary).env("OLDFRAME_NATIVE_PROBE",absolute(&native)?))?;
-    if !x86_executable(&fs::read(&binary)?){return Err("linked executable is not x86 PE".into());}
+    hash.update(artifact_hash(clang)?.as_bytes());
+    for block in &blocks{
+        hash.update(artifact_hash(Path::new(block["object"].as_str().ok_or("missing object")?))?.as_bytes());
+    }
+    for variable in ["PATH","LIB","INCLUDE","LIBPATH","RUSTUP_TOOLCHAIN","VCToolsInstallDir","WindowsSdkDir","WindowsSDKVersion"]{
+        hash.update(Sha256::digest(env::var_os(variable).unwrap_or_default().to_string_lossy().as_bytes()));
+    }
+    let link_key=format!("{:x}",hash.finalize());
+    let stamp=directory.join("link-cache.json");
+    let previous:Value=fs::read(&stamp).ok().and_then(|bytes|serde_json::from_slice(&bytes).ok()).unwrap_or_default();
+    let reusable=previous["key"]==link_key&&artifact_hash(&binary).ok().is_some_and(|digest|previous["binary_sha256"]==digest)&&
+        fs::read(&binary).is_ok_and(|bytes|x86_executable(&bytes));
+    if !reusable{
+        fresh_output(&shim)?;
+        fresh_output(&binary)?;
+        run(clang_command()?.arg("-c").arg(&cpp).arg("-o").arg(&shim))?;
+        if object_format(&fs::read(&shim)?)!="COFF-x86"{return Err("bridge object is not x86 COFF".into());}
+        let mut command=Command::new("rustc");
+        command.args(["--edition=2021","--target",TARGET,"-O"]).arg(&rust)
+            .arg("-C").arg(format!("link-arg={}",absolute(&shim)?.display()));
+        for block in &blocks{
+            command.arg(format!("-Clink-arg={}",absolute(Path::new(block["object"].as_str().ok_or("missing object")?))?.display()));
+        }
+        run(command.arg("-o").arg(&binary).env("OLDFRAME_NATIVE_PROBE",absolute(&native)?))?;
+        if !x86_executable(&fs::read(&binary)?){return Err("linked executable is not x86 PE".into());}
+        crate::write_report(&stamp,&json!({"key":link_key,"binary_sha256":artifact_hash(&binary)?}))?;
+    }
+    println!("Remill bridge executable: {}",if reusable{"reused content-checked build"}else{"compiled and linked"});
     Ok(json!({"target":TARGET,"binary":library_name(&binary),"state_bytes":size,"state_alignment":alignment,
         "blocks":blocks,"evidence":evidence}))
 }

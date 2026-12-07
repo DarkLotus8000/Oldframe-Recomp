@@ -146,7 +146,7 @@ pub(crate) fn rust_source(cases:&[Value],memory:bool)->String {
     let mut fields=REGISTERS.iter().map(|reg|format!("{reg}: u32")).collect::<Vec<_>>();
     if simd {fields.extend(XMM_REGISTERS.iter().map(|reg|format!("{reg}: u128")));}
     fields.extend(FLAGS.iter().map(|(flag,_)|format!("{flag}: bool")));
-    let mut lines=vec!["// Generated from local native IR; do not edit.".to_owned(),"use std::io::{self, BufRead};".to_owned(),
+    let mut lines=vec!["// Generated from local native IR; do not edit.".to_owned(),"use std::io::{self, BufRead, Write};".to_owned(),
         format!("struct Registers {{ {} }}",fields.join(", "))];
     macro_rules! add {($($s:expr),* $(,)?)=>{lines.extend([$($s.to_string()),*]);}}
     if memory {
@@ -171,7 +171,7 @@ pub(crate) fn rust_source(cases:&[Value],memory:bool)->String {
         lines.extend(case["lines"].as_array().unwrap().iter().map(|v|v.as_str().unwrap().to_owned()));
         add!("},");
     }
-    add!("_ => panic!(\"unknown test case\"),","}","}","fn main() {","for line in io::stdin().lock().lines() {","let line = line.unwrap();",
+    add!("_ => panic!(\"unknown test case\"),","}","}","fn main() {","let mut out = io::BufWriter::new(io::stdout().lock());","for line in io::stdin().lock().lines() {","let line = line.unwrap();",
         format!("let values: Vec<{}> = line.split_whitespace().map(|n| n.parse().unwrap()).collect();",if simd {"u128"}else{"u32"}),
         "let flags = values[9];","let mut r = Registers {");
     for (i,reg) in REGISTERS.iter().enumerate() {add!(format!("{reg}: values[{}] as u32,",i+1));}
@@ -182,12 +182,12 @@ pub(crate) fn rust_source(cases:&[Value],memory:bool)->String {
     else {add!("execute(&mut r, values[0] as usize);");}
     let flags=FLAGS.iter().map(|(name,mask)|format!("((r.{name} as u32) * {mask:#x})")).collect::<Vec<_>>().join(" | ");
     add!(format!("let flags = {flags};"));
-    let printer=if memory {"print"}else{"println"};
+    let printer=if memory {"write"}else{"writeln"};
     let registers=REGISTERS.iter().map(|reg|format!("r.{reg}")).collect::<Vec<_>>().join(", ");
-    add!(format!("{printer}!(\"{}\", {registers}, flags);",["{}";9].join(" ")));
-    if simd {for reg in XMM_REGISTERS {add!(format!("print!(\" {{}}\", r.{reg});"));}}
-    if memory {add!("for byte in m.bytes { print!(\" {}\", byte); }","println!();");}
-    add!("}","}");
+    add!(format!("{printer}!(out, \"{}\", {registers}, flags).unwrap();",["{}";9].join(" ")));
+    if simd {for reg in XMM_REGISTERS {add!(format!("write!(out, \" {{}}\", r.{reg}).unwrap();"));}}
+    if memory {add!("for byte in m.bytes { write!(out, \" {}\", byte).unwrap(); }","writeln!(out).unwrap();");}
+    add!("}","out.flush().unwrap();","}");
     lines.join("\n")+"\n"
 }
 

@@ -3,7 +3,7 @@ use crate::{ir_probe::{self,FLAGS,REGISTERS,MEMORY_BASE,MEMORY_SIZE},
     probe_vectors::{self,Input},unicorn_probe::Unicorn,write_report};
 use serde_json::{json,Value};
 use sha2::{Digest,Sha256};
-use std::{collections::BTreeMap,fs,io::Write,path::Path,process::{Command,Stdio},thread};
+use std::{collections::BTreeMap,fs,io::{Write,BufWriter},path::Path,process::{Command,Stdio},thread};
 
 type Result<T>=std::result::Result<T,Box<dyn std::error::Error>>;
 
@@ -39,7 +39,7 @@ fn native_results(cases:&[Value],batches:&[Vec<Input>],output:&Path,memory:bool)
     }
     let simd=cases.iter().any(|case|case["sse"]==true);
     let mut child=Command::new(binary.canonicalize()?).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
-    let mut stdin=child.stdin.take().ok_or("missing native probe stdin")?;
+    let mut stdin=BufWriter::new(child.stdin.take().ok_or("missing native probe stdin")?);
     let completed=thread::scope(|scope| {
         let writer=scope.spawn(move ||->std::io::Result<()> {
             for (i,batch) in batches.iter().enumerate() {
@@ -52,7 +52,7 @@ fn native_results(cases:&[Value],batches:&[Vec<Input>],output:&Path,memory:bool)
                     writeln!(stdin)?;
                 }
             }
-            Ok(())
+            stdin.flush()
         });
         let result=child.wait_with_output();
         let write=writer.join().map_err(|_|std::io::Error::other("native probe input worker panicked"))?;
@@ -160,6 +160,38 @@ pub fn run_with_evidence(options:Options<'_>,reuse:bool)->Result<(Value,bool)>{
     Ok((report,missing.is_empty()))
 }
 
+fn reference_results(cases:&[Value],batches:&[Vec<Input>],unicorn:&Path,memory:bool)->Result<Vec<Vec<Vec<u128>>>>{
+    let workers=std::env::var("OLDFRAME_IR_JOBS").ok().filter(|v|!v.is_empty()).map(|v|v.parse::<usize>()).transpose()?
+        .unwrap_or_else(||std::thread::available_parallelism().map_or(1,usize::from).min(6));
+    if workers==0||workers>32{return Err("OLDFRAME_IR_JOBS must be 1..32".into());}
+    let cursor=std::sync::atomic::AtomicUsize::new(0);
+    let rows=thread::scope(|scope|->std::result::Result<Vec<(usize,Vec<Vec<u128>>)>,String>{
+        let handles:Vec<_>=(0..workers.min(cases.len())).map(|_|{
+            let cursor=&cursor;
+            scope.spawn(move||->std::result::Result<Vec<(usize,Vec<Vec<u128>>)>,String>{
+                let api=Unicorn::load(unicorn).map_err(|e|e.to_string())?;
+                let mut results=Vec::new();
+                loop{
+                    let i=cursor.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
+                    let Some(case)=cases.get(i)else{break;};
+                    let body=unhex(case["bytes"].as_str().ok_or("missing instruction bytes")?).map_err(|e|e.to_string())?;
+                    let expected=api.results(case,&body,&batches[i],memory).map_err(|e|format!("reference case {}: {e}",case["address"]))?;
+                    if expected.len()!=batches[i].len(){return Err(format!("original-x86 result count mismatch at {}",case["address"]));}
+                    results.push((i,expected));
+                }
+                Ok(results)
+            })
+        }).collect();
+        let mut rows=Vec::with_capacity(cases.len());
+        for handle in handles{rows.extend(handle.join().map_err(|_|"IR reference worker panicked")??);}
+        Ok(rows)
+    })?;
+    let mut ordered=rows;
+    ordered.sort_by_key(|(i,_)|*i);
+    if ordered.len()!=cases.len()||ordered.iter().enumerate().any(|(i,(j,_))|i!=*j){return Err("incomplete IR reference worker inventory".into());}
+    Ok(ordered.into_iter().map(|(_,rows)|rows).collect())
+}
+
 pub fn run(options:Options<'_>)->Result<Value> {
     let Options{image,cases,group,count,seed,output,unicorn}=options;
     if count==0 || cases.is_empty() || !ir_probe::valid_group(group){return Err("invalid probe inputs".into());}
@@ -169,9 +201,9 @@ pub fn run(options:Options<'_>)->Result<Value> {
     let batches:Vec<_>=cases.iter().map(|case|
         if memory{inputs.iter().enumerate().map(|(i,input)|probe_vectors::memory_input(case,input,i)).collect()}
         else{inputs.clone()}).collect();
-    let api=Unicorn::load(unicorn)?;
     fs::create_dir_all(output)?;
     let actual=native_results(cases,&batches,output,memory)?;
+    let reference=reference_results(cases,&batches,unicorn,memory)?;
     let mut forms=BTreeMap::<String,Value>::new();
     let mut failures=Vec::new();
     let mut total_failed=0;
@@ -180,9 +212,7 @@ pub fn run(options:Options<'_>)->Result<Value> {
             .or_insert_with(||json!({"instructions":0,"cases":0,"failed_cases":0}));
         stats["instructions"]=json!(stats["instructions"].as_u64().unwrap()+1);
         stats["cases"]=json!(stats["cases"].as_u64().unwrap()+count as u64);
-        let body=unhex(case["bytes"].as_str().ok_or("missing instruction bytes")?)?;
-        let expected=api.results(case,&body,&batches[i],memory)?;
-        if expected.len()!=count{return Err(format!("original-x86 result count mismatch at {}: expected {count}, got {}",case["address"],expected.len()).into());}
+        let expected=&reference[i];
         let mut first=None;
         let mut failed=0usize;
         for (j,(want,got)) in expected.iter().zip(&actual[i*count..(i+1)*count]).enumerate() {
