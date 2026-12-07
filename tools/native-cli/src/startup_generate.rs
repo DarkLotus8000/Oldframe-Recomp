@@ -1,5 +1,5 @@
 //! Orchestrate the parity-verified startup stages without Python discovery or code emission.
-use crate::{coverage::Index,pe::FileMappings,startup_discovery,startup_emit,startup_index,startup_scan,worklist,write_report};
+use crate::{coverage::Index,pe::FileMappings,startup_discovery,startup_emit,startup_index,startup_scan,worklist,write_report,compare_report};
 use serde::Deserialize;
 use serde_json::{json,Value};
 use sha2::{Digest,Sha256};
@@ -62,10 +62,11 @@ pub struct Inputs<'a>{
     pub output:&'a Path,
     pub fixture_only:bool,
     pub compare:Option<&'a Path>,
+    pub compare_stages:Option<&'a Path>,
 }
 
 pub fn generate(input:Inputs<'_>)->Result<Value>{
-    let Inputs{executable,policy,index_path,cache,expand,output,fixture_only,compare}=input;
+    let Inputs{executable,policy,index_path,cache,expand,output,fixture_only,compare,compare_stages}=input;
     let image=fs::read(executable)?;
     let digest=format!("{:x}",Sha256::digest(&image));
     if digest!=policy.executable_sha256{return Err("startup requires the verified U5.1 executable SHA-256".into());}
@@ -74,6 +75,10 @@ pub fn generate(input:Inputs<'_>)->Result<Value>{
         "constructor_table":policy.constructor_table,"ranges":policy.ranges,"assertion_roots":policy.assertion_roots,
         "factory_batches":policy.factory_batches}))?;
     let scan=startup_scan::scan(&image,&scan_config)?;
+    if let Some(directory)=compare_stages{
+        compare_report(&directory.join("scan/reference.json"),&scan)?;
+        println!("Integrated startup scan: MATCH");
+    }
     let mut stops=policy.stops.clone();
     stops.extend(parse::<Addresses>(&scan["assertion_stops"])?);
     let mut roots=unique(policy.automatic_roots.iter().copied().chain(parse::<Vec<u64>>(&scan["factory_roots"])?));
@@ -115,12 +120,20 @@ pub fn generate(input:Inputs<'_>)->Result<Value>{
     let fixture_imports:Addresses=imports.iter().copied().chain(policy.fixture_imports.keys().copied()).collect();
     let fixture=startup_discovery::discover(&image,&config(policy,&stops,&fixture_imports,&fixture_roots,&targets,&Addresses::new(),&BTreeMap::new())?)?;
     if fixture_only{return Ok(fixture);}
+    if let Some(directory)=compare_stages{
+        compare_report(&directory.join("discovery/fixture-reference.json"),&fixture)?;
+        println!("Integrated fixture discovery: MATCH");
+    }
     let mut production_stops=stops;
     for root in &production_roots{
         if let Some(end)=ends.get(root){production_stops.retain(|pc|*pc<*root||*pc>=*end);}
     }
     let production_imports:Addresses=imports.difference(&production_roots).copied().collect();
     let production=startup_discovery::discover(&image,&config(policy,&production_stops,&production_imports,&roots,&targets,&returning,&ends)?)?;
+    if let Some(directory)=compare_stages{
+        compare_report(&directory.join("discovery/production-reference.json"),&production)?;
+        println!("Integrated production discovery: MATCH");
+    }
     let mut addresses=parse::<Addresses>(&production["addresses"])?;
     addresses.extend(parse::<Addresses>(&fixture["addresses"])?);
     let mut report=production["report"].clone();

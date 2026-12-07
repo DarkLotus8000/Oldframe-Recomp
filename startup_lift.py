@@ -770,5 +770,7 @@ def generate_startup(executable, analysis_index_path=None, analysis_expand=0, an
         command.extend(('--analysis-cache', Path(analysis_cache_path).resolve()))
     if os.environ.get('OLDFRAME_COMPARE_STARTUP'):
         command.extend(('--compare', Path(os.environ['OLDFRAME_COMPARE_STARTUP']).resolve()))
+    if os.environ.get('OLDFRAME_COMPARE_STARTUP_STAGES'):
+        command.extend(('--compare-stages', Path(os.environ['OLDFRAME_COMPARE_STARTUP_STAGES']).resolve()))
     run_native_startup(command, root)
     return json.loads(output.read_text(encoding='utf-8'))

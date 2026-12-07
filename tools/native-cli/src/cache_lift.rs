@@ -156,7 +156,7 @@ pub fn render(image:&[u8])->Result<String>{
         let (pc,tail)=block.last().unwrap();
         let pc=*pc;
         let op=tail.mnemonic.as_str();
-        let limit=block.len()-usize::from(semantic::control(op));
+        let limit=block.len()-if semantic::control(op){1}else{0};
         for (address,insn) in &block[..limit]{
             let lowered=semantic::cache_translate(insn).ok_or_else(||format!("unsupported cache instruction {} at {address:#x}",insn.mnemonic))?;
             for line in lowered{out!(format!("                {line}"));}

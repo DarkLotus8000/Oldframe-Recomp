@@ -31,6 +31,5 @@ class StartupVerificationTests(unittest.TestCase):
         self.assertEqual(counts, Counter())
         self.assertEqual(visited, set())
 
-
 if __name__ == '__main__':
     unittest.main()
