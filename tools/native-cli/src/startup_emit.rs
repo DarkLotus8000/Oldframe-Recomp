@@ -164,6 +164,21 @@ fn lower(config:&Config,pc:u64,insn:&Instruction)->Result<Vec<String>>{
 
 fn finish(lines:Vec<String>)->Vec<u8>{(lines.join("\n")+"\n").into_bytes()}
 
+/// Require the independently discovered production and fixture scopes to form the exact emission inventory.
+pub fn use_discovery(config:&mut Config,production:&serde_json::Value,fixture:&serde_json::Value)->Result<()>{
+    let mut addresses=BTreeSet::new();
+    for report in [production,fixture]{
+        let rows=report["addresses"].as_array().ok_or("missing native discovery addresses")?;
+        for address in rows{addresses.insert(address.as_u64().ok_or("invalid discovered address")?);}
+    }
+    if addresses!=config.addresses{
+        return Err(format!("discovery/emission scope mismatch: {} missing, {} unexpected",
+            config.addresses.difference(&addresses).count(),addresses.difference(&config.addresses).count()));
+    }
+    config.addresses=addresses;
+    Ok(())
+}
+
 pub fn render(image:&[u8],config:&Config)->Result<Files>{
     if format!("{:x}",Sha256::digest(image))!=config.executable_sha256{return Err("emission configuration belongs to a different executable".into());}
     let mapped=FileMappings::new(image)?;
@@ -274,11 +289,13 @@ mod tests{
         let mut image=crate::pe::tests::fixture();
         image[0x200..0x206].copy_from_slice(&[0xe8,0xfb,0x0f,0,0,0xc3]);
         image[0x19c..0x1a0].copy_from_slice(&0x20000000u32.to_le_bytes());
-        let config:Config=serde_json::from_value(serde_json::json!({"executable_sha256":format!("{:x}",Sha256::digest(&image)),
+        let mut config:Config=serde_json::from_value(serde_json::json!({"executable_sha256":format!("{:x}",Sha256::digest(&image)),
             "addresses":[0x401000,0x401005],"entry":0x401000,"budget":100,"imports":{"4202496":2},
             "fixture_imports":{"4202752":0},"cdecl":[4202496],"production_roots":[4202752],
             "indirect_targets":{},"indirect_imports":{},"indirect_expected":{},"indirect_variants":{},
             "u64_div":[],"x87_i64":[]})).unwrap();
+        assert!(use_discovery(&mut config,&serde_json::json!({"addresses":[0x401000]}),&serde_json::json!({"addresses":[]})).is_err());
+        use_discovery(&mut config,&serde_json::json!({"addresses":[0x401000]}),&serde_json::json!({"addresses":[0x401005]})).unwrap();
         let files=render(&image,&config).unwrap();
         let main=std::str::from_utf8(&files["startup_lifted.rs"]).unwrap();
         assert!(main.contains("if !m.production && pc == 0x402100"));

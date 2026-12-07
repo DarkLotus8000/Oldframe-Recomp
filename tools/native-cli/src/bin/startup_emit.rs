@@ -7,15 +7,22 @@ fn run()->Result<(),Box<dyn std::error::Error>>{
     let config=PathBuf::from(args.next().ok_or("missing emission configuration")?);
     let mut output=PathBuf::from("target/startup-emission-rust");
     let mut compare=None;
+    let mut discovery=None;
     while let Some(flag)=args.next(){
         let value=args.next().ok_or("missing option value")?;
         match flag.to_str(){
             Some("--output")=>output=value.into(),
             Some("--compare")=>compare=Some(PathBuf::from(value)),
+            Some("--discovery")=>discovery=Some(PathBuf::from(value)),
             _=>return Err(format!("unknown option: {}",flag.to_string_lossy()).into()),
         }
     }
-    let config:Config=serde_json::from_slice(&fs::read(config)?)?;
+    let mut config:Config=serde_json::from_slice(&fs::read(config)?)?;
+    if let Some(directory)=discovery{
+        let production=serde_json::from_slice(&fs::read(directory.join("production-rust.json"))?)?;
+        let fixture=serde_json::from_slice(&fs::read(directory.join("fixture-rust.json"))?)?;
+        startup_emit::use_discovery(&mut config,&production,&fixture)?;
+    }
     let files=startup_emit::render(&fs::read(executable)?,&config)?;
     if let Some(reference)=compare{
         startup_emit::compare_files(&reference,&files)?;

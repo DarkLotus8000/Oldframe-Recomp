@@ -1411,7 +1411,6 @@ def export_startup_scan_reference(executable_path, output):
     (output / 'config.json').write_text(json.dumps(config, indent=2) + '\n', encoding='utf-8')
     (output / 'reference.json').write_text(json.dumps(reference, indent=2) + '\n', encoding='utf-8')
 
-
 def generate_startup(image, report=None, analysis_index_path=None, analysis_expand=0,
                      analysis_cache_path=None, executable_path=None):
     if hashlib.sha256(image).hexdigest() != DIGEST:
