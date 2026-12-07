@@ -40,6 +40,7 @@ fn run()->Result<()>{
     if output.exists(){
         let path=output.canonicalize()?;
         if path==database||path==executable{return Err("output must not overwrite original inputs".into());}
+        if let Some(reference)=&reference{if path==reference.canonicalize()?{return Err("comparison output must be separate from reference index".into());}}
     }
     let digest=file_hash(&executable)?;
     let identity=hex(&file_hash(&database)?);

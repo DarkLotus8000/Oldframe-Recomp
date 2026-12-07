@@ -39,6 +39,7 @@ fn sidecar(path:&Path,rows:&[Value],optional:bool) -> Result<()> {
 
 fn lower_instruction(instruction:&Instruction,pc:u64,imports:&[u32]) -> Option<Value> {
     let op=instruction.mnemonic.as_str();
+    if semantic::control(op)&&instruction.prefix.contains(&0x66){return None;}
     let operands=&instruction.operands;
     if op=="ret" {
         let pop=operands.first().and_then(|o|if let OperandKind::Immediate(v)=o.kind {Some(v)} else {None}).unwrap_or_default();
@@ -300,7 +301,7 @@ pub fn generate(input:Inputs<'_>) -> Result<Value> {
         let function=functions[&root];
         let cached=&cache["functions"][root.to_string().as_str()];
         let statuses=cached["result"]["block_statuses"].as_array().ok_or("missing cached block statuses")?;
-        if cached["content_sha256"]!=content(function) || statuses.len()!=function["basic_blocks"].as_array().ok_or("missing blocks")?.len() {
+        if !bulk_translation::current_entry(cached,function,&content(function)) {
             return Err(format!("regenerate semantic cache for {root:#x}").into());
         }
         tasks.entry(root>>16).or_default().push((function,statuses));

@@ -49,7 +49,9 @@ fn validate(insn:&Instruction,pc:u64)->Result<()>{
 
 fn decode(mapped:&FileMappings<'_>,decoder:&mut Decoder,pc:u64,limit:usize,context:&str)->Result<Instruction>{
     let bytes=mapped.address_bytes(pc);
-    decoder.decode_detail(&bytes[..bytes.len().min(limit)],pc)?.ok_or_else(||format!("incomplete instruction {context}at {pc:#x}"))
+    let insn=decoder.decode_detail(&bytes[..bytes.len().min(limit)],pc)?.ok_or_else(||format!("incomplete instruction {context}at {pc:#x}"))?;
+    if semantic::control(&insn.mnemonic)&&insn.prefix.contains(&0x66){return Err(format!("unsupported operand-size override on {} at {pc:#x}",insn.mnemonic));}
+    Ok(insn)
 }
 
 fn scope(mapped:&FileMappings<'_>,decoder:&mut Decoder,config:&Config,root:u64,resolved:&Addresses)->Result<(Addresses,Addresses)>{

@@ -66,6 +66,7 @@ fn import_call(slot:u64,following:u64,cleanup:usize)->Vec<String>{
 fn lower(config:&Config,pc:u64,insn:&Instruction)->Result<Vec<String>>{
     let following=pc+insn.size as u64;
     let op=insn.mnemonic.as_str();
+    if semantic::control(op)&&insn.prefix.contains(&0x66){return Err(format!("unsupported operand-size override on {op} at {pc:#x}"));}
     let arg=insn.operands.first();
     let immediate=arg.and_then(|arg|match arg.kind{OperandKind::Immediate(v)=>Some(v as u64),_=>None});
     let register=arg.is_some_and(|arg|matches!(arg.kind,OperandKind::Register(_)));

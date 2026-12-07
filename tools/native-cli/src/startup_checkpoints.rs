@@ -210,14 +210,16 @@ impl Contracts{
     }
 }
 
-pub fn validate_fixture_inputs(plans:&[Option<Plan>])->Result<()>{
+pub fn validate_fixture_inputs(plans:&[Option<Plan>],complete:bool)->Result<()>{
     let inventory:BTreeMap<String,Vec<BTreeMap<String,Value>>>=serde_json::from_str(include_str!("../../startup_fixture_inputs.json")).map_err(|e|e.to_string())?;
+    let mut seen=std::collections::BTreeSet::new();
     for plan in plans.iter().flatten(){
         let allowed=inventory.get(&plan.label).ok_or_else(||format!("missing fixed fixture input contract {}",plan.label))?;
-        if !allowed.iter().any(|row|row.iter().all(|(key,value)|plan.arguments[key]==*value)){
-            return Err(format!("{}: unexpected fixture inputs {}",plan.label,plan.arguments));
-        }
+        let mut matched=allowed.iter().enumerate().filter(|(_,row)|row.iter().all(|(key,value)|plan.arguments[key]==*value));
+        let (index,_)=matched.next().ok_or_else(||format!("{}: unexpected fixture inputs {}",plan.label,plan.arguments))?;
+        if matched.next().is_some()||!seen.insert((plan.label.as_str(),index)){return Err(format!("ambiguous or repeated fixture input: {}",plan.label));}
     }
+    if complete&&seen.len()!=inventory.values().map(Vec::len).sum::<usize>(){return Err("incomplete fixed fixture input inventory".into());}
     Ok(())
 }
 

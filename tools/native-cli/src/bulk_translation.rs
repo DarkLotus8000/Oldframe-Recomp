@@ -77,7 +77,8 @@ fn classify(function:&Value,mapped:&FileMappings<'_>,imports:&[u32],decoder:&mut
                     let one=instruction.operands.len()==1;
                     let immediate=one && matches!(instruction.operands[0].kind,OperandKind::Immediate(_));
                     let transfer=matches!(op,"call"|"jmp");
-                    if matches!(op,"int3"|"ret") || (transfer && one && !slots.is_empty()) || (semantic::control(op) && immediate) {
+                    if semantic::control(op)&&instruction.prefix.contains(&0x66){Some(instruction.form())}
+                    else if matches!(op,"int3"|"ret") || (transfer && one && !slots.is_empty()) || (semantic::control(op) && immediate) {
                         supported+=1;
                         kind=if op=="int3" {3} else {1};
                         None
@@ -222,8 +223,8 @@ pub fn translator_digest() -> String {
         include_str!("../../fixture_imports.json"),include_str!("../Cargo.toml"),include_str!("../Cargo.lock")]))
 }
 
-fn current_entry(row:&Value,function:&Value,hash:&str)->bool{
-    row["content_sha256"]==hash &&
+pub(crate) fn current_entry(row:&Value,function:&Value,hash:&str)->bool{
+    row["content_sha256"]==hash && row["result_sha256"]==content(&row["result"]) &&
         row["result"]["block_statuses"].as_array().zip(function["basic_blocks"].as_array())
             .is_some_and(|(statuses,blocks)|statuses.len()==blocks.len())
 }
@@ -275,7 +276,7 @@ pub fn census(image:&[u8],index:&Value,previous:&Value,workers:usize) -> Result<
                     let i=cursor.fetch_add(1,Ordering::Relaxed);
                     let Some((i,root,hash))=tasks.get(i) else {break;};
                     let result=classify(&functions[*i],mapped,slots,&mut decoder)?;
-                    rows.push((root.clone(),json!({"content_sha256":hash,"result":result})));
+                    rows.push((root.clone(),json!({"content_sha256":hash,"result_sha256":content(&result),"result":result})));
                 }
                 Ok(rows)
             }));
@@ -363,6 +364,9 @@ mod tests {
         let root=index["functions"][0]["start"].as_u64().unwrap().to_string();
         damaged["functions"][&root]["result"]["block_statuses"]=json!(null);
         assert!(!cache_current(&index,&damaged));
+        let mut changed_result=cache.clone();
+        changed_result["functions"][&root]["result"]["supported"]=json!(0);
+        assert!(!cache_current(&index,&changed_result));
         let (repaired,_)=census(&image,&index,&damaged,1).unwrap();
         assert_eq!(repaired["cache_misses"],1);
         assert_eq!(report["cache_misses"],1);

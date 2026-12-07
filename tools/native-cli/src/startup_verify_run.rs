@@ -186,7 +186,7 @@ pub fn verify(options:Options)->Result<()>{
     for (line,plan) in lines.iter().zip(&plans){
         if line.starts_with("STARTUP_")&&plan.is_none(){return Err(format!("unverified native checkpoint: {line}").into());}
     }
-    crate::startup_checkpoints::validate_fixture_inputs(&plans)?;
+    crate::startup_checkpoints::validate_fixture_inputs(&plans,only.is_none())?;
     if only.is_none(){contracts.validate_inventory(&plans)?;}
     let planned=plans.iter().filter(|p|p.is_some()).count();
     println!("Native checkpoint plans: {planned}");
@@ -279,7 +279,8 @@ pub fn verify(options:Options)->Result<()>{
     }))?;
     println!("Dispatch observations: {} common, {} reference-only, {} native-only (includes stop boundaries and summarized helpers)",
         common.len(),reference_only.len(),native_only.len());
-    let input=json!({"counts":result.counts,"code":fixture["addresses"],"visited":result.visited,
+    if !reference_only.is_empty()||!native_only.is_empty(){return Err("native/reference fixture dispatch sets differ; see dispatch-observations.json".into());}
+    let input=json!({"counts":result.counts,"code":fixture["addresses"],"visited":common,
         "allowed":fixture["allowed"],"ranges":fixture["ranges"]});
     write_report(&directory.join("coverage-input.json"),&input)?;
     let coverage=startup_verification::report(&input)?;

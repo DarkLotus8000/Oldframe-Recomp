@@ -144,7 +144,7 @@ pub fn generate(input:Inputs<'_>)->Result<Value>{
         let cache_hit=cached.is_some();
         let plan=cached.unwrap_or_else(||worklist::plan(&loaded,&policy.production_roots,&excluded,limit));
         if let (Some(path),Some(key))=(cache,key){
-            write_report(path,&serde_json::to_value(worklist::Cache{key,plan:plan.clone()})?)?;
+            write_report(path,&serde_json::to_value(worklist::Cache::new(key,plan.clone()))?)?;
         }
         for (address,values) in parse::<Vec<(u64,Vec<u64>)>>(&metadata["indirect_sites"])?{
             targets.entry(address).or_insert(values);

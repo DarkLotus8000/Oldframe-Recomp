@@ -96,7 +96,19 @@ pub fn plan(index: &Index, seeds: &[u64], excluded: &BTreeSet<u64>, limit: Optio
 }
 
 #[derive(Deserialize,Serialize)]
-pub struct Cache{pub key:String,pub plan:Plan}
+pub struct Cache{pub key:String,pub plan:Plan,pub plan_sha256:String}
+
+impl Cache{
+    pub fn new(key:String,plan:Plan)->Self{
+        let plan_sha256=plan_digest(&plan);
+        Self{key,plan,plan_sha256}
+    }
+}
+
+fn plan_digest(plan:&Plan)->String{
+    use sha2::{Digest,Sha256};
+    format!("{:x}",Sha256::digest(serde_json::to_vec(plan).expect("serializable plan")))
+}
 
 pub fn cache_key(executable:&std::path::Path,index:&std::path::Path,seeds:&[u64],excluded:&BTreeSet<u64>,limit:Option<usize>)->Result<String,Box<dyn std::error::Error>>{
     use sha2::{Digest,Sha256};
@@ -118,7 +130,7 @@ pub fn cache_key_hashes(executable:&str,index:&str,seeds:&[u64],excluded:&BTreeS
 pub fn cached_plan(path: &std::path::Path, key: &str) -> Option<Plan> {
     use std::fs;
     let entry: Cache = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
-    (entry.key == key).then_some(entry.plan)
+    (entry.key == key && entry.plan_sha256==plan_digest(&entry.plan)).then_some(entry.plan)
 }
 
 #[cfg(test)]

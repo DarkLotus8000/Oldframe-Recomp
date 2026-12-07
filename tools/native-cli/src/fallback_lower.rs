@@ -5,10 +5,12 @@ macro_rules! lines {
     ($($line:expr),* $(,)?) => {vec![$($line.to_string()),*]};
 }
 
-fn memory(operand:&Operand) -> Option<String> {
+fn memory(operand:&Operand) -> Option<String> {effective_address(operand,true)}
+
+fn effective_address(operand:&Operand,include_segment:bool) -> Option<String> {
     let OperandKind::Memory{segment,base,index,scale,disp}=&operand.kind else {return None;};
     let mut parts=Vec::new();
-    if !segment.is_empty() {
+    if include_segment && !segment.is_empty() {
         if segment!="fs" {return None;}
         parts.push("m.fs_base".to_owned());
     }
@@ -262,7 +264,7 @@ pub(crate) fn basic(insn:&Instruction) -> Option<Vec<String>> {
             if let OperandKind::Memory{base,index,disp,..}=&arg(1)?.kind {
                 if reg(0)==Some(base.as_str()) && index.is_empty() && *disp==0 {return Some(vec![]);}
             }
-            lines![s(0,&m(1)?)?]
+            lines![s(0,&effective_address(arg(1)?,false)?)?]
         }
         "push"|"pop"=>{
             let width=if insn.prefix.contains(&0x66){16}else{32};

@@ -41,7 +41,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let cache_hit=cached.is_some();
     let (_, index) = load_inputs(&installation, &index_path)?;
     let plan = cached.unwrap_or_else(||worklist::plan(&index, &seeds, &excluded, limit));
-    if let (Some(path),Some(key))=(cache.as_deref(),key){write_report(path,&serde_json::to_value(Cache{key,plan:plan.clone()})?)?;}
+    if let (Some(path),Some(key))=(cache.as_deref(),key){write_report(path,&serde_json::to_value(Cache::new(key,plan.clone()))?)?;}
     let mut report = serde_json::to_value(&plan)?;
     if cache.is_some(){report["cache_hit"]=serde_json::json!(cache_hit);}
     if let Some(reference) = compare {
@@ -80,7 +80,7 @@ mod tests {
         let key=cache_key(&executable,&index,&seeds,&excluded,None).unwrap();
         assert!(cached_plan(&cache,&key).is_none());
         let plan=worklist::Plan{work:vec![1,2],cycles:vec![],missing:vec![]};
-        write_report(&cache,&serde_json::to_value(Cache{key:key.clone(),plan:plan.clone()}).unwrap()).unwrap();
+        write_report(&cache,&serde_json::to_value(Cache::new(key.clone(),plan.clone())).unwrap()).unwrap();
         assert_eq!(cached_plan(&cache,&key),Some(plan));
         fs::write(&index,b"index2").unwrap();
         let changed=cache_key(&executable,&index,&seeds,&excluded,None).unwrap();
