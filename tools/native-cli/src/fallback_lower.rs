@@ -257,7 +257,7 @@ pub(crate) fn basic(insn:&Instruction) -> Option<Vec<String>> {
             "r.esp = r.esp.wrapping_add(2);","r.ebp = (r.ebp & !0xffff) | popped;"],
         "leave"=>lines!["r.esp = r.ebp;","r.ebp = m.read32(r.esp);","r.esp += 4;"],
         "cdq"=>lines!["r.edx = if r.eax & 0x80000000 != 0 { u32::MAX } else { 0 };"],
-        "fnclex"=>vec![],
+        "fnclex"=>lines!["r.x87_exception_pending = false;"],
         "pause"=>vec![],
         "xchg" if two && reg(0).is_some() && reg(1).is_some() && arg(0)?.size==arg(1)?.size && matches!(arg(0)?.size,1|2|4)=>
             lines![format!("let xchg_left = {};",v(0)?),format!("let xchg_right = {};",v(1)?),

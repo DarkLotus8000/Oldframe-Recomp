@@ -45,6 +45,21 @@ fn trace_addresses(words:&[u64])->Vec<u32>{
     result
 }
 
+#[derive(Debug,PartialEq,Eq)]
+struct GuestMemoryFault {
+    pc: u32,
+    address: u32,
+    width: usize,
+    write: bool,
+}
+
+impl std::fmt::Display for GuestMemoryFault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "guest memory {} fault at {:#x}: address {:#x}, {} bytes",
+            if self.write { "write" } else { "read" }, self.pc, self.address, self.width)
+    }
+}
+
 struct Memory {
     bytes: Vec<u8>,
     entropy: u32,
@@ -80,6 +95,7 @@ struct Memory {
     // stack scratch cannot hide or fabricate initialized-memory differences.
     dirty_baseline: Option<Vec<u8>>,
     production: bool,
+    production_pc: std::cell::Cell<u32>,
     production_heap: isize,
     production_allocations: BTreeMap<u32, u32>,
     production_free_ranges: BTreeMap<u32, u32>,
@@ -129,6 +145,7 @@ impl Memory {
             environment_variant: 0,
             dirty_baseline: None,
             production,
+            production_pc: std::cell::Cell::new(0),
             production_heap: 0,
             production_allocations: BTreeMap::new(),
             production_free_ranges: BTreeMap::new(),
@@ -148,7 +165,7 @@ impl Memory {
 
     #[inline]
     fn observe_dispatch(&self,pc:u32){
-        if self.production{return;}
+        if self.production{self.production_pc.set(pc);return;}
         DISPATCH_TRACE.with(|trace|{
             if let Some(trace)=trace.borrow_mut().as_mut(){
                 if let Some(word)=trace.all.get_mut(pc as usize/64){*word|=1u64<<(pc%64);}
@@ -237,43 +254,60 @@ impl Memory {
         true
     }
 
+    #[inline]
+    fn guest_range(&self, addr: u32, width: usize, write: bool) -> std::ops::Range<usize> {
+        let start = addr as usize;
+        if let Some(end) = start.checked_add(width).filter(|&end| end <= self.bytes.len()) {
+            return start..end;
+        }
+        self.guest_fault(addr, width, write)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn guest_fault(&self, address: u32, width: usize, write: bool) -> ! {
+        let fault = GuestMemoryFault { pc: self.production_pc.get(), address, width, write };
+        if self.production {
+            // Terminate only the translated Rust execution. Never resume the faulting guest instruction.
+            std::panic::resume_unwind(Box::new(fault));
+        }
+        panic!("{fault}");
+    }
+
     fn read8(&self, addr: u32) -> u32 {
-        self.bytes[addr as usize] as u32
+        self.bytes[self.guest_range(addr, 1, false).start] as u32
     }
     fn write8(&mut self, addr: u32, value: u32) {
-        self.bytes[addr as usize] = value as u8;
-    }
-    fn write16(&mut self, addr: u32, value: u32) {
-        self.bytes[addr as usize..addr as usize + 2].copy_from_slice(&(value as u16).to_le_bytes());
+        let range = self.guest_range(addr, 1, true);
+        self.bytes[range.start] = value as u8;
     }
     fn read16(&self, addr: u32) -> u32 {
-        u16::from_le_bytes(
-            self.bytes[addr as usize..addr as usize + 2]
-                .try_into()
-                .unwrap(),
-        ) as u32
+        u16::from_le_bytes(self.bytes[self.guest_range(addr, 2, false)].try_into().unwrap()) as u32
+    }
+    fn write16(&mut self, addr: u32, value: u32) {
+        let range = self.guest_range(addr, 2, true);
+        self.bytes[range].copy_from_slice(&(value as u16).to_le_bytes());
     }
     fn read32(&self, addr: u32) -> u32 {
-        u32::from_le_bytes(
-            self.bytes[addr as usize..addr as usize + 4]
-                .try_into()
-                .unwrap(),
-        )
+        u32::from_le_bytes(self.bytes[self.guest_range(addr, 4, false)].try_into().unwrap())
     }
     fn write32(&mut self, addr: u32, value: u32) {
-        self.bytes[addr as usize..addr as usize + 4].copy_from_slice(&value.to_le_bytes());
-    }
-    fn write64(&mut self, addr: u32, value: u64) {
-        self.bytes[addr as usize..addr as usize + 8].copy_from_slice(&value.to_le_bytes());
+        let range = self.guest_range(addr, 4, true);
+        self.bytes[range].copy_from_slice(&value.to_le_bytes());
     }
     fn read64(&self, addr: u32) -> u64 {
-        u64::from_le_bytes(self.bytes[addr as usize..addr as usize + 8].try_into().unwrap())
+        u64::from_le_bytes(self.bytes[self.guest_range(addr, 8, false)].try_into().unwrap())
+    }
+    fn write64(&mut self, addr: u32, value: u64) {
+        let range = self.guest_range(addr, 8, true);
+        self.bytes[range].copy_from_slice(&value.to_le_bytes());
     }
     fn read128(&self, addr: u32) -> u128 {
-        u128::from_le_bytes(self.bytes[addr as usize..addr as usize + 16].try_into().unwrap())
+        u128::from_le_bytes(self.bytes[self.guest_range(addr, 16, false)].try_into().unwrap())
     }
     fn write128(&mut self, addr: u32, value: u128) {
-        self.bytes[addr as usize..addr as usize + 16].copy_from_slice(&value.to_le_bytes());
+        let range = self.guest_range(addr, 16, true);
+        self.bytes[range].copy_from_slice(&value.to_le_bytes());
     }
     fn guest_memset(&mut self, stack: u32) -> Result<u32, String> {
         let destination = self.read32(stack);
@@ -1929,7 +1963,13 @@ pub fn run_production() -> Result<(), String> {
     memory.write32(COOKIE, 0xbb40e64e);
     memory.write32(COOKIE + 4, 0xdeadbeef);
     memory.write32(memory.fs_base, 0xffffffff);
-    translated::run(&mut memory, 0)?;
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| translated::run(&mut memory, 0))) {
+        Ok(result) => result?,
+        Err(payload) => match payload.downcast::<GuestMemoryFault>() {
+            Ok(fault) => return Err(fault.to_string()),
+            Err(other) => std::panic::resume_unwind(other),
+        },
+    }
     Err("translated production startup returned without a process exit".into())
 }
 
@@ -4470,6 +4510,21 @@ mod tests {
         let last = m.bytes.len() as u32 - 1;
         assert!(invoke(&mut m, 0, last, 2).is_err());
         assert!(invoke(&mut m, 1, destination, 260).is_err());
+    }
+
+    #[test]
+    fn production_memory_fault_preserves_guest_access_details() {
+        let mut m = Memory::new(true);
+        m.observe_dispatch(0x401000);
+        let last = m.bytes.len() as u32 - 1;
+        m.write8(last, 0x5a);
+        let fault = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| m.write32(last, 0))).unwrap_err();
+        assert_eq!(*fault.downcast::<GuestMemoryFault>().unwrap(),
+            GuestMemoryFault { pc: 0x401000, address: last, width: 4, write: true });
+        assert_eq!(m.read8(last), 0x5a);
+        let fault = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| m.read128(u32::MAX))).unwrap_err();
+        assert_eq!(*fault.downcast::<GuestMemoryFault>().unwrap(),
+            GuestMemoryFault { pc: 0x401000, address: u32::MAX, width: 16, write: false });
     }
 
     #[test]

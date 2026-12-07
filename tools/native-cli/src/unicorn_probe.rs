@@ -180,7 +180,8 @@ mod native {
                 if simd {
                     for (i,value) in probe_vectors::xmm_for(case,i).into_iter().enumerate() {uc.set(XMM0+i as i32,&value)?;}
                 }
-                let status=unsafe{(self.start)(uc.handle,address,end,0,1)};
+                let max_steps=if case["bounded_string"]==true{64}else{1};
+                let status=unsafe{(self.start)(uc.handle,address,end,0,max_steps)};
                 if let Some((addr,size))=access.outside {return Err(format!("reference memory access outside probe window: {addr:#x}+{size}").into());}
                 self.check(status)?;
                 if u64::from(uc.get32(EIP)?)!=end {return Err(format!("unexpected original next PC at {address:#x}").into());}

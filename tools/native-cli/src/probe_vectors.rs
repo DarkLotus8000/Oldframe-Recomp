@@ -99,6 +99,30 @@ pub(crate) fn memory_bytes(seed:usize)->[u8;MEMORY_SIZE] {
 pub(crate) fn memory_input(case:&Value,input:&Input,i:usize)->Input {
     let mut result=input.clone();
     let values=&mut result.registers;
+    if case["bounded_string"]==true{
+        let count=(i%9) as u32;
+        let backward=(i/9)%2!=0;
+        result.flags=(result.flags&!0x400)|if backward{0x400}else{0};
+        values[1]=count;
+        values[4]=MEMORY_BASE+240;
+        values[6]=MEMORY_BASE+if backward{80}else{32};
+        values[7]=MEMORY_BASE+if backward{176}else{128};
+        if case["mnemonic"]=="rep movsd" && i%5==0 {
+            values[7]=if backward{values[6]-4}else{values[6]+4};
+        }
+        if case["mnemonic"]=="repne scasb"{
+            let bytes=memory_bytes(i);
+            let start=(values[7]-MEMORY_BASE) as usize;
+            let position=|j:usize|if backward{start-j}else{start+j};
+            let needle=if count==0||i%3==0{
+                (0u16..=255).map(|n|n as u8).find(|b|(0..count as usize).all(|j|bytes[position(j)]!=*b)).unwrap()
+            }else{
+                bytes[position(if i%3==1{0}else{count as usize-1})]
+            };
+            values[0]=(values[0]&!255)|u32::from(needle);
+        }
+        return result;
+    }
     let spec=&case["memory"];
     let base=spec["base"].as_str().and_then(|v|REGISTERS.iter().position(|&reg|reg==v));
     let index=spec["index"].as_str().and_then(|v|REGISTERS.iter().position(|&reg|reg==v));

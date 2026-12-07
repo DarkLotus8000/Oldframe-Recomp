@@ -362,6 +362,11 @@ mod tests {
     }
 
     #[test]
+    fn repeated_string_execution_regression(){
+        check("strings",&["f2ae","f3ab","f3a5","ab"],72,Some((1,"memory")));
+    }
+
+    #[test]
     fn sse_float_execution_regression(){
         check("sse-float",&["f30f58c1","f30f5cc1","f30f59c1","f30f5ec1","f30f51c1","0f58c1","0f5cc1","0f59c1","0f5ec1","0f2fc1"],64,Some((0,"xmm0")));
     }

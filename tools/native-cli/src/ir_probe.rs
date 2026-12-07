@@ -28,7 +28,7 @@ pub(crate) fn gpr(name:&str)->bool {
 
 pub fn is_simd(group:&str)->bool{matches!(group,"sse"|"sse-float")}
 pub fn valid_group(group:&str)->bool {GROUPS.contains(&group)}
-pub fn has_memory(group:&str)->bool {matches!(group,"memory"|"stack")||is_simd(group)}
+pub fn has_memory(group:&str)->bool {matches!(group,"memory"|"stack"|"strings")||is_simd(group)}
 
 fn memory_operand(insn:&Instruction,simd:bool)->Option<Value> {
     let operands:Vec<_>=insn.operands.iter().filter(|arg|matches!(arg.kind,OperandKind::Memory{..})).collect();
@@ -64,6 +64,18 @@ fn hex(body:&[u8])->String {
 
 pub(crate) fn candidate(insn:&Instruction,address:u64,body:&[u8],lines:&[Value],group:&str)->Option<Value> {
     let op=insn.mnemonic.as_str();
+    if group=="strings"{
+        let canonical=match op{
+            "repne scasb"=>body==[0xf2,0xae],
+            "rep stosd"=>body==[0xf3,0xab],
+            "rep movsd"=>body==[0xf3,0xa5],
+            "stosd"=>body==[0xab],
+            _=>false,
+        };
+        if !canonical||insn.address_size!=4{return None;}
+        return Some(json!({"address":address,"bytes":hex(body),"mnemonic":op,"operands":insn.operands_text,
+            "lines":lines,"memory":{},"form":op,"bounded_string":true}));
+    }
     let simd=is_simd(group);
     let memory=has_memory(group);
     if !match group {
@@ -115,7 +127,7 @@ pub(crate) fn candidate(insn:&Instruction,address:u64,body:&[u8],lines:&[Value],
     Some(row)
 }
 
-pub const GROUPS:[&str;6]=["integer","shifts","memory","stack","sse","sse-float"];
+pub const GROUPS:[&str;7]=["integer","shifts","memory","stack","sse","sse-float","strings"];
 
 pub fn checked_manifest(image:&[u8],ir:&Path,index:&Path)->Result<Value>{
     let manifest:Value=serde_json::from_slice(&fs::read(ir.join("manifest.json"))?)?;
