@@ -183,7 +183,7 @@ mod tests {
 
     #[test]
     fn integer_execution_regression(){
-        check("integer",&["00d8","6601d8","01d8","80c0ff","83d0ff","80d4ff","18d8","6683d8ff","f6d0","f6d4","f6d8","f7d8","6639d8","6631d8","660dffff","29d8","6629d8"],80,None);
+        check("integer",&["86e0","86c4","87d8","6693","94","00d8","6601d8","01d8","80c0ff","83d0ff","80d4ff","18d8","6683d8ff","f6d0","f6d4","f6d8","f7d8","6639d8","6631d8","660dffff","29d8","6629d8"],80,None);
     }
 
     #[test]

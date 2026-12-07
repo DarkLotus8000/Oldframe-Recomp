@@ -134,7 +134,7 @@ impl Memory {
     }
 
     fn production_allocate(&mut self, size: u32, zero: bool) -> Result<u32, String> {
-        let aligned = size.checked_add(15).ok_or("guest heap size overflow")? & !15;
+        let aligned = size.max(1).checked_add(15).ok_or("guest heap size overflow")? & !15;
         let pointer = self.heap_next;
         let end = pointer.checked_add(aligned).ok_or("guest heap size overflow")?;
         if end > 0x400000 {
@@ -1220,6 +1220,9 @@ impl Memory {
         match slot {
             0xf1f0dc => {
                 let pointer = self.read32(stack);
+                if pointer == 0 {
+                    return Ok(0);
+                }
                 let index = self.production_allocations.iter()
                     .position(|(address, _)| *address == pointer)
                     .ok_or_else(|| format!("free of unknown guest allocation {pointer:#x}"))?;
@@ -1279,15 +1282,16 @@ impl Memory {
                 if module != 0 {
                     return Err("GetModuleFileNameA received a non-process module".into());
                 }
-                let capacity = self.locale_output_size(destination, size as i32, 1)?;
-                let mut filename = vec![0u8; capacity];
-                let result = unsafe { GetModuleFileNameA(0, filename.as_mut_ptr(), size) };
-                if result != 0 {
-                    let copied = if result < size { result as usize + 1 } else { result as usize };
-                    self.bytes[destination as usize..destination as usize + copied]
-                        .copy_from_slice(&filename[..copied]);
+                if size == 0 {
+                    return Ok(unsafe { GetModuleFileNameA(0, std::ptr::null_mut(), 0) });
                 }
-                Ok(result)
+                if destination == 0 {
+                    return Err("null guest GetModuleFileNameA destination".into());
+                }
+                let start = destination as usize;
+                let end = start.checked_add(size as usize).ok_or("guest filename buffer overflow")?;
+                let buffer = self.bytes.get_mut(start..end).ok_or("guest filename buffer exceeds memory")?;
+                Ok(unsafe { GetModuleFileNameA(0, buffer.as_mut_ptr(), size) })
             }
             0x10a7278 => {
                 let source = unsafe { GetCommandLineA() };
@@ -4207,6 +4211,61 @@ mod tests {
         assert_ne!(invoke(&mut m, 0x50030, &[fls]), 0);
         assert!(m.production_tls_indices.is_empty());
         assert!(m.production_fls_indices.is_empty());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn production_module_filename_matches_host_api() {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetModuleFileNameA(module: isize, filename: *mut u8, size: u32) -> u32;
+            fn GetLastError() -> u32;
+        }
+        let mut m = Memory::new(true);
+        let stack = INITIAL_STACK;
+        let destination = 0x22000u32;
+        let invoke = |m: &mut Memory, module, address, size| {
+            m.write32(stack, module);
+            m.write32(stack + 4, address);
+            m.write32(stack + 8, size);
+            m.production_import(0x10a72dc, stack, 0)
+        };
+        for size in [1u32, 4, 260, 32768] {
+            let mut reference = vec![0xcc; size as usize];
+            let expected = unsafe { GetModuleFileNameA(0, reference.as_mut_ptr(), size) };
+            let error = unsafe { GetLastError() };
+            let start = destination as usize;
+            m.bytes[start..start + size as usize + 1].fill(0xcc);
+            assert_eq!(invoke(&mut m, 0, destination, size).unwrap(), expected);
+            if expected == size {
+                assert_eq!(unsafe { GetLastError() }, error);
+            }
+            assert_eq!(&m.bytes[start..start + size as usize], reference.as_slice());
+            assert_eq!(m.read8(destination + size), 0xcc);
+        }
+        assert_eq!(invoke(&mut m, 0, 0, 0).unwrap(), 0);
+        assert!(invoke(&mut m, 0, 0, 1).is_err());
+        assert!(invoke(&mut m, 0, destination, u32::MAX).is_err());
+        let last = m.bytes.len() as u32 - 1;
+        assert!(invoke(&mut m, 0, last, 2).is_err());
+        assert!(invoke(&mut m, 1, destination, 260).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn production_free_null_and_zero_size_allocations() {
+        let mut m = Memory::new(true);
+        let first = m.production_allocate(0, true).unwrap();
+        let second = m.production_allocate(0, true).unwrap();
+        assert_ne!(first, second);
+        let stack = INITIAL_STACK;
+        m.write32(stack, 0);
+        assert_eq!(m.production_import(0xf1f0dc, stack, 0).unwrap(), 0);
+        assert_eq!(m.production_allocations.len(), 2);
+        m.write32(stack, first);
+        assert_eq!(m.production_import(0xf1f0dc, stack, 0).unwrap(), 0);
+        assert!(m.production_import(0xf1f0dc, stack, 0).is_err());
+        assert_eq!(m.production_allocations, vec![(second, 16)]);
     }
 
     #[cfg(windows)]
