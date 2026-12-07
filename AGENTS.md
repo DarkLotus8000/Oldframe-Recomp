@@ -65,3 +65,5 @@ Only replace `target/ida-analysis.json` after exact comparison passes. The nativ
 ## Git
 
 User handles staging, commits and pushes. Leave changes unstaged at usage limits; autonomy, continuing while AFK and milestone completion do not authorize Git writes. Do not stage, commit, branch, create worktrees or push unless the user explicitly requests that Git action. Never reset/rewrite history or overwrite unrelated work. Keep proprietary inputs, extracted assets, generated translations, databases and local logs out of Git.
+
+LLVM object compilation uses per-object receipts with checked artifact hashes and symbol metadata. Interrupted compilation can resume without a completed object manifest; complete Remill frontier reuse also checks the candidate inventory digest.

@@ -79,6 +79,7 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
     }
     if !reused {
         report["elapsed_seconds"]=json!((started.elapsed().as_secs_f64()*1000.0).round()/1000.0);
+        report["inventory_sha256"]=json!(remill_frontier::inventory_digest(&report));
         write_report(&manifest,&report)?;
     } else {
         report["reused_failures"]=json!(0);

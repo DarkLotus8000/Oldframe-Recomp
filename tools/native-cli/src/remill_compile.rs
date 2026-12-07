@@ -111,34 +111,47 @@ fn compile_one(row: &Value, evidence: Option<&Value>, directory: &Path, output: 
     let key = key(json!([tool_key,digest,row["start"],row["end"]]));
     let relative = Path::new(&key[..2]).join(format!("{key}.obj"));
     let destination = output.join(&relative);
-    if let Some(previous) = cached.get(&key) {
-        if destination.is_file() && file_digest(&destination).ok().as_deref() == previous["object_sha256"].as_str() {
+    let receipt_path=destination.with_extension("receipt.json");
+    let receipt=crate::remill_frontier::read_receipt(&receipt_path,&key);
+    if let Some(previous)=receipt.as_ref().map(|row|&row["object"]).or_else(||cached.get(&key)){
+        if destination.is_file() && file_digest(&destination).ok().as_deref() == previous["object_sha256"].as_str() &&
+            previous["object"]==relative.to_string_lossy().as_ref() &&
+            previous["cache_key"]==key && previous["object_format"]=="COFF-x86" &&
+            previous["defined_symbols"].is_array() && previous["undefined_symbols"].is_array() {
+            if receipt.is_none(){crate::remill_frontier::write_receipt(&receipt_path,json!({"key":key,"object":previous}))?;}
             result.as_object_mut().unwrap().extend(previous.as_object().ok_or("invalid cached object")?.clone());
             return status(result,"reused");
         }
     }
     fs::create_dir_all(destination.parent().unwrap()).map_err(|e| e.to_string())?;
+    let temporary=destination.with_extension(format!("{}.tmp.obj",std::process::id()));
+    if temporary.exists(){fs::remove_file(&temporary).map_err(|e|e.to_string())?;}
     let compiled = (|| -> Result<(Vec<u8>,Vec<String>,Vec<String>)> {
-        let (success,stdout,stderr) = execute(Command::new(llc).args(["-O2","-filetype=obj"]).arg(&path).arg("-o").arg(&destination))
+        let (success,stdout,stderr) = execute(Command::new(llc).args(["-O2","-filetype=obj"]).arg(&path).arg("-o").arg(&temporary))
             .map_err(|e| e.to_string())?;
-        if !success || !destination.is_file() || fs::metadata(&destination).map_err(|e| e.to_string())?.len() == 0 {
+        if !success || !temporary.is_file() || fs::metadata(&temporary).map_err(|e| e.to_string())?.len() == 0 {
             let error = tail(&stdout,&stderr);
             return Err(if error.is_empty() {"no object output".into()} else {error});
         }
-        let body = fs::read(&destination).map_err(|e| e.to_string())?;
-        let defined = external_symbols(nm,&destination,"defined")?;
-        let undefined = external_symbols(nm,&destination,"undefined")?;
+        let body = fs::read(&temporary).map_err(|e| e.to_string())?;
+        if object_format(&body)!="COFF-x86"{return Err("unexpected compiled object architecture".into());}
+        let defined = external_symbols(nm,&temporary,"defined")?;
+        let undefined = external_symbols(nm,&temporary,"undefined")?;
         Ok((body,defined,undefined))
     })();
     match compiled {
         Ok((body,defined,undefined)) => {
+            if destination.exists(){fs::remove_file(&destination).map_err(|e|e.to_string())?;}
+            fs::rename(&temporary,&destination).map_err(|e|e.to_string())?;
             result.as_object_mut().unwrap().extend(json!({"status":"compiled","cache_key":key,
                 "object":relative.to_string_lossy(),"object_sha256":format!("{:x}",Sha256::digest(&body)),
                 "object_format":object_format(&body),"object_bytes":body.len(),"defined_symbols":defined,"undefined_symbols":undefined})
                 .as_object().unwrap().clone());
+            let object:Map<_,_>=OBJECT_FIELDS.iter().map(|&field|(field.to_owned(),result[field].clone())).collect();
+            crate::remill_frontier::write_receipt(&receipt_path,json!({"key":key,"object":object}))?;
         }
         Err(error) => {
-            let _ = fs::remove_file(destination);
+            let _ = fs::remove_file(temporary);
             result["status"] = json!("compile_or_symbol_error");
             result["error"] = json!(error);
         }
@@ -196,16 +209,32 @@ pub fn compile(manifest: &Value, audit: &Value, directory: &Path, output: &Path,
     let total = entries.len();
     let selected = &entries[..if limit == 0 {total} else {total.min(limit)}];
     let cursor = AtomicUsize::new(0);
+    let completed=AtomicUsize::new(0);
+    let reused=AtomicUsize::new(0);
+    let failed=AtomicUsize::new(0);
+    let start=std::time::Instant::now();
+    eprintln!("LLVM objects: {} selected (resumable)",selected.len());
     let mut rows = thread::scope(|scope| {
         let mut handles = Vec::new();
         for _ in 0..workers.max(1).min(selected.len().max(1)) {
-            let (cursor,evidence,tool_key,objects) = (&cursor,&evidence,&tool_key,&objects);
+            let (cursor,evidence,tool_key,objects,completed,reused,failed) = (&cursor,&evidence,&tool_key,&objects,&completed,&reused,&failed);
             handles.push(scope.spawn(move || -> Result<Vec<(usize,Value)>> {
                 let mut rows = Vec::new();
                 loop {
                     let i = cursor.fetch_add(1,Ordering::Relaxed);
                     let Some(row) = selected.get(i) else {break;};
-                    rows.push((i,compile_one(row,evidence.get(&evidence_key(row)).copied(),directory,output,llc,nm,tool_key,objects)?));
+                    let row=compile_one(row,evidence.get(&evidence_key(row)).copied(),directory,output,llc,nm,tool_key,objects)?;
+                    match row["status"].as_str(){
+                        Some("reused")=>{reused.fetch_add(1,Ordering::Relaxed);}
+                        Some("compiled")=>{}
+                        _=>{failed.fetch_add(1,Ordering::Relaxed);}
+                    }
+                    let done=completed.fetch_add(1,Ordering::Relaxed)+1;
+                    if done%256==0||done==selected.len(){
+                        eprintln!("LLVM objects: {done}/{} | reused {}, unavailable {} | {:.1}s elapsed",
+                            selected.len(),reused.load(Ordering::Relaxed),failed.load(Ordering::Relaxed),start.elapsed().as_secs_f64());
+                    }
+                    rows.push((i,row));
                 }
                 Ok(rows)
             }));

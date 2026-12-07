@@ -145,14 +145,14 @@ pub fn artifact_matches(path:&Path,row:&Value)->bool{
 }
 
 // A receipt is published only after the bitcode is complete and its digest is known.
-fn read_receipt(path:&Path,key:&str)->Option<Value>{
+pub(crate) fn read_receipt(path:&Path,key:&str)->Option<Value>{
     let row:Value=serde_json::from_slice(&fs::read(path).ok()?).ok()?;
     let payload=&row["payload"];
     if payload["key"]!=key||row["sha256"]!=hex(&Sha256::digest(serde_json::to_vec(payload).ok()?)){return None;}
     Some(payload.clone())
 }
 
-fn write_receipt(path:&Path,payload:Value)->Result<()>{
+pub(crate) fn write_receipt(path:&Path,payload:Value)->Result<()>{
     let digest=hex(&Sha256::digest(serde_json::to_vec(&payload).map_err(|e|e.to_string())?));
     let bytes=serde_json::to_vec(&json!({"payload":payload,"sha256":digest})).map_err(|e|e.to_string())?;
     fs::create_dir_all(path.parent().ok_or("missing receipt directory")?).map_err(|e|e.to_string())?;
@@ -345,9 +345,17 @@ pub fn selection_key(index:&[u8],cache:&[u8],report:&Value,image:&[u8],tool:&[u8
     format!("{:x}",hash.finalize())
 }
 
+pub fn inventory_digest(report:&Value)->String{
+    hex(&Sha256::digest(serde_json::to_vec(&json!([report["selection_key"],report["eligible_block_ranges"],
+        report["selected_blocks"],report["selected_outside_instructions"],report["excluded_block_ranges"],
+        report["blocks"],report["outside_instructions"],report["excluded_ranges"]])).unwrap()))
+}
+
 pub fn reusable(previous:&Value,key:&str,output:&Path) -> bool {
-    previous["selection_key"] == key && ["blocks","outside_instructions"].iter().all(|field|
-        previous[*field].as_array().is_some_and(|rows| rows.iter().all(|row|
+    previous["selection_key"] == key && previous["inventory_sha256"]==inventory_digest(previous) &&
+        previous["excluded_ranges"].as_array().is_some_and(|rows|previous["excluded_block_ranges"]==rows.len()) &&
+        [("blocks","selected_blocks"),("outside_instructions","selected_outside_instructions")].iter().all(|(field,count)|
+        previous[*field].as_array().is_some_and(|rows| previous[*count]==rows.len() && rows.iter().all(|row|
             matches!(row["status"].as_str(),Some("generated"|"reused")) && row["artifact_sha256"].is_string() && row["bitcode"].as_str().is_some_and(|p| artifact_matches(&output.join(p),row)))))
 }
 
@@ -385,7 +393,7 @@ pub fn report(image:&[u8],index:&Index,cache:&Value,coverage:&Value,remill:&Path
 
 pub fn comparable(mut report:Value) -> Result<Value> {
     let map = report.as_object_mut().ok_or("invalid frontier report")?;
-    for field in ["selection_key","elapsed_seconds","generated_blocks","reused_blocks",
+    for field in ["inventory_sha256","selection_key","elapsed_seconds","generated_blocks","reused_blocks",
         "generated_outside_instructions","reused_outside_instructions","reused_failures"] {map.remove(field);}
     for field in ["blocks","outside_instructions"] {
         for row in report[field].as_array_mut().ok_or("missing frontier rows")? {
