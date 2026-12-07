@@ -129,3 +129,7 @@ path = "src/bin/startup_discovery.rs"
 [[bin]]
 name = "oldframe-startup-verification"
 path = "src/bin/startup_verification.rs"
+
+[[bin]]
+name = "oldframe-startup-emit"
+path = "src/bin/startup_emit.rs"

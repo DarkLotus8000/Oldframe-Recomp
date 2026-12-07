@@ -111,6 +111,10 @@ impl<'a> FileMappings<'a> {
         Ok(Self { pe })
     }
 
+    pub(crate) fn headers(&self) -> &'a [u8] {
+        &self.pe.data[..self.pe.headers.min(self.pe.data.len())]
+    }
+
     pub(crate) fn sections(&self) -> Result<Vec<FileSection<'a>>> {
         let header = self.pe.optional - 24;
         let table = self.pe.optional + usize::from(word(self.pe.data,header + 20)?);

@@ -1,0 +1,289 @@
+//! Emit the complete bounded startup dispatcher from decoded original instructions.
+use crate::{executable_gaps::Decoder,pe::FileMappings,semantic::{self,Instruction,OperandKind}};
+use serde::Deserialize;
+use sha2::{Digest,Sha256};
+use std::{collections::{BTreeMap,BTreeSet},fmt::Write,fs,path::Path};
+
+type Result<T>=std::result::Result<T,String>;
+type Files=BTreeMap<String,Vec<u8>>;
+const GENERATED:&str="// Generated locally by lift.py; do not edit.";
+const COMPLETE:&str="m.stack = r.esp; m.frame = r.ebp; m.eax = r.eax; m.ecx = r.ecx; m.esi = r.esi; return Ok(());";
+
+#[derive(Deserialize)]
+pub struct Config{
+    executable_sha256:String,
+    addresses:BTreeSet<u64>,
+    entry:u64,
+    budget:usize,
+    imports:BTreeMap<u64,usize>,
+    fixture_imports:BTreeMap<u64,usize>,
+    cdecl:BTreeSet<u64>,
+    production_roots:BTreeSet<u64>,
+    indirect_targets:BTreeMap<u64,Vec<u64>>,
+    indirect_imports:BTreeMap<u64,u64>,
+    indirect_expected:BTreeMap<u64,u64>,
+    indirect_variants:BTreeMap<u64,Vec<(u64,u64)>>,
+    u64_div:BTreeSet<u64>,
+    x87_i64:BTreeSet<u64>,
+}
+
+impl Config{
+    fn host_import(&self,target:u64)->bool{
+        self.imports.contains_key(&target)&&!self.production_roots.contains(&target)
+    }
+
+    fn cleanup(&self,target:u64)->Result<usize>{
+        let argc=self.imports.get(&target).or_else(||self.fixture_imports.get(&target))
+            .ok_or_else(||format!("unknown startup import {target:#x}"))?;
+        Ok(if self.cdecl.contains(&target){4}else{(argc+1)*4})
+    }
+}
+
+fn condition(op:&str)->Option<&'static str>{
+    Some(match op{
+        "ja"=>"!r.carry && !r.zero","jae"=>"!r.carry","jb"=>"r.carry","jbe"=>"r.carry || r.zero",
+        "je"=>"r.zero","jne"=>"!r.zero","jge"=>"r.sign == r.overflow","jg"=>"!r.zero && r.sign == r.overflow",
+        "jl"=>"r.sign != r.overflow","jle"=>"r.zero || r.sign != r.overflow","jns"=>"!r.sign","js"=>"r.sign",
+        "jnp"=>"!r.parity","jp"=>"r.parity",_=>return None,
+    })
+}
+
+macro_rules! lines{
+    ($($line:expr),* $(,)?)=>{vec![$($line.to_string()),*]};
+}
+
+fn push_return(following:u64)->Vec<String>{
+    lines!["r.esp -= 4;",format!("m.write32(r.esp, {following:#x});")]
+}
+
+fn import_call(slot:u64,following:u64,cleanup:usize)->Vec<String>{
+    let mut body=push_return(following);
+    body.extend(lines![format!("r.eax = m.import({slot:#x}, r.esp + 4, r.ecx)?;"),
+        format!("r.esp += {cleanup};"),format!("pc = {following:#x};")]);
+    body
+}
+
+fn lower(config:&Config,pc:u64,insn:&Instruction)->Result<Vec<String>>{
+    let following=pc+insn.size as u64;
+    let op=insn.mnemonic.as_str();
+    let arg=insn.operands.first();
+    let immediate=arg.and_then(|arg|match arg.kind{OperandKind::Immediate(v)=>Some(v as u64),_=>None});
+    let register=arg.is_some_and(|arg|matches!(arg.kind,OperandKind::Register(_)));
+    let operand=||arg.and_then(semantic::value).ok_or_else(||format!("unsupported target operand at {pc:#x}"));
+    let indirect_slot=||config.indirect_imports.get(&pc).copied().ok_or_else(||format!("missing indirect import at {pc:#x}"));
+    let body=match op{
+        "call"=>{
+            if let Some(target)=immediate{
+                if target==0xf187a1{
+                    lines!["let input = f64::from_bits(r.xmm0 as u64);","let output = input.sin().to_bits();",
+                        "r.xmm0 = (r.xmm0 & (!0u128 << 64)) | u128::from(output);",format!("pc = {following:#x};")]
+                }else if config.u64_div.contains(&target){
+                    lines!["let dividend = m.read64(r.esp);","let divisor = m.read64(r.esp + 8);",
+                        format!("if divisor == 0 {{ return Err(\"x86 divide by zero at {pc:#x}\".into()); }}"),
+                        "let quotient = dividend / divisor;","r.eax = quotient as u32;","r.edx = (quotient >> 32) as u32;",
+                        "r.esp += 16;",format!("pc = {following:#x};")]
+                }else if config.x87_i64.contains(&target){
+                    lines![format!("if !r.x87_st0.is_finite() || r.x87_st0 < i64::MIN as f64 || r.x87_st0 >= (i64::MAX as f64 + 1.0) {{ return Err(\"unsupported _ftol2 input at {pc:#x}\".into()); }}"),
+                        "let value = r.x87_st0.trunc() as i64 as u64;","r.eax = value as u32;","r.edx = (value >> 32) as u32;",
+                        "r.x87_st0 = r.x87_st1;","r.x87_st1 = 0.0;",format!("pc = {following:#x};")]
+                }else if config.host_import(target){import_call(target,following,config.cleanup(target)?)}
+                else{
+                    let mut body=push_return(following);
+                    body.push(format!("pc = {target:#x};"));
+                    body
+                }
+            }else if let Some(OperandKind::Memory{disp,..})=arg.map(|arg|&arg.kind).filter(|kind|
+                matches!(kind,OperandKind::Memory{base,index,segment,disp,..} if base.is_empty()&&index.is_empty()&&segment.is_empty()&&config.imports.contains_key(&(*disp as u64)))){
+                let slot=*disp as u64;
+                import_call(slot,following,config.cleanup(slot)?)
+            }else if let Some(targets)=config.indirect_targets.get(&pc){
+                let mut body=lines![format!("let target = {};",operand()?)];
+                body.extend(push_return(following));
+                body.push("match target {".into());
+                for &target in targets{
+                    body.push(if config.host_import(target){
+                        format!("{target:#x} => {{ r.eax = m.import(target, r.esp + 4, r.ecx)?; r.esp += {}; pc = {following:#x}; }},",config.cleanup(target)?)
+                    }else{format!("{target:#x} => {{ pc = target; }},")});
+                }
+                body.extend(lines!["_ if target == stop => return Ok(Dispatch::Complete),",
+                    format!("_ => return Err(format!(\"unresolved indirect call at {pc:#x}: target {{target:#x}}\")),"),
+                    "}"]);
+                body
+            }else{
+                let slot=if let Some(OperandKind::Memory{disp,..})=arg.map(|arg|&arg.kind){*disp as u64}else{indirect_slot()?};
+                if let Some(variants)=config.indirect_variants.get(&pc).filter(|v|register&&!v.is_empty()){
+                    let mut body=lines![format!("let target = {};",operand()?)];
+                    body.extend(push_return(following));
+                    body.push("match target {".into());
+                    for &(expected,variant_slot) in variants{
+                        body.push(format!("{expected:#x} => {{ r.eax = m.import({variant_slot:#x}, r.esp + 4, r.ecx)?; r.esp += {}; pc = {following:#x}; }},",config.cleanup(variant_slot)?));
+                    }
+                    body.extend(lines![format!("_ => return Err(format!(\"unresolved indirect call at {pc:#x}: target {{target:#x}}\")),"),"}"]);
+                    body
+                }else{
+                    let mut body=Vec::new();
+                    if register{
+                        let expected=config.indirect_expected.get(&pc).copied().unwrap_or(slot);
+                        body.push(format!("if {} != {expected:#x} {{ return Err(format!(\"unresolved indirect call at {pc:#x}\")); }}",operand()?));
+                    }
+                    // This matches the legacy register-call path's explicit stdcall contract.
+                    let argc=config.imports.get(&slot).ok_or("missing register import contract")?;
+                    body.extend(import_call(slot,following,(argc+1)*4));
+                    body
+                }
+            }
+        }
+        "ret"=>lines!["pc = m.read32(r.esp);",format!("r.esp += {};",4+immediate.unwrap_or_default())],
+        "jmp"=>{
+            let mut body=Vec::new();
+            let target=if let Some(target)=immediate{target}else{
+                let target=indirect_slot()?;
+                let expected=config.indirect_expected.get(&pc).copied().unwrap_or(target);
+                body.push(format!("if {} != {expected:#x} {{ return Err(format!(\"unresolved indirect jump at {pc:#x}\")); }}",operand()?));
+                target
+            };
+            if config.host_import(target){
+                body.extend(lines![format!("r.eax = m.import({target:#x}, r.esp + 4, r.ecx)?;"),
+                    "pc = m.read32(r.esp);",format!("r.esp += {};",config.cleanup(target)?)]);
+            }else{body.push(format!("pc = {target:#x};"));}
+            body
+        }
+        _=>{
+            if let Some(condition)=condition(op){
+                let target=immediate.ok_or("conditional branch lacks immediate target")?;
+                lines![format!("pc = if {condition} {{ {target:#x} }} else {{ {following:#x} }};")]
+            }else{
+                let mut body=semantic::translate(insn,pc).ok_or_else(||format!("unsupported instruction {op} at {pc:#x}"))?;
+                body.push(format!("pc = {following:#x};"));
+                body
+            }
+        }
+    };
+    Ok(body)
+}
+
+fn finish(lines:Vec<String>)->Vec<u8>{(lines.join("\n")+"\n").into_bytes()}
+
+pub fn render(image:&[u8],config:&Config)->Result<Files>{
+    if format!("{:x}",Sha256::digest(image))!=config.executable_sha256{return Err("emission configuration belongs to a different executable".into());}
+    let mapped=FileMappings::new(image)?;
+    let mut decoder=Decoder::with_details()?;
+    let mut buckets=BTreeMap::<u64,Vec<u64>>::new();
+    for &pc in &config.addresses{buckets.entry(pc>>14).or_default().push(pc);}
+    let mut files=Files::new();
+    let mut main=lines![GENERATED,"use super::Memory;","use crate::guest::CpuState as Registers;"];
+    for bucket in buckets.keys(){main.push(format!("#[path = \"startup_lifted/chunk_{bucket:06x}.rs\"] mod chunk_{bucket:06x};"));}
+    main.extend(lines!["// Bounded startup x87 model: only the verified ST0/ST1 operations are admitted;",
+        "// discovery must reject any instruction requiring a deeper or fuller x87 stack.",
+        "enum Dispatch { Miss, Continue, Complete }",
+        format!("pub(super) fn run(m: &mut Memory, stop: u32) -> Result<(), String> {{ run_from(m, {:#x}, stop) }}",config.entry),
+        "pub(super) fn run_from(m: &mut Memory, start: u32, stop: u32) -> Result<(), String> {",
+        "let mut r = Registers { esp: 0x20000, ..Default::default() };","let mut pc = start;",
+        format!("for _ in 0..{} {{",config.budget),
+        "if pc == 0x401140 && m.dirty_baseline.as_ref().is_some_and(Vec::is_empty) { m.dirty_baseline = Some(m.bytes.clone()); }",
+        format!("if pc == stop {{ {COMPLETE} }}")]);
+    for &target in &config.production_roots{
+        if config.imports.contains_key(&target)||config.fixture_imports.contains_key(&target){
+            main.push(format!("if !m.production && pc == {target:#x} {{ r.eax = m.import(pc, r.esp + 4, r.ecx)?; pc = m.read32(r.esp); r.esp += {}; continue; }}",config.cleanup(target)?));
+        }
+    }
+    main.push("let dispatch = match pc >> 14 {".into());
+    for (bucket,addresses) in buckets{
+        main.push(format!("{bucket:#x} => chunk_{bucket:06x}::execute(&mut r, m, &mut pc, stop),"));
+        let mut body=lines![GENERATED,"use super::{Dispatch, Memory, Registers};","#[allow(unused_variables)]",
+            "pub(super) fn execute(r: &mut Registers, m: &mut Memory, next_pc: &mut u32, stop: u32) -> Result<Dispatch, String> {",
+            "let mut pc = *next_pc;","match pc {"];
+        for pc in addresses{
+            let insn=decoder.decode_detail(mapped.address_bytes(pc),pc)?.ok_or_else(||format!("cannot decode startup address {pc:#x}"))?;
+            body.push(format!("{pc:#x} => {{ // {} {}",insn.mnemonic,insn.operands_text));
+            body.extend(lower(config,pc,&insn)?);
+            body.push("},".into());
+        }
+        body.extend(lines!["_ => return Ok(Dispatch::Miss),","}","*next_pc = pc;","Ok(Dispatch::Continue)","}"]);
+        files.insert(format!("startup_lifted/chunk_{bucket:06x}.rs"),finish(body));
+    }
+    main.extend(lines!["_ => Ok(Dispatch::Miss),"," }?;","match dispatch {","Dispatch::Continue => {},",
+        format!("Dispatch::Complete => {{ {COMPLETE} }},"),
+        "Dispatch::Miss => return Err(format!(\"unresolved startup address {pc:#x}\")),","}",
+        "} Err(format!(\"startup execution budget exceeded at {pc:#x}\"))","}"]);
+    let mut header=String::from("pub(super) const PE_HEADERS: &[u8] = &[");
+    for (i,b) in mapped.headers().iter().enumerate(){if i!=0{header.push(',');}write!(header,"{b}").unwrap();}
+    header.push_str("];");
+    main.push(header);
+    main.push(format!("pub(super) const IMPORT_SLOTS: &[u32] = &[{}];",config.imports.keys().map(|slot|format!("{slot:#x}")).collect::<Vec<_>>().join(",")));
+    main.extend(lines!["pub(super) const IMAGE_DATA: &[u8] = include_bytes!(\"startup_data.bin\");",
+        "pub(super) const DATA_RANGES: &[(u32, usize, usize)] = &["]);
+    let mut data=Vec::new();
+    for section in mapped.sections()?{
+        if section.executable||section.size==0{continue;}
+        if section.body.len()!=section.size{return Err(format!("truncated startup data section at {:#x}",section.start));}
+        main.push(format!("({:#x}, {}, {}),",section.start,data.len(),section.size));
+        data.extend_from_slice(section.body);
+    }
+    main.push("];".into());
+    files.insert("startup_lifted.rs".into(),finish(main));
+    files.insert("startup_data.bin".into(),data);
+    Ok(files)
+}
+
+pub fn write_files(output:&Path,files:&Files)->std::io::Result<usize>{
+    let mut changed=0;
+    for (name,data) in files{
+        let path=output.join(name);
+        if fs::read(&path).ok().as_deref()==Some(data.as_slice()){continue;}
+        fs::create_dir_all(path.parent().unwrap())?;
+        fs::write(path,data)?;
+        changed+=1;
+    }
+    let chunks=output.join("startup_lifted");
+    if chunks.is_dir(){
+        for entry in fs::read_dir(chunks)?{
+            let entry=entry?;
+            let name=entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with("chunk_")&&name.ends_with(".rs")&&!files.contains_key(&format!("startup_lifted/{name}")){
+                fs::remove_file(entry.path())?;
+            }
+        }
+    }
+    Ok(changed)
+}
+
+pub fn compare_files(reference:&Path,files:&Files)->Result<()>{
+    for (name,data) in files{
+        let original=fs::read(reference.join(name)).map_err(|e|format!("{name}: {e}"))?;
+        if original.as_slice()!=data.as_slice(){
+            let offset=original.iter().zip(data).position(|(a,b)|a!=b).unwrap_or(original.len().min(data.len()));
+            let line=original[..offset].iter().filter(|&&b|b==b'\n').count()+1;
+            return Err(format!("startup emission mismatch: {name}, byte {offset}, line {line}"));
+        }
+    }
+    for entry in fs::read_dir(reference.join("startup_lifted")).map_err(|e|e.to_string())?{
+        let name=entry.map_err(|e|e.to_string())?.file_name().to_string_lossy().into_owned();
+        if name.starts_with("chunk_")&&name.ends_with(".rs")&&!files.contains_key(&format!("startup_lifted/{name}")){
+            return Err(format!("missing generated chunk: {name}"));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]
+    fn exact_fixture_import_and_native_chunk_rendering(){
+        let mut image=crate::pe::tests::fixture();
+        image[0x200..0x206].copy_from_slice(&[0xe8,0xfb,0x0f,0,0,0xc3]);
+        image[0x19c..0x1a0].copy_from_slice(&0x20000000u32.to_le_bytes());
+        let config:Config=serde_json::from_value(serde_json::json!({"executable_sha256":format!("{:x}",Sha256::digest(&image)),
+            "addresses":[0x401000,0x401005],"entry":0x401000,"budget":100,"imports":{"4202496":2},
+            "fixture_imports":{"4202752":0},"cdecl":[4202496],"production_roots":[4202752],
+            "indirect_targets":{},"indirect_imports":{},"indirect_expected":{},"indirect_variants":{},
+            "u64_div":[],"x87_i64":[]})).unwrap();
+        let files=render(&image,&config).unwrap();
+        let main=std::str::from_utf8(&files["startup_lifted.rs"]).unwrap();
+        assert!(main.contains("if !m.production && pc == 0x402100"));
+        let chunk=std::str::from_utf8(&files["startup_lifted/chunk_000100.rs"]).unwrap();
+        assert!(chunk.contains("r.eax = m.import(0x402000, r.esp + 4, r.ecx)?;\nr.esp += 4;"));
+        assert!(files["startup_data.bin"].is_empty());
+    }
+}

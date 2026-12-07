@@ -194,7 +194,7 @@ pub fn discover(image:&[u8],config:&Config)->Result<Value>{
                     (matches!(op,"call"|"jmp")&&config.indirect_imports.contains(&pc)&&
                         matches!(insn.operands.first().map(|o|&o.kind),Some(OperandKind::Register(_)))){
                 }else if let Some(targets)=config.indirect_targets.get(&pc).filter(|_|op=="call"){
-                    pending.extend(targets.iter().filter(|target|!config.imports.contains(target)));
+                    pending.extend(targets.iter().copied().filter(|target|!config.imports.contains(target)));
                 }else{return Err(format!("unresolved {op} at {pc:#x}: {}",insn.operands_text));}
                 if op!="jmp"&&!(op=="call"&&automatic.contains(&pc)&&!automatic.contains(&following)){pending.push(following);}
             }else{

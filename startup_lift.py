@@ -1473,6 +1473,23 @@ def generate_startup(image, report=None, analysis_index_path=None, analysis_expa
         failures = report.get('automatic_scan_errors', ())
         ranking = native_unsupported_ranking(executable_path, analysis_index_path, failures)
         report['analysis_index']['unsupported_ranking'] = ranking
+    emission = os.environ.get('OLDFRAME_EXPORT_EMISSION')
+    if emission:
+        config = {
+            'executable_sha256': hashlib.sha256(image).hexdigest(),
+            'addresses': sorted(code), 'entry': ENTRY,
+            'budget': TRANSLATED_STARTUP_EXECUTION_BUDGET,
+            'imports': {address: contract[1] for address, contract in IMPORTS.items()},
+            'fixture_imports': {address: contract[1] for address, contract in FIXTURE_IMPORTS.items()},
+            'cdecl': sorted(CDECL_IMPORTS), 'production_roots': sorted(PRODUCTION_ONLY_ROOTS),
+            'indirect_targets': indirect_targets, 'indirect_imports': INDIRECT_IMPORTS,
+            'indirect_expected': INDIRECT_IMPORT_TARGETS,
+            'indirect_variants': {pc: list(variants.items()) for pc, variants in INDIRECT_IMPORT_VARIANTS.items()},
+            'u64_div': sorted(U64_DIV_BOUNDARIES), 'x87_i64': sorted(X87_I64_BOUNDARIES),
+        }
+        path = Path(emission)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(config, indent=2) + '\n', encoding='utf-8')
     used = {'esp'}
     for insn in code.values():
         reads, writes = insn.regs_access()

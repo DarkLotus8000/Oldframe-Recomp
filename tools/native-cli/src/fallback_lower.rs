@@ -35,7 +35,7 @@ fn register(name:&str) -> Option<(&'static str,u8)> {
     })
 }
 
-fn value(operand:&Operand) -> Option<String> {
+pub(crate) fn value(operand:&Operand) -> Option<String> {
     match &operand.kind {
         OperandKind::Immediate(v)=>Some(format!("{:#x}",*v as u32)),
         OperandKind::Register(name)=>{
