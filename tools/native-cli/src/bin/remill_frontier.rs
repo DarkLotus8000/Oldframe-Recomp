@@ -48,11 +48,13 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
     if !oldframe_tools::bulk_translation::cache_current(&full_index,&cache){
         return Err("stale semantic cache; run oldframe-bulk-translation before frontier selection".into());
     }
+    eprintln!("Remill: checking installed toolchain and semantic cache");
     let tool=remill_frontier::toolchain_digest(&remill)?;
     let key=remill_frontier::selection_key(&index_bytes,&cache_bytes,&coverage,&image,&tool,limit);
     let manifest=manifest.unwrap_or_else(|| output.join("manifest.json"));
     let previous:Value=fs::read(&manifest).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-    let reused=remill_frontier::reusable(&previous,&key,&output);
+    let reused=!retry_failed&&remill_frontier::reusable(&previous,&key,&output);
+    if reused{eprintln!("Remill: reused complete content-checked frontier");}else{eprintln!("Remill: selecting candidate ranges");}
     let mut report=if reused {previous} else {
         remill_frontier::report(&image,&index,&cache,&coverage,&remill,&output,&tool,&key,limit,workers,&previous,retry_failed)?
     };

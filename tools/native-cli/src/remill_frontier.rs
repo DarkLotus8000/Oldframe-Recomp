@@ -144,7 +144,26 @@ pub fn artifact_matches(path:&Path,row:&Value)->bool{
     artifact_digest(path).is_some_and(|digest|row["artifact_sha256"].as_str().is_some_and(|expected|expected==digest))
 }
 
-fn lift_one(remill:&Path,output:&Path,tool_digest:&[u8],candidate:&Candidate<'_>,known:&BTreeMap<String,String>,failures:&BTreeMap<String,String>) -> Result<Value> {
+// A receipt is published only after the bitcode is complete and its digest is known.
+fn read_receipt(path:&Path,key:&str)->Option<Value>{
+    let row:Value=serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+    let payload=&row["payload"];
+    if payload["key"]!=key||row["sha256"]!=hex(&Sha256::digest(serde_json::to_vec(payload).ok()?)){return None;}
+    Some(payload.clone())
+}
+
+fn write_receipt(path:&Path,payload:Value)->Result<()>{
+    let digest=hex(&Sha256::digest(serde_json::to_vec(&payload).map_err(|e|e.to_string())?));
+    let bytes=serde_json::to_vec(&json!({"payload":payload,"sha256":digest})).map_err(|e|e.to_string())?;
+    fs::create_dir_all(path.parent().ok_or("missing receipt directory")?).map_err(|e|e.to_string())?;
+    let temporary=path.with_extension(format!("{}.receipt.tmp",std::process::id()));
+    fs::write(&temporary,bytes).map_err(|e|e.to_string())?;
+    if path.exists(){fs::remove_file(path).map_err(|e|e.to_string())?;}
+    fs::rename(temporary,path).map_err(|e|e.to_string())?;
+    Ok(())
+}
+
+fn lift_one(remill:&Path,output:&Path,tool_digest:&[u8],candidate:&Candidate<'_>,known:&BTreeMap<String,String>,failures:&BTreeMap<String,String>,retry_failed:bool) -> Result<Value> {
     let mut hash = Sha256::new();
     hash.update(tool_digest);
     hash.update(candidate.start.to_le_bytes());
@@ -152,6 +171,8 @@ fn lift_one(remill:&Path,output:&Path,tool_digest:&[u8],candidate:&Candidate<'_>
     let key = format!("{:x}",hash.finalize());
     let relative = Path::new(&key[..2]).join(format!("{key}.bc"));
     let destination = output.join(&relative);
+    let receipt_path=destination.with_extension("receipt.json");
+    let receipt=read_receipt(&receipt_path,&key);
     let mut result = json!({"start":candidate.start,"end":candidate.end,"blockers":candidate.blockers});
     let successful = |mut result:Value,status:&str,digest:String| {
         result["status"] = json!(status);
@@ -161,9 +182,14 @@ fn lift_one(remill:&Path,output:&Path,tool_digest:&[u8],candidate:&Candidate<'_>
         Ok(result)
     };
     if let Some(digest)=artifact_digest(&destination){
-        if known.get(&key).is_some_and(|expected|expected==&digest){return successful(result,"reused",digest);}
+        if known.get(&key).is_some_and(|expected|expected==&digest)||receipt.as_ref().is_some_and(|row|row["artifact_sha256"]==digest){
+            if receipt.as_ref().is_none_or(|row|row["artifact_sha256"]!=digest){write_receipt(&receipt_path,json!({"key":key,"artifact_sha256":digest}))?;}
+            return successful(result,"reused",digest);
+        }
     }
-    if let Some(error)=failures.get(&key){
+    let saved_failure=receipt.as_ref().filter(|row|row["failure_cacheable"]==true).and_then(|row|row["error"].as_str());
+    if let Some(error)=(!retry_failed).then(||failures.get(&key).map(String::as_str).or(saved_failure)).flatten(){
+        if saved_failure.is_none(){write_receipt(&receipt_path,json!({"key":key,"error":error,"failure_cacheable":true}))?;}
         result["status"]=json!("failed");
         result["error"]=json!(error);
         result["failure_key"]=json!(key);
@@ -171,6 +197,7 @@ fn lift_one(remill:&Path,output:&Path,tool_digest:&[u8],candidate:&Candidate<'_>
         result["failure_reused"]=json!(true);
         return Ok(result);
     }
+    if receipt_path.exists(){fs::remove_file(&receipt_path).map_err(|e|e.to_string())?;}
     if destination.exists(){fs::remove_file(&destination).map_err(|e|e.to_string())?;}
     fs::create_dir_all(destination.parent().unwrap()).map_err(|e| e.to_string())?;
     let temporary = destination.with_extension(format!("{}.tmp",std::process::id()));
@@ -183,6 +210,7 @@ fn lift_one(remill:&Path,output:&Path,tool_digest:&[u8],candidate:&Candidate<'_>
     if matches!(&run,Ok((true,_,_))){
         if let Some(digest)=artifact_digest(&temporary){
             fs::rename(&temporary,&destination).map_err(|e|e.to_string())?;
+            write_receipt(&receipt_path,json!({"key":key,"artifact_sha256":digest}))?;
             return successful(result,"generated",digest);
         }
     }
@@ -194,6 +222,7 @@ fn lift_one(remill:&Path,output:&Path,tool_digest:&[u8],candidate:&Candidate<'_>
         Err(error) => error.to_string(),
     };
     let _ = fs::remove_file(temporary);
+    if cacheable{write_receipt(&receipt_path,json!({"key":key,"error":error,"failure_cacheable":true}))?;}
     result["status"] = json!("failed");
     result["error"] = json!(error);
     result["failure_key"]=json!(key);
@@ -202,25 +231,62 @@ fn lift_one(remill:&Path,output:&Path,tool_digest:&[u8],candidate:&Candidate<'_>
     Ok(result)
 }
 
-fn lift_batch(remill:&Path,output:&Path,tool_digest:&[u8],candidates:&[Candidate<'_>],workers:usize,known:&BTreeMap<String,String>,failures:&BTreeMap<String,String>) -> Result<Vec<Value>> {
+fn lift_batch(remill:&Path,output:&Path,tool_digest:&[u8],candidates:&[Candidate<'_>],workers:usize,known:&BTreeMap<String,String>,failures:&BTreeMap<String,String>,retry_failed:bool,label:&str) -> Result<Vec<Value>> {
+    use std::{sync::mpsc,time::{Duration,Instant}};
     let cursor = AtomicUsize::new(0);
-    let mut rows = thread::scope(|scope| {
-        let mut handles = Vec::new();
-        for _ in 0..workers.max(1).min(candidates.len().max(1)) {
-            let cursor = &cursor;
-            handles.push(scope.spawn(move || -> Result<Vec<(usize,Value)>> {
-                let mut rows = Vec::new();
+    let total=candidates.len();
+    let workers=workers.max(1).min(total);
+    let started=Instant::now();
+    eprintln!("Remill {label}: {total} candidates, {workers} workers (resumable)");
+    let mut rows = thread::scope(|scope| -> Result<Vec<(usize,Value)>> {
+        let (sender,receiver)=mpsc::channel();
+        let mut handles=Vec::new();
+        for _ in 0..workers {
+            let (cursor,sender)=(&cursor,sender.clone());
+            handles.push(scope.spawn(move || {
                 loop {
-                    let i = cursor.fetch_add(1,Ordering::Relaxed);
-                    let Some(candidate) = candidates.get(i) else {break;};
-                    rows.push((i,lift_one(remill,output,tool_digest,candidate,known,failures)?));
+                    let i=cursor.fetch_add(1,Ordering::Relaxed);
+                    let Some(candidate)=candidates.get(i) else{break;};
+                    let row=lift_one(remill,output,tool_digest,candidate,known,failures,retry_failed);
+                    let failed=row.is_err();
+                    if sender.send((i,row)).is_err()||failed{break;}
                 }
-                Ok(rows)
             }));
         }
-        let mut rows = Vec::new();
-        for handle in handles {rows.extend(handle.join().map_err(|_| "frontier worker panicked")??);}
-        Ok::<_,String>(rows)
+        drop(sender);
+        let(mut rows,mut generated,mut reused,mut failed,mut cached_failures)=(Vec::with_capacity(total),0usize,0usize,0usize,0usize);
+        let mut first_error=None;
+        let mut last=Instant::now();
+        let progress=|done:usize,generated:usize,reused:usize,failed:usize,cached_failures:usize|->Result<()>{
+            let elapsed=started.elapsed().as_secs_f64();
+            let eta=if done>0&&done<total{Some(elapsed*(total-done) as f64/done as f64)}else{None};
+            let eta_text=eta.map_or_else(||"--".to_owned(),|s|format!("{s:.0}s (rough)"));
+            eprintln!("Remill {label}: {done}/{total} | new {generated}, reused {reused}, failed {failed} ({cached_failures} cached) | {elapsed:.1}s elapsed | ETA {eta_text}");
+            crate::write_report(&output.join("progress.json"),&json!({"phase":label,"completed":done,"total":total,"generated":generated,
+                "reused":reused,"failed":failed,"cached_failures":cached_failures,"elapsed_seconds":elapsed,"estimated_remaining_seconds":eta,
+                "complete":done==total})).map_err(|e|e.to_string())
+        };
+        loop{
+            match receiver.recv_timeout(Duration::from_secs(5)){
+                Ok((i,Ok(row)))=>{
+                    match row["status"].as_str(){Some("generated")=>generated+=1,Some("reused")=>reused+=1,_=>failed+=1}
+                    if row["failure_reused"]==true{cached_failures+=1;}
+                    rows.push((i,row));
+                }
+                Ok((_,Err(error)))=>{if first_error.is_none(){first_error=Some(error);}}
+                Err(mpsc::RecvTimeoutError::Disconnected)=>break,
+                Err(mpsc::RecvTimeoutError::Timeout)=>{}
+            }
+            if last.elapsed()>=Duration::from_secs(5){
+                progress(rows.len(),generated,reused,failed,cached_failures)?;
+                last=Instant::now();
+            }
+        }
+        for handle in handles{handle.join().map_err(|_|"frontier worker panicked")?;}
+        progress(rows.len(),generated,reused,failed,cached_failures)?;
+        if let Some(error)=first_error{return Err(error);}
+        if rows.len()!=total{return Err("incomplete frontier worker results".into());}
+        Ok(rows)
     })?;
     rows.sort_by_key(|(i,_)| *i);
     Ok(rows.into_iter().map(|(_,row)| row).collect())
@@ -303,8 +369,8 @@ pub fn report(image:&[u8],index:&Index,cache:&Value,coverage:&Value,remill:&Path
             .filter(|row|row["status"]=="failed"&&row["failure_cacheable"]==true)
             .filter_map(|row|Some((row["failure_key"].as_str()?.to_owned(),row["error"].as_str()?.to_owned()))).collect()
     }else{BTreeMap::new()};
-    let blocks = lift_batch(remill,output,tool,&selection.blocks,workers,&known,&failures)?;
-    let outside = lift_batch(remill,output,tool,&selection.outside,workers,&known,&failures)?;
+    let blocks = lift_batch(remill,output,tool,&selection.blocks,workers,&known,&failures,retry_failed,"blocks")?;
+    let outside = lift_batch(remill,output,tool,&selection.outside,workers,&known,&failures,retry_failed,"outside instructions")?;
     let count = |rows:&[Value],status:&str| rows.iter().filter(|r| r["status"]==status).count();
     let cached_failures=blocks.iter().chain(&outside).filter(|row|row["failure_reused"]==true).count();
     Ok(json!({"executable_sha256":index.executable_sha256,"remill_sha256":hex(tool),"selection_key":selection_key,
@@ -334,6 +400,22 @@ pub fn comparable(mut report:Value) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn durable_receipts_reject_corruption_and_wrong_identity(){
+        let directory=std::env::temp_dir().join(format!("oldframe-remill-receipt-{}",std::process::id()));
+        fs::create_dir_all(&directory).unwrap();
+        let path=directory.join("entry.receipt.json");
+        let payload=json!({"key":"abc","artifact_sha256":"valid"});
+        write_receipt(&path,payload.clone()).unwrap();
+        assert_eq!(read_receipt(&path,"abc"),Some(payload));
+        assert!(read_receipt(&path,"def").is_none());
+        let mut row:Value=serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        row["payload"]["artifact_sha256"]=json!("damaged");
+        fs::write(&path,serde_json::to_vec(&row).unwrap()).unwrap();
+        assert!(read_receipt(&path,"abc").is_none());
+        fs::remove_dir_all(directory).unwrap();
+    }
 
     #[test]
     fn artifact_reuse_checks_header_and_recorded_digest(){
