@@ -817,6 +817,33 @@ mod early_tests{
     }
 
     #[test]
+    fn native_reference_preserves_repeated_calls_and_unique_addresses(){
+        let Some(path)=std::env::var_os("UNICORN_DLL")else{return;};
+        let api=Unicorn::load(Path::new(&path)).unwrap();
+        let uc=api.engine().unwrap();
+        uc.map(0x1000,0x1000).unwrap();
+        uc.write(0x1000,&[0xb9,3,0,0,0,0xe8,6,0,0,0,0xe2,0xf9,0x90]).unwrap();
+        uc.write(0x1010,&[0xc3]).unwrap();
+        uc.set(ESP,&0x1800u32).unwrap();
+        let mut state=EarlyHook{uc:&uc,stop:0x100c,entropy:0,imports:BTreeMap::from([(0x1010,("GetCurrentProcessId".into(),0,false))]),
+            visited:BTreeSet::new(),calls:vec![],failure:None,heap_next:0x80000,attempts:0,allocation_failures:0,last_error:0,
+            runtime_variant:None,environment_variant:None,tls:BTreeMap::new(),tls_allocations:vec![],locks:vec![],
+            game_allocations:BTreeMap::new(),dirty_before:None,fail_game_allocate:false};
+        let mut hook=0;
+        api.check(unsafe{(api.hook)(uc.handle,&mut hook,4,early_callback as *const () as *mut c_void,
+            (&mut state as *mut EarlyHook<'_,'_>).cast(),1,0)}).unwrap();
+        let status=unsafe{(api.start)(uc.handle,0x1000,0x1fff,0,100)};
+        api.check(unsafe{(api.hook_del)(uc.handle,hook)}).unwrap();
+        api.check(status).unwrap();
+        assert!(state.failure.is_none());
+        assert_eq!(state.calls,[0x1010;3]);
+        assert_eq!(state.visited,BTreeSet::from([0x1000,0x1005,0x100a,0x100c,0x1010]));
+        assert_eq!(uc.get32(EAX).unwrap(),0x1234);
+        assert_eq!(uc.get32(ESP).unwrap(),0x1800);
+        assert_eq!(uc.get32(ECX).unwrap(),0);
+    }
+
+    #[test]
     fn exact_case_arguments(){
         assert_eq!(EarlyCase::parse(&json!({"initial":1,"entropy":2})).unwrap(),EarlyCase::Cookie{initial:1,entropy:2});
         assert_eq!(EarlyCase::parse(&json!({"stop":0xf17be5,"variant":5,"previous":0xffffffffu32})).unwrap(),

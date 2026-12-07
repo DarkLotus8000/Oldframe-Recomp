@@ -26,7 +26,16 @@ pub fn resolve(explicit:Option<&Path>)->Result<PathBuf,Box<dyn std::error::Error
         return Ok(dll.canonicalize()?);
     }
     let mut candidates=vec![PathBuf::from("target/unicorn")];
-    if let Some(path)=env::var_os("PATH"){candidates.extend(env::split_paths(&path));}
+    if let Some(path)=env::var_os("PATH"){
+        for directory in env::split_paths(&path){
+            candidates.push(directory.join("Lib/site-packages/unicorn/lib"));
+            if let Some(parent)=directory.parent(){
+                candidates.push(parent.join("Lib/site-packages/unicorn/lib"));
+            }
+            candidates.push(directory);
+        }
+    }
+    if let Some(root)=env::var_os("VIRTUAL_ENV"){candidates.push(PathBuf::from(root).join("Lib/site-packages/unicorn/lib"));}
     if let Some(local)=env::var_os("LOCALAPPDATA"){
         let local=PathBuf::from(local);
         candidates.extend(python_packages(&local.join("Programs/Python")));
