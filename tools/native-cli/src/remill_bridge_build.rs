@@ -99,12 +99,12 @@ fn lift_synthetic(block:&Value,lifter:&Path,llc:&Path,dis:&Path,directory:&Path,
         for path in [&bitcode,&object,&temporary]{fresh_output(path)?;}
         let absolute=env::current_dir()?.join(&temporary);
         run(Command::new(lifter).args(["--arch=x86","--os=windows"])
-        .arg(format!("--address={pc}")).arg(format!("--entry_address={pc}"))
-        .arg(format!("--bytes={body}")).arg(format!("--bc_out={}",absolute.display())).arg("--logtostderr"))?;
-    validate_bitcode(&temporary)?;
-    remill_bridge_abi::check_module(dis,&temporary,name)?;
-    fs::rename(&temporary,&bitcode)?;
-    run(Command::new(llc).args(["-O2","-filetype=obj"]).arg(&bitcode).arg("-o").arg(&object))?;
+            .arg(format!("--address={pc}")).arg(format!("--entry_address={pc}"))
+            .arg(format!("--bytes={body}")).arg(format!("--bc_out={}",absolute.display())).arg("--logtostderr"))?;
+        validate_bitcode(&temporary)?;
+        remill_bridge_abi::check_module(dis,&temporary,name)?;
+        fs::rename(&temporary,&bitcode)?;
+        run(Command::new(llc).args(["-O2","-filetype=obj"]).arg(&bitcode).arg("-o").arg(&object))?;
         if object_format(&fs::read(&object)?)!="COFF-x86"{return Err("synthetic object is not x86 COFF".into());}
         crate::write_report(&stamp,&json!({"key":key,"bitcode_sha256":artifact_hash(&bitcode)?,"object_sha256":artifact_hash(&object)?}))?;
     }else{
@@ -157,7 +157,7 @@ pub fn build(input:Inputs<'_>)->Result<Value>{
     let sources=remill_bridge_sources::plan(selection)?;
     let lifter=remill_root.join("install/bin/remill-lift-17.exe");
     let mut hash=Sha256::new();
-    for path in [&lifter,llc,dis]{hash.update(artifact_hash(path)?.as_bytes());}
+    for path in [lifter.as_path(),llc,dis]{hash.update(artifact_hash(path)?.as_bytes());}
     for source in [include_bytes!("remill_bridge_build.rs").as_slice(),include_bytes!("remill_bridge_abi.rs").as_slice(),include_bytes!("../Cargo.lock").as_slice()]{hash.update(Sha256::digest(source));}
     let tool_key=format!("{:x}",hash.finalize());
     let mut blocks=Vec::new();

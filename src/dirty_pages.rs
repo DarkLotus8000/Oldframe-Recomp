@@ -1,7 +1,9 @@
 //! Stable dirty-page evidence shared by runtime and native verification tools.
 pub fn dirty_page_hashes(before:&[u8],after:&[u8],live_stack:usize,page_size:usize,detailed:Option<usize>)->String{
     assert_ne!(page_size,0);
+    assert_eq!(before.len(),after.len());
     before.chunks(page_size).zip(after.chunks(page_size)).enumerate().filter_map(|(page,(old,new))|{
+        if old==new{return None;}
         let address=page*page_size;
         let mut bytes=new.to_vec();
         let start=0x10000usize.saturating_sub(address);

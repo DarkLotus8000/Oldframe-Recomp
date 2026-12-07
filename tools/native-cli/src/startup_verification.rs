@@ -49,6 +49,7 @@ pub fn dirty_report(input:&Value)->Result<Value>{
         };
         let before=decode("before")?;
         let after=decode("after")?;
+        if before.len()!=after.len(){return Err("dirty snapshot length mismatch".into());}
         let size=row["page_size"].as_u64().ok_or("missing page size")? as usize;
         if size==0{return Err("zero page size".into());}
         let stack=row["live_stack"].as_u64().ok_or("missing live stack")? as usize;

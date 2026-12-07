@@ -54,6 +54,7 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
     let mut report = remill_integration_evidence::report(&dependencies,&objects,&audit,&bitcode,&ir,&dis,&remill_root,&libraries,workers)?;
     report["source_sha256"]=json!({
         "analysis_index":dependencies["source_sha256"]["analysis_index"],
+        "bindings":dependencies["source_sha256"]["bindings"],
         "objects":format!("{:x}",Sha256::digest(&objects_bytes)),
         "dependencies":format!("{:x}",Sha256::digest(&dependencies_bytes)),
         "audit":format!("{:x}",Sha256::digest(&audit_bytes)),

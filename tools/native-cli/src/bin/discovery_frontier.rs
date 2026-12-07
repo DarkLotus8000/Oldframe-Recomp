@@ -42,6 +42,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             let matches=|path:&str,field:&str|fs::read(path).ok().is_some_and(|bytes|
                 evidence["source_sha256"][field]==format!("{:x}",Sha256::digest(&bytes)));
             if evidence["source_sha256"]["analysis_index"]!=format!("{:x}",Sha256::digest(&index_bytes))||
+                !matches("target/winapi-bindings.json","bindings")||
                 !matches("target/remill-objects/manifest.json","objects")||
                 !matches("target/remill-link-dependencies.json","dependencies")||
                 !matches("target/remill-audit.json","audit")||

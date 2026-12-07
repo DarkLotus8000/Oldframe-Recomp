@@ -7,6 +7,23 @@ fn read(path:&Path) -> Result<Value,Box<dyn std::error::Error>> {
     Ok(serde_json::from_slice(&fs::read(path)?)?)
 }
 
+fn digest(bytes:&[u8])->String{format!("{:x}",Sha256::digest(bytes))}
+
+fn stage_report(cache:&Path,report:&Path,stamp:&Path,key:&str)->Option<Value>{
+    let stamp:Value=read(stamp).ok()?;
+    if stamp["key"]!=key{return None;}
+    let cache_bytes=fs::read(cache).ok()?;
+    let report_bytes=fs::read(report).ok()?;
+    if stamp["cache_sha256"]!=digest(&cache_bytes)||stamp["report_sha256"]!=digest(&report_bytes){return None;}
+    serde_json::from_slice(&report_bytes).ok()
+}
+
+fn print_summary(mut result:Value)->Result<(),Box<dyn std::error::Error>>{
+    for field in ["unsupported_forms","unresolved_indirect_forms","pe_imports"] {result.as_object_mut().ok_or("invalid semantic report")?.remove(field);}
+    println!("{}",serde_json::to_string_pretty(&result)?);
+    Ok(())
+}
+
 fn run() -> Result<(),Box<dyn std::error::Error>> {
     let started=Instant::now();
     let mut args=env::args_os().skip(1);
@@ -31,6 +48,19 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
     }
     let image=fs::read(installation.join("Warframe.exe"))?;
     let index_bytes=fs::read(&index)?;
+    let stage_key=digest(&serde_json::to_vec(&(digest(&image),digest(&index_bytes),bulk_translation::translator_digest(),
+        digest(include_bytes!("bulk_translation.rs"))))?);
+    let stamp=report.with_extension("stage.json");
+    if compare_cache.is_none()&&compare_report.is_none(){
+        if let Some(mut result)=stage_report(&cache,&report,&stamp,&stage_key){
+            result["cache_hits"]=result["recognized_functions"].clone();
+            result["cache_misses"]=json!(0);
+            result["elapsed_seconds"]=json!(started.elapsed().as_secs_f64());
+            result["instructions_per_second"]=Value::Null;
+            println!("Semantic census: reused exact prior report and function cache");
+            return print_summary(result);
+        }
+    }
     let index:Value=serde_json::from_slice(&index_bytes)?;
     let previous=read(&cache).unwrap_or_default();
     let (mut result,new_cache)=bulk_translation::census(&image,&index,&previous,workers)?;
@@ -60,16 +90,15 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
     let elapsed=(started.elapsed().as_secs_f64()*1000.0).round()/1000.0;
     result["elapsed_seconds"]=json!(elapsed);
     result["instructions_per_second"]=json!((result["decoded_instruction_instances"].as_u64().unwrap_or_default() as f64/elapsed.max(0.001)*10.0).round()/10.0);
-    if new_cache!=previous {
+    if new_cache!=previous||!cache.is_file() {
         if let Some(parent)=cache.parent().filter(|p|!p.as_os_str().is_empty()) {fs::create_dir_all(parent)?;}
         let mut bytes=serde_json::to_vec(&new_cache)?;
         bytes.push(b'\n');
         fs::write(&cache,bytes)?;
     }
     write_report(&report,&result)?;
-    for field in ["unsupported_forms","unresolved_indirect_forms","pe_imports"] {result.as_object_mut().unwrap().remove(field);}
-    println!("{}",serde_json::to_string_pretty(&result)?);
-    Ok(())
+    write_report(&stamp,&json!({"key":stage_key,"cache_sha256":digest(&fs::read(&cache)?),"report_sha256":digest(&fs::read(&report)?)}))?;
+    print_summary(result)
 }
 
 fn main() {
