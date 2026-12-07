@@ -69,7 +69,7 @@ fn run()->Result<()>{
                         }
                         xref=current.next_from();
                     }
-                    let indirect=unsafe{processor.get_canon_feature(insn.itype())}&CF_JUMP!=0;
+                    let indirect=unsafe{processor.get_canon_feature(autocxx_idalib::c_ushort(insn.itype()))}.0&CF_JUMP!=0;
                     instructions.push(Instruction{address,targets,indirect});
                 }
                 let Some(next)=db.next_head_with(address,range.end)else{break;};
