@@ -109,7 +109,7 @@ fn lift_synthetic(block:&Value,lifter:&Path,llc:&Path,dis:&Path,directory:&Path,
         crate::write_report(&stamp,&json!({"key":key,"bitcode_sha256":artifact_hash(&bitcode)?,"object_sha256":artifact_hash(&object)?}))?;
     }else{
         validate_bitcode(&bitcode)?;
-        remill_bridge_abi::check_module(dis,&bitcode,name)?;
+        // inspect_batch checks the cached module ABI or reuses its exact content evidence.
         if object_format(&fs::read(&object)?)!="COFF-x86"{return Err("cached synthetic object is not x86 COFF".into());}
     }
     let mut result=block.clone();
@@ -117,6 +117,57 @@ fn lift_synthetic(block:&Value,lifter:&Path,llc:&Path,dis:&Path,directory:&Path,
     result["bitcode"]=json!(library_name(&bitcode));
     result["object"]=json!(library_name(&object));
     Ok(result)
+}
+
+fn inspect_batch(blocks:&[Value],dis:&Path,nm:&Path,output:&Path)->Result<Vec<Value>>{
+    let tool_key=format!("{:x}",Sha256::digest(serde_json::to_vec(&json!([
+        artifact_hash(dis)?,artifact_hash(nm)?,
+        format!("{:x}",Sha256::digest(include_bytes!("remill_bridge_abi.rs"))),
+        format!("{:x}",Sha256::digest(include_bytes!("remill_bridge_build.rs"))),
+        format!("{:x}",Sha256::digest(include_bytes!("remill_compile.rs")))
+    ]))?));
+    let path=output.join("abi-cache.json");
+    let previous:Value=fs::read(&path).ok().and_then(|bytes|serde_json::from_slice(&bytes).ok()).unwrap_or_default();
+    let mut keys=Vec::with_capacity(blocks.len());
+    let mut evidence=vec![Value::Null;blocks.len()];
+    let mut pending=Vec::new();
+    for (i,block) in blocks.iter().enumerate(){
+        let object=Path::new(block["object"].as_str().ok_or("missing object")?);
+        let bitcode=Path::new(block["bitcode"].as_str().ok_or("missing bitcode")?);
+        let key=format!("{:x}",Sha256::digest(serde_json::to_vec(&json!([tool_key,block,artifact_hash(object)?,artifact_hash(bitcode)?]))?));
+        let cached=&previous[&key];
+        let row=&cached["evidence"];
+        if row.is_object()&&cached["sha256"]==format!("{:x}",Sha256::digest(serde_json::to_vec(row)?)){
+            evidence[i]=row.clone();
+        }else{pending.push(i);}
+        keys.push(key);
+    }
+    let workers=std::thread::available_parallelism().map_or(1,usize::from).min(6).min(pending.len());
+    let cursor=std::sync::atomic::AtomicUsize::new(0);
+    let rows=std::thread::scope(|scope|->std::result::Result<Vec<(usize,Value)>,String>{
+        let handles:Vec<_>=(0..workers).map(|_|{
+            let (pending,cursor)=(&pending,&cursor);
+            scope.spawn(move||->std::result::Result<Vec<(usize,Value)>,String>{
+                let mut rows=Vec::new();
+                while let Some(&i)=pending.get(cursor.fetch_add(1,std::sync::atomic::Ordering::Relaxed)){
+                    rows.push((i,inspect(&blocks[i],dis,nm).map_err(|e|e.to_string())?));
+                }
+                Ok(rows)
+            })
+        }).collect();
+        let mut rows=Vec::new();
+        for handle in handles{rows.extend(handle.join().map_err(|_|"ABI inspection worker panicked")??);}
+        Ok(rows)
+    })?;
+    if rows.len()!=pending.len(){return Err("incomplete ABI inspection inventory".into());}
+    for (i,row) in rows{evidence[i]=row;}
+    let mut cache=serde_json::Map::new();
+    for (key,row) in keys.into_iter().zip(&evidence){
+        cache.insert(key,json!({"sha256":format!("{:x}",Sha256::digest(serde_json::to_vec(row)?)),"evidence":row}));
+    }
+    crate::write_report(&path,&Value::Object(cache))?;
+    println!("Bridge ABI inspections: {} reused, {} fresh",blocks.len()-pending.len(),pending.len());
+    Ok(evidence)
 }
 
 fn state_contract(evidence:&[Value])->Result<(u64,u64)>{
@@ -173,7 +224,7 @@ pub fn build(input:Inputs<'_>)->Result<Value>{
     for field in ["existing","original_callers"]{
         blocks.extend(selection[field].as_array().ok_or("missing selected blocks")?.iter().cloned());
     }
-    let evidence=blocks.iter().map(|row|inspect(row,dis,nm)).collect::<Result<Vec<_>>>()?;
+    let evidence=inspect_batch(&blocks,dis,nm,output)?;
     let (size,alignment)=state_contract(&evidence)?;
     let directory=output.join("batch");
     fs::create_dir_all(&directory)?;

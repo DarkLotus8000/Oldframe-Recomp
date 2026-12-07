@@ -119,12 +119,10 @@ pub fn execute(build:&Value,unicorn:&Path,count:usize)->Result<Vec<Value>>{
     let blocks=build["blocks"].as_array().ok_or("missing bridge blocks")?;
     let evidence=build["evidence"].as_array().ok_or("missing bridge evidence")?;
     if blocks.len()!=evidence.len(){return Err("bridge evidence count mismatch".into());}
-    let api=Unicorn::load(unicorn)?;
     let mut batches=Vec::new();
     let mut stdin=Vec::new();
     for block in blocks{
         let rows=inputs(block,count)?;
-        let expected=api.bridge_results(block,&rows)?;
         for row in &rows{
             for (i,value) in row.iter().enumerate(){
                 if i!=0{write!(stdin," ")?;}
@@ -132,8 +130,30 @@ pub fn execute(build:&Value,unicorn:&Path,count:usize)->Result<Vec<Value>>{
             }
             writeln!(stdin)?;
         }
-        batches.push((rows,expected));
+        batches.push(rows);
     }
+    let workers=std::thread::available_parallelism().map_or(1,usize::from).min(6).min(blocks.len());
+    let cursor=std::sync::atomic::AtomicUsize::new(0);
+    let mut reference=std::thread::scope(|scope|->std::result::Result<Vec<(usize,Vec<Vec<u32>>)>,String>{
+        let handles:Vec<_>=(0..workers).map(|_|{
+            let (cursor,batches)=(&cursor,&batches);
+            scope.spawn(move||->std::result::Result<Vec<(usize,Vec<Vec<u32>>)>,String>{
+                let api=Unicorn::load(unicorn).map_err(|e|e.to_string())?;
+                let mut rows=Vec::new();
+                loop{
+                    let i=cursor.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
+                    let Some(block)=blocks.get(i)else{break;};
+                    rows.push((i,api.bridge_results(block,&batches[i]).map_err(|e|e.to_string())?));
+                }
+                Ok(rows)
+            })
+        }).collect();
+        let mut rows=Vec::new();
+        for handle in handles{rows.extend(handle.join().map_err(|_|"bridge reference worker panicked")??);}
+        Ok(rows)
+    })?;
+    reference.sort_by_key(|(i,_)|*i);
+    if reference.len()!=blocks.len()||reference.iter().enumerate().any(|(i,(j,_))|i!=*j){return Err("incomplete bridge reference inventory".into());}
     let binary=Path::new(build["binary"].as_str().ok_or("missing bridge binary")?).canonicalize()?;
     let(ok,out,err)=execute_input(&mut Command::new(binary),Some(stdin),180)?;
     if !ok{return Err(format!("native bridge failed: {}",String::from_utf8_lossy(&err)).into());}
@@ -141,7 +161,7 @@ pub fn execute(build:&Value,unicorn:&Path,count:usize)->Result<Vec<Value>>{
     let actual:Vec<Vec<u32>>=output.lines().map(|line|line.split_whitespace().map(str::parse).collect::<std::result::Result<Vec<_>,_>>()).collect::<std::result::Result<_,_>>()?;
     if actual.len()!=count.checked_mul(blocks.len()).ok_or("case count overflow")?{return Err("unexpected native result count".into());}
     let mut results=Vec::new();
-    for (i,(inputs,expected)) in batches.into_iter().enumerate(){
+    for (i,(inputs,(_,expected))) in batches.into_iter().zip(reference).enumerate(){
         let mut row=evidence[i].clone();
         let comparison=compare(&blocks[i],&inputs,expected,&actual[i*count..(i+1)*count])?;
         row.as_object_mut().unwrap().extend(comparison.as_object().unwrap().clone());

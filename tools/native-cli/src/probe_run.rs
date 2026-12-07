@@ -139,8 +139,18 @@ pub fn run_with_evidence(options:Options<'_>,reuse:bool)->Result<(Value,bool)>{
                 if stamp["key"]==key && stamp["report_sha256"]==format!("{:x}",Sha256::digest(&bytes)){
                     let report:Value=serde_json::from_slice(&bytes)?;
                     if let Some(old)=stamp["case_keys"].as_array(){
-                        if report["summary"]["failed_cases"]==0&&report["summary"]["executed_cases"]==old.len()*options.count{
-                            verified.extend(old.iter().filter_map(Value::as_str).map(str::to_owned));
+                        if report["summary"]["executed_cases"]==old.len()*options.count{
+                            let failed:std::collections::BTreeSet<_>=report["divergences"].as_array().ok_or("missing cached divergences")?
+                                .iter().map(case_key).collect::<Result<_>>()?;
+                            // Failed rows contain diagnostics, so use the explicit successful-key inventory below.
+                            if let Some(passed)=stamp["passed_case_keys"].as_array(){
+                                let all:std::collections::BTreeSet<_>=old.iter().filter_map(Value::as_str).collect();
+                                if passed.iter().all(|v|v.as_str().is_some_and(|s|all.contains(s))){
+                                    verified.extend(passed.iter().filter_map(Value::as_str).map(str::to_owned));
+                                }
+                            }else if failed.is_empty()&&report["summary"]["failed_cases"]==0{
+                                verified.extend(old.iter().filter_map(Value::as_str).map(str::to_owned));
+                            }
                             previous=Some(report);
                         }
                     }
@@ -151,11 +161,15 @@ pub fn run_with_evidence(options:Options<'_>,reuse:bool)->Result<(Value,bool)>{
     let missing:Vec<_>=options.cases.iter().zip(&keys).filter(|(_,key)|!verified.contains(*key)).map(|(case,_)|case.clone()).collect();
     let reused=options.cases.len()-missing.len();
     let count=options.count;
-    let mut report=if missing.is_empty(){previous.ok_or("missing cached probe report")?}
+    let mut report=if missing.is_empty(){let mut report=previous.ok_or("missing cached probe report")?;report["divergences"]=json!([]);report}
         else{run(Options{cases:&missing,..options})?};
     summarize_cases(&mut report,options.cases,count)?;
     write_report(&report_path,&report)?;
-    write_report(&stamp_path,&json!({"key":key,"case_keys":keys,"report_sha256":format!("{:x}",Sha256::digest(fs::read(report_path)?))}))?;
+    let failures=report["divergences"].as_array().ok_or("missing divergences")?;
+    let passed:Vec<_>=options.cases.iter().zip(&keys).filter(|(case,_)|!failures.iter().any(|row|
+        row["address"]==case["address"]))
+        .map(|(_,key)|key).collect();
+    write_report(&stamp_path,&json!({"key":key,"case_keys":keys,"passed_case_keys":passed,"report_sha256":format!("{:x}",Sha256::digest(fs::read(report_path)?))}))?;
     if report["summary"]["failed_cases"]!=0{
         let fingerprint=format!("{:x}",Sha256::digest(serde_json::to_vec(&report)?));
         let regression=options.output.join("regressions").join(format!("{fingerprint}.json"));
