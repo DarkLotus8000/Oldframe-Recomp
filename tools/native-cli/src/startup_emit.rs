@@ -134,6 +134,16 @@ fn lower(config:&Config,pc:u64,insn:&Instruction)->Result<Vec<String>>{
                 }
             }
         }
+        "repne scasb" if insn.address_size==4=>lines!["if r.ecx != 0 {","    let lhs = r.eax as u8;","    let rhs = m.read8(r.edi) as u8;",
+            "    let (result, carry) = lhs.overflowing_sub(rhs);","    r.carry = carry;","    r.zero = result == 0;",
+            "    r.parity = result.count_ones() & 1 == 0;","    r.sign = result & 0x80 != 0;",
+            "    r.overflow = ((lhs ^ rhs) & (lhs ^ result) & 0x80) != 0;",
+            "    r.edi = if r.direction { r.edi.wrapping_sub(1) } else { r.edi.wrapping_add(1) };",
+            "    r.ecx -= 1;",format!("    if r.ecx == 0 || r.zero {{ pc = {following:#x}; }}"),
+            format!("}} else {{ pc = {following:#x}; }}")],
+        "rep stosd" if insn.address_size==4=>lines!["if r.ecx != 0 {","    m.write32(r.edi, r.eax);",
+            "    r.edi = if r.direction { r.edi.wrapping_sub(4) } else { r.edi.wrapping_add(4) };","    r.ecx -= 1;","}",
+            format!("if r.ecx == 0 {{ pc = {following:#x}; }}")],
         "rep movsd" if insn.address_size==4=>lines!["if r.ecx != 0 {","    let value = m.read32(r.esi);","    m.write32(r.edi, value);",
             "    if r.direction {","        r.esi = r.esi.wrapping_sub(4);","        r.edi = r.edi.wrapping_sub(4);",
             "    } else {","        r.esi = r.esi.wrapping_add(4);","        r.edi = r.edi.wrapping_add(4);","    }","    r.ecx -= 1;","}",
@@ -353,6 +363,15 @@ mod tests{
         let chunk=std::str::from_utf8(&files["startup_lifted/chunk_000100.rs"]).unwrap();
         assert!(chunk.contains("r.eax = m.import(0x402000, r.esp + 4, r.ecx)?;\nr.esp += 4;"));
         assert!(files["startup_data.bin"].is_empty());
+        let mut decoder=Decoder::with_details().unwrap();
+        for bytes in [&[0xf2,0xae][..],&[0xf3,0xab][..]]{
+            let insn=decoder.decode_detail(bytes,0x401000).unwrap().unwrap();
+            let code=lower(&config,0x401000,&insn).unwrap().join("\n");
+            assert!(code.contains("r.ecx -= 1;"));
+            assert!(code.contains("pc = 0x401002;"));
+            assert!(!code.contains("while "));
+            assert!(!code.contains("for _"));
+        }
     }
 
     #[test]

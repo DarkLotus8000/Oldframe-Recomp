@@ -191,7 +191,7 @@ impl Memory {
         let aligned = size.max(1).checked_add(15).ok_or("guest heap size overflow")? & !15;
         let pointer = self.heap_next;
         let end = pointer.checked_add(aligned).ok_or("guest heap size overflow")?;
-        if end > 0x400000 {
+        if end > self.production_virtual_top {
             return Err("production guest heap arena exhausted".into());
         }
         self.heap_next = end;
@@ -252,14 +252,18 @@ impl Memory {
         Ok(destination)
     }
 
-    fn guest_copy(&mut self, stack: u32) -> Result<u32, String> {
+    fn guest_copy(&mut self, stack: u32, allow_overlap: bool) -> Result<u32, String> {
         let destination = self.read32(stack);
         let source = self.read32(stack + 4);
         let count = self.read32(stack + 8);
+        if count == 0 { return Ok(destination); }
         let source_end = source.checked_add(count).ok_or("guest copy source overflow")?;
         let destination_end = destination.checked_add(count).ok_or("guest copy destination overflow")?;
         if source_end as usize > self.bytes.len() || destination_end as usize > self.bytes.len() {
             return Err("guest copy exceeds memory".into());
+        }
+        if !allow_overlap && source < destination_end && destination < source_end {
+            return Err("overlapping guest memcpy ranges".into());
         }
         self.bytes.copy_within(source as usize..source_end as usize, destination as usize);
         Ok(destination)
@@ -810,7 +814,7 @@ impl Memory {
                 self.game_allocations.push((ptr, requested + 1));
                 Ok(ecx)
             }
-            0xf18440 | 0xf17d50 => self.guest_copy(stack),
+            0xf18440 | 0xf17d50 => self.guest_copy(stack, true),
             0x415ae0 => {
                 let source = self.read32(stack);
                 let source_ptr = self.read32(source);
@@ -1626,7 +1630,8 @@ impl Memory {
                 Ok(result)
             }
             0xf18390 => self.guest_memset(stack),
-            0xf18440 | 0xf17d50 => self.guest_copy(stack),
+            0xf18440 => self.guest_copy(stack, true),
+            0xf17d50 => self.guest_copy(stack, false),
             0x10a7088 => {
                 let index = unsafe { TlsAlloc() };
                 if index != u32::MAX {
@@ -1783,7 +1788,8 @@ impl Memory {
                 let destination = self.read32(stack);
                 let mut info: SystemInfo = unsafe { std::mem::zeroed() };
                 unsafe { GetSystemInfo(&mut info) };
-                self.bytes[destination as usize..destination as usize + 36].fill(0);
+                let end = (destination as usize).checked_add(36).ok_or("guest SYSTEM_INFO range overflow")?;
+                self.bytes.get_mut(destination as usize..end).ok_or("guest SYSTEM_INFO outside mapped memory")?.fill(0);
                 self.write16(destination, u32::from(info.architecture[0]));
                 self.write16(destination + 2, u32::from(info.architecture[1]));
                 self.write32(destination + 4, info.page_size);
@@ -4349,10 +4355,19 @@ mod tests {
         for (index, value) in [0x302, 0x300, 6].into_iter().enumerate() {
             m.write32(stack + index as u32 * 4, value);
         }
-        assert_eq!(m.guest_copy(stack).unwrap(), 0x302);
+        assert!(m.guest_copy(stack, false).is_err());
+        assert_eq!(&m.bytes[0x300..0x308], b"abcdefgh");
+        assert_eq!(m.guest_copy(stack, true).unwrap(), 0x302);
         assert_eq!(&m.bytes[0x300..0x308], b"ababcdef");
         m.write32(stack + 4, u32::MAX - 1);
-        assert!(m.guest_copy(stack).is_err());
+        assert!(m.guest_copy(stack, true).is_err());
+        m.write32(stack + 8, 0);
+        assert_eq!(m.guest_copy(stack, false).unwrap(), 0x302);
+        for (index, value) in [0x310, 0x300, 8].into_iter().enumerate() {
+            m.write32(stack + index as u32 * 4, value);
+        }
+        assert_eq!(m.guest_copy(stack, false).unwrap(), 0x310);
+        assert_eq!(&m.bytes[0x310..0x318], b"ababcdef");
     }
 
     #[cfg(windows)]
@@ -4468,6 +4483,9 @@ mod tests {
         let top_down = m.production_import(0x10a7168, stack, 0).unwrap();
         assert_eq!(top_down, 0x3fe000);
         assert_eq!(m.production_virtual_top, top_down);
+        m.heap_next = top_down - 16;
+        assert!(m.production_allocate(32, true).is_err());
+        assert_eq!(m.production_allocate(16, true).unwrap(), top_down - 16);
         m.write32(stack + 12, 0x20);
         assert!(m.production_import(0x10a7168, stack, 0).is_err());
     }

@@ -101,6 +101,7 @@ fn arithmetic_operator(op:&str) -> &'static str {
 pub(crate) fn translate(insn:&Instruction,pc:u64) -> Option<Vec<String>> {
     if insn.address_size!=4 && insn.operands.iter().any(Operand::memory){return None;}
     let op=insn.mnemonic.as_str();
+    if insn.address_size!=4 && matches!(op,"repne scasb"|"rep stosd"|"rep movsd"|"stosd"){return None;}
     let args=&insn.operands;
     let arg=|i:usize|args.get(i);
     let reg=|i:usize|arg(i).and_then(Operand::register);
@@ -127,6 +128,7 @@ pub(crate) fn translate(insn:&Instruction,pc:u64) -> Option<Vec<String>> {
         "fild" if one && mem(0) && size(0)==8=>lines!["r.x87_st1 = r.x87_st0;",
             format!("r.x87_st0 = m.read64({}) as i64 as f64;",m(0)?)],
         "fchs"=>lines!["r.x87_st0 = -r.x87_st0;"],
+        "fnclex"=>lines!["r.x87_exception_pending = false;"],
         "wait"=>lines![format!("if r.x87_exception_pending {{ return Err(\"pending x87 exception at {pc:#x}\".into()); }}")],
         "fldcw" if one && mem(0) && size(0)==2=>lines![format!("r.x87_control = m.read16({}) as u16;",m(0)?)],
         "fnstcw" if one && mem(0) && size(0)==2=>lines![format!("m.write16({}, u32::from(r.x87_control));",m(0)?)],
@@ -441,7 +443,7 @@ mod tests {
         assert_eq!(lower(&[0x86,0xe0]).unwrap(),lines!["let xchg_left = u32::from(r.eax as u8);",
             "let xchg_right = u32::from((r.eax >> 8) as u8);","r.eax = (r.eax & !0xff) | ((xchg_right) & 0xff);",
             "r.eax = (r.eax & !0xff00) | (((xchg_left) & 0xff) << 8);"]);
-        assert!(lower(&[0xdb,0xe2]).unwrap().is_empty());
+        assert_eq!(lower(&[0xdb,0xe2]).unwrap(),lines!["r.x87_exception_pending = false;"]);
     }
 
     #[test]

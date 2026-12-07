@@ -15,7 +15,7 @@ pub const MEMORY_SIZE:usize=256;
 
 fn integer(op:&str)->bool {
     matches!(op,"mov"|"movzx"|"movsx"|"not"|"xchg"|"cdq"|"cld"|"std"|"nop"|"add"|"sub"|"cmp"|
-        "inc"|"dec"|"neg"|"adc"|"sbb"|"and"|"or"|"xor"|"test"|"imul"|"setb"|"setne"|"sete"|"cmovae")
+        "inc"|"dec"|"neg"|"adc"|"sbb"|"and"|"or"|"xor"|"test"|"imul"|"setb"|"setne"|"sete"|"sets"|"cmovae"|"pause")
 }
 pub(crate) fn shift(op:&str)->bool {matches!(op,"shl"|"shr"|"sar"|"shld"|"shrd")}
 fn stack(op:&str)->bool {matches!(op,"push"|"pop"|"leave")}
