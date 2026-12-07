@@ -263,14 +263,39 @@ pub fn write_files(output:&Path,files:&Files)->std::io::Result<usize>{
     Ok(changed)
 }
 
+fn mismatch(name:&str,original:&[u8],data:&[u8])->String{
+    let offset=original.iter().zip(data).position(|(a,b)|a!=b).unwrap_or(original.len().min(data.len()));
+    let line=original[..offset].iter().filter(|&&b|b==b'\n').count()+1;
+    let mut message=format!("startup emission mismatch: {name}, byte {offset}, line {line}");
+    if name.ends_with(".rs"){
+        for (label,bytes) in [("Python",original),("Rust",data)]{
+            let text=String::from_utf8_lossy(bytes);
+            let lines:Vec<_>=text.lines().collect();
+            let index=line.saturating_sub(1).min(lines.len());
+            let start=(0..index).rev().find(|&i|lines[i].contains("=> { // ")).unwrap_or(index.saturating_sub(2));
+            message.push_str(&format!("\n{label}:"));
+            for (i,text) in lines.iter().enumerate().take((index+3).min(lines.len())).skip(start.max(index.saturating_sub(12))){
+                message.push_str(&format!("\n  {}: {text}",i+1));
+            }
+        }
+    }else{
+        message.push_str(&format!(" (Python {} bytes, Rust {} bytes)",original.len(),data.len()));
+    }
+    message
+}
+
 pub fn compare_files(reference:&Path,files:&Files)->Result<()>{
+    let mut mismatches=Vec::new();
+    let mut count=0;
     for (name,data) in files{
         let original=fs::read(reference.join(name)).map_err(|e|format!("{name}: {e}"))?;
         if original.as_slice()!=data.as_slice(){
-            let offset=original.iter().zip(data).position(|(a,b)|a!=b).unwrap_or(original.len().min(data.len()));
-            let line=original[..offset].iter().filter(|&&b|b==b'\n').count()+1;
-            return Err(format!("startup emission mismatch: {name}, byte {offset}, line {line}"));
+            count+=1;
+            if mismatches.len()<8{mismatches.push(mismatch(name,&original,data));}
         }
+    }
+    if count!=0{
+        return Err(format!("{} generated file(s) differ:\n{}",count,mismatches.join("\n\n")));
     }
     for entry in fs::read_dir(reference.join("startup_lifted")).map_err(|e|e.to_string())?{
         let name=entry.map_err(|e|e.to_string())?.file_name().to_string_lossy().into_owned();
@@ -284,6 +309,16 @@ pub fn compare_files(reference:&Path,files:&Files)->Result<()>{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn mismatch_shows_both_instruction_bodies(){
+        let text=mismatch("chunk.rs",b"0x401000 => { // mov eax, 1\nr.eax = 1;\n},\n",b"0x401000 => { // mov eax, 1\nr.eax = 2;\n},\n");
+        assert!(text.contains("line 2"));
+        assert!(text.contains("Python:"));
+        assert!(text.contains("Rust:"));
+        assert!(text.contains("r.eax = 1;"));
+        assert!(text.contains("r.eax = 2;"));
+    }
+
     #[test]
     fn exact_fixture_import_and_native_chunk_rendering(){
         let mut image=crate::pe::tests::fixture();

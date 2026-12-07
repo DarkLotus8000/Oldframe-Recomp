@@ -25,7 +25,18 @@ fn run()->Result<(),Box<dyn std::error::Error>>{
     }
     let files=startup_emit::render(&fs::read(executable)?,&config)?;
     if let Some(reference)=compare{
-        startup_emit::compare_files(&reference,&files)?;
+        if let Err(error)=startup_emit::compare_files(&reference,&files){
+            // Preserve mismatching output only when it cannot overwrite the reference.
+            if let Ok(reference)=fs::canonicalize(&reference){
+                fs::create_dir_all(&output)?;
+                let destination=fs::canonicalize(&output)?;
+                if !destination.starts_with(&reference)&&!reference.starts_with(&destination){
+                    startup_emit::write_files(&destination,&files)?;
+                    eprintln!("Mismatching Rust output saved to {}",output.display());
+                }
+            }
+            return Err(error.into());
+        }
         println!("Rust/reference startup emission: MATCH ({} files)",files.len());
     }
     let changed=startup_emit::write_files(&output,&files)?;
