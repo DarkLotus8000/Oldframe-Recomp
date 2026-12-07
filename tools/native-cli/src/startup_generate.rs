@@ -1,6 +1,6 @@
 //! Orchestrate the parity-verified startup stages without Python discovery or code emission.
 use crate::{coverage::Index,pe::FileMappings,startup_discovery,startup_emit,startup_index,startup_scan,worklist,write_report,compare_report};
-use serde::Deserialize;
+use serde::{Deserialize,Serialize};
 use serde_json::{json,Value};
 use sha2::{Digest,Sha256};
 use std::{collections::{BTreeMap,BTreeSet},fs,path::Path};
@@ -11,7 +11,7 @@ type Addresses=BTreeSet<u64>;
 #[path = "startup_policy.rs"]
 mod policy;
 
-#[derive(Deserialize)]
+#[derive(Deserialize,Serialize)]
 pub struct Policy{
     executable_sha256:String,
     entry:u64,
@@ -45,6 +45,17 @@ pub struct Policy{
 
 impl Policy{
     pub fn builtin()->Self{policy::builtin()}
+
+    pub fn compare_reference(&self,path:&Path)->Result<()>{
+        let expected:Value=serde_json::from_slice(&fs::read(path)?)?;
+        let mut actual=serde_json::to_value(self)?;
+        // The historical generation policy predates the verification exception fields.
+        for key in ["translated_unverified","translated_unverified_ranges"]{
+            if expected.get(key).is_none(){actual.as_object_mut().unwrap().remove(key);}
+        }
+        crate::compare_values(&expected,&actual)?;
+        Ok(())
+    }
 
     pub fn apply_environment(&mut self)->Result<()>{
         fn bound(name:&str,default:usize,min:usize,max:usize)->Result<usize>{

@@ -25,6 +25,10 @@ fn run()->Result<(),Box<dyn std::error::Error>>{
         }
     }
     policy.apply_environment()?;
+    if let Some(reference)=env::var_os("OLDFRAME_COMPARE_STARTUP_POLICY").filter(|v|!v.is_empty()){
+        policy.compare_reference(&PathBuf::from(reference))?;
+        println!("Native/reference startup policy: MATCH");
+    }
     let compare=compare.or_else(||env::var_os("OLDFRAME_COMPARE_STARTUP").filter(|v|!v.is_empty()).map(PathBuf::from));
     let compare_stages=compare_stages.or_else(||env::var_os("OLDFRAME_COMPARE_STARTUP_STAGES").filter(|v|!v.is_empty()).map(PathBuf::from));
     let cache_source=if fixture_only{None}else{Some(cache_lift::render(&fs::read(&executable)?)?)};
