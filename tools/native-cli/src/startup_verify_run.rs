@@ -146,7 +146,7 @@ pub fn verify(options:Options)->Result<()>{
             "layout":layout,"rows":rows}))?;
         workers.push((input,output));
     }
-    let rows=std::thread::scope(|scope|->Result<Vec<Row>>{
+    let mut rows=std::thread::scope(|scope|->Result<Vec<Row>>{
         let handles:Vec<_>=workers.iter().map(|(input,output)|{
             let root=&root;
             let python=&options.python;
@@ -169,13 +169,15 @@ pub fn verify(options:Options)->Result<()>{
             };
             let api=crate::unicorn_probe::Unicorn::load(&dll)?;
             let budget=reference_budget()?;
-            for row in &rows{
+            for row in &mut rows{
                 if let Some(plan)=plans.get(row.index).and_then(Option::as_ref).filter(|p|early_label(&p.label)){
                     let (expected,visited)=api.early_reference(&image,&layout,&plan.arguments,budget)?;
                     if row.expected.as_ref()!=Some(&expected){return Err(format!("native/Python reference evidence mismatch: {}",lines[row.index]).into());}
                     if row.visited!=visited{
                         return Err(format!("native/Python reference coverage mismatch: {} ({} versus {} addresses)",lines[row.index],visited.len(),row.visited.len()).into());
                     }
+                    row.expected=Some(expected);
+                    row.visited=visited;
                     early+=1;
                 }
             }

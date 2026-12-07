@@ -269,7 +269,7 @@ impl Unicorn{
             (&mut state as *mut EarlyHook<'_,'_>).cast(),1,0)})?;
         let status=unsafe{(self.start)(uc.handle,u64::from(start),0x1ffffff,0,budget)};
         let removal=self.check(unsafe{(self.hook_del)(uc.handle,hook)});
-        if let Err(error)=removal{drop(state);drop(uc);return Err(error);}
+        removal?;
         if let Some(error)=state.failure.take(){return Err(error.into());}
         self.check(status)?;
         if uc.get32(EIP)?!=stop{return Err(format!("native original x86 did not reach {stop:#x}").into());}
@@ -290,6 +290,40 @@ impl Unicorn{
 #[cfg(test)]
 mod early_tests{
     use super::*;
+    #[test]
+    fn native_callback_preserves_execution_and_errors(){
+        let Some(path)=std::env::var_os("UNICORN_DLL")else{return;};
+        let api=Unicorn::load(Path::new(&path)).unwrap();
+        for fail in [false,true]{
+            let uc=api.engine().unwrap();
+            uc.map(0x1000,0x1000).unwrap();
+            // The import fixture returns to the address on the guest stack.
+            uc.write(0x1000,&[0xe8,0x0b,0,0,0,0x90,0x90]).unwrap();
+            uc.write(0x1010,&[0xc3]).unwrap();
+            uc.set(ESP,&0x1800u32).unwrap();
+            let name=if fail{"unknown_fixture"}else{"GetCurrentProcessId"};
+            let mut state=EarlyHook{uc:&uc,stop:0x1006,entropy:0,imports:BTreeMap::from([(0x1010,(name.into(),0,false))]),
+                visited:BTreeSet::new(),calls:vec![],failure:None,heap_next:0x80000,attempts:0,allocation_failures:0,last_error:0};
+            let mut hook=0;
+            api.check(unsafe{(api.hook)(uc.handle,&mut hook,4,early_callback as *const () as *mut c_void,
+                (&mut state as *mut EarlyHook<'_,'_>).cast(),1,0)}).unwrap();
+            let status=unsafe{(api.start)(uc.handle,0x1000,0x1fff,0,100)};
+            api.check(unsafe{(api.hook_del)(uc.handle,hook)}).unwrap();
+            api.check(status).unwrap();
+            assert_eq!(state.calls,[0x1010]);
+            if fail{
+                assert!(state.failure.as_deref().is_some_and(|s|s.contains("unknown_fixture")));
+                assert_eq!(state.visited,BTreeSet::from([0x1000,0x1010]));
+            }else{
+                assert!(state.failure.is_none());
+                assert_eq!(state.visited,BTreeSet::from([0x1000,0x1005,0x1006,0x1010]));
+                assert_eq!(uc.get32(EAX).unwrap(),0x1234);
+                assert_eq!(uc.get32(ESP).unwrap(),0x1800);
+                assert_eq!(uc.get32(EIP).unwrap(),0x1006);
+            }
+        }
+    }
+
     #[test]
     fn exact_case_arguments(){
         assert_eq!(EarlyCase::parse(&json!({"initial":1,"entropy":2})).unwrap(),EarlyCase::Cookie{initial:1,entropy:2});
