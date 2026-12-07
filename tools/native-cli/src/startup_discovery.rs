@@ -54,7 +54,8 @@ fn decode(mapped:&FileMappings<'_>,decoder:&mut Decoder,pc:u64,limit:usize,conte
     Ok(insn)
 }
 
-fn scope(mapped:&FileMappings<'_>,decoder:&mut Decoder,config:&Config,root:u64,resolved:&Addresses)->Result<(Addresses,Addresses)>{
+// An instruction's decoding and non-control lowering depend only on immutable executable bytes.
+fn scope(mapped:&FileMappings<'_>,decoder:&mut Decoder,cache:&mut BTreeMap<u64,Instruction>,config:&Config,root:u64,resolved:&Addresses)->Result<(Addresses,Addresses)>{
     let mut pending=vec![root];
     let(mut addresses,mut calls)=(Addresses::new(),Addresses::new());
     let end=root.checked_add(config.byte_limit).ok_or("automatic scope overflow")?;
@@ -62,17 +63,23 @@ fn scope(mapped:&FileMappings<'_>,decoder:&mut Decoder,config:&Config,root:u64,r
         if addresses.contains(&pc)||config.stops.contains(&pc)||config.automatic_ends.get(&root)==Some(&pc){continue;}
         if pc<root||pc>=end{return Err(format!("automatic function scope escaped {root:#x} at {pc:#x}"));}
         if mapped.address_bytes(pc).is_empty(){return Err(format!("automatic function scope reached unmapped address {pc:#x}"));}
-        let insn=decode(mapped,decoder,pc,15,&format!("in automatic function {root:#x} "))?;
+        let insn=match cache.entry(pc){
+            std::collections::btree_map::Entry::Occupied(entry)=>entry.into_mut(),
+            std::collections::btree_map::Entry::Vacant(entry)=>{
+                let insn=decode(mapped,decoder,pc,15,&format!("in automatic function {root:#x} "))?;
+                if !semantic::control(&insn.mnemonic){validate(&insn,pc)?;}
+                entry.insert(insn)
+            }
+        };
         addresses.insert(pc);
         let op=insn.mnemonic.as_str();
         let following=pc+insn.size as u64;
         if matches!(op,"ret"|"int3"){continue;}
         if !branch(op){
-            validate(&insn,pc)?;
             pending.push(following);
             continue;
         }
-        let Some(target)=immediate(&insn) else{
+        let Some(target)=immediate(insn) else{
             if matches!(op,"call"|"jmp")&&config.indirect_imports.contains(&pc){
                 if op=="call"{pending.push(following);}
                 continue;
@@ -134,6 +141,7 @@ pub fn discover(image:&[u8],config:&Config)->Result<Value>{
     if format!("{:x}",Sha256::digest(image))!=config.executable_sha256{return Err("discovery configuration belongs to a different executable".into());}
     let mapped=FileMappings::new(image)?;
     let mut decoder=Decoder::with_details()?;
+    let mut decoded_cache=BTreeMap::new();
     let mut resolved:Addresses=config.imports.union(&config.stops).copied().collect();
     resolved.extend(&config.special_boundaries);
     let mut incomplete:Addresses=config.auto_function_roots.iter().copied().collect();
@@ -143,7 +151,7 @@ pub fn discover(image:&[u8],config:&Config)->Result<Value>{
         passes+=1;
         let mut completed=Addresses::new();
         for &root in &incomplete{
-            match scope(&mapped,&mut decoder,config,root,&resolved){
+            match scope(&mapped,&mut decoder,&mut decoded_cache,config,root,&resolved){
                 Ok((_,boundaries))=>{
                     scans+=1;
                     if boundaries.is_empty(){completed.insert(root);}
@@ -159,7 +167,7 @@ pub fn discover(image:&[u8],config:&Config)->Result<Value>{
     let(mut automatic,mut boundaries)=(Addresses::new(),Addresses::new());
     for &root in &config.auto_function_roots{
         if failed.contains_key(&root){continue;}
-        match scope(&mapped,&mut decoder,config,root,&resolved){
+        match scope(&mapped,&mut decoder,&mut decoded_cache,config,root,&resolved){
             Ok((addresses,calls))=>{
                 scans+=1;
                 automatic.extend(addresses);
@@ -181,7 +189,10 @@ pub fn discover(image:&[u8],config:&Config)->Result<Value>{
             .or_else(||automatic.contains(&pc).then_some(pc+15))
             .ok_or_else(||format!("unresolved control-flow target {pc:#x} outside startup scope"))?;
         if mapped.address_bytes(pc).is_empty(){return Err(format!("unmapped instruction at {pc:#x}"));}
-        let insn=decode(&mapped,&mut decoder,pc,(end-pc).min(15) as usize,"")?;
+        let limit=(end-pc).min(15) as usize;
+        let insn=if let Some(cached)=decoded_cache.get(&pc).filter(|insn|insn.size<=limit){
+            cached.clone()
+        }else{decode(&mapped,&mut decoder,pc,limit,"")?};
         for byte in pc..pc+insn.size as u64{
             if let Some(previous)=occupied.insert(byte,pc){return Err(format!("overlapping instruction at {pc:#x} with {previous:#x}"));}
         }
@@ -234,6 +245,24 @@ mod tests{
     }
 
     #[test]
+    fn scope_cache_reuses_decoded_instructions_without_caching_boundaries(){
+        // CALL 0x401006, RET, RET. Returning dependency becomes available between passes.
+        let(image,mut config)=fixture(&[0xe8,1,0,0,0,0xc3,0xc3]);
+        config.function_ends.insert(0x401000,0x401006);
+        let mapped=FileMappings::new(&image).unwrap();
+        let mut decoder=Decoder::with_details().unwrap();
+        let mut cache=BTreeMap::new();
+        let (first,blocked)=scope(&mapped,&mut decoder,&mut cache,&config,0x401000,&Addresses::new()).unwrap();
+        assert_eq!(first,Addresses::from([0x401000]));
+        assert_eq!(blocked,Addresses::from([0x401006]));
+        assert_eq!(cache.len(),1);
+        let (second,blocked)=scope(&mapped,&mut decoder,&mut cache,&config,0x401000,&Addresses::from([0x401006])).unwrap();
+        assert_eq!(second,Addresses::from([0x401000,0x401005]));
+        assert!(blocked.is_empty());
+        assert_eq!(cache.len(),2);
+    }
+
+    #[test]
     fn breakpoint_has_no_fallthrough(){
         let(image,config)=fixture(&[0xcc,0x0f,0x0b]);
         let result=discover(&image,&config).unwrap();
@@ -281,12 +310,12 @@ mod tests{
         let(image,mut config)=fixture(&code);
         config.function_ends.insert(0x401000,0x401011);
         let mapped=FileMappings::new(&image).unwrap();
-        let(mut addresses,mut boundaries)=scope(&mapped,&mut Decoder::with_details().unwrap(),&config,0x401000,&Addresses::new()).unwrap();
+        let(mut addresses,mut boundaries)=scope(&mapped,&mut Decoder::with_details().unwrap(),&mut BTreeMap::new(),&config,0x401000,&Addresses::new()).unwrap();
         assert_eq!(addresses,Addresses::from([0x401000,0x401005,0x401010]));
         assert!(boundaries.is_empty());
         config.function_ends.clear();
         config.returning_call_sites.insert(0x401000);
-        (addresses,boundaries)=scope(&mapped,&mut Decoder::with_details().unwrap(),&config,0x401000,&Addresses::new()).unwrap();
+        (addresses,boundaries)=scope(&mapped,&mut Decoder::with_details().unwrap(),&mut BTreeMap::new(),&config,0x401000,&Addresses::new()).unwrap();
         assert_eq!(addresses,Addresses::from([0x401000,0x401005]));
         assert_eq!(boundaries,Addresses::from([0x401010]));
     }
@@ -350,11 +379,11 @@ mod tests{
     fn conditional_exit_and_unresolved_call_keep_exact_scope(){
         let(image,mut config)=fixture(&[0x85,0xc0,0x74,7,0xe8,0xf7,0x0f,0,0,0x31,0xc0,0xc3]);
         let mapped=FileMappings::new(&image).unwrap();
-        let(addresses,boundaries)=scope(&mapped,&mut Decoder::with_details().unwrap(),&config,0x401000,&Addresses::new()).unwrap();
+        let(addresses,boundaries)=scope(&mapped,&mut Decoder::with_details().unwrap(),&mut BTreeMap::new(),&config,0x401000,&Addresses::new()).unwrap();
         assert_eq!(addresses,Addresses::from([0x401000,0x401002,0x401004,0x40100b]));
         assert_eq!(boundaries,Addresses::from([0x402000]));
         config.returning_targets.insert(0x402000);
-        let(addresses,boundaries)=scope(&mapped,&mut Decoder::with_details().unwrap(),&config,0x401000,&Addresses::new()).unwrap();
+        let(addresses,boundaries)=scope(&mapped,&mut Decoder::with_details().unwrap(),&mut BTreeMap::new(),&config,0x401000,&Addresses::new()).unwrap();
         assert!(addresses.contains(&0x401009));
         assert_eq!(boundaries,Addresses::from([0x402000]));
     }
