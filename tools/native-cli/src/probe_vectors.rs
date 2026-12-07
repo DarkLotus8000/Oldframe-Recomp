@@ -8,7 +8,7 @@ pub(crate) struct Input {
     pub flags:u32,
 }
 
-// Match Python's integer-seeded MT19937 and getrandbits word order.
+// Preserve the established integer-seeded MT19937 and random-word order.
 struct Random { state:[u32;624], cursor:usize }
 
 impl Random {

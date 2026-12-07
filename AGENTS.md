@@ -19,10 +19,10 @@ Reuse cached analysis and batch address worklists; query only relevant functions
 
 ## Development
 
-- Inspect the working tree, [INTERNALS.md](INTERNALS.md) and the [current Rust migration handoff](MIGRATION.md). Preserve existing work; no concurrent edits to the same checkout.
+- Inspect the working tree and [INTERNALS.md](INTERNALS.md). Preserve existing work; no concurrent edits to the same checkout.
 - Prioritize executable integration and batched differential verification of existing IR/Remill artifacts, while continuing code discovery. Maximize verified throughput per agent usage; do not repeat lifting or manual translation where reusable artifacts suffice.
 - Track unique instruction addresses and indexed instances separately; distinguish discovered, semantic-supported, generated, executable and execution-verified coverage. Retain unresolved paths/imports/edges and regression coverage.
-- Rust is the required language for project-owned runtime, translation, generation, analysis, verification, tests and build tooling. Migrate remaining Python code and temporary Python/Rust bridges to native Rust entry points; use Rust bindings or native APIs for Capstone and Unicorn. Keep Python only when an external interface genuinely requires it or temporarily for migration parity tests. Full retesting and artifact regeneration are acceptable. Remove replaced implementations after parity and independent execution checks pass. Replace the C++ Remill bridge only with verified bindings matching the installed headers, state layout, alignment and calling convention. External native libraries are not project-owned code. Preserve the executable integration goal throughout.
+- Rust is the required language for project-owned runtime, translation, generation, analysis, verification, tests and build tooling. Use Rust bindings or native APIs for IDA, Capstone and Unicorn. Preserve complete index and execution evidence. Full retesting and artifact regeneration are acceptable. Replace the C++ Remill bridge only with verified bindings matching the installed headers, state layout, alignment and calling convention. External native libraries are not project-owned code. Preserve the executable integration goal throughout.
 - Generate modular code; write only changed outputs. Edit generators, not generated files. Use content-based invalidation and regenerate disposable caches instead of versions, migration or backward compatibility.
 - Separate production guest state, real Windows APIs, allocation and resource lifetimes from fixtures. Use actual process paths/arguments, original defaults and no-argument launch; inject no options.
 - Work autonomously through recoverable failures. Avoid redundant builds, replays, analysis, large outputs and Git operations; report necessary desktop checks separately.
@@ -33,13 +33,12 @@ Reuse cached analysis and batch address worklists; query only relevant functions
 Install dependencies as in README. Run focused, debug or release verification as appropriate; use README's preview check for rendering changes.
 
 ```cmd
-py -m unittest discover -s tests -t .
 verify-startup-checkpoint.cmd "D:\Warframe 2012" <checkpoint-label>
 verify-startup-debug.cmd "D:\Warframe 2012"
 verify-startup.cmd "D:\Warframe 2012"
 ```
 
-Refresh the persistent IDA index via `tools/export_ida_analysis.py` (`export_database(db, output_path, executable_path)`) when needed. Indexed discovery:
+Refresh the persistent IDA index using the native exporter documented below. Indexed discovery:
 
 ```cmd
 tools\generate.cmd "D:\Warframe 2012\Warframe.exe" --analysis-index target\ida-analysis.json --analysis-cache target\analysis-worklist-cache.json --report target\startup-discovery.json
@@ -48,6 +47,10 @@ tools\generate.cmd "D:\Warframe 2012\Warframe.exe" --analysis-index target\ida-a
 Use `--analysis-expand N` for bounded admission and `oldframe-discovery-frontier` for unresolved dependencies until automated.
 
 Run the full automation pipeline with `tools\automation.cmd "D:\Warframe 2012"` (requires the cached EE index, WinMD and donor Lua catalog; optional second argument overrides catalog path). Lua source is recovered locally under ignored `target/lua-scripts`. For focused iteration run the relevant tools only; IR supports dependency seeds/limits and `REMILL_LIMIT` controls batch size (default 0 = all eligible blocked candidates). Remill bitcode and donor names remain unverified evidence until independently validated.
+
+## IDA index refresh
+
+Use the separate `tools/ida-export` Cargo package with IDA Pro 9.5 and compatible LLVM/Clang. Close the database in IDA and release MCP leases before opening it. Export to a separate file and compare against an existing index from the same database before replacing established evidence. The normal toolchain does not depend on the IDA SDK.
 
 ## Git
 

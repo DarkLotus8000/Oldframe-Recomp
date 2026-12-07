@@ -1,4 +1,4 @@
-//! Orchestrate the parity-verified startup stages without Python discovery or code emission.
+//! Orchestrate the parity-verified startup stages with native discovery and code emission.
 use crate::{coverage::Index,pe::FileMappings,startup_discovery,startup_emit,startup_index,startup_scan,worklist,write_report,compare_report};
 use serde::{Deserialize,Serialize};
 use serde_json::{json,Value};

@@ -12,7 +12,7 @@ fn repository_paths(root: &Path) -> Result<BTreeSet<PathBuf>, Box<dyn std::error
         let relative = PathBuf::from(String::from_utf8(raw.to_vec())?);
         let path = root.join(&relative);
         let suffix = path.extension().and_then(|value| value.to_str()).unwrap_or("").to_ascii_lowercase();
-        if path.is_file() && (["cmd", "md", "py", "rs", "toml", "txt"].contains(&suffix.as_str())
+        if path.is_file() && (["cmd", "md", "rs", "toml", "txt"].contains(&suffix.as_str())
             || path.file_name().and_then(|value| value.to_str()) == Some(".gitignore"))
         {
             paths.insert(relative);

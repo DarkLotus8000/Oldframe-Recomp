@@ -6,7 +6,7 @@ Static recompilation and preservation of Warframe U5.1 (32-bit closed beta, buil
 
 ## Build and verify
 
-Requires Windows, Rust/Cargo, the host-architecture Unicorn 2.1 DLL, and the matching U5.1 installation (`Warframe.exe`, `Cache.Windows`). Python is not required for generation, verification or building. The IDA database exporter still uses IDAPython.
+Requires Windows, Rust/Cargo, the host-architecture Unicorn 2.1 DLL, and the matching U5.1 installation (`Warframe.exe`, `Cache.Windows`).
 
 Run in CMD from the repository root:
 
@@ -14,7 +14,7 @@ Run in CMD from the repository root:
 verify-startup.cmd "D:\Warframe 2012"
 ```
 
-Set `UNICORN_DLL` to an existing `unicorn.dll` or its directory if it is not found automatically. The verifier searches `target/unicorn`, PATH and common installed Python package directories without invoking Python. A standalone Unicorn 2.1 DLL can be used instead.
+Set `UNICORN_DLL` to an existing `unicorn.dll` or its directory if it is not found automatically. The verifier searches `target/unicorn` and PATH.
 
 This generates code entirely in Rust before building, tests startup against original x86 in Unicorn, and verifies caches and assets. Replace the installation path as needed.
 
