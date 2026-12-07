@@ -31,19 +31,28 @@ pub struct Plan{
     pub arguments:Value,
     pub actual:Vec<Value>,
     pub fields:Vec<String>,
+    pub count:Option<String>,
 }
 
-pub struct Contracts(BTreeMap<String,Contract>);
+#[derive(Deserialize)]
+struct Specialized{
+    count:String,
+    arguments:BTreeMap<String,Value>,
+    fields:Vec<String>,
+}
+
+pub struct Contracts(BTreeMap<String,Contract>,BTreeMap<String,Specialized>);
 
 impl Contracts{
     pub fn load()->Self{
-        Self(serde_json::from_str(include_str!("../../startup_checkpoints.json")).expect("invalid checkpoint contracts"))
+        Self(serde_json::from_str(include_str!("../../startup_checkpoints.json")).expect("invalid checkpoint contracts"),
+            serde_json::from_str(include_str!("../../startup_specialized.json")).expect("invalid specialized checkpoint contracts"))
     }
 
     pub fn plan(&self,line:&str,dirty_selector:&str)->Result<Option<Plan>>{
         let mut words=line.split_whitespace();
         let Some(label)=words.next() else{return Ok(None);};
-        let Some(contract)=self.0.get(label) else{return Ok(None);};
+        if !self.0.contains_key(label)&&!self.1.contains_key(label){return Ok(None);}
         let mut fields=BTreeMap::new();
         for word in words{
             let (key,value)=word.split_once('=').ok_or_else(||format!("{label}: invalid field {word}"))?;
@@ -56,6 +65,40 @@ impl Contracts{
         let list=|key:&str|->Result<Vec<u32>>{
             get(key)?.split(',').filter(|v|!v.is_empty()).map(|v|u32::from_str_radix(v,16).map_err(|e|format!("{label}: {key}: {e}"))).collect()
         };
+        if let Some(contract)=self.1.get(label){
+            let mut arguments=serde_json::Map::new();
+            for (name,value) in &contract.arguments{
+                let decoded=if let Some(spec)=value.as_str(){
+                    let (kind,key)=spec.split_once(':').ok_or("invalid argument contract")?;
+                    match kind{
+                        "hex"=>json!(hex(key)?),
+                        "decimal"|"decimal+1"=>{
+                            let value=get(key)?.parse::<u32>().map_err(|e|format!("{label}: {key}: {e}"))?;
+                            json!(if kind=="decimal+1"{value.checked_add(1).ok_or("variant overflow")?}else{value})
+                        }
+                        _=>return Err(format!("invalid argument type {kind}")),
+                    }
+                }else{value.clone()};
+                arguments.insert(name.clone(),decoded);
+            }
+            let mut actual=Vec::new();
+            let mut names=Vec::new();
+            for spec in &contract.fields{
+                let (kind,key)=spec.split_once(':').ok_or("invalid field contract")?;
+                let value=match kind{
+                    "hex"=>json!(hex(key)?),
+                    "text"=>json!(get(key)?),
+                    "list"=>json!(list(key)?),
+                    "strict-list"=>json!(get(key)?.split(',').map(|v|u32::from_str_radix(v,16)
+                        .map_err(|e|format!("{label}: {key}: {e}"))).collect::<Result<Vec<_>>>()?),
+                    _=>return Err(format!("invalid specialized field type {kind}")),
+                };
+                actual.push(value);names.push(key.to_owned());
+            }
+            return Ok(Some(Plan{label:label.into(),description:label.into(),arguments:Value::Object(arguments),
+                actual,fields:names,count:Some(contract.count.clone())}));
+        }
+        let contract=&self.0[label];
         let mut actual=Vec::new();
         let mut names=Vec::new();
         for key in ["stack","frame","eax","next"]{
@@ -95,7 +138,7 @@ impl Contracts{
             }
             _=>return Err(format!("{label}: unknown checkpoint kind")),
         }
-        Ok(Some(Plan{label:label.into(),description:contract.description.clone(),arguments,actual,fields:names}))
+        Ok(Some(Plan{label:label.into(),description:contract.description.clone(),arguments,actual,fields:names,count:None}))
     }
 }
 
@@ -131,6 +174,18 @@ mod tests{
         assert!(plan.compare(&json!([])).is_err());
         assert!(contracts.plan(&format!("{line} eax=2"),"0").is_err());
         assert!(contracts.plan("unrelated output","0").unwrap().is_none());
+    }
+
+    #[test]
+    fn constructor_variants_preserve_argument_and_count_contracts(){
+        let contracts=Contracts::load();
+        let line="STARTUP_CONSTRUCTOR_045_READY stop=401000 variant=1 stack=20000 frame=1 eax=2 source=3 object=abcd calls=10,20";
+        let plan=contracts.plan(line,"0").unwrap().unwrap();
+        assert_eq!(plan.arguments["constructor_forty_five_case"],2);
+        assert_eq!(plan.arguments["runtime_variant"],34);
+        assert_eq!(plan.count.as_deref(),Some("constructor_forty_five_cases"));
+        assert_eq!(plan.actual,json!([0x20000,1,2,3,"abcd",[16,32]]).as_array().unwrap().clone());
+        assert_eq!(plan.compare(&json!(plan.actual)).unwrap(),"STARTUP_CONSTRUCTOR_045_READY original-x86=MATCH");
     }
 
     #[test]

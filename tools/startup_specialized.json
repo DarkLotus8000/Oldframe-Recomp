@@ -1,0 +1,422 @@
+{
+  "STARTUP_CONSTRUCTOR_455_READY": {
+    "count": "constructor_four_hundred_fifty_five_cases",
+    "arguments": {"stop":"hex:stop","runtime_variant":34,"constructor_four_hundred_fifty_five_case":true},
+    "fields": ["hex:stack","hex:frame","hex:eax","hex:next","text:state","text:heap","text:callbacks","list:calls"]
+  },
+  "STARTUP_CONSTRUCTOR_454_READY": {
+    "count": "constructor_four_hundred_fifty_four_cases",
+    "arguments": {"stop":"hex:stop","runtime_variant":34,"constructor_four_hundred_fifty_four_case":true},
+    "fields": ["hex:stack","hex:frame","hex:eax","hex:next","text:state","text:heap","text:callbacks","list:calls"]
+  },
+  "STARTUP_CONSTRUCTOR_416_READY": {
+    "count": "constructor_four_hundred_sixteen_cases",
+    "arguments": {"stop":"hex:stop","runtime_variant":34,"constructor_four_hundred_sixteen_case":true},
+    "fields": ["hex:stack","hex:frame","hex:eax","hex:next","text:state","text:heap","text:callbacks","list:calls"]
+  },
+  "STARTUP_CONSTRUCTOR_401_READY": {
+    "count": "constructor_four_hundred_one_cases",
+    "arguments": {"stop":"hex:stop","runtime_variant":34,"constructor_four_hundred_one_case":true},
+    "fields": ["hex:stack","hex:frame","hex:eax","hex:next","text:state","text:heap","text:callbacks","list:calls"]
+  },
+  "STARTUP_CONSTRUCTOR_400_READY": {
+    "count": "constructor_four_hundred_cases",
+    "arguments": {"stop":"hex:stop","runtime_variant":34,"constructor_four_hundred_case":true},
+    "fields": ["hex:stack","hex:frame","hex:eax","hex:next","text:state","text:heap","text:callbacks","list:calls"]
+  },
+  "STARTUP_CONSTRUCTOR_388_READY": {
+    "count": "constructor_three_hundred_eighty_eight_cases",
+    "arguments": {"stop":"hex:stop","runtime_variant":34,"constructor_three_hundred_eighty_eight_case":true},
+    "fields": ["hex:stack","hex:frame","hex:eax","hex:next","text:state","text:heap","text:callbacks","list:calls"]
+  },
+  "STARTUP_CONSTRUCTOR_354_READY": {
+    "count": "constructor_three_hundred_fifty_four_cases",
+    "arguments": {"stop":"hex:stop","runtime_variant":34,"constructor_three_hundred_fifty_four_case":true},
+    "fields": ["hex:stack","hex:frame","hex:eax","hex:next","text:state","text:heap","text:callbacks","list:calls"]
+  },
+  "STARTUP_CONSTRUCTOR_345_READY": {
+    "count": "constructor_three_hundred_forty_five_cases",
+    "arguments": {"stop":"hex:stop","runtime_variant":34,"constructor_three_hundred_forty_five_case":true},
+    "fields": ["hex:stack","hex:frame","hex:eax","hex:next","text:state","text:heap","text:callbacks","list:calls"]
+  },
+  "STARTUP_CONSTRUCTOR_340_READY": {
+    "count": "constructor_three_hundred_forty_cases",
+    "arguments": {"stop":"hex:stop","runtime_variant":34,"constructor_three_hundred_forty_case":true},
+    "fields": ["hex:stack","hex:frame","hex:eax","hex:next","text:state","text:heap","text:callbacks","list:calls"]
+  },
+  "STARTUP_CONSTRUCTOR_336_READY": {
+    "count": "constructor_three_hundred_thirty_six_cases",
+    "arguments": {"stop":"hex:stop","runtime_variant":34,"constructor_three_hundred_thirty_six_case":true},
+    "fields": ["hex:stack","hex:frame","hex:eax","hex:next","text:state","text:heap","text:callbacks","list:calls"]
+  },
+  "STARTUP_CONSTRUCTOR_326_READY": {
+    "count": "constructor_three_hundred_twenty_six_cases",
+    "arguments": {"stop":"hex:stop","runtime_variant":34,"constructor_three_hundred_twenty_six_case":true},
+    "fields": ["hex:stack","hex:frame","hex:eax","text:state","text:callbacks","list:calls"]
+  },
+  "STARTUP_CONSTRUCTOR_321_READY": {
+    "count": "constructor_three_hundred_twenty_one_cases",
+    "arguments": {"stop":"hex:stop","runtime_variant":34,"constructor_three_hundred_twenty_one_case":true},
+    "fields": ["hex:stack","hex:frame","hex:eax","hex:next","text:state","text:heap","text:callbacks","list:calls"]
+  },
+  "STARTUP_CONSTRUCTOR_305_READY": {
+    "count": "constructor_three_hundred_five_cases",
+    "arguments": {"stop":"hex:stop","runtime_variant":34,"constructor_three_hundred_five_case":true},
+    "fields": ["hex:stack","hex:frame","hex:eax","hex:next","text:state","text:heap","text:callbacks","list:calls"]
+  },
+  "STARTUP_CONSTRUCTOR_284_READY": {
+    "count": "constructor_two_hundred_eighty_four_cases",
+    "arguments": {"stop":"hex:stop","runtime_variant":34,"constructor_two_hundred_eighty_four_case":true},
+    "fields": ["hex:stack","hex:frame","hex:eax","hex:next","hex:registry_object","strict-list:registry","text:registry_data","text:state","text:heap","text:callbacks","list:calls"]
+  },
+  "STARTUP_CONSTRUCTOR_268_READY": {
+    "count": "constructor_two_hundred_sixty_eight_cases",
+    "arguments": {"stop":"hex:stop","runtime_variant":34,"constructor_two_hundred_sixty_eight_case":true},
+    "fields": ["hex:stack","hex:frame","hex:eax","hex:next","strict-list:registry","text:state","text:heap","text:callbacks","list:calls"]
+  },
+  "STARTUP_CONSTRUCTOR_267_READY": {
+    "count": "constructor_two_hundred_sixty_seven_cases",
+    "arguments": {"stop":"hex:stop","runtime_variant":34,"constructor_two_hundred_sixty_seven_case":true},
+    "fields": ["hex:stack","hex:frame","hex:eax","text:state","text:callbacks","list:calls"]
+  },
+  "STARTUP_CONSTRUCTOR_233_READY": {
+    "count": "constructor_two_hundred_thirty_three_cases",
+    "arguments": {"stop":"hex:stop","runtime_variant":34,"constructor_two_hundred_thirty_three_case":true},
+    "fields": ["hex:stack","hex:frame","hex:eax","text:state","text:callbacks","list:calls"]
+  },
+  "STARTUP_CONSTRUCTOR_229_READY": {
+    "count": "constructor_two_hundred_twenty_nine_cases",
+    "arguments": {"stop":"hex:stop","runtime_variant":34,"constructor_two_hundred_twenty_nine_case":true},
+    "fields": ["hex:stack","hex:frame","hex:eax","text:state","text:callbacks","list:calls"]
+  },
+  "STARTUP_CONSTRUCTOR_187_READY": {
+    "count": "constructor_one_hundred_eighty_seven_cases",
+    "arguments": {"stop":"hex:stop","runtime_variant":34,"constructor_one_hundred_eighty_seven_case":true},
+    "fields": ["hex:stack","hex:frame","hex:eax","text:state","text:callbacks","list:calls"]
+  },
+  "STARTUP_CONSTRUCTOR_185_READY": {
+    "count": "constructor_one_hundred_eighty_five_cases",
+    "arguments": {"stop":"hex:stop","runtime_variant":34,"constructor_one_hundred_eighty_five_case":true},
+    "fields": ["hex:stack","hex:frame","hex:eax","hex:next","text:state","text:heap","text:callbacks","list:calls"]
+  },
+  "STARTUP_CONSTRUCTOR_178_READY": {
+    "count": "constructor_one_hundred_seventy_eight_cases",
+    "arguments": {"stop":"hex:stop","runtime_variant":34,"constructor_one_hundred_seventy_eight_case":true},
+    "fields": ["hex:stack","hex:frame","hex:eax","text:state","text:callbacks","list:calls"]
+  },
+  "STARTUP_CONSTRUCTOR_168_READY": {
+    "count": "constructor_one_hundred_sixty_eight_cases",
+    "arguments": {"stop":"hex:stop","runtime_variant":34,"constructor_one_hundred_sixty_eight_case":true},
+    "fields": ["hex:stack","hex:frame","hex:eax","hex:next","text:state","text:heap","text:callbacks","list:calls"]
+  },
+  "STARTUP_CONSTRUCTOR_164_READY": {
+    "count": "constructor_one_hundred_sixty_four_cases",
+    "arguments": {"stop":"hex:stop","runtime_variant":34,"constructor_one_hundred_sixty_four_case":true},
+    "fields": ["hex:stack","hex:frame","hex:eax","text:state","text:callbacks","list:calls"]
+  },
+  "STARTUP_CONSTRUCTOR_156_READY": {
+    "count": "constructor_one_hundred_fifty_six_cases",
+    "arguments": {"stop":"hex:stop","runtime_variant":34,"constructor_one_hundred_fifty_six_case":true},
+    "fields": ["hex:stack","hex:frame","hex:eax","hex:next","text:state","text:heap","text:callbacks","list:calls"]
+  },
+  "STARTUP_CONSTRUCTOR_154_READY": {
+    "count": "constructor_one_hundred_fifty_four_cases",
+    "arguments": {"stop":"hex:stop","runtime_variant":34,"constructor_one_hundred_fifty_four_case":true},
+    "fields": ["hex:stack","hex:frame","hex:eax","text:state","text:callbacks","list:calls"]
+  },
+  "STARTUP_CONSTRUCTOR_150_READY": {
+    "count": "constructor_one_hundred_fifty_cases",
+    "arguments": {"stop":"hex:stop","runtime_variant":34,"constructor_one_hundred_fifty_case":"decimal+1:variant"},
+    "fields": ["hex:stack","hex:frame","hex:eax","hex:next","text:state","text:callbacks","list:calls"]
+  },
+  "STARTUP_CONSTRUCTOR_148_READY": {
+    "count": "constructor_one_hundred_forty_eight_cases",
+    "arguments": {"stop":"hex:stop","runtime_variant":34,"constructor_one_hundred_forty_eight_case":true},
+    "fields": ["hex:stack","hex:frame","hex:eax","hex:value","list:calls"]
+  },
+  "STARTUP_CONSTRUCTOR_147_READY": {
+    "count": "constructor_one_hundred_forty_seven_cases",
+    "arguments": {"stop":"hex:stop","runtime_variant":34,"constructor_one_hundred_forty_seven_case":true},
+    "fields": ["hex:stack","hex:frame","hex:eax","hex:next","text:state","text:heap","list:calls"]
+  },
+  "STARTUP_CONSTRUCTOR_146_READY": {
+    "count": "constructor_one_hundred_forty_six_cases",
+    "arguments": {"stop":"hex:stop","runtime_variant":34,"constructor_one_hundred_forty_six_case":true},
+    "fields": ["hex:stack","hex:frame","hex:eax","hex:next","text:state","text:heap","list:calls"]
+  },
+  "STARTUP_CONSTRUCTOR_145_READY": {
+    "count": "constructor_one_hundred_forty_five_cases",
+    "arguments": {"stop":"hex:stop","runtime_variant":34,"constructor_one_hundred_forty_five_case":true},
+    "fields": ["hex:stack","hex:frame","hex:eax","text:state","list:calls"]
+  },
+  "STARTUP_CONSTRUCTOR_144_READY": {
+    "count": "constructor_one_hundred_forty_four_cases",
+    "arguments": {"stop":"hex:stop","runtime_variant":34,"constructor_one_hundred_forty_four_case":"decimal+1:variant"},
+    "fields": ["hex:stack","hex:frame","hex:eax","hex:next","text:state","text:callbacks","list:calls"]
+  },
+  "STARTUP_CONSTRUCTOR_143_READY": {
+    "count": "constructor_one_hundred_forty_three_cases",
+    "arguments": {"stop":"hex:stop","runtime_variant":34,"constructor_one_hundred_forty_three_case":"decimal+1:variant"},
+    "fields": ["hex:stack","hex:frame","hex:eax","hex:next","text:state","text:callbacks","list:calls"]
+  },
+  "STARTUP_CONSTRUCTOR_137_READY": {
+    "count": "constructor_one_hundred_thirty_seven_cases",
+    "arguments": {"stop":"hex:stop","runtime_variant":34,"constructor_one_hundred_thirty_seven_case":"decimal+1:variant"},
+    "fields": ["hex:stack","hex:frame","hex:eax","hex:next","text:state","text:callbacks","list:calls"]
+  },
+  "STARTUP_CONSTRUCTOR_131_READY": {
+    "count": "constructor_one_hundred_thirty_one_cases",
+    "arguments": {"stop":"hex:stop","runtime_variant":34,"constructor_one_hundred_thirty_one_case":"decimal+1:variant"},
+    "fields": ["hex:stack","hex:frame","hex:eax","hex:next","text:object","text:callback","text:callbacks","list:calls"]
+  },
+  "STARTUP_CONSTRUCTOR_130_READY": {
+    "count": "constructor_one_hundred_thirty_cases",
+    "arguments": {"stop":"hex:stop","runtime_variant":34,"constructor_one_hundred_thirty_case":true},
+    "fields": ["hex:stack","hex:frame","hex:eax","hex:next","text:object","text:string","text:callbacks","list:calls"]
+  },
+  "STARTUP_CONSTRUCTOR_129_READY": {
+    "count": "constructor_one_hundred_twenty_nine_cases",
+    "arguments": {"stop":"hex:stop","runtime_variant":34,"constructor_one_hundred_twenty_nine_case":true},
+    "fields": ["hex:stack","hex:frame","hex:eax","hex:next","text:object","text:string","text:callbacks","list:calls"]
+  },
+  "STARTUP_CONSTRUCTOR_128_READY": {
+    "count": "constructor_one_hundred_twenty_eight_cases",
+    "arguments": {"stop":"hex:stop","runtime_variant":34,"constructor_one_hundred_twenty_eight_case":true},
+    "fields": ["hex:stack","hex:frame","hex:eax","text:state","text:callbacks","list:calls"]
+  },
+  "STARTUP_CONSTRUCTOR_117_READY": {
+    "count": "constructor_one_hundred_seventeen_cases",
+    "arguments": {"stop":"hex:stop","runtime_variant":34,"constructor_one_hundred_seventeen_case":true},
+    "fields": ["hex:stack","hex:frame","hex:eax","hex:next","hex:tail_start","text:object","text:heap_tail","list:calls"]
+  },
+  "STARTUP_CONSTRUCTOR_116_READY": {
+    "count": "constructor_one_hundred_sixteen_cases",
+    "arguments": {"stop":"hex:stop","runtime_variant":34,"constructor_one_hundred_sixteen_case":true},
+    "fields": ["hex:stack","hex:frame","hex:eax","text:state","text:callbacks","list:calls"]
+  },
+  "STARTUP_CONSTRUCTOR_111_READY": {
+    "count": "constructor_one_hundred_eleven_cases",
+    "arguments": {"stop":"hex:stop","runtime_variant":34,"constructor_one_hundred_eleven_case":true},
+    "fields": ["hex:stack","hex:frame","hex:eax","hex:next","text:state","text:string","text:callbacks","list:calls"]
+  },
+  "STARTUP_CONSTRUCTOR_110_READY": {
+    "count": "constructor_one_hundred_ten_cases",
+    "arguments": {"stop":"hex:stop","runtime_variant":34,"constructor_one_hundred_ten_case":true},
+    "fields": ["hex:stack","hex:frame","hex:eax","hex:next","text:state","text:globals","text:object","text:callbacks","list:calls"]
+  },
+  "STARTUP_CONSTRUCTOR_102_READY": {
+    "count": "constructor_one_hundred_two_cases",
+    "arguments": {"stop":"hex:stop","runtime_variant":34,"constructor_one_hundred_two_case":true},
+    "fields": ["hex:stack","hex:frame","hex:eax","hex:next","text:state","text:string","text:callbacks","list:calls"]
+  },
+  "STARTUP_CONSTRUCTOR_092_READY": {
+    "count": "constructor_ninety_two_cases",
+    "arguments": {"stop":"hex:stop","runtime_variant":34,"constructor_ninety_two_case":true},
+    "fields": ["hex:stack","hex:frame","hex:eax","hex:next","hex:counter","text:object","text:items","text:callbacks","list:calls"]
+  },
+  "STARTUP_CONSTRUCTOR_091_READY": {
+    "count": "constructor_ninety_one_cases",
+    "arguments": {"stop":"hex:stop","runtime_variant":34,"constructor_ninety_one_case":true},
+    "fields": ["hex:stack","hex:frame","hex:eax","text:state","text:callbacks","list:calls"]
+  },
+  "STARTUP_CONSTRUCTOR_087_READY": {
+    "count": "constructor_eighty_seven_cases",
+    "arguments": {"stop":"hex:stop","runtime_variant":34,"constructor_eighty_seven_case":true},
+    "fields": ["hex:stack","hex:frame","hex:eax","hex:next","hex:counter","text:state","text:string","text:callbacks","list:calls"]
+  },
+  "STARTUP_CONSTRUCTOR_074_READY": {
+    "count": "constructor_seventy_four_cases",
+    "arguments": {"stop":"hex:stop","runtime_variant":34,"constructor_seventy_four_case":true},
+    "fields": ["hex:stack","hex:frame","hex:eax","hex:count_a","hex:count_b","text:object","text:callbacks","list:calls"]
+  },
+  "STARTUP_CONSTRUCTOR_073_READY": {
+    "count": "constructor_seventy_three_cases",
+    "arguments": {"stop":"hex:stop","runtime_variant":34,"constructor_seventy_three_case":true},
+    "fields": ["hex:stack","hex:frame","hex:eax","text:objects","text:callbacks","list:calls"]
+  },
+  "STARTUP_CONSTRUCTOR_065_READY": {
+    "count": "constructor_sixty_five_cases",
+    "arguments": {"stop":"hex:stop","runtime_variant":34,"constructor_sixty_five_case":true},
+    "fields": ["hex:stack","hex:frame","hex:eax","text:objects","text:callbacks","list:calls"]
+  },
+  "STARTUP_CONSTRUCTOR_062_READY": {
+    "count": "constructor_sixty_two_cases",
+    "arguments": {"stop":"hex:stop","runtime_variant":34,"constructor_sixty_two_case":true},
+    "fields": ["hex:stack","hex:frame","hex:eax","text:object","text:callbacks","list:calls"]
+  },
+  "STARTUP_CONSTRUCTOR_061_READY": {
+    "count": "constructor_sixty_one_cases",
+    "arguments": {"stop":"hex:stop","runtime_variant":34,"constructor_sixty_one_case":true},
+    "fields": ["hex:stack","hex:frame","hex:eax","text:object","text:callbacks","list:calls"]
+  },
+  "STARTUP_CONSTRUCTOR_060_READY": {
+    "count": "constructor_sixty_cases",
+    "arguments": {"stop":"hex:stop","runtime_variant":34,"constructor_sixty_case":"decimal+1:variant"},
+    "fields": ["hex:stack","hex:frame","hex:eax","hex:next","hex:object","text:singleton","text:items","list:calls"]
+  },
+  "STARTUP_CONSTRUCTOR_059_READY": {
+    "count": "constructor_fifty_nine_cases",
+    "arguments": {"stop":"hex:stop","runtime_variant":34,"constructor_fifty_nine_case":true},
+    "fields": ["hex:stack","hex:frame","hex:eax","text:object","list:calls"]
+  },
+  "STARTUP_CONSTRUCTOR_058_READY": {
+    "count": "constructor_fifty_eight_cases",
+    "arguments": {"stop":"hex:stop","runtime_variant":34,"constructor_fifty_eight_case":true},
+    "fields": ["hex:stack","hex:frame","hex:eax","hex:value","list:calls"]
+  },
+  "STARTUP_CONSTRUCTOR_057_READY": {
+    "count": "constructor_fifty_seven_cases",
+    "arguments": {"stop":"hex:stop","runtime_variant":34,"constructor_fifty_seven_case":"decimal+1:variant"},
+    "fields": ["hex:stack","hex:frame","hex:eax","hex:next","hex:item","text:singleton","text:callbacks","list:calls"]
+  },
+  "STARTUP_CONSTRUCTOR_056_READY": {
+    "count": "constructor_fifty_six_cases",
+    "arguments": {"stop":"hex:stop","runtime_variant":34,"constructor_fifty_six_case":true},
+    "fields": ["hex:stack","hex:frame","hex:eax","hex:object","hex:counter","text:callbacks","list:calls"]
+  },
+  "STARTUP_CONSTRUCTOR_055_READY": {
+    "count": "constructor_fifty_five_cases",
+    "arguments": {"stop":"hex:stop","runtime_variant":34,"constructor_fifty_five_case":true},
+    "fields": ["hex:stack","hex:frame","hex:eax","text:callbacks","list:calls"]
+  },
+  "STARTUP_CONSTRUCTOR_053_READY": {
+    "count": "constructor_fifty_three_cases",
+    "arguments": {"stop":"hex:stop","runtime_variant":34,"constructor_fifty_three_case":true},
+    "fields": ["hex:stack","hex:frame","hex:eax","hex:module","hex:function","text:callbacks","list:calls"]
+  },
+  "STARTUP_CONSTRUCTOR_052_READY": {
+    "count": "constructor_fifty_two_cases",
+    "arguments": {"stop":"hex:stop","runtime_variant":34,"constructor_fifty_two_case":true},
+    "fields": ["hex:stack","hex:frame","hex:eax","text:object","text:callbacks","list:calls"]
+  },
+  "STARTUP_CONSTRUCTOR_051_READY": {
+    "count": "constructor_fifty_one_cases",
+    "arguments": {"stop":"hex:stop","runtime_variant":34,"constructor_fifty_one_case":true},
+    "fields": ["hex:stack","hex:frame","hex:eax","hex:next","text:vector","text:callbacks","list:calls"]
+  },
+  "STARTUP_CONSTRUCTOR_050_READY": {
+    "count": "constructor_fifty_cases",
+    "arguments": {"stop":"hex:stop","runtime_variant":34,"constructor_fifty_case":true},
+    "fields": ["hex:stack","hex:frame","hex:eax","hex:shared","hex:next","text:object","text:manager","text:callbacks","list:calls"]
+  },
+  "STARTUP_CONSTRUCTOR_049_READY": {
+    "count": "constructor_forty_nine_cases",
+    "arguments": {"stop":"hex:stop","runtime_variant":34,"constructor_forty_nine_case":true},
+    "fields": ["hex:stack","hex:frame","hex:eax","hex:shared","hex:next","text:object","text:manager","text:callbacks","list:calls"]
+  },
+  "STARTUP_CONSTRUCTOR_048_READY": {
+    "count": "constructor_forty_eight_cases",
+    "arguments": {"stop":"hex:stop","runtime_variant":34,"constructor_forty_eight_case":true},
+    "fields": ["hex:stack","hex:frame","hex:eax","hex:shared","hex:next","text:object","text:manager","text:callbacks","list:calls"]
+  },
+  "STARTUP_CONSTRUCTOR_047_READY": {
+    "count": "constructor_forty_seven_cases",
+    "arguments": {"stop":"hex:stop","runtime_variant":34,"constructor_forty_seven_case":true},
+    "fields": ["hex:stack","hex:frame","hex:eax","hex:shared","hex:next","text:object","text:manager","text:callbacks","list:calls"]
+  },
+  "STARTUP_CONSTRUCTOR_046_READY": {
+    "count": "constructor_forty_six_cases",
+    "arguments": {"stop":"hex:stop","runtime_variant":34,"constructor_forty_six_case":true},
+    "fields": ["hex:stack","hex:frame","hex:eax","hex:pointer","text:object","text:callbacks","list:calls"]
+  },
+  "STARTUP_CONSTRUCTOR_045_READY": {
+    "count": "constructor_forty_five_cases",
+    "arguments": {"stop":"hex:stop","runtime_variant":34,"constructor_forty_five_case":"decimal+1:variant"},
+    "fields": ["hex:stack","hex:frame","hex:eax","hex:source","text:object","list:calls"]
+  },
+  "STARTUP_CONSTRUCTOR_044_READY": {
+    "count": "constructor_forty_four_cases",
+    "arguments": {"stop":"hex:stop","runtime_variant":34,"constructor_forty_four_case":true},
+    "fields": ["hex:stack","hex:frame","hex:eax","text:object","text:callbacks","list:calls"]
+  },
+  "STARTUP_CONSTRUCTOR_043_READY": {
+    "count": "constructor_forty_three_cases",
+    "arguments": {"stop":"hex:stop","runtime_variant":34,"constructor_forty_three_case":true},
+    "fields": ["hex:stack","hex:frame","hex:eax","hex:counter","text:callbacks","list:calls"]
+  },
+  "STARTUP_CONSTRUCTOR_041_READY": {
+    "count": "constructor_forty_one_cases",
+    "arguments": {"stop":"hex:stop","runtime_variant":34,"constructor_forty_one_case":true},
+    "fields": ["hex:stack","hex:frame","hex:eax","text:objects","text:scalars","text:callbacks","list:calls"]
+  },
+  "STARTUP_CONSTRUCTOR_037_READY": {
+    "count": "constructor_thirty_seven_cases",
+    "arguments": {"stop":"hex:stop","runtime_variant":34,"constructor_thirty_seven_case":true},
+    "fields": ["hex:stack","hex:frame","hex:eax","text:digest","hex:scalar","hex:pool","hex:interned","text:callbacks","list:calls"]
+  },
+  "STARTUP_CONSTRUCTOR_032_READY": {
+    "count": "constructor_thirty_two_cases",
+    "arguments": {"stop":"hex:stop","runtime_variant":34,"constructor_thirty_two_case":true},
+    "fields": ["hex:stack","hex:frame","hex:eax","text:globals","text:callbacks","list:calls"]
+  },
+  "STARTUP_CONSTRUCTOR_025_READY": {
+    "count": "constructor_twenty_five_cases",
+    "arguments": {"stop":"hex:stop","runtime_variant":34,"constructor_twenty_five_case":true},
+    "fields": ["hex:stack","hex:frame","hex:eax","text:object","text:callbacks","list:calls"]
+  },
+  "STARTUP_CONSTRUCTOR_024_READY": {
+    "count": "constructor_twenty_four_cases",
+    "arguments": {"stop":"hex:stop","runtime_variant":34,"constructor_twenty_four_case":true},
+    "fields": ["hex:stack","hex:frame","hex:eax","text:callbacks","list:calls"]
+  },
+  "STARTUP_CONSTRUCTOR_022_READY": {
+    "count": "constructor_twenty_two_cases",
+    "arguments": {"stop":"hex:stop","runtime_variant":34,"constructor_twenty_two_case":true,"constructor_twenty_two_seed":"decimal:variant"},
+    "fields": ["hex:stack","hex:frame","hex:eax","hex:head","text:objects","text:callbacks","list:calls"]
+  },
+  "STARTUP_CONSTRUCTOR_012_READY": {
+    "count": "constructor_twelve_cases",
+    "arguments": {"stop":"hex:stop","runtime_variant":34,"constructor_twelve_case":true},
+    "fields": ["hex:stack","hex:frame","hex:eax","text:objects","text:callbacks","list:calls"]
+  },
+  "STARTUP_CONSTRUCTOR_009_READY": {
+    "count": "constructor_nine_cases",
+    "arguments": {"stop":"hex:stop","runtime_variant":34,"constructor_nine_case":true},
+    "fields": ["hex:stack","hex:frame","hex:eax","text:object","list:calls"]
+  },
+  "STARTUP_CONSTRUCTOR_008_READY": {
+    "count": "constructor_eight_cases",
+    "arguments": {"stop":"hex:stop","runtime_variant":34,"constructor_eight_case":true},
+    "fields": ["hex:stack","hex:frame","hex:eax","text:objects","text:callbacks","list:calls"]
+  },
+  "STARTUP_CONSTRUCTOR_004_READY": {
+    "count": "constructor_four_cases",
+    "arguments": {"stop":"hex:stop","runtime_variant":34,"constructor_four_case":true},
+    "fields": ["hex:stack","hex:frame","hex:eax","hex:pool","text:object","text:callbacks","list:calls"]
+  },
+  "STARTUP_CONSTRUCTOR_003_READY": {
+    "count": "constructor_three_cases",
+    "arguments": {"stop":"hex:stop","runtime_variant":34,"constructor_three_case":true},
+    "fields": ["hex:stack","hex:frame","hex:eax","text:object","text:callbacks","list:calls"]
+  },
+  "STARTUP_CONSTRUCTOR_002_READY": {
+    "count": "constructor_two_cases",
+    "arguments": {"stop":"hex:stop","runtime_variant":34,"constructor_two_case":true},
+    "fields": ["hex:stack","hex:frame","hex:eax","text:object","text:callbacks","list:calls"]
+  },
+  "STARTUP_CONSTRUCTOR_001_READY": {
+    "count": "constructor_cases",
+    "arguments": {"stop":"hex:stop","runtime_variant":34,"constructor_case":true},
+    "fields": ["hex:stack","hex:frame","hex:eax","hex:lhs","hex:rhs","hex:result","list:calls"]
+  },
+  "STARTUP_ATEXIT_READY": {
+    "count": "atexit_cases",
+    "arguments": {"stop":"hex:stop","runtime_variant":34,"atexit_case":true},
+    "fields": ["hex:stack","hex:frame","hex:eax","hex:begin","hex:end","hex:encoded_begin","hex:encoded_end","text:data","list:calls"]
+  },
+  "STARTUP_PREINITIALIZERS_READY": {
+    "count": "preinitializer_cases",
+    "arguments": {"stop":"hex:stop","runtime_variant":34,"preinitializer_case":true},
+    "fields": ["hex:stack","hex:frame","hex:eax","hex:next","list:fields","text:data","list:calls"]
+  },
+  "STARTUP_CINIT_POINTERS_READY": {
+    "count": "cinit_cases",
+    "arguments": {"stop":"hex:stop","runtime_variant":34,"cinit_case":true},
+    "fields": ["hex:stack","hex:frame","hex:eax","list:pointers","list:calls"]
+  },
+  "STARTUP_LOCALE_READY": {
+    "count": "locale_cases",
+    "arguments": {"locale_case":true},
+    "fields": ["hex:eax","hex:stack","text:data","list:calls"]
+  }
+}

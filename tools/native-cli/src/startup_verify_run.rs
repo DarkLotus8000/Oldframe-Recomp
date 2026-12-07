@@ -64,6 +64,7 @@ fn aggregate(rows:Vec<Row>,lines:&[String],plans:&[Option<Plan>])->Result<Aggreg
             let expected=row.expected.as_ref().ok_or("missing original-x86 checkpoint evidence")?;
             if !row.counts.is_empty()||!row.messages.is_empty(){return Err("planned checkpoint returned unexpected legacy results".into());}
             result.messages.push(plan.compare(expected)?);
+            if let Some(name)=&plan.count{*result.counts.entry(name.clone()).or_default()+=1;}
         }else{
             if row.expected.is_some(){return Err("unexpected planned checkpoint evidence".into());}
             if lines[index].starts_with("STARTUP_")&&row.messages.is_empty(){
