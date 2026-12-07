@@ -338,4 +338,23 @@ mod tests{
         assert!(chunk.contains("r.eax = m.import(0x402000, r.esp + 4, r.ecx)?;\nr.esp += 4;"));
         assert!(files["startup_data.bin"].is_empty());
     }
+
+    #[test]
+    fn unchanged_generated_files_keep_mtime_and_stale_chunks_are_removed(){
+        let output=std::env::temp_dir().join(format!("oldframe-startup-write-test-{}",std::process::id()));
+        let _=fs::remove_dir_all(&output);
+        let mut files=Files::from([("startup_lifted/chunk_000100.rs".to_owned(),b"first\n".to_vec())]);
+        assert_eq!(write_files(&output,&files).unwrap(),1);
+        let file=output.join("startup_lifted/chunk_000100.rs");
+        let timestamp=fs::metadata(&file).unwrap().modified().unwrap();
+        assert_eq!(write_files(&output,&files).unwrap(),0);
+        assert_eq!(fs::metadata(&file).unwrap().modified().unwrap(),timestamp);
+        files.insert("startup_lifted/chunk_000100.rs".to_owned(),b"second\n".to_vec());
+        assert_eq!(write_files(&output,&files).unwrap(),1);
+        assert_eq!(fs::read(&file).unwrap(),b"second\n");
+        files.clear();
+        write_files(&output,&files).unwrap();
+        assert!(!file.exists());
+        fs::remove_dir_all(output).unwrap();
+    }
 }

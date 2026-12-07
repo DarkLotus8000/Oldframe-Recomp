@@ -281,4 +281,72 @@ mod tests{
         assert_eq!(addresses,Addresses::from([0x401000,0x401005]));
         assert_eq!(boundaries,Addresses::from([0x401010]));
     }
+
+    #[test]
+    fn reachability_and_explicit_boundaries(){
+        let(image,config)=fixture(&[0xe8,3,0,0,0,0xeb,3,0xcc,0x31,0xc0,0xc3]);
+        assert_eq!(discover(&image,&config).unwrap()["addresses"],json!([0x401000,0x401005,0x401008,0x40100a]));
+        let(image,config)=fixture(&[0x85,0xc0,0x8b,0x44,0x24,4,0x8d,0x4c,0x24,0,0x79,0,0xc3]);
+        assert_eq!(discover(&image,&config).unwrap()["addresses"].as_array().unwrap().len(),5);
+        let mut code=vec![0x90;0x30];
+        code[..11].copy_from_slice(&[0xe8,0x1b,0,0,0,0xe8,6,0,0,0,0xc3]);
+        code[0x10..0x16].copy_from_slice(&[0xe8,0x0b,0,0,0,0xc3]);
+        code[0x20]=0xc3;
+        let(image,mut config)=fixture(&code);
+        config.ranges=vec![[0x401000,0x40100b],[0x401020,0x401021]];
+        config.auto_function_roots=vec![0x401010];
+        let result=discover(&image,&config).unwrap();
+        assert!(result["addresses"].as_array().unwrap().contains(&json!(0x401020)));
+        assert!(!result["addresses"].as_array().unwrap().contains(&json!(0x401015)));
+        assert!(!result["report"]["unresolved_direct_targets"].as_array().unwrap().contains(&json!("0x00401020")));
+        config.stops.insert(0x401020);
+        assert!(!discover(&image,&config).unwrap()["addresses"].as_array().unwrap().contains(&json!(0x401020)));
+    }
+
+    #[test]
+    fn failed_automatic_root_does_not_block_independent_root(){
+        let mut code=vec![0x90;0x30];
+        code[..10].copy_from_slice(&[0x85,0xc0,0x74,0x1c,0xe8,7,0,0,0,0xc3]);
+        code[0x10..0x13].copy_from_slice(&[0x0f,0xa2,0xc3]);
+        code[0x20..0x23].copy_from_slice(&[0x31,0xc0,0xc3]);
+        let(image,mut config)=fixture(&code);
+        config.ranges=vec![[0x401000,0x40100a]];
+        config.auto_function_roots=vec![0x401010,0x401020];
+        let report=discover(&image,&config).unwrap();
+        let addresses=report["addresses"].as_array().unwrap();
+        assert!(addresses.contains(&json!(0x401020)));
+        assert!(!addresses.contains(&json!(0x401010)));
+        assert_eq!(report["report"]["automatic_scan_errors"][0]["root"],"0x00401010");
+        assert!(report["report"]["automatic_scan_errors"][0]["error"].as_str().unwrap().contains("unsupported instruction cpuid"));
+        assert_eq!(report["report"]["translated_instructions"],addresses.len());
+        assert!(report["report"]["execution_verified_instructions"].is_null());
+    }
+
+    #[test]
+    fn tail_imports_and_invalid_instructions(){
+        let(image,mut config)=fixture(&[0xe9,0xfb,0x0f,0,0]);
+        config.ranges.clear();
+        config.auto_function_roots=vec![0x401000];
+        config.imports.insert(0x402000);
+        assert_eq!(discover(&image,&config).unwrap()["addresses"],json!([0x401000]));
+        for (code,message) in [(&[0x0f,0xa2][..],"unsupported instruction cpuid at 0x401000"),
+            (&[0xff,0x15,0x78,0x56,0x34,0x12],"unresolved call at 0x401000"),
+            (&[0xe8],"incomplete")]{
+            let(image,config)=fixture(code);
+            assert!(discover(&image,&config).unwrap_err().contains(message));
+        }
+    }
+
+    #[test]
+    fn conditional_exit_and_unresolved_call_keep_exact_scope(){
+        let(image,mut config)=fixture(&[0x85,0xc0,0x74,7,0xe8,0xf7,0x0f,0,0,0x31,0xc0,0xc3]);
+        let mapped=FileMappings::new(&image).unwrap();
+        let(addresses,boundaries)=scope(&mapped,&mut Decoder::with_details().unwrap(),&config,0x401000,&Addresses::new()).unwrap();
+        assert_eq!(addresses,Addresses::from([0x401000,0x401002,0x401004,0x40100b]));
+        assert_eq!(boundaries,Addresses::from([0x402000]));
+        config.returning_targets.insert(0x402000);
+        let(addresses,boundaries)=scope(&mapped,&mut Decoder::with_details().unwrap(),&config,0x401000,&Addresses::new()).unwrap();
+        assert!(addresses.contains(&0x401009));
+        assert_eq!(boundaries,Addresses::from([0x402000]));
+    }
 }

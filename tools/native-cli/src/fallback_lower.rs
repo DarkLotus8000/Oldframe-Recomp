@@ -398,4 +398,71 @@ mod tests {
             "r.eax = (r.eax & !0xff00) | (((xchg_left) & 0xff) << 8);"]);
         assert!(lower(&[0xdb,0xe2]).unwrap().is_empty());
     }
+
+    #[test]
+    fn startup_x87_and_sse_regression_forms(){
+        let cases: &[(&[u8],&[&str])]=&[
+            (&[0xd9,0x44,0x24,0x18],&["f32::from_bits"]),
+            (&[0xd9,0xfb],&["sin_cos"]),
+            (&[0xd9,0x1a],&["as f32"]),
+            (&[0xf3,0x0f,0x10,0x0c,0x24],&["r.xmm1"]),
+            (&[0xf3,0x0f,0x11,0x09],&["r.xmm1 as u32"]),
+            (&[0x0f,0x28,0xda],&["r.xmm3 = r.xmm2;"]),
+            (&[0x0f,0x57,0x1d,0xb0,0x9b,0x0a,1],&["m.read128"]),
+            (&[0xf3,0x0f,0x5c,0x5d,0x0c],&["lhs - rhs"]),
+            (&[0xf3,0x0f,0x5e,0xcb],&["lhs / rhs"]),
+            (&[0x0f,0x14,0xf4],&["<< 96"]),
+            (&[0x0f,0x29,0],&["m.write128"]),
+            (&[0x0f,0x28,0x1c,0x24],&["m.read128"]),
+            (&[0x0f,0xc6,0xc9,0],&["r.xmm1 = ((destination >> 0)"]),
+            (&[0x0f,0xc6,0xd0,0x55],&["destination >> 32"]),
+            (&[0x0f,0x58,0xd0],&["for lane in 0..4"]),
+            (&[0xf3,0x0f,0x51,0xd2],&[".sqrt()"]),
+            (&[0x0f,0x5e,0xc8],&["lhs / rhs"]),
+            (&[0xf3,0x0f,0x59,0xcb],&["lhs * rhs"]),
+            (&[0x0f,0x59,0xd1],&["for lane in 0..4"]),
+            (&[0x0f,0x59,0x05,0xb0,0x9b,0x0a,1],&["m.read128"]),
+            (&[0x0f,0x54,0xe5],&["r.xmm4 &= r.xmm5;"]),
+            (&[0x0f,0x2f,0xcb],&["r.xmm1","r.xmm3","r.parity = unordered"]),
+            (&[0x66,0x0f,0xd6,0x0c,0x24],&["m.write64"]),
+            (&[0x0f,0x5c,0xda],&["lhs - rhs"]),
+            (&[0x99],&["0x80000000"]),
+            (&[0xf2,0x0f,0x2a,0xc0],&["as i32"]),
+            (&[0xf2,0x0f,0x59,5,0xd0,0xb5,0x0a,1],&["f64::from_bits"]),
+            (&[0x66,0x0f,0x5a,0xc0],&["u128::from(high) << 32"]),
+            (&[0x66,0x0f,0x57,0xc0],&["r.xmm0 = 0;"]),
+            (&[0x66,0x0f,0x13,0x44,0x24,4],&["m.write64"]),
+            (&[0xdf,0x6c,0x24,4],&["as i64 as f64"]),
+            (&[0xd9,0xe0],&["r.x87_st0 = -r.x87_st0;"]),
+            (&[0xde,0xc1],&["r.x87_st1 + r.x87_st0"]),
+            (&[0xd8,0x4c,0x24,0x10],&["f32::from_bits"]),
+            (&[0x66,0x0f,0x6f,0x44,0x24,0x10],&["m.read128"]),
+            (&[0x66,0x0f,0x7f,0x44,0x24,0x10],&["m.write128"]),
+        ];
+        for (bytes,expected) in cases{
+            let body=lower(bytes).unwrap_or_else(||panic!("unsupported {bytes:02x?}")).join("\n");
+            for needle in *expected{assert!(body.contains(needle),"{bytes:02x?}: {body} missing {needle}");}
+        }
+    }
+
+    #[test]
+    fn startup_integer_direction_and_multiplication_regressions(){
+        let cases: &[(&[u8],&[&str])]=&[
+            (&[0x8a,0x71,1],&["r.edx & !0xff00","<< 8"]),
+            (&[0x84,0xf6],&["(r.edx >> 8) as u8"]),
+            (&[0xf7,0xeb],&["r.edx = (bits >> 32) as u32","i64::from(r.eax as i32)"]),
+            (&[0x6b,0xc8,7],&["i64::from(r.eax as i32)","* i64::from(0x7 as i32)","r.ecx = result"]),
+            (&[0xf3,0xa5],&["if r.direction","wrapping_sub(4)","wrapping_add(4)","r.ecx = 0;"]),
+            (&[0xab],&["m.write32(r.edi, r.eax)","if r.direction"]),
+            (&[0x0f,0xbd,0xca],&["r.zero = value == 0","31 - value.leading_zeros()","if value != 0"]),
+            (&[0xd3,0xe5],&["u32::from(r.ecx as u8)","& 31","if count != 0","wrapping_shl(count)"]),
+        ];
+        for (bytes,expected) in cases{
+            let body=lower(bytes).unwrap_or_else(||panic!("unsupported {bytes:02x?}")).join("\n");
+            for needle in *expected{assert!(body.contains(needle),"{bytes:02x?}: {body} missing {needle}");}
+        }
+        assert_eq!(lower(&[0xfc]).unwrap(),lines!["r.direction = false;"]);
+        assert_eq!(lower(&[0xfd]).unwrap(),lines!["r.direction = true;"]);
+        assert!(!lower(&[0xab]).unwrap().join("\n").contains("r.ecx"));
+    }
 }
