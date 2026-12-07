@@ -69,7 +69,8 @@ fn run()->Result<()>{
                         }
                         xref=current.next_from();
                     }
-                    instructions.push(Instruction{address,targets,indirect:processor.get_canon_feature(insn.itype())&CF_JUMP!=0});
+                    let indirect=unsafe{processor.get_canon_feature(insn.itype())}&CF_JUMP!=0;
+                    instructions.push(Instruction{address,targets,indirect});
                 }
                 let Some(next)=db.next_head_with(address,range.end)else{break;};
                 if next<=address{break;}
