@@ -46,6 +46,7 @@ mod native {
         start:unsafe extern "C" fn(Handle,u64,u64,u64,usize)->Status,
         stop:Stop,
         hook:unsafe extern "C" fn(Handle,*mut usize,i32,*mut c_void,*mut c_void,u64,u64,...)->Status,
+        hook_del:unsafe extern "C" fn(Handle,usize)->Status,
         strerror:unsafe extern "C" fn(Status)->*const std::ffi::c_char,
         _library:Library,
     }
@@ -76,6 +77,7 @@ mod native {
                 start:function!("uc_emu_start",unsafe extern "C" fn(Handle,u64,u64,u64,usize)->Status),
                 stop:function!("uc_emu_stop",Stop),
                 hook:function!("uc_hook_add",unsafe extern "C" fn(Handle,*mut usize,i32,*mut c_void,*mut c_void,u64,u64,...)->Status),
+                hook_del:function!("uc_hook_del",unsafe extern "C" fn(Handle,usize)->Status),
                 strerror:function!("uc_strerror",unsafe extern "C" fn(Status)->*const std::ffi::c_char),
                 _library:library,
             };
@@ -197,6 +199,8 @@ mod native {
         }
     }
 
+    include!("startup_reference.rs");
+
     #[cfg(test)]
     mod trace_tests {
         use super::*;
@@ -301,6 +305,9 @@ pub(crate) use native::Unicorn;
 pub(crate) struct Unicorn;
 #[cfg(not(windows))]
 impl Unicorn {
+    pub(crate) fn early_reference(&self,_:&[u8],_:&Value,_:&Value,_:usize)->Result<(Value,std::collections::BTreeSet<u64>)>{
+        Err("native startup reference currently requires Windows".into())
+    }
     pub fn load(_:&Path)->Result<Self> {Err("native Unicorn probe currently requires Windows".into())}
     pub(crate) fn bridge_results(&self,_:&Value,_:&[Vec<u32>])->Result<Vec<Vec<u32>>> {
         Err("native Unicorn probe currently requires Windows".into())

@@ -74,6 +74,23 @@ fn aggregate(rows:Vec<Row>,lines:&[String],plans:&[Option<Plan>])->Result<Aggreg
     Ok(result)
 }
 
+fn early_label(label:&str)->bool{
+    matches!(label,"STARTUP_COOKIE_READY"|"STARTUP_FRAME_READY"|"STARTUP_ALLOCATOR_READY"|"STARTUP_LOCALE_READY")
+}
+
+fn reference_budget()->Result<usize>{
+    let input=std::env::var("OLDFRAME_ORIGINAL_X86_BUDGET").unwrap_or_else(|_|"1048576".into());
+    let budget=if let Some(value)=input.strip_prefix("0x").or_else(||input.strip_prefix("0X")){
+        usize::from_str_radix(value,16)?
+    }else if let Some(value)=input.strip_prefix("0o").or_else(||input.strip_prefix("0O")){
+        usize::from_str_radix(value,8)?
+    }else if let Some(value)=input.strip_prefix("0b").or_else(||input.strip_prefix("0B")){
+        usize::from_str_radix(value,2)?
+    }else{input.parse()?};
+    if !(524288..=16777216).contains(&budget){return Err("OLDFRAME_ORIGINAL_X86_BUDGET outside supported range".into());}
+    Ok(budget)
+}
+
 fn run_worker(root:&Path,python:&OsString,input:&Path,output:&Path)->Result<Vec<Row>>{
     let _=fs::remove_file(output);
     let status=Command::new(python).arg(root.join("verify_startup.py")).arg("--worker")
@@ -141,6 +158,30 @@ pub fn verify(options:Options)->Result<()>{
         }
         Ok(rows)
     })?;
+    if !options.python_trace{
+        let mut early=0;
+        if plans.iter().flatten().any(|plan|early_label(&plan.label)){
+            let dll=if let Some(path)=std::env::var_os("UNICORN_DLL"){PathBuf::from(path)}else{
+                let output=Command::new(&options.python).args(["-c",
+                    "from pathlib import Path; from unicorn.unicorn_py3.unicorn import uclib; print(Path(uclib._name).resolve())"]).output()?;
+                if !output.status.success(){return Err("could not locate Unicorn DLL".into());}
+                PathBuf::from(std::str::from_utf8(&output.stdout)?.trim())
+            };
+            let api=crate::unicorn_probe::Unicorn::load(&dll)?;
+            let budget=reference_budget()?;
+            for row in &rows{
+                if let Some(plan)=plans.get(row.index).and_then(Option::as_ref).filter(|p|early_label(&p.label)){
+                    let (expected,visited)=api.early_reference(&image,&layout,&plan.arguments,budget)?;
+                    if row.expected.as_ref()!=Some(&expected){return Err(format!("native/Python reference evidence mismatch: {}",lines[row.index]).into());}
+                    if row.visited!=visited{
+                        return Err(format!("native/Python reference coverage mismatch: {} ({} versus {} addresses)",lines[row.index],visited.len(),row.visited.len()).into());
+                    }
+                    early+=1;
+                }
+            }
+        }
+        println!("Native/Python early original-x86 execution: MATCH ({early} checkpoints)");
+    }
     let result=aggregate(rows,&lines,&plans)?;
     println!("Native/reference PE mapping: MATCH");
     for message in &result.messages{println!("{message}");}
