@@ -1,4 +1,5 @@
-use oldframe_tools::{compare_report, discovery_frontier};
+use oldframe_tools::{compare_report, discovery_frontier,write_report};
+use sha2::{Digest,Sha256};
 use serde_json::Value;
 use std::{env, fs, path::PathBuf};
 
@@ -6,14 +7,40 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = env::args_os().skip(1);
     let startup = PathBuf::from(args.next().ok_or("missing startup report")?);
     let ida = PathBuf::from(args.next().ok_or("missing IDA index")?);
-    let compare = match args.next() {
-        None => None,
-        Some(flag) if flag == "--compare" => Some(PathBuf::from(args.next().ok_or("missing reference path")?)),
-        _ => return Err("expected --compare PATH".into()),
-    };
-    if args.next().is_some() { return Err("unexpected extra argument".into()); }
-    let startup: Value = serde_json::from_slice(&fs::read(startup)?)?;
-    let ida: Value = serde_json::from_slice(&fs::read(ida)?)?;
+    let (mut compare,mut limit,mut blocker,mut output)=(None,None,None,None);
+    let mut cache=PathBuf::from("target/bulk-translation-cache.json");
+    let mut integration=PathBuf::from("target/remill-integration-evidence.json");
+    while let Some(flag)=args.next(){
+        let value=args.next().ok_or("missing option value")?;
+        match flag.to_str(){
+            Some("--compare")=>compare=Some(PathBuf::from(value)),
+            Some("--agent-limit")=>limit=Some(value.to_str().ok_or("invalid limit")?.parse::<usize>()?),
+            Some("--blocker")=>blocker=Some(discovery_frontier::address(value.to_str().ok_or("invalid blocker")?)?),
+            Some("--output")=>output=Some(PathBuf::from(value)),
+            Some("--semantic-cache")=>cache=value.into(),
+            Some("--integration")=>integration=value.into(),
+            _=>return Err(format!("unknown option: {}",flag.to_string_lossy()).into()),
+        }
+    }
+    let startup:Value=serde_json::from_slice(&fs::read(startup)?)?;
+    let index_bytes=fs::read(ida)?;
+    let ida:Value=serde_json::from_slice(&index_bytes)?;
+    if let Some(limit)=limit{
+        if limit==0||compare.is_some(){return Err("--agent-limit must be positive and cannot be combined with --compare".into());}
+        if startup["analysis_index_sha256"]!=format!("{:x}",Sha256::digest(&index_bytes)){
+            return Err("startup discovery report was not generated from this index; refresh it with indexed tools\\generate.cmd".into());
+        }
+        let optional=|path:PathBuf|->Result<Value,Box<dyn std::error::Error>>{
+            if path.exists(){Ok(serde_json::from_slice(&fs::read(path)?)?)}else{Ok(Value::Null)}
+        };
+        let report=discovery_frontier::agent_worklist(&startup,&ida,&optional(cache)?,&optional(integration)?,blocker)?;
+        let output=output.unwrap_or_else(||PathBuf::from("target/agent-worklist.json"));
+        write_report(&output,&report)?;
+        println!("{}",serde_json::to_string_pretty(&discovery_frontier::compact_worklist(&report,limit)?)?);
+        println!("Full worklist: {}",output.display());
+        return Ok(());
+    }
+    if blocker.is_some()||output.is_some(){return Err("--blocker and --output require --agent-limit".into());}
     let result = discovery_frontier::report(&startup, &ida)?;
     if let Some(reference) = compare {
         compare_report(&reference, &result)?;

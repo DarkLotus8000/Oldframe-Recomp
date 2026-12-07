@@ -126,8 +126,11 @@ pub fn generate(input:Inputs<'_>)->Result<Value>{
     let imports:Addresses=policy.imports.keys().copied().collect();
     let mut analysis=Value::Null;
     let mut index=None;
+    let mut index_digest=None;
     if let Some(path)=index_path.filter(|_|!fixture_only){
-        let loaded:Index=serde_json::from_slice(&fs::read(path)?)?;
+        let index_bytes=fs::read(path)?;
+        let loaded:Index=serde_json::from_slice(&index_bytes)?;
+        index_digest=Some(format!("{:x}",Sha256::digest(&index_bytes)));
         if loaded.executable_sha256!=digest{return Err("analysis index belongs to a different executable".into());}
         let metadata=startup_index::metadata(&image,&loaded)?;
         returning=parse(&metadata["returning_functions"])?;
@@ -178,6 +181,8 @@ pub fn generate(input:Inputs<'_>)->Result<Value>{
     let mut addresses=parse::<Addresses>(&production["addresses"])?;
     addresses.extend(parse::<Addresses>(&fixture["addresses"])?);
     let mut report=production["report"].clone();
+    report["executable_sha256"]=json!(digest);
+    report["analysis_index_sha256"]=json!(index_digest);
     report["production_discovered_instructions"]=json!(production["addresses"].as_array().unwrap().len());
     report["fixture_discovered_instructions"]=json!(fixture["addresses"].as_array().unwrap().len());
     report["discovered_instructions"]=json!(addresses.len());

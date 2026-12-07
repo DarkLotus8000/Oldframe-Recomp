@@ -1753,7 +1753,7 @@ pub fn run_production() -> Result<(), String> {
 }
 
 pub fn run_checkpoints() -> Result<(), String> {
-    if let Ok(label) = std::env::var("OLDFRAME_VERIFY_ONLY_CHECKPOINT") {
+    if let Some(label) = std::env::var("OLDFRAME_VERIFY_ONLY_CHECKPOINT").ok().filter(|v|!v.is_empty()) {
         let (dirty_selector, stop) = selected_checkpoint_spec(&label)
             .ok_or_else(|| format!("unsupported targeted startup checkpoint: {label}"))?;
         return run_batch_state_checkpoint(&label, dirty_selector, stop);
@@ -1778,22 +1778,22 @@ pub fn run_checkpoints() -> Result<(), String> {
         };
     }
     checkpoint_group!((||->Result<(),String>{
-    for (initial, entropy) in [
-        (0xbb40e64e, 0x12345678),
-        (0x87654321, 0x12345678),
-        (0xbb40e64e, 0xbb40e64e),
-        (0xbb40e64e, 0x1234),
-        (0x1234, 0),
-        (0xbb40e64e, 0xffff0000),
-    ] {
-        let (cookie, complement, stack, calls) = checkpoint(initial, entropy)?;
-        if cookie == 0xbb40e64e || cookie & 0xffff0000 == 0 || complement != !cookie {
-            return Err("invalid cookie state at checkpoint".into());
+        for (initial, entropy) in [
+            (0xbb40e64e, 0x12345678),
+            (0x87654321, 0x12345678),
+            (0xbb40e64e, 0xbb40e64e),
+            (0xbb40e64e, 0x1234),
+            (0x1234, 0),
+            (0xbb40e64e, 0xffff0000),
+        ] {
+            let (cookie, complement, stack, calls) = checkpoint(initial, entropy)?;
+            if cookie == 0xbb40e64e || cookie & 0xffff0000 == 0 || complement != !cookie {
+                return Err("invalid cookie state at checkpoint".into());
+            }
+            println!("STARTUP_COOKIE_READY initial={initial:08x} entropy={entropy:08x} cookie={cookie:08x} complement={complement:08x} stack={stack:08x} calls={}",
+                     calls.iter().map(|slot| format!("{slot:08x}")).collect::<Vec<_>>().join(","));
         }
-        println!("STARTUP_COOKIE_READY initial={initial:08x} entropy={entropy:08x} cookie={cookie:08x} complement={complement:08x} stack={stack:08x} calls={}",
-                 calls.iter().map(|slot| format!("{slot:08x}")).collect::<Vec<_>>().join(","));
-    }
-    Ok(())
+        Ok(())
     })());
     checkpoint_group!(run_seh_checkpoints());
     checkpoint_group!(run_runtime_checkpoints());

@@ -1,5 +1,6 @@
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{BTreeMap,BTreeSet,HashMap};
+use sha2::{Digest,Sha256};
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -39,9 +40,110 @@ pub fn report(startup: &Value, ida: &Value) -> Result<Value> {
     }))
 }
 
+pub fn address(value:&str)->Result<u64>{
+    if let Some(hex)=value.strip_prefix("0x").or_else(||value.strip_prefix("0X")){
+        u64::from_str_radix(hex,16).map_err(|e|e.to_string())
+    }else{value.parse::<u64>().map_err(|e|e.to_string())}
+}
+
+#[derive(Default)]
+struct Candidate{
+    direct:bool,
+    runtime:bool,
+    errors:BTreeSet<String>,
+    integration:Option<Value>,
+}
+
+pub fn agent_worklist(startup:&Value,ida:&Value,cache:&Value,integration:&Value,blocker:Option<u64>)->Result<Value>{
+    let sha=ida["executable_sha256"].as_str().ok_or("missing index executable hash")?;
+    if startup["executable_sha256"]!=sha{return Err("startup report has missing or different executable identity; regenerate startup".into());}
+    let mut candidates=BTreeMap::<u64,Candidate>::new();
+    if let Some(pc)=blocker{candidates.entry(pc).or_default().runtime=true;}
+    for target in startup["unresolved_direct_targets"].as_array().ok_or("missing direct targets")?{
+        candidates.entry(address(target.as_str().ok_or("invalid direct target")?)?).or_default().direct=true;
+    }
+    for failure in startup["automatic_scan_errors"].as_array().ok_or("missing automatic scan errors")?{
+        let pc=address(failure["root"].as_str().ok_or("invalid scan failure root")?)?;
+        candidates.entry(pc).or_default().errors.insert(failure["error"].as_str().ok_or("invalid scan error")?.to_owned());
+    }
+    let integration_current=integration["executable_sha256"]==sha;
+    if integration_current{
+        for row in integration["guest_dispatch"].as_array().into_iter().flatten(){
+            let pc=row["address"].as_u64().ok_or("invalid integration address")?;
+            candidates.entry(pc).or_default().integration=Some(json!({"status":row["status"],
+                "referencing_objects":row["referencing_objects"],"target_kind":row["target_kind"]}));
+        }
+    }
+    let cache_current=cache["executable_sha256"]==sha && cache["translator_sha256"]==crate::bulk_translation::translator_digest();
+    let functions:BTreeMap<_,_>=ida["functions"].as_array().ok_or("missing functions")?.iter()
+        .filter_map(|row|Some((row["start"].as_u64()?,row))).collect();
+    let mut rows=Vec::new();
+    for (pc,candidate) in candidates{
+        let function=functions.get(&pc).copied();
+        let entry=&cache["functions"][&pc.to_string()];
+        let semantic=if cache_current && function.is_some_and(|f|entry["content_sha256"]==format!("{:x}",Sha256::digest(f.to_string().as_bytes()))){
+            Some(&entry["result"])
+        }else{None};
+        let native_ready=semantic.is_some_and(|r|r["supported"].is_u64()&&r["supported"]==r["expected"]&&
+            r["unresolved_control"].as_object().is_some_and(|v|v.is_empty()));
+        let mut reasons=Vec::new();
+        if candidate.runtime{reasons.push("observed_runtime_blocker");}
+        if candidate.direct{reasons.push("production_direct_boundary");}
+        if !candidate.errors.is_empty(){reasons.push("automatic_scan_failure");}
+        if candidate.integration.is_some(){reasons.push("remill_dispatch_dependency");}
+        let integration_status=candidate.integration.as_ref().and_then(|v|v["status"].as_str()).unwrap_or("");
+        let action=if candidate.runtime&&function.is_none(){"inspect_exact_runtime_address"}
+            else if !candidate.errors.is_empty(){"resolve_reported_scan_failure"}
+            else if native_ready{"verify_native_admission_candidate"}
+            else if matches!(integration_status,"native_ir_entry"|"remill_range_at_entry"){"verify_existing_entry_artifact_and_abi"}
+            else if function.is_some(){"inspect_indexed_function_and_dependencies"}
+            else{"resolve_address_ownership_or_import"};
+        let priority=if candidate.runtime{0}else if candidate.direct{1}else if !candidate.errors.is_empty(){2}else{3};
+        let refs=candidate.integration.as_ref().and_then(|v|v["referencing_objects"].as_u64()).unwrap_or_default();
+        let size=function.and_then(|v|v["instruction_count"].as_u64()).unwrap_or_default();
+        let row=json!({"address":format!("{pc:#010x}"),"priority":priority,"reasons":reasons,
+            "name":function.map(|v|&v["name"]),"indexed_instruction_count":function.map(|v|&v["instruction_count"]),
+            "scan_errors":candidate.errors,"semantic":semantic.map(|r|json!({"supported":r["supported"],"expected":r["expected"],
+                "unsupported":r["unsupported"],"unresolved_control":r["unresolved_control"]})),
+            "integration_evidence":candidate.integration,"action":action,"execution_verified":false});
+        rows.push(((priority,std::cmp::Reverse(refs),std::cmp::Reverse(size),pc),row));
+    }
+    rows.sort_by_key(|(key,_)|*key);
+    let rows:Vec<_>=rows.into_iter().map(|(_,row)|row).collect();
+    Ok(json!({"executable_sha256":sha,"status":"prioritized_candidates_not_execution_verified",
+        "semantic_cache_identity_current":cache_current,"integration_executable_matches":integration_current,
+        "candidate_count":rows.len(),"candidates":rows}))
+}
+
+pub fn compact_worklist(report:&Value,limit:usize)->Result<Value>{
+    let rows=report["candidates"].as_array().ok_or("missing worklist candidates")?;
+    let top:Vec<_>=rows.iter().take(limit).map(|row|{
+        let first_error=row["scan_errors"].as_array().and_then(|v|v.first()).cloned();
+        json!({"address":row["address"],"action":row["action"],"reasons":row["reasons"],
+            "indexed_instructions":row["indexed_instruction_count"],"first_scan_error":first_error})
+    }).collect();
+    Ok(json!({"status":report["status"],"candidate_count":rows.len(),"shown":top.len(),"next":top}))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prioritizes_observed_runtime_and_deduplicates_scan_and_dispatch_evidence(){
+        let startup=json!({"executable_sha256":"x","unresolved_direct_targets":["0x20","32","0x40"],
+            "automatic_scan_errors":[{"root":"0x20","error":"unsupported instruction"}]});
+        let index=json!({"executable_sha256":"x","functions":[{"start":32,"instruction_count":10,"name":"sub_20"}]});
+        let integration=json!({"executable_sha256":"x","guest_dispatch":[
+            {"address":32,"status":"native_ir_entry","referencing_objects":2},{"address":48,"status":"entry_artifact_not_found","referencing_objects":100}]});
+        let report=agent_worklist(&startup,&index,&Value::Null,&integration,Some(64)).unwrap();
+        assert_eq!(report["candidate_count"],3);
+        assert_eq!(report["candidates"][0]["address"],"0x00000040");
+        assert_eq!(report["candidates"][1]["address"],"0x00000020");
+        assert_eq!(report["candidates"][1]["reasons"].as_array().unwrap().len(),3);
+        assert_eq!(report["candidates"][1]["execution_verified"],false);
+        assert_eq!(compact_worklist(&report,1).unwrap()["shown"],1);
+    }
 
     #[test]
     fn recognized_and_missing_targets_preserve_order() {

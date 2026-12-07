@@ -100,10 +100,12 @@ pub struct Cache{pub key:String,pub plan:Plan}
 
 pub fn cache_key(executable:&std::path::Path,index:&std::path::Path,seeds:&[u64],excluded:&BTreeSet<u64>,limit:Option<usize>)->Result<String,Box<dyn std::error::Error>>{
     use sha2::{Digest,Sha256};
-    use std::{env,fs};
-    let binary=env::current_exe()?;
+    use std::fs;
     let mut digest=Sha256::new();
-    for path in [executable,index,&binary]{digest.update(fs::read(path)?);}
+    for input in [fs::read(executable)?.as_slice(),fs::read(index)?.as_slice(),include_bytes!("worklist.rs"),
+        include_bytes!("coverage.rs"),include_bytes!("../Cargo.lock")]{
+        digest.update(Sha256::digest(input));
+    }
     digest.update(serde_json::to_vec(&(seeds,excluded,limit))?);
     Ok(format!("{:x}",digest.finalize()))
 }

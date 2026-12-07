@@ -46,9 +46,9 @@ Refresh the persistent IDA index using the native exporter documented below. Ind
 tools\generate.cmd "D:\Warframe 2012\Warframe.exe" --analysis-index target\ida-analysis.json --analysis-cache target\analysis-worklist-cache.json --report target\startup-discovery.json
 ```
 
-Use `--analysis-expand N` for bounded admission and `oldframe-discovery-frontier` for unresolved dependencies until automated.
+Use `--analysis-expand N` for bounded admission. After indexed generation, run `tools\next-work.cmd` for the top 12 prioritized unresolved targets, or `tools\next-work.cmd 0xADDRESS` to prioritize an observed production blocker. Full candidate evidence stays in `target/agent-worklist.json`; inspect only the selected functions. A candidate is not execution-verified merely because IR or a Remill object exists.
 
-Run the full automation pipeline with `tools\automation.cmd "D:\Warframe 2012"` (requires the cached EE index, WinMD and donor Lua catalog; optional second argument overrides catalog path). Lua source is recovered locally under ignored `target/lua-scripts`. For focused iteration run the relevant tools only; IR supports dependency seeds/limits with scope-specific output directories; `REMILL_LIMIT` controls batch size (default 0 = all eligible blocked candidates). Remill bitcode and donor names remain unverified evidence until independently validated.
+Run the full automation pipeline with `tools\automation.cmd "D:\Warframe 2012"` (requires the cached EE index, WinMD and donor Lua catalog; optional second argument overrides catalog path). Lua source is recovered locally under ignored `target/lua-scripts`. For focused iteration run the relevant tools only; IR supports dependency seeds/limits with scope-specific output directories; `REMILL_LIMIT` controls batch size (default 0 = all eligible blocked candidates). Remill bitcode and donor names remain unverified evidence until independently validated. After the automation pipeline, `tools\prepare-integration.cmd` reuses cached LLVM audit and object results, resolves symbol dependencies and produces a compact next-work report. Do not equate LLVM validation or object compilation with guest execution or ABI parity.
 
 ## IDA index refresh
 

@@ -273,6 +273,9 @@ mod tests{
         assert_eq!(contracts.1.len(),92);
         assert_eq!(BATCHED_CONSTRUCTORS.len(),93);
         assert!(contracts.validate_inventory(&[]).is_err());
+        let cookie="STARTUP_COOKIE_READY initial=bb40e64e entropy=12345678 cookie=12345678 complement=edcba987 stack=00020000 calls=";
+        let duplicate=[contracts.plan(cookie,"0").unwrap(),contracts.plan(cookie,"0").unwrap()];
+        assert!(contracts.validate_inventory(&duplicate).unwrap_err().contains("duplicate fixture checkpoint"));
         let line="STARTUP_WINMAIN_ENTERED stop=401000 stack=20000 frame=1 eax=2 next=3 state=ab heap=cd callbacks=ef dirty=- calls=10,20";
         let plan=contracts.plan(line,"winmain").unwrap().unwrap();
         assert_eq!(plan.arguments["dirty_memory"],true);
