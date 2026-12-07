@@ -418,5 +418,45 @@
     "count": "locale_cases",
     "arguments": {"locale_case":true},
     "fields": ["hex:eax","hex:stack","text:data","list:calls"]
+  },
+  "STARTUP_CONSTRUCTOR_033_READY": {
+    "count": "constructor_thirty_three_cases",
+    "arguments": {"stop":"hex:stop","runtime_variant":34,"constructor_thirty_three_case":true},
+    "fields": ["hex:stack","hex:frame","hex:eax","hex-first8:timer","hex-rest8:timer","list:calls"]
+  },
+  "STARTUP_ENVP_READY": {
+    "count": "envp_cases",
+    "arguments": {"stop":"hex:stop","runtime_variant":34,"envp_case":true},
+    "fields": ["hex:stack","hex:frame","hex:eax","hex:envp","hex:initialized","hex:next","list:pointers","text:data","list:calls"]
+  },
+  "STARTUP_ARGV_READY": {
+    "count": "argv_cases",
+    "arguments": {"stop":"hex:stop","runtime_variant":34,"argv_case":true},
+    "fields": ["hex:stack","hex:frame","hex:eax","hex:argc","hex:argv","hex:next","list:pointers","text:data","list:calls"]
+  },
+  "STARTUP_ENVIRONMENT_READY": {
+    "count": "environment_cases",
+    "arguments": {"stop":"hex:stop","runtime_variant":34,"environment_variant":"hex:variant"},
+    "fields": ["hex:stack","hex:frame","hex:eax","hex:command","hex:environment","hex:next","text:data","list:calls"]
+  },
+  "STARTUP_ALLOCATOR_READY": {
+    "count": "allocator_cases",
+    "arguments": {"allocator_variant":"decimal:variant"},
+    "fields": ["hex:eax","hex:stack","hex:error","hex:next","decimal:attempts","text:heap","list:calls"]
+  },
+  "STARTUP_RUNTIME_READY": {
+    "count": "runtime_cases",
+    "arguments": {"stop":"hex:stop","runtime_variant":"hex:variant"},
+    "fields": ["hex:stack","hex:frame","list:state","list:calls","text:locks","text:thread","text:files"]
+  },
+  "STARTUP_FRAME_READY": {
+    "count": "frame_cases",
+    "arguments": {"stop":"hex:stop","variant":"hex:variant","previous":"hex:previous"},
+    "fields": ["hex:stack","hex:frame","hex:head","text:snapshot","list:calls"]
+  },
+  "STARTUP_COOKIE_READY": {
+    "count": "cases",
+    "arguments": {"initial":"hex:initial","entropy":"hex:entropy"},
+    "fields": ["hex:cookie","hex:complement","hex:stack","list:calls"]
   }
 }

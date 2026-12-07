@@ -1,5 +1,4 @@
 """Compare native translated startup with original x86 under identical API fixtures."""
-from collections import Counter
 from time import perf_counter
 import os
 from pathlib import Path
@@ -49,7 +48,6 @@ ORIGINAL_X86_INSTRUCTION_BUDGET = int(
 if not 524288 <= ORIGINAL_X86_INSTRUCTION_BUDGET <= 16777216:
     raise ValueError(
         'OLDFRAME_ORIGINAL_X86_BUDGET must be between 524288 and 16777216')
-BATCHED_CONSTRUCTOR_CHECKPOINTS = {456, 457, 458, 459, 460, 465, 466, 471, 473, 476, 478, 479, 480, 483, 487, 491, 494, 500, 506, 512, 526, 555, 585, 625, 675, 688, 690, 724, 725, 736, 754, 778, 798, 807, 808, 847, 852, 854, 855, 864, 870, 880, 897, 916, 919, 928, 933, 940, 947, 952, 959, 968, 978, 999, 1009, 1021, 1072, 1125, 1126, 1130, 1154, 1155, 1159, 1195, 1196, 1197, 1199, 1200, 1202, 1210, 1213, 1214, 1234, 1256, 1265, 1268, 1278, 1301, 1373, 1395, 1526, 1600, 1650, 1886, 1887, 1891, 1892, 1986, 1987, 2037, 2144, 2213, 2290}
 
 def dirty_page_hashes(before, after, live_stack, page_size=0x1000):
     detailed = os.environ.get('OLDFRAME_VERIFY_DIRTY_PAGE')
@@ -1275,139 +1273,6 @@ def original(image, initial, entropy, stop=CHECKPOINT, variant=0, previous=0xfff
     return (uc.reg_read(UC_X86_REG_ESP), uc.reg_read(UC_X86_REG_EBP), read(0x10000),
             bytes(uc.mem_read(0x1ff70, 0x90)).hex(), calls), visited
 
-def verify_lines(image, output_lines, dirty_selector):
-    started = perf_counter()
-    dirty_checkpoint = int(dirty_selector) if dirty_selector.isdecimal() else 0
-    counts, visited, messages = Counter(), set(), []
-    for line in output_lines:
-        if (line.startswith('STARTUP_CONSTRUCTOR_') and '_READY ' in line
-                and int(line.split('_')[2]) in BATCHED_CONSTRUCTOR_CHECKPOINTS):
-            number = int(line.split('_')[2])
-            fields = dict(item.split('=') for item in line.split()[1:]); stop = int(fields['stop'], 16)
-            track_dirty = number == dirty_checkpoint
-            expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, constructor_batch_case=True, dirty_memory=track_dirty)
-            actual = tuple(int(fields[key],16) for key in ('stack','frame','eax','next')) + (fields['state'], fields['heap'], fields['callbacks'], fields['dirty'], [int(x,16) for x in fields['calls'].split(',') if x])
-            if actual != expected:
-                names = ('stack', 'frame', 'eax', 'next', 'state@01327000', 'heap@00080000', 'callbacks', 'dirty-pages', 'calls')
-                for name, actual_value, expected_value in zip(names, actual, expected):
-                    if actual_value == expected_value:
-                        continue
-                    if isinstance(actual_value, str) and isinstance(expected_value, str):
-                        if name == 'dirty-pages':
-                            actual_pages = actual_value.split(',') if actual_value != '-' else []
-                            expected_pages = expected_value.split(',') if expected_value != '-' else []
-                            limit = min(len(actual_pages), len(expected_pages))
-                            offset = next((i for i in range(limit) if actual_pages[i] != expected_pages[i]), limit)
-                            actual_page = actual_pages[offset] if offset < len(actual_pages) else '<end>'
-                            expected_page = expected_pages[offset] if offset < len(expected_pages) else '<end>'
-                            actual_parts, expected_parts = actual_page.split(':'), expected_page.split(':')
-                            if (len(actual_parts) == 3 and len(expected_parts) == 3
-                                    and actual_parts[0] == expected_parts[0]):
-                                actual_bytes, expected_bytes = actual_parts[2], expected_parts[2]
-                                byte_count = min(len(actual_bytes), len(expected_bytes)) // 2
-                                byte_offset = next((i for i in range(byte_count)
-                                    if actual_bytes[2*i:2*i+2] != expected_bytes[2*i:2*i+2]), byte_count)
-                                actual_byte = actual_bytes[2*byte_offset:2*byte_offset+2] if byte_offset < len(actual_bytes)//2 else '<end>'
-                                expected_byte = expected_bytes[2*byte_offset:2*byte_offset+2] if byte_offset < len(expected_bytes)//2 else '<end>'
-                                address = int(actual_parts[0], 16) + byte_offset
-                                raise RuntimeError(f'constructor batch {number} first divergence: memory[{address:08x}] actual={actual_byte} original={expected_byte}')
-                            raise RuntimeError(f'constructor batch {number} first divergence: dirty-pages[{offset}] actual={actual_page} original={expected_page}')
-                        limit = min(len(actual_value), len(expected_value)) // 2
-                        offset = next((i for i in range(limit) if actual_value[2*i:2*i+2] != expected_value[2*i:2*i+2]), limit)
-                        actual_byte = actual_value[2*offset:2*offset+2] if offset < len(actual_value)//2 else '<end>'
-                        expected_byte = expected_value[2*offset:2*offset+2] if offset < len(expected_value)//2 else '<end>'
-                        raise RuntimeError(f'constructor batch {number} first divergence: {name}+{offset:#x} actual={actual_byte} original={expected_byte}')
-                    if isinstance(actual_value, list) and isinstance(expected_value, list):
-                        limit = min(len(actual_value), len(expected_value))
-                        offset = next((i for i in range(limit) if actual_value[i] != expected_value[i]), limit)
-                        actual_item = actual_value[offset] if offset < len(actual_value) else '<end>'
-                        expected_item = expected_value[offset] if offset < len(expected_value) else '<end>'
-                        raise RuntimeError(f'constructor batch {number} first divergence: {name}[{offset}] actual={actual_item} original={expected_item}')
-                    raise RuntimeError(f'constructor batch {number} first divergence: {name} actual={actual_value} original={expected_value}')
-                raise RuntimeError(f'constructor batch {number} mismatch')
-            visited.update(trace); counts['batched_constructor_cases'] += 1; messages.append(f'STARTUP_CONSTRUCTOR_{number:03}_READY original-x86=MATCH'); continue
-        if line.startswith('STARTUP_CONSTRUCTOR_033_READY '):
-            fields = dict(item.split('=') for item in line.split()[1:])
-            stop = int(fields['stop'], 16)
-            expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, constructor_thirty_three_case=True)
-            timer = fields['timer']
-            actual = tuple(int(fields[key],16) for key in ('stack','frame','eax')) + (int(timer[:8],16), int(timer[8:],16), [int(x,16) for x in fields['calls'].split(',') if x])
-            if actual != expected: raise RuntimeError(f'constructor thirty-three mismatch: actual={actual}; original={expected}')
-            visited.update(trace); counts['constructor_thirty_three_cases'] += 1
-            messages.append('STARTUP_CONSTRUCTOR_033_READY original-x86=MATCH')
-            continue
-        if line.startswith('STARTUP_ENVP_READY '):
-            fields = dict(item.split('=') for item in line.split()[1:])
-            stop = int(fields['stop'], 16)
-            expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, envp_case=True)
-            actual = tuple(int(fields[key],16) for key in ('stack','frame','eax','envp','initialized','next')) + ([int(x,16) for x in fields['pointers'].split(',') if x], fields['data'], [int(x,16) for x in fields['calls'].split(',') if x])
-            if actual != expected: raise RuntimeError(f'envp mismatch: actual={actual}; original={expected}')
-            visited.update(trace); counts['envp_cases'] += 1
-            messages.append(f'STARTUP_ENVP_READY envp={actual[3]:08x} original-x86=MATCH')
-            continue
-        if line.startswith('STARTUP_ARGV_READY '):
-            fields = dict(item.split('=') for item in line.split()[1:])
-            stop = int(fields['stop'], 16)
-            expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, argv_case=True)
-            actual = tuple(int(fields[key],16) for key in ('stack','frame','eax','argc','argv','next')) + ([int(x,16) for x in fields['pointers'].split(',') if x], fields['data'], [int(x,16) for x in fields['calls'].split(',') if x])
-            if actual != expected: raise RuntimeError(f'argv mismatch: actual={actual}; original={expected}')
-            visited.update(trace); counts['argv_cases'] += 1
-            messages.append(f'STARTUP_ARGV_READY argc={actual[3]} argv={actual[4]:08x} original-x86=MATCH')
-            continue
-        if line.startswith('STARTUP_ENVIRONMENT_READY '):
-            fields = dict(item.split('=') for item in line.split()[1:])
-            variant = int(fields['variant'], 16)
-            stop = int(fields['stop'], 16)
-            expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=34, environment_variant=variant)
-            actual = tuple(int(fields[key], 16) for key in ('stack','frame','eax','command','environment','next')) + (fields['data'], [int(x,16) for x in fields['calls'].split(',') if x])
-            if actual != expected: raise RuntimeError(f'environment mismatch variant={variant}; actual={actual}; original={expected}')
-            visited.update(trace); counts['environment_cases'] += 1
-            messages.append(f'STARTUP_ENVIRONMENT_READY variant={variant} environment={actual[4]:08x} original-x86=MATCH')
-            continue
-        if line.startswith('STARTUP_ALLOCATOR_READY '):
-            fields = dict(item.split('=') for item in line.split()[1:])
-            variant = int(fields['variant'])
-            expected, trace = original(image, 0xbb40e64e, 0x12345678, allocator_variant=variant)
-            actual = tuple(int(fields[key], 16) for key in ('eax', 'stack', 'error', 'next')) + (int(fields['attempts']), fields['heap'], [int(x,16) for x in fields['calls'].split(',') if x])
-            if actual != expected: raise RuntimeError(f'allocator mismatch variant={variant}; actual={actual}; original={expected}')
-            visited.update(trace)
-            counts['allocator_cases'] += 1
-            messages.append(f'STARTUP_ALLOCATOR_READY variant={variant} eax={actual[0]:08x} attempts={actual[4]} original-x86=MATCH')
-            continue
-        if line.startswith('STARTUP_RUNTIME_READY '):
-            fields = dict(item.split('=') for item in line.split()[1:])
-            stop, variant = (int(fields[key], 16) for key in ('stop', 'variant'))
-            expected, trace = original(image, 0xbb40e64e, 0x12345678, stop=stop, runtime_variant=variant)
-            actual = tuple(int(fields[key], 16) for key in ('stack', 'frame')) + tuple([int(x,16) for x in fields[key].split(',') if x] for key in ('state', 'calls')) + (fields['locks'], fields['thread'], fields['files'])
-            if actual != expected: raise RuntimeError(f'runtime mismatch: {line}; original={expected}')
-            visited.update(trace)
-            counts['runtime_cases'] += 1
-            messages.append(f'STARTUP_RUNTIME_READY variant={variant} stop={stop:08x} eax={actual[2][0]:08x} calls={len(actual[3])} original-x86=MATCH')
-            continue
-        if line.startswith('STARTUP_FRAME_READY '):
-            fields = dict(item.split('=') for item in line.split()[1:])
-            stop, variant, previous = (int(fields[key], 16) for key in ('stop', 'variant', 'previous'))
-            expected, trace = original(image, 0xbb40e64e, 0x12345678, stop, variant, previous)
-            actual = tuple(int(fields[key], 16) for key in ('stack', 'frame', 'head')) + (fields['snapshot'], [int(x,16) for x in fields['calls'].split(',') if x])
-            if actual != expected:
-                raise RuntimeError(f'frame mismatch: {line}; original={expected}')
-            visited.update(trace)
-            counts['frame_cases'] += 1
-            messages.append(f'STARTUP_FRAME_READY stop={stop:08x} variant={variant} stack={actual[0]:08x} frame={actual[1]:08x} head={actual[2]:08x} original-x86=MATCH')
-            continue
-        if not line.startswith('STARTUP_COOKIE_READY '):
-            continue
-        fields = dict(item.split('=') for item in line.split()[1:])
-        initial, entropy = (int(fields[key], 16) for key in ('initial', 'entropy'))
-        expected, trace = original(image, initial, entropy)
-        visited.update(trace)
-        actual = tuple(int(fields[key], 16) for key in ('cookie', 'complement', 'stack')) + ([int(x, 16) for x in fields['calls'].split(',') if x],)
-        if actual != expected:
-            raise RuntimeError(f'x86 mismatch: {line}; original={expected}')
-        counts['cases'] += 1
-        messages.append(line + ' original-x86=MATCH')
-    return counts, visited, messages, perf_counter() - started
-
 def reference_worker(input_path, output_path):
     request = json.loads(Path(input_path).read_text(encoding='utf-8'))
     image = Path(request['executable']).read_bytes()
@@ -1416,13 +1281,14 @@ def reference_worker(input_path, output_path):
     for row in request['rows']:
         started = perf_counter()
         if row['arguments'] is not None:
-            expected, trace = original(image, 0xbb40e64e, 0x12345678, **row['arguments'])
-            counts, messages = {}, []
+            arguments = row['arguments']
+            arguments.setdefault('initial', 0xbb40e64e)
+            arguments.setdefault('entropy', 0x12345678)
+            expected, trace = original(image, **arguments)
         else:
-            counts, trace, messages, _ = verify_lines(image, [row['line']], request['dirty_selector'])
-            expected = None
-        rows.append({'index': row['index'], 'counts': counts, 'visited': sorted(trace),
-                     'messages': messages, 'expected': expected, 'seconds': perf_counter() - started})
+            expected, trace = None, set()
+        rows.append({'index': row['index'], 'visited': sorted(trace),
+                     'expected': expected, 'seconds': perf_counter() - started})
     Path(output_path).write_text(json.dumps(rows, separators=(',', ':')), encoding='utf-8')
 
 if __name__ == '__main__':

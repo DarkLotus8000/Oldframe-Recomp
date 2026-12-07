@@ -21,9 +21,7 @@ pub struct Options{
 #[derive(Deserialize)]
 struct Row{
     index:usize,
-    counts:BTreeMap<String,usize>,
     visited:BTreeSet<u64>,
-    messages:Vec<String>,
     expected:Option<Value>,
     seconds:f64,
 }
@@ -62,17 +60,14 @@ fn aggregate(rows:Vec<Row>,lines:&[String],plans:&[Option<Plan>])->Result<Aggreg
     for (index,row) in ordered{
         if let Some(plan)=&plans[index]{
             let expected=row.expected.as_ref().ok_or("missing original-x86 checkpoint evidence")?;
-            if !row.counts.is_empty()||!row.messages.is_empty(){return Err("planned checkpoint returned unexpected legacy results".into());}
             result.messages.push(plan.compare(expected)?);
             if let Some(name)=&plan.count{*result.counts.entry(name.clone()).or_default()+=1;}
         }else{
             if row.expected.is_some(){return Err("unexpected planned checkpoint evidence".into());}
-            if lines[index].starts_with("STARTUP_")&&row.messages.is_empty(){
+            if lines[index].starts_with("STARTUP_"){
                 return Err(format!("unverified native checkpoint: {}",lines[index]).into());
             }
-            result.messages.extend(row.messages);
         }
-        for (name,count) in row.counts{*result.counts.entry(name).or_default()+=count;}
         result.visited.extend(row.visited);
         result.seconds+=row.seconds;
     }
@@ -123,10 +118,9 @@ pub fn verify(options:Options)->Result<()>{
     for (worker,indices) in partitions(lines.len(),jobs).into_iter().enumerate(){
         let input=worker_dir.join(format!("{worker}-input.json"));
         let output=worker_dir.join(format!("{worker}-output.json"));
-        let rows:Vec<_>=indices.iter().map(|&index|json!({"index":index,"line":lines[index],
-            "arguments":plans[index].as_ref().map(|plan|&plan.arguments)})).collect();
+        let rows:Vec<_>=indices.iter().map(|&index|json!({"index":index,"arguments":plans[index].as_ref().map(|plan|&plan.arguments)})).collect();
         write_report(&input,&json!({"executable":executable,"trace_library":trace,"python_trace":options.python_trace,
-            "dirty_selector":dirty,"rows":rows}))?;
+            "rows":rows}))?;
         workers.push((input,output));
     }
     let rows=std::thread::scope(|scope|->Result<Vec<Row>>{
@@ -171,23 +165,25 @@ pub fn verify(options:Options)->Result<()>{
 #[cfg(test)]
 mod tests{
     use super::*;
-    fn row(index:usize,count:usize)->Row{
-        Row{index,counts:BTreeMap::from([("cases".into(),count)]),visited:BTreeSet::from([1,index as u64+2]),
-            messages:vec![format!("line {index}")],expected:None,seconds:0.25}
+    fn row(index:usize)->Row{
+        Row{index,visited:BTreeSet::from([1,index as u64+2]),
+            expected:Some(json!([0x12345678u32,0xedcba987u32,0x20000,[]])),seconds:0.25}
     }
 
     #[test]
     fn workers_partition_and_merge_in_original_order(){
         assert_eq!(partitions(9,2),vec![vec![0,1,2,3,8],vec![4,5,6,7]]);
-        let lines=vec!["a".into(),"b".into()];
-        let plans=vec![None,None];
-        let result=aggregate(vec![row(1,2),row(0,1)],&lines,&plans).unwrap();
-        assert_eq!(result.counts["cases"],3);
+        let line="STARTUP_COOKIE_READY initial=bb40e64e entropy=12345678 cookie=12345678 complement=edcba987 stack=00020000 calls=";
+        let lines=vec![line.to_owned(),line.to_owned()];
+        let contracts=Contracts::load();
+        let plans=lines.iter().map(|line|contracts.plan(line,"0").unwrap()).collect::<Vec<_>>();
+        let result=aggregate(vec![row(1),row(0)],&lines,&plans).unwrap();
+        assert_eq!(result.counts["cases"],2);
         assert_eq!(result.visited,BTreeSet::from([1,2,3]));
-        assert_eq!(result.messages,["line 0","line 1"]);
+        assert_eq!(result.messages,vec![format!("{line} original-x86=MATCH");2]);
         assert_eq!(result.seconds,0.5);
-        assert!(aggregate(vec![row(0,1)],&lines,&plans).is_err());
-        assert!(aggregate(vec![row(0,1),row(0,1)],&lines,&plans).is_err());
+        assert!(aggregate(vec![row(0)],&lines,&plans).is_err());
+        assert!(aggregate(vec![row(0),row(0)],&lines,&plans).is_err());
     }
 
     #[test]
