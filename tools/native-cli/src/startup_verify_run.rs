@@ -81,7 +81,23 @@ fn extract_dispatch(output:&str)->Result<(String,BTreeSet<u64>)>{
     Ok((lines.join("\n")+"\n",trace))
 }
 
-fn native_output(native:&std::path::Path,root:&std::path::Path,jobs:usize)->Result<(String,BTreeSet<u64>)>{
+type CheckpointTraces=BTreeMap<usize,BTreeSet<u64>>;
+
+fn extract_checkpoint_traces(output:&str)->Result<(String,CheckpointTraces)>{
+    let mut lines:Vec<&str>=Vec::new();
+    let mut traces=CheckpointTraces::new();
+    for line in output.lines(){
+        if let Some(values)=line.strip_prefix("OLDFRAME_CHECKPOINT_TRACE "){
+            let index=lines.len().checked_sub(1).ok_or("checkpoint trace before any checkpoint")?;
+            if !lines[index].starts_with("STARTUP_"){return Err("checkpoint trace does not follow a checkpoint".into());}
+            let addresses=values.split(',').filter(|v|!v.is_empty()).map(|value|u64::from_str_radix(value,16)).collect::<std::result::Result<BTreeSet<_>,_>>()?;
+            if addresses.is_empty()||traces.insert(index,addresses).is_some(){return Err("empty or duplicate per-checkpoint dispatch trace".into());}
+        }else{lines.push(line);}
+    }
+    Ok((lines.join("\n")+"\n",traces))
+}
+
+fn native_output(native:&std::path::Path,root:&std::path::Path,jobs:usize)->Result<(String,BTreeSet<u64>,CheckpointTraces)>{
     let outputs=std::thread::scope(|scope|->Result<Vec<String>>{
         let handles:Vec<_>=(0..jobs).map(|shard|scope.spawn(move||->std::result::Result<String,String>{
             let output=Command::new(native).args([".","--startup"]).current_dir(root)
@@ -103,7 +119,8 @@ fn native_output(native:&std::path::Path,root:&std::path::Path,jobs:usize)->Resu
         clean.push(lines);
     }
     let merged=if jobs==1{clean.into_iter().next().unwrap()}else{merge_shards(&clean)?};
-    Ok((merged,visited))
+    let (merged,traces)=extract_checkpoint_traces(&merged)?;
+    Ok((merged,visited,traces))
 }
 
 fn aggregate(rows:Vec<Row>,lines:&[String],plans:&[Option<Plan>])->Result<Aggregate>{
@@ -156,7 +173,7 @@ pub fn verify(options:Options)->Result<()>{
     let only=std::env::var("OLDFRAME_VERIFY_ONLY_CHECKPOINT").ok().filter(|v|!v.is_empty());
     let native_start=Instant::now();
     let native_jobs=if only.is_some(){1}else{options.native_jobs};
-    let (output,native_visited)=native_output(&native,&root,native_jobs)?;
+    let (output,native_visited,native_traces)=native_output(&native,&root,native_jobs)?;
     println!("Timing: native startup checkpoints {:.3}s ({native_jobs} worker(s))",native_start.elapsed().as_secs_f64());
     let lines=select_lines(&output,only.as_deref())?;
     if lines.is_empty(){return Err("native startup returned no checkpoints".into());}
@@ -211,6 +228,23 @@ pub fn verify(options:Options)->Result<()>{
     let count=rows.iter().filter(|row|row.expected.is_some()).count();
     if count!=planned{return Err(format!("native reference inventory mismatch: expected {planned}, got {count}").into());}
     println!("Rust original-x86 execution: {count} checkpoints");
+    if std::env::var("OLDFRAME_VERIFY_TRACE_DETAIL").ok().as_deref()==Some("1"){
+        if native_traces.len()!=planned{return Err(format!("expected {planned} detailed traces, got {}",native_traces.len()).into());}
+        let mut details=Vec::with_capacity(planned);
+        for row in &rows{
+            let Some(plan)=&plans[row.index]else{continue;};
+            let native=native_traces.get(&row.index).ok_or("missing detailed checkpoint observation")?;
+            details.push((row.index,json!({"label":plan.label,"arguments":plan.arguments,
+                "native_observed":native.len(),"reference_observed":row.visited.len(),"common_observed":native.intersection(&row.visited).count(),
+                "native_only":native.difference(&row.visited).count(),"reference_only":row.visited.difference(native).count(),
+                "native_only_sample":native.difference(&row.visited).take(16).collect::<Vec<_>>(),
+                "reference_only_sample":row.visited.difference(native).take(16).collect::<Vec<_>>()})));
+        }
+        details.sort_by_key(|(index,_)|*index);
+        write_report(&directory.join("dispatch-checkpoints.json"),&json!({"status":"dispatch_observations_not_instruction_path_equivalence",
+            "checkpoints":details.into_iter().map(|(_,row)|row).collect::<Vec<_>>()}))?;
+        println!("Detailed checkpoint observations: {}",directory.join("dispatch-checkpoints.json").display());
+    }
     let result=aggregate(rows,&lines,&plans)?;
     println!("Original PE mapping: validated executable SHA-256 and section layout");
     if options.summary&&only.is_none(){

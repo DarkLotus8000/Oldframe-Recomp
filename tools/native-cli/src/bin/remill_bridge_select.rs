@@ -10,6 +10,7 @@ fn run()->Result<(),Box<dyn std::error::Error>>{
     let mut audit=PathBuf::from("target/remill-audit.json");
     let mut bitcode=PathBuf::from("target/remill-frontier");
     let mut ir=PathBuf::from("target/translation-ir");
+    let mut index=PathBuf::from("target/ida-analysis.json");
     let mut output=PathBuf::from("target/remill-bridge-selection-rust.json");
     let (mut limit,mut leaves,mut callers)=(32,8,16);
     let mut compare=None;
@@ -17,7 +18,7 @@ fn run()->Result<(),Box<dyn std::error::Error>>{
         let value=args.next().ok_or("missing option value")?;
         match flag.to_str(){
             Some("--objects")=>objects=value.into(),Some("--audit")=>audit=value.into(),
-            Some("--bitcode-dir")=>bitcode=value.into(),Some("--ir")=>ir=value.into(),
+            Some("--bitcode-dir")=>bitcode=value.into(),Some("--ir")=>ir=value.into(),Some("--analysis-index")=>index=value.into(),
             Some("--output")=>output=value.into(),Some("--compare")=>compare=Some(PathBuf::from(value)),
             Some("--limit")=>limit=value.to_str().ok_or("invalid limit")?.parse()?,
             Some("--native-leaves")=>leaves=value.to_str().ok_or("invalid leaf count")?.parse()?,
@@ -26,6 +27,7 @@ fn run()->Result<(),Box<dyn std::error::Error>>{
         }
     }
     let image=fs::read(installation.join("Warframe.exe"))?;
+    oldframe_tools::ir_probe::checked_manifest(&image,&ir,&index)?;
     let object_dir=objects.parent().unwrap_or(Path::new("."));
     let object_report:Value=serde_json::from_slice(&fs::read(&objects)?)?;
     let audit_report:Value=serde_json::from_slice(&fs::read(audit)?)?;

@@ -290,6 +290,7 @@ pub fn report(dependencies: &Value,objects: &Value,audit: &Value,bitcode: &Path,
     let manifest=read_json(&ir.join("manifest.json"))?;
     let sha=dependencies["executable_sha256"].as_str().ok_or("missing executable identity")?;
     crate::translation_ir::validate_manifest(&manifest,sha)?;
+    if dependencies["source_sha256"]["analysis_index"]!=manifest["analysis_index_sha256"]{return Err("dependency report and IR use different analysis indexes".into());}
     let categories = dependencies["categories"].as_object().ok_or("missing dependency categories")?;
     let mut helpers = Names::new();
     let mut other = Names::new();

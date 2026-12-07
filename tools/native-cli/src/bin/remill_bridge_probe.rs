@@ -26,6 +26,7 @@ fn run()->Result<bool,Box<dyn std::error::Error>>{
     let mut audit=PathBuf::from("target/remill-audit.json");
     let mut bitcode=PathBuf::from("target/remill-frontier");
     let mut ir=PathBuf::from("target/translation-ir");
+    let mut index=PathBuf::from("target/ida-analysis.json");
     let mut root=PathBuf::from(r"C:\Tools\remill");
     let mut output=PathBuf::from("target/remill-bridge-probe");
     let mut unicorn=env::var_os("UNICORN_DLL").map(PathBuf::from);
@@ -37,7 +38,7 @@ fn run()->Result<bool,Box<dyn std::error::Error>>{
         let value=args.next().ok_or("missing option value")?;
         match flag.to_str(){
             Some("--objects")=>objects=value.into(),Some("--audit")=>audit=value.into(),
-            Some("--bitcode-dir")=>bitcode=value.into(),Some("--ir")=>ir=value.into(),
+            Some("--bitcode-dir")=>bitcode=value.into(),Some("--ir")=>ir=value.into(),Some("--analysis-index")=>index=value.into(),
             Some("--remill-root")=>root=value.into(),Some("--output")=>output=value.into(),
             Some("--clang")=>clang=Some(PathBuf::from(value)),Some("--unicorn")=>unicorn=Some(PathBuf::from(value)),
             Some("--compare")=>reference=Some(PathBuf::from(value)),
@@ -52,6 +53,7 @@ fn run()->Result<bool,Box<dyn std::error::Error>>{
     if build_only&&reference.is_some(){return Err("--compare requires execution, not --build-only".into());}
     let expected=reference.as_deref().map(read).transpose()?;
     let image=fs::read(installation.join("Warframe.exe"))?;
+    oldframe_tools::ir_probe::checked_manifest(&image,&ir,&index)?;
     let object_report=read(&objects)?;
     let audit_report=read(&audit)?;
     let selection=remill_bridge_select::select(SelectionInputs{image:&image,objects:&object_report,audit:&audit_report,

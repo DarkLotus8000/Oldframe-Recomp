@@ -194,6 +194,7 @@ pub fn select_cases(image:&[u8],ir:&Path,limit:usize,per_form:usize,group:&str)-
 }
 
 pub fn cached_groups(image:&[u8],ir:&Path,index:&Path,limit:usize,per_form:usize,groups:&[&str],cache:&Path,reuse:bool)->Result<(BTreeMap<String,Vec<Value>>,bool)>{
+    if groups.is_empty()||groups.iter().any(|group|!valid_group(group))||limit==0||per_form==0{return Err("invalid probe selection options".into());}
     let manifest=checked_manifest(image,ir,index)?;
     let shards=manifest["shard_inputs"].as_object().ok_or("missing IR shard inventory")?;
     let key=format!("{:x}",Sha256::digest(serde_json::to_vec(&json!([

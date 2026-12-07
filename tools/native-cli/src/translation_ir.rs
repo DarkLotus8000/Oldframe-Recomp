@@ -355,7 +355,15 @@ pub fn generate(input:Inputs<'_>) -> Result<Value> {
         let name=entry.file_name().to_string_lossy().into_owned();
         if name.starts_with("shard_") && name.ends_with(".json") && !expected.contains(&name) {fs::remove_file(entry.path())?;}
     }
-    let (outside,outside_counts)=outside(&tasks,&mapped,&imports,&remill_instructions)?;
+    let outside_path=output.join("outside_flowchart.json");
+    let outside_key=content(&json!([identity,shard_inputs.values().map(|row|&row["key"]).collect::<Vec<_>>(),remill_instructions]));
+    let cached_outside=fs::read(&outside_path).ok().filter(|bytes|previous["outside_cache"]["key"]==outside_key&&
+        previous["outside_cache"]["sha256"]==digest(bytes)).and_then(|bytes|serde_json::from_slice::<Vec<Value>>(&bytes).ok());
+    let (outside,outside_counts)=if let Some(rows)=cached_outside{
+        let mut counts=Counts::new();
+        for row in &rows{inc(&mut counts,row["status"].as_str().ok_or("missing outside instruction status")?,1);}
+        (rows,counts)
+    }else{outside(&tasks,&mapped,&imports,&remill_instructions)?};
     for (name,rows,optional) in [
         ("remill_blocks.json",&remill_blocks,true),("cross_version_contracts.json",&contracts,true),
         ("winapi_bindings.json",&bindings,true),("blocked_blocks.json",&blocked,false),("outside_flowchart.json",&outside,false)
@@ -370,6 +378,7 @@ pub fn generate(input:Inputs<'_>) -> Result<Value> {
         "remill_manifest":if remill_blocks.is_empty(){None}else{Some(library_name(remill_manifest))},
         "exact_cross_version_contracts":contracts.len(),"winapi_binding_records":bindings.len(),"dependency_cycles":plan.cycles,
         "missing_dependencies":missing_dependencies,"import_dependencies":import_dependencies,"shards":shard_inputs.len(),"shard_inputs":shard_inputs});
+    manifest["outside_cache"]=json!({"key":outside_key,"sha256":digest(&fs::read(&outside_path)?)});
     manifest.as_object_mut().unwrap().extend(blocked_summary.as_object().unwrap().clone());
     write_report(&output.join("manifest.json"),&manifest)?;
     manifest["changed_shards"]=json!(changed);
@@ -420,6 +429,7 @@ pub fn compare(reference:&Path,output:&Path) -> Result<()> {
         }
     }
     for manifest in [&mut a,&mut b] {
+        manifest.as_object_mut().ok_or("invalid IR manifest")?.remove("outside_cache");
         for row in manifest["shard_inputs"].as_object_mut().ok_or("missing shard inputs")?.values_mut() {
             row.as_object_mut().ok_or("invalid shard row")?.remove("key");
         }
