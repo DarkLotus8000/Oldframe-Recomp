@@ -87,7 +87,7 @@ fn evidence_key(options:&Options<'_>)->Result<String>{
     if !compiler.status.success(){return Err("rustc version check failed".into());}
     let mut hash=Sha256::new();
     for input in [options.image,fs::read(options.unicorn)?.as_slice(),compiler.stdout.as_slice(),
-        include_bytes!("probe_run.rs"),include_bytes!("probe_vectors.rs"),include_bytes!("unicorn_probe.rs"),
+        include_bytes!("probe_run.rs"),include_bytes!("probe_vectors.rs"),include_bytes!("unicorn_probe.rs"),include_bytes!("ir_probe.rs"),
         include_bytes!("../Cargo.lock")]{
         hash.update(Sha256::digest(input));
     }

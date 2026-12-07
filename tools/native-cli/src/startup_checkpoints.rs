@@ -83,7 +83,7 @@ impl Contracts{
         let missing:Vec<_>=self.0.keys().filter(|label|!continuous.contains(label.as_str())).collect();
         if !missing.is_empty(){return Err(format!("missing continuous checkpoints: {missing:?}"));}
         crate::startup_verification::validate_counts(&counts)?;
-        let missing:Vec<_>=BATCHED_CONSTRUCTORS.iter().filter(|n|!batches.contains(n)).collect();
+        let missing:Vec<_>=BATCHED_CONSTRUCTORS.iter().filter(|n|!batches.contains(*n)).collect();
         if !missing.is_empty(){return Err(format!("missing batched constructors: {missing:?}"));}
         Ok(())
     }
@@ -208,6 +208,17 @@ impl Contracts{
         }
         Ok(Some(Plan{label:label.into(),description:contract.description.clone(),arguments,actual,fields:names,count:None,message:label.to_owned(),batch:None}))
     }
+}
+
+pub fn validate_fixture_inputs(plans:&[Option<Plan>])->Result<()>{
+    let inventory:BTreeMap<String,Vec<BTreeMap<String,Value>>>=serde_json::from_str(include_str!("../../startup_fixture_inputs.json")).map_err(|e|e.to_string())?;
+    for plan in plans.iter().flatten(){
+        let allowed=inventory.get(&plan.label).ok_or_else(||format!("missing fixed fixture input contract {}",plan.label))?;
+        if !allowed.iter().any(|row|row.iter().all(|(key,value)|plan.arguments[key]==*value)){
+            return Err(format!("{}: unexpected fixture inputs {}",plan.label,plan.arguments));
+        }
+    }
+    Ok(())
 }
 
 impl Plan{

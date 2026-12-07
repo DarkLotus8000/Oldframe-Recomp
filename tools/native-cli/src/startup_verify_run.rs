@@ -169,6 +169,7 @@ pub fn verify(options:Options)->Result<()>{
     for (line,plan) in lines.iter().zip(&plans){
         if line.starts_with("STARTUP_")&&plan.is_none(){return Err(format!("unverified native checkpoint: {line}").into());}
     }
+    crate::startup_checkpoints::validate_fixture_inputs(&plans)?;
     if only.is_none(){contracts.validate_inventory(&plans)?;}
     let planned=plans.iter().filter(|p|p.is_some()).count();
     println!("Native checkpoint plans: {planned}");
