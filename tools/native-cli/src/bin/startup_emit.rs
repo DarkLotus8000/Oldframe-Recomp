@@ -23,7 +23,7 @@ fn run()->Result<(),Box<dyn std::error::Error>>{
         let fixture=serde_json::from_slice(&fs::read(directory.join("fixture-rust.json"))?)?;
         startup_emit::use_discovery(&mut config,&production,&fixture)?;
     }
-    let files=startup_emit::render(&fs::read(executable)?,&config)?;
+    let mut files=startup_emit::render(&fs::read(executable)?,&config)?;
     if let Some(reference)=compare{
         if let Err(error)=startup_emit::compare_files(&reference,&files){
             // Preserve mismatching output only when it cannot overwrite the reference.
@@ -39,6 +39,7 @@ fn run()->Result<(),Box<dyn std::error::Error>>{
         }
         println!("Rust/reference startup emission: MATCH ({} files)",files.len());
     }
+    startup_emit::instrument_dispatch(&mut files)?;
     let changed=startup_emit::write_files(&output,&files)?;
     println!("Generated {} files; {} changed",files.len(),changed);
     Ok(())

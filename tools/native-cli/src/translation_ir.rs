@@ -360,7 +360,7 @@ pub fn generate(input:Inputs<'_>) -> Result<Value> {
         ("winapi_bindings.json",&bindings,true),("blocked_blocks.json",&blocked,false),("outside_flowchart.json",&outside,false)
     ] {sidecar(&output.join(name),rows,optional)?;}
     let sum=|key:&str|shard_inputs.values().map(|row|number(row,key)).sum::<u64>();
-    let mut manifest=json!({"executable_sha256":sha,"translator_sha256":translator,"seeds":seeds,"function_limit":limit,"planned_functions":plan.work.len(),
+    let mut manifest=json!({"executable_sha256":sha,"translator_sha256":translator,"ir_generator_sha256":digest(include_bytes!("translation_ir.rs")),"seeds":seeds,"function_limit":limit,"planned_functions":plan.work.len(),
         "generated_functions":sum("functions"),"native_rendered_functions":sum("native_functions"),"generated_blocks":sum("blocks"),
         "generated_instruction_instances":sum("instructions"),"generated_unresolved_exit_blocks":sum("unresolved"),"generated_trap_blocks":sum("traps"),
         "remill_generated_unverified_blocks":remill_blocks.len(),"remaining_nonempty_blocked_ranges":blocked.iter().filter(|row|
@@ -378,7 +378,9 @@ pub fn generate(input:Inputs<'_>) -> Result<Value> {
 
 pub fn validate_manifest(manifest:&Value,sha:&str)->Result<()>{
     if manifest["executable_sha256"]!=sha{return Err("IR manifest has missing or different executable identity; regenerate IR".into());}
-    if manifest["translator_sha256"]!=bulk_translation::translator_digest(){return Err("IR manifest has stale translator identity; regenerate IR".into());}
+    if manifest["translator_sha256"]!=bulk_translation::translator_digest()||manifest["ir_generator_sha256"]!=digest(include_bytes!("translation_ir.rs")){
+        return Err("IR manifest has stale translator or generator identity; regenerate IR".into());
+    }
     Ok(())
 }
 
@@ -433,7 +435,8 @@ mod tests {
 
     #[test]
     fn ir_manifest_requires_current_executable_and_translator(){
-        let manifest=json!({"executable_sha256":"a","translator_sha256":bulk_translation::translator_digest()});
+        let manifest=json!({"executable_sha256":"a","translator_sha256":bulk_translation::translator_digest(),
+            "ir_generator_sha256":digest(include_bytes!("translation_ir.rs"))});
         assert!(validate_manifest(&manifest,"a").is_ok());
         assert!(validate_manifest(&manifest,"b").is_err());
         assert!(validate_manifest(&Value::Null,"a").is_err());

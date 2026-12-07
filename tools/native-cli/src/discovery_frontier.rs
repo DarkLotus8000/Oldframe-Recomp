@@ -168,7 +168,8 @@ pub fn compact_worklist(report:&Value,limit:usize)->Result<Value>{
             "indexed_instructions":row["indexed_instruction_count"],"first_scan_error":first_error})
     }).collect();
     let groups:Vec<_>=report["failure_groups"].as_array().into_iter().flatten().take(6).collect();
-    Ok(json!({"status":report["status"],"candidate_count":rows.len(),"shown":top.len(),"next":top,"top_failure_groups":groups}))
+    Ok(json!({"status":report["status"],"candidate_count":rows.len(),"shown":top.len(),"next":top,"top_failure_groups":groups,
+        "observed_blocker":report["observed_blocker"]}))
 }
 
 #[cfg(test)]

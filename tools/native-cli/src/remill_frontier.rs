@@ -144,7 +144,7 @@ pub fn artifact_matches(path:&Path,row:&Value)->bool{
     artifact_digest(path).is_some_and(|digest|row["artifact_sha256"].as_str().is_some_and(|expected|expected==digest))
 }
 
-fn lift_one(remill:&Path,output:&Path,tool_digest:&[u8],candidate:&Candidate<'_>,known:&BTreeMap<String,String>) -> Result<Value> {
+fn lift_one(remill:&Path,output:&Path,tool_digest:&[u8],candidate:&Candidate<'_>,known:&BTreeMap<String,String>,failures:&BTreeMap<String,String>) -> Result<Value> {
     let mut hash = Sha256::new();
     hash.update(tool_digest);
     hash.update(candidate.start.to_le_bytes());
@@ -163,6 +163,14 @@ fn lift_one(remill:&Path,output:&Path,tool_digest:&[u8],candidate:&Candidate<'_>
     if let Some(digest)=artifact_digest(&destination){
         if known.get(&key).is_some_and(|expected|expected==&digest){return successful(result,"reused",digest);}
     }
+    if let Some(error)=failures.get(&key){
+        result["status"]=json!("failed");
+        result["error"]=json!(error);
+        result["failure_key"]=json!(key);
+        result["failure_cacheable"]=json!(true);
+        result["failure_reused"]=json!(true);
+        return Ok(result);
+    }
     if destination.exists(){fs::remove_file(&destination).map_err(|e|e.to_string())?;}
     fs::create_dir_all(destination.parent().unwrap()).map_err(|e| e.to_string())?;
     let temporary = destination.with_extension(format!("{}.tmp",std::process::id()));
@@ -178,6 +186,7 @@ fn lift_one(remill:&Path,output:&Path,tool_digest:&[u8],candidate:&Candidate<'_>
             return successful(result,"generated",digest);
         }
     }
+    let cacheable=matches!(&run,Ok((false,_,_)));
     let error = match run {
         Ok((_,stdout,stderr)) => String::from_utf8_lossy(if stderr.is_empty() {&stdout} else {&stderr})
             .trim().lines().last().unwrap_or("no bitcode output").to_owned(),
@@ -187,10 +196,13 @@ fn lift_one(remill:&Path,output:&Path,tool_digest:&[u8],candidate:&Candidate<'_>
     let _ = fs::remove_file(temporary);
     result["status"] = json!("failed");
     result["error"] = json!(error);
+    result["failure_key"]=json!(key);
+    result["failure_cacheable"]=json!(cacheable);
+    result["failure_reused"]=json!(false);
     Ok(result)
 }
 
-fn lift_batch(remill:&Path,output:&Path,tool_digest:&[u8],candidates:&[Candidate<'_>],workers:usize,known:&BTreeMap<String,String>) -> Result<Vec<Value>> {
+fn lift_batch(remill:&Path,output:&Path,tool_digest:&[u8],candidates:&[Candidate<'_>],workers:usize,known:&BTreeMap<String,String>,failures:&BTreeMap<String,String>) -> Result<Vec<Value>> {
     let cursor = AtomicUsize::new(0);
     let mut rows = thread::scope(|scope| {
         let mut handles = Vec::new();
@@ -201,7 +213,7 @@ fn lift_batch(remill:&Path,output:&Path,tool_digest:&[u8],candidates:&[Candidate
                 loop {
                     let i = cursor.fetch_add(1,Ordering::Relaxed);
                     let Some(candidate) = candidates.get(i) else {break;};
-                    rows.push((i,lift_one(remill,output,tool_digest,candidate,known)?));
+                    rows.push((i,lift_one(remill,output,tool_digest,candidate,known,failures)?));
                 }
                 Ok(rows)
             }));
@@ -234,7 +246,7 @@ pub fn reusable(previous:&Value,key:&str,output:&Path) -> bool {
 }
 
 pub fn report(image:&[u8],index:&Index,cache:&Value,coverage:&Value,remill:&Path,output:&Path,tool:&[u8],
-    selection_key:&str,limit:usize,workers:usize,previous:&Value) -> Result<Value> {
+    selection_key:&str,limit:usize,workers:usize,previous:&Value,retry_failed:bool) -> Result<Value> {
     if coverage["executable_sha256"]!=index.executable_sha256 {return Err("coverage report belongs to a different executable".into());}
     if cache["executable_sha256"]!=index.executable_sha256 {return Err("semantic cache belongs to a different executable".into());}
     let selection = select(image,index,cache,coverage,limit)?;
@@ -246,11 +258,17 @@ pub fn report(image:&[u8],index:&Index,cache:&Value,coverage:&Value,remill:&Path
     let known:BTreeMap<String,String>=["blocks","outside_instructions"].iter()
         .flat_map(|field|previous[*field].as_array().into_iter().flatten())
         .filter_map(|row|Some((row["sha256"].as_str()?.to_owned(),row["artifact_sha256"].as_str()?.to_owned()))).collect();
-    let blocks = lift_batch(remill,output,tool,&selection.blocks,workers,&known)?;
-    let outside = lift_batch(remill,output,tool,&selection.outside,workers,&known)?;
+    let failures:BTreeMap<String,String>=if !retry_failed&&previous["selection_key"]==selection_key{
+        ["blocks","outside_instructions"].iter().flat_map(|field|previous[*field].as_array().into_iter().flatten())
+            .filter(|row|row["status"]=="failed"&&row["failure_cacheable"]==true)
+            .filter_map(|row|Some((row["failure_key"].as_str()?.to_owned(),row["error"].as_str()?.to_owned()))).collect()
+    }else{BTreeMap::new()};
+    let blocks = lift_batch(remill,output,tool,&selection.blocks,workers,&known,&failures)?;
+    let outside = lift_batch(remill,output,tool,&selection.outside,workers,&known,&failures)?;
     let count = |rows:&[Value],status:&str| rows.iter().filter(|r| r["status"]==status).count();
+    let cached_failures=blocks.iter().chain(&outside).filter(|row|row["failure_reused"]==true).count();
     Ok(json!({"executable_sha256":index.executable_sha256,"remill_sha256":hex(tool),"selection_key":selection_key,
-        "selected_blocks":blocks.len(),"eligible_block_ranges":selection.eligible,
+        "selected_blocks":blocks.len(),"eligible_block_ranges":selection.eligible,"reused_failures":cached_failures,
         "deferred_block_ranges":selection.eligible-blocks.len(),"excluded_block_ranges":selection.exclusions.len(),
         "excluded_block_reasons":reasons,"generated_blocks":count(&blocks,"generated"),"reused_blocks":count(&blocks,"reused"),
         "failed_blocks":count(&blocks,"failed"),"selected_outside_instructions":outside.len(),
@@ -262,11 +280,12 @@ pub fn report(image:&[u8],index:&Index,cache:&Value,coverage:&Value,remill:&Path
 pub fn comparable(mut report:Value) -> Result<Value> {
     let map = report.as_object_mut().ok_or("invalid frontier report")?;
     for field in ["selection_key","elapsed_seconds","generated_blocks","reused_blocks",
-        "generated_outside_instructions","reused_outside_instructions"] {map.remove(field);}
+        "generated_outside_instructions","reused_outside_instructions","reused_failures"] {map.remove(field);}
     for field in ["blocks","outside_instructions"] {
         for row in report[field].as_array_mut().ok_or("missing frontier rows")? {
             if matches!(row["status"].as_str(),Some("generated"|"reused")) {row["status"]=json!("available");}
-            row.as_object_mut().ok_or("invalid frontier row")?.remove("artifact_sha256");
+            let fields=row.as_object_mut().ok_or("invalid frontier row")?;
+            for field in ["artifact_sha256","failure_key","failure_cacheable","failure_reused"]{fields.remove(field);}
         }
     }
     Ok(report)

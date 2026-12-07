@@ -16,7 +16,9 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
     let mut limit=256;
     let mut workers=std::thread::available_parallelism().map_or(1,usize::from).min(12);
     let mut compare=None;
+    let mut retry_failed=false;
     while let Some(flag)=args.next() {
+        if flag=="--retry-failed"{retry_failed=true;continue;}
         let value=args.next().ok_or("missing option value")?;
         match flag.to_str() {
             Some("--analysis-index")=>index=value.into(),
@@ -52,7 +54,7 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
     let previous:Value=fs::read(&manifest).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     let reused=remill_frontier::reusable(&previous,&key,&output);
     let mut report=if reused {previous} else {
-        remill_frontier::report(&image,&index,&cache,&coverage,&remill,&output,&tool,&key,limit,workers,&previous)?
+        remill_frontier::report(&image,&index,&cache,&coverage,&remill,&output,&tool,&key,limit,workers,&previous,retry_failed)?
     };
     if let Some(reference)=compare {
         let expected:Value=serde_json::from_slice(&fs::read(&reference)?)?;
@@ -77,6 +79,7 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
         report["elapsed_seconds"]=json!((started.elapsed().as_secs_f64()*1000.0).round()/1000.0);
         write_report(&manifest,&report)?;
     } else {
+        report["reused_failures"]=json!(0);
         for (generated,reused,selected) in [("generated_blocks","reused_blocks","selected_blocks"),
             ("generated_outside_instructions","reused_outside_instructions","selected_outside_instructions")] {
             report[generated]=json!(0);
