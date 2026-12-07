@@ -8,28 +8,24 @@ fn run()->Result<(),Box<dyn std::error::Error>>{
     if first=="--verify"{
         let executable=PathBuf::from(args.next().ok_or("missing original executable")?);
         let mut native=PathBuf::from("target/release/warframe-u51-decoder-recomp.exe");
-        let mut python="py".into();
+        let mut unicorn=None;
         let mut jobs=std::env::var("OLDFRAME_VERIFY_JOBS").map_or_else(
             |_|Ok::<usize,std::num::ParseIntError>(std::thread::available_parallelism().map_or(1,usize::from).min(12)),|s|s.parse())?;
-        let mut python_trace=false;
         while let Some(flag)=args.next(){
-            if flag=="--python-trace"{python_trace=true;continue;}
             let value=args.next().ok_or("missing option value")?;
             match flag.to_str(){
                 Some("--native")=>native=value.into(),
-                Some("--python")=>python=value,
+                Some("--unicorn")=>unicorn=Some(PathBuf::from(value)),
                 Some("--jobs")=>jobs=value.to_str().ok_or("invalid worker count")?.parse()?,
                 _=>return Err(format!("unknown option: {}",flag.to_string_lossy()).into()),
             }
         }
-        return startup_verify_run::verify(startup_verify_run::Options{executable,native,python,jobs,python_trace});
+        let unicorn=oldframe_tools::unicorn_location::resolve(unicorn.as_deref())?;
+        return startup_verify_run::verify(startup_verify_run::Options{executable,native,unicorn,jobs});
     }
-    if first=="--trace-library"{
-        let width=args.next().ok_or("missing host pointer width")?;
-        let width=width.to_str().ok_or("invalid host pointer width")?.parse()?;
+    if first=="--find-unicorn"{
         if args.next().is_some(){return Err("unexpected argument".into());}
-        let root=env::current_dir()?;
-        println!("{}",startup_verification::build_trace_library(&root,width)?.display());
+        println!("{}",oldframe_tools::unicorn_location::resolve(None)?.display());
         return Ok(());
     }
     if first=="--compare-current"{

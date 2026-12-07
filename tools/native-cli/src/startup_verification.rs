@@ -58,56 +58,9 @@ pub fn dirty_report(input:&Value)->Result<Value>{
     Ok(json!(hashes))
 }
 
-/// Build the same-process trace library for the Python host, not the x86 guest.
-pub fn build_trace_library(root:&std::path::Path,pointer_width:usize)->std::result::Result<std::path::PathBuf,Box<dyn std::error::Error>>{
-    use sha2::{Digest,Sha256};
-    use std::{fs,process::Command};
-
-    let compiler=Command::new("rustc").arg("-vV").output()?;
-    if !compiler.status.success(){return Err("rustc -vV failed".into());}
-    let info=std::str::from_utf8(&compiler.stdout)?;
-    let host=info.lines().find_map(|line|line.strip_prefix("host: ")).ok_or("missing rustc host")?;
-    let target=trace_target(host,pointer_width)?;
-    let source=root.join("tools/startup_trace.rs");
-    let mut hash=Sha256::new();
-    hash.update(fs::read(&source)?);
-    hash.update(fs::read(root.join("src/dirty_pages.rs"))?);
-    hash.update(&compiler.stdout);
-    hash.update(target.as_bytes());
-    let suffix=if target.contains("windows"){".dll"}else if target.contains("darwin"){".dylib"}else{".so"};
-    let directory=root.join("target/startup-trace").join(format!("{:x}",hash.finalize()));
-    let output=directory.join(format!("startup_trace{suffix}"));
-    if !output.is_file(){
-        fs::create_dir_all(&directory)?;
-        let status=Command::new("rustc").args(["--edition=2021","--crate-type=cdylib","--target",&target,"-O"])
-            .arg(&source).arg("-o").arg(&output).status()?;
-        if !status.success(){return Err(format!("trace library build failed: {status}").into());}
-    }
-    Ok(output.canonicalize()?)
-}
-
-fn trace_target(host:&str,pointer_width:usize)->Result<String>{
-    if !matches!(pointer_width,32|64){return Err("unsupported host pointer width".into());}
-    if host.ends_with("-windows-msvc"){
-        let arch=if pointer_width==32{"i686"}else if host.starts_with("aarch64"){"aarch64"}else{"x86_64"};
-        Ok(format!("{arch}-pc-windows-msvc"))
-    }else{
-        Ok(host.to_owned())
-    }
-}
-
 #[cfg(test)]
 mod tests{
     use super::*;
-
-    #[test]
-    fn trace_library_targets_the_host_process_width(){
-        assert_eq!(trace_target("x86_64-pc-windows-msvc",32).unwrap(),"i686-pc-windows-msvc");
-        assert_eq!(trace_target("i686-pc-windows-msvc",64).unwrap(),"x86_64-pc-windows-msvc");
-        assert_eq!(trace_target("aarch64-pc-windows-msvc",64).unwrap(),"aarch64-pc-windows-msvc");
-        assert_eq!(trace_target("x86_64-unknown-linux-gnu",64).unwrap(),"x86_64-unknown-linux-gnu");
-        assert!(trace_target("x86_64-pc-windows-msvc",16).is_err());
-    }
 
     #[test]
     fn missing_or_duplicate_checkpoints_fail_count_gate(){

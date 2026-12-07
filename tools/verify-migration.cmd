@@ -11,12 +11,15 @@ set "OLDFRAME_COMPARE_STARTUP_STAGES="
 set "OLDFRAME_COMPARE_STARTUP_POLICY="
 set "OLDFRAME_VERIFY_ONLY_CHECKPOINT="
 
-echo === Native formatting and Python regressions ===
+echo === Native formatting ===
 cargo run --release --offline --locked --manifest-path "%MANIFEST%" --target-dir "%NATIVE_TARGET%" --bin oldframe-format || exit /b 1
-py -m unittest discover -s tests -t . || exit /b 1
 
 echo === Rust tooling tests with actual Unicorn execution ===
-py -c "import os,subprocess; from pathlib import Path; from unicorn.unicorn_py3.unicorn import uclib; subprocess.run(['cargo','test','--release','--offline','--locked','--manifest-path',r'tools\native-cli\Cargo.toml','--target-dir',r'target\native-cli'],env={**os.environ,'UNICORN_DLL':str(Path(uclib._name).resolve())},check=True)" || exit /b 1
+set "UNICORN_PATH="
+for /f "delims=" %%I in ('cargo run --quiet --release --offline --locked --manifest-path "%MANIFEST%" --target-dir "%NATIVE_TARGET%" --bin oldframe-startup-verification -- --find-unicorn') do set "UNICORN_PATH=%%I"
+if not defined UNICORN_PATH exit /b 1
+set "UNICORN_DLL=%UNICORN_PATH%"
+cargo test --release --offline --locked --manifest-path "%MANIFEST%" --target-dir "%NATIVE_TARGET%" || exit /b 1
 
 echo === Integrated native startup generation ===
 if exist target\startup-policy.json set "OLDFRAME_COMPARE_STARTUP_POLICY=target\startup-policy.json"
@@ -43,7 +46,6 @@ if exist "%REFERENCE%\verification\coverage-reference.json" (
 )
 if exist "%REFERENCE%\verification\dirty-reference.json" if exist "%REFERENCE%\verification\coverage-reference.json" (
     cargo run --release --offline --locked --manifest-path "%MANIFEST%" --target-dir "%NATIVE_TARGET%" --bin oldframe-startup-verification -- "%REFERENCE%\verification" || exit /b 1
-    py -c "import base64,json,sys; from pathlib import Path; from tools.startup_trace import dirty_page_hashes; p=Path(sys.argv[1]); cases=json.loads((p/'dirty-input.json').read_text()); expected=json.loads((p/'dirty-reference.json').read_text()); actual=[dirty_page_hashes(base64.b64decode(row['before']),base64.b64decode(row['after']),row['live_stack'],row['page_size'],row['detailed']) for row in cases]; assert actual==expected, 'native snapshot ABI mismatch'; print('Native/reference snapshot ABI: MATCH')" "%REFERENCE%\verification" || exit /b 1
 )
 
 echo === Final formatting and whitespace gate ===

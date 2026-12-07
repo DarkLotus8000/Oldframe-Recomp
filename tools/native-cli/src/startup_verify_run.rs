@@ -1,10 +1,9 @@
 //! Native orchestration of independent original-x86 checkpoint workers.
 use crate::{startup_checkpoints::{Contracts,Plan},startup_generate::{self,Inputs,Policy},
-    startup_verification::{self,build_trace_library},pe::FileMappings,write_report};
-use serde::Deserialize;
+    startup_verification,pe::FileMappings,write_report};
 use serde_json::{json,Value};
 use sha2::{Digest,Sha256};
-use std::{collections::{BTreeMap,BTreeSet},ffi::OsString,fs,path::{Path,PathBuf},
+use std::{collections::{BTreeMap,BTreeSet},fs,path::{Path,PathBuf},
     process::Command,time::Instant};
 
 type Result<T>=std::result::Result<T,Box<dyn std::error::Error>>;
@@ -13,12 +12,10 @@ const DIGEST:&str="614c08f25b531d590c5aa6d9cf35b1e406e83d35fbd50e61188f19247fb17
 pub struct Options{
     pub executable:PathBuf,
     pub native:PathBuf,
-    pub python:OsString,
+    pub unicorn:PathBuf,
     pub jobs:usize,
-    pub python_trace:bool,
 }
 
-#[derive(Deserialize)]
 struct Row{
     index:usize,
     visited:BTreeSet<u64>,
@@ -74,14 +71,6 @@ fn aggregate(rows:Vec<Row>,lines:&[String],plans:&[Option<Plan>])->Result<Aggreg
     Ok(result)
 }
 
-fn native_case(plan:&Plan)->bool{
-    if plan.arguments["constructor_batch_case"]==true||plan.label.starts_with("STARTUP_CONSTRUCTOR_"){return true;}
-    let label=plan.label.as_str();
-    matches!(label,"STARTUP_COOKIE_READY"|"STARTUP_FRAME_READY"|"STARTUP_ALLOCATOR_READY"|"STARTUP_LOCALE_READY"|
-        "STARTUP_RUNTIME_READY"|"STARTUP_ENVIRONMENT_READY"|"STARTUP_ARGV_READY"|"STARTUP_ENVP_READY"|
-        "STARTUP_CINIT_POINTERS_READY"|"STARTUP_PREINITIALIZERS_READY"|"STARTUP_ATEXIT_READY")
-}
-
 fn reference_budget()->Result<usize>{
     let input=std::env::var("OLDFRAME_ORIGINAL_X86_BUDGET").unwrap_or_else(|_|"1048576".into());
     let budget=if let Some(value)=input.strip_prefix("0x").or_else(||input.strip_prefix("0X")){
@@ -93,14 +82,6 @@ fn reference_budget()->Result<usize>{
     }else{input.parse()?};
     if !(524288..=16777216).contains(&budget){return Err("OLDFRAME_ORIGINAL_X86_BUDGET outside supported range".into());}
     Ok(budget)
-}
-
-fn run_worker(root:&Path,python:&OsString,input:&Path,output:&Path)->Result<Vec<Row>>{
-    let _=fs::remove_file(output);
-    let status=Command::new(python).arg(root.join("verify_startup.py")).arg("--worker")
-        .arg(input).arg(output).current_dir(root).status()?;
-    if !status.success(){return Err(format!("original-x86 worker failed: {status} ({})",input.display()).into());}
-    Ok(serde_json::from_slice(&fs::read(output)?)?)
 }
 
 pub fn verify(options:Options)->Result<()>{
@@ -122,12 +103,7 @@ pub fn verify(options:Options)->Result<()>{
     if lines.is_empty(){return Err("native startup returned no checkpoints".into());}
     let jobs=if only.is_some(){1}else{options.jobs.min(lines.len().div_ceil(4)).max(1)};
     println!("Verifying {} native output lines with {jobs} reference worker(s)",lines.len());
-    let trace_start=Instant::now();
-    let width=Command::new(&options.python).args(["-c","import struct; print(struct.calcsize('P') * 8)"]).output()?;
-    if !width.status.success(){return Err("could not determine Python host pointer width".into());}
-    let width=std::str::from_utf8(&width.stdout)?.trim().parse()?;
-    let trace=build_trace_library(&root,width)?;
-    println!("Trace backend: {}; preparation {:.3}s",if options.python_trace{"Python"}else{"Rust"},trace_start.elapsed().as_secs_f64());
+    println!("Trace backend: native Rust / Unicorn C API");
     let reference_start=Instant::now();
     let contracts=Contracts::load();
     let plans=lines.iter().map(|line|contracts.plan(line,&dirty)).collect::<std::result::Result<Vec<_>,_>>()?;
@@ -139,91 +115,46 @@ pub fn verify(options:Options)->Result<()>{
     println!("Native checkpoint plans: {planned}");
     let directory=root.join("target/startup-verification");
     fs::create_dir_all(&directory)?;
-    let worker_dir=directory.join(format!("workers-{}",std::process::id()));
-    fs::create_dir_all(&worker_dir)?;
-    let mut workers=Vec::new();
-    for (worker,indices) in partitions(lines.len(),jobs).into_iter().enumerate(){
-        let input=worker_dir.join(format!("{worker}-input.json"));
-        let output=worker_dir.join(format!("{worker}-output.json"));
-        let rows:Vec<_>=indices.iter().map(|&index|json!({"index":index,"arguments":plans[index].as_ref().map(|plan|&plan.arguments)})).collect();
-        write_report(&input,&json!({"executable":executable,"trace_library":trace,"python_trace":options.python_trace,
-            "layout":layout,"rows":rows}))?;
-        workers.push((input,output));
-    }
-    let mut rows=std::thread::scope(|scope|->Result<Vec<Row>>{
-        let handles:Vec<_>=workers.iter().map(|(input,output)|{
-            let root=&root;
-            let python=&options.python;
-            scope.spawn(move||run_worker(root,python,input,output).map_err(|e|e.to_string()))
-        }).collect();
-        let mut rows=Vec::new();
-        for handle in handles{
-            rows.extend(handle.join().map_err(|_|"reference worker thread panicked")??);
-        }
-        Ok(rows)
-    })?;
-    if !options.python_trace{
-        let mut early=0;
-        if plans.iter().flatten().any(|plan|native_case(plan)){
-            let dll=if let Some(path)=std::env::var_os("UNICORN_DLL"){PathBuf::from(path)}else{
-                let output=Command::new(&options.python).args(["-c",
-                    "from pathlib import Path; from unicorn.unicorn_py3.unicorn import uclib; print(Path(uclib._name).resolve())"]).output()?;
-                if !output.status.success(){return Err("could not locate Unicorn DLL".into());}
-                PathBuf::from(std::str::from_utf8(&output.stdout)?.trim())
-            };
-            let budget=reference_budget()?;
-            let chunk_size=rows.len().div_ceil(jobs).max(1);
-            early=std::thread::scope(|scope|->Result<usize>{
-                let handles:Vec<_>=rows.chunks_mut(chunk_size).map(|chunk|{
-                    let (dll,image,layout,plans)=(&dll,&image,&layout,&plans);
-                    scope.spawn(move||->std::result::Result<usize,String>{
-                        let api=crate::unicorn_probe::Unicorn::load(dll).map_err(|e|e.to_string())?;
-                        let mut count=0;
-                        for row in chunk{
-                            if let Some(plan)=plans.get(row.index).and_then(Option::as_ref).filter(|p|native_case(p)){
-                                let started=Instant::now();
-                                let mut arguments=plan.arguments.clone();
-                                if arguments["constructor_batch_case"]!=true{
-                                    if let Some(number)=plan.label.strip_prefix("STARTUP_CONSTRUCTOR_").and_then(|v|v.strip_suffix("_READY")){
-                                        arguments["native_constructor_number"]=json!(number.parse::<u32>().map_err(|e|e.to_string())?);
-                                    }
-                                }
-                                let (expected,visited)=api.early_reference(image,layout,&arguments,budget)
-                                    .map_err(|error|format!("checkpoint {} {}: {error}",row.index,plan.label))?;
-                                if row.expected.as_ref()!=Some(&expected){
-                                    let field=expected.as_array().and_then(|values|row.expected.as_ref().and_then(Value::as_array)
-                                        .and_then(|other|values.iter().zip(other).position(|(a,b)|a!=b)));
-                                    let name=field.and_then(|i|plan.fields.get(i)).map(String::as_str).unwrap_or("field count");
-                                    return Err(format!("native/Python reference evidence mismatch: checkpoint {} {} ({name})",row.index,plan.label));
-                                }
-                                if row.visited!=visited{
-                                    return Err(format!("native/Python reference coverage mismatch: checkpoint {} {} ({} versus {} addresses)",row.index,plan.label,visited.len(),row.visited.len()));
-                                }
-                                row.expected=Some(expected);
-                                row.visited=visited;
-                                row.seconds+=started.elapsed().as_secs_f64();
-                                count+=1;
+    let budget=reference_budget()?;
+    let dll=options.unicorn;
+    let rows=std::thread::scope(|scope|->Result<Vec<Row>>{
+        let handles:Vec<_>=partitions(lines.len(),jobs).into_iter().map(|indices|{
+            let (dll,image,layout,plans)=(&dll,&image,&layout,&plans);
+            scope.spawn(move||->std::result::Result<Vec<Row>,String>{
+                let api=crate::unicorn_probe::Unicorn::load(dll).map_err(|e|e.to_string())?;
+                let mut rows=Vec::with_capacity(indices.len());
+                for index in indices{
+                    let started=Instant::now();
+                    let (expected,visited)=if let Some(plan)=&plans[index]{
+                        let mut arguments=plan.arguments.clone();
+                        if arguments["constructor_batch_case"]!=true{
+                            if let Some(number)=plan.label.strip_prefix("STARTUP_CONSTRUCTOR_").and_then(|v|v.strip_suffix("_READY")){
+                                arguments["native_constructor_number"]=json!(number.parse::<u32>().map_err(|e|e.to_string())?);
                             }
                         }
-                        Ok(count)
-                    })
-                }).collect();
-                let mut count=0;
-                for handle in handles{count+=handle.join().map_err(|_|"native reference worker panicked")??;}
-                Ok(count)
-            })?;
-        }
-        if early!=planned{return Err(format!("native reference inventory mismatch: expected {planned}, got {early}").into());}
-        println!("Native/Python original-x86 execution: MATCH ({early} checkpoints)");
-    }
+                        let (expected,visited)=api.early_reference(image,layout,&arguments,budget)
+                            .map_err(|error|format!("checkpoint {index} {}: {error}",plan.label))?;
+                        (Some(expected),visited)
+                    }else{(None,BTreeSet::new())};
+                    rows.push(Row{index,expected,visited,seconds:started.elapsed().as_secs_f64()});
+                }
+                Ok(rows)
+            })
+        }).collect();
+        let mut rows=Vec::with_capacity(lines.len());
+        for handle in handles{rows.extend(handle.join().map_err(|_|"native reference worker panicked")??);}
+        Ok(rows)
+    })?;
+    let count=rows.iter().filter(|row|row.expected.is_some()).count();
+    if count!=planned{return Err(format!("native reference inventory mismatch: expected {planned}, got {count}").into());}
+    println!("Rust original-x86 execution: {count} checkpoints");
     let result=aggregate(rows,&lines,&plans)?;
-    println!("Native/reference PE mapping: MATCH");
+    println!("Original PE mapping: validated executable SHA-256 and section layout");
     for message in &result.messages{println!("{message}");}
     println!("Timing: reference comparisons {:.3}s wall; {:.3}s summed worker time",reference_start.elapsed().as_secs_f64(),result.seconds);
     if let Some(label)=only{
         if result.messages.len()!=1{return Err("targeted checkpoint was not verified".into());}
         println!("PASS: targeted original-x86 comparison for {label}");
-        fs::remove_dir_all(worker_dir)?;
         return Ok(());
     }
     let coverage_start=Instant::now();
@@ -240,7 +171,6 @@ pub fn verify(options:Options)->Result<()>{
     println!("PASS: {} original-x86 checkpoint comparisons; {} constructor comparisons; {} fixture-scope translated, {} execution-verified; production-only code not included.",
         result.messages.len(),coverage["constructor_total"],coverage["fixture_scope_translated"],coverage["execution_verified"]);
     println!("Timing: coverage validation {:.3}s; total {:.3}s",coverage_start.elapsed().as_secs_f64(),started.elapsed().as_secs_f64());
-    fs::remove_dir_all(worker_dir)?;
     Ok(())
 }
 

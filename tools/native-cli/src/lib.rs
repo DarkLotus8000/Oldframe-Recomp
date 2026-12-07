@@ -8,6 +8,7 @@ pub mod formatting;
 pub mod ir_probe;
 mod probe_vectors;
 mod unicorn_probe;
+pub mod unicorn_location;
 #[cfg(test)]
 #[path = "../../startup_trace.rs"]
 mod startup_trace;
