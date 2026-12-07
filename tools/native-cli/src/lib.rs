@@ -34,6 +34,7 @@ pub mod winapi_bindings;
 pub mod winmd_export;
 pub mod worklist;
 pub mod startup_index;
+pub mod startup_scan;
 
 use serde_json::Value;
 use sha2::{Digest, Sha256};

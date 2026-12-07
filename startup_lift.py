@@ -1347,6 +1347,41 @@ def native_unsupported_ranking(executable_path, index_path, failures):
                         '--rank-failures', inputs, '--output', output], root)
     return json.loads(output.read_text(encoding='utf-8'))
 
+def fixture_dispatch_lines():
+    imports = IMPORTS | FIXTURE_IMPORTS
+    lines = []
+    for target in sorted(set(PRODUCTION_ONLY_ROOTS) & set(imports)):
+        argc = imports[target][1]
+        cleanup = 1 if target in CDECL_IMPORTS else argc + 1
+        lines.append(f'if !m.production && pc == {target:#x} {{ r.eax = m.import(pc, r.esp + 4, r.ecx)?; pc = m.read32(r.esp); r.esp += {cleanup * 4}; continue; }}')
+    return lines
+
+def export_startup_scan_reference(executable_path, output):
+    """Export the existing scan inputs and independent reference results for Rust parity."""
+    image = Path(executable_path).read_bytes()
+    config = {
+        'executable_sha256': hashlib.sha256(image).hexdigest(),
+        'byte_limit': AUTO_FUNCTION_BYTE_LIMIT,
+        'constructor_table': CONSTRUCTOR_TABLE,
+        'ranges': RANGES,
+        'assertion_roots': AUTO_ASSERTION_FUNCTIONS,
+        'factory_batches': [
+            {'root': root, 'end': AUTO_FACTORY_BATCH_ENDS.get(root),
+             'registrars': AUTO_FACTORY_REGISTRARS.get(root, (0x420D40,))}
+            for root in AUTO_FACTORY_BATCH_ROOTS
+        ],
+    }
+    reference = {
+        'constructor_targets': constructor_targets(image, RANGES),
+        'assertion_stops': sorted(automatic_untaken_assertion_stops(image)),
+        'factory_roots': automatic_factory_roots(image),
+    }
+    output = Path(output)
+    output.mkdir(parents=True, exist_ok=True)
+    (output / 'config.json').write_text(json.dumps(config, indent=2) + '\n', encoding='utf-8')
+    (output / 'reference.json').write_text(json.dumps(reference, indent=2) + '\n', encoding='utf-8')
+
+
 def generate_startup(image, report=None, analysis_index_path=None, analysis_expand=0,
                      analysis_cache_path=None, executable_path=None):
     if hashlib.sha256(image).hexdigest() != DIGEST:
@@ -1433,10 +1468,7 @@ def generate_startup(image, report=None, analysis_index_path=None, analysis_expa
              'if pc == 0x401140 && m.dirty_baseline.as_ref().is_some_and(Vec::is_empty) { m.dirty_baseline = Some(m.bytes.clone()); }',
              'if pc == stop { m.stack = r.esp; m.frame = r.ebp; m.eax = r.eax; m.ecx = r.ecx; m.esi = r.esi; return Ok(()); }',
              'let dispatch = match pc >> 14 {']
-    for target in sorted(set(PRODUCTION_ONLY_ROOTS) & set(IMPORTS)):
-        argc = IMPORTS[target][1]
-        cleanup = 1 if target in CDECL_IMPORTS else argc + 1
-        lines.insert(-1, f'if !m.production && pc == {target:#x} {{ r.eax = m.import(pc, r.esp + 4, r.ecx)?; pc = m.read32(r.esp); r.esp += {cleanup * 4}; continue; }}')
+    lines[-1:-1] = fixture_dispatch_lines()
     lines += [f'{bucket:#x} => {name}::execute(&mut r, m, &mut pc, stop),' for bucket, name in module_names.items()]
     lines += ['_ => Ok(Dispatch::Miss),', ' }?;',
               'match dispatch {',

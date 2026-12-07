@@ -8,7 +8,7 @@ import lift
 from lift import write_text_if_changed
 from startup_lift import (automatic_factory_roots, automatic_untaken_assertion_stops,
                           discover, scan_function_scope, tail_import_lines, translate,
-                          FIXTURE_IMPORTS, IMPORTS, PRODUCTION_ONLY_ROOTS)
+                          FIXTURE_IMPORTS, IMPORTS, PRODUCTION_ONLY_ROOTS, fixture_dispatch_lines)
 
 def pe(code):
     image = bytearray(0x200) + code
@@ -285,6 +285,8 @@ class DiscoveryTests(unittest.TestCase):
         self.assertIn(0xf25852, PRODUCTION_ONLY_ROOTS)
         self.assertEqual(FIXTURE_IMPORTS[0xf25852], ('initialize_ctype', 0))
         self.assertNotIn(0xf25852, IMPORTS)
+        self.assertIn('if !m.production && pc == 0xf25852 { r.eax = m.import(pc, r.esp + 4, r.ecx)?; pc = m.read32(r.esp); r.esp += 4; continue; }', fixture_dispatch_lines())
+        self.assertTrue(any('pc == 0xf18111' in line for line in fixture_dispatch_lines()))
 
     def test_verified_returning_call_site_admits_only_its_continuation(self):
         code = bytearray(b'\x90' * 0x30)
