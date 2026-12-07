@@ -26,8 +26,9 @@ pub(crate) fn gpr(name:&str)->bool {
     REGISTERS.contains(&name) || matches!(name,"ax"|"cx"|"dx"|"bx"|"sp"|"bp"|"si"|"di"|"al"|"cl"|"dl"|"bl"|"ah"|"ch"|"dh"|"bh")
 }
 
-pub fn valid_group(group:&str)->bool {matches!(group,"integer"|"shifts"|"memory"|"stack"|"sse")}
-pub fn has_memory(group:&str)->bool {matches!(group,"memory"|"stack"|"sse")}
+pub fn is_simd(group:&str)->bool{matches!(group,"sse"|"sse-float")}
+pub fn valid_group(group:&str)->bool {GROUPS.contains(&group)}
+pub fn has_memory(group:&str)->bool {matches!(group,"memory"|"stack")||is_simd(group)}
 
 fn memory_operand(insn:&Instruction,simd:bool)->Option<Value> {
     let operands:Vec<_>=insn.operands.iter().filter(|arg|matches!(arg.kind,OperandKind::Memory{..})).collect();
@@ -63,11 +64,13 @@ fn hex(body:&[u8])->String {
 
 pub(crate) fn candidate(insn:&Instruction,address:u64,body:&[u8],lines:&[Value],group:&str)->Option<Value> {
     let op=insn.mnemonic.as_str();
-    let simd=group=="sse";
+    let simd=is_simd(group);
     let memory=has_memory(group);
     if !match group {
         "integer"=>integer(op),"shifts"=>shift(op),"memory"=>integer(op)||shift(op)||stack(op)||op=="lea",
-        "stack"=>stack(op),"sse"=>vector(op),_=>false,
+        "stack"=>stack(op),"sse"=>vector(op),
+        "sse-float"=>matches!(op,"addss"|"subss"|"mulss"|"divss"|"addps"|"subps"|"mulps"|"divps"|"sqrtss"|"comiss")&&
+            insn.operands.iter().all(|arg|matches!(&arg.kind,OperandKind::Register(name) if XMM_REGISTERS.contains(&name.as_str()))),_=>false,
     } {return None;}
     let mut registers=Vec::new();
     let mut forms=Vec::new();
@@ -99,6 +102,7 @@ pub(crate) fn candidate(insn:&Instruction,address:u64,body:&[u8],lines:&[Value],
         if spec["stack"]==true && base==Some("esp") {form.push_str(" esp-base");}
         row["memory"]=spec;
         if simd {row["sse"]=json!(true);}
+        if group=="sse-float"{row["finite_float_vectors"]=json!(true);}
     }
     if shift(op) {
         if insn.operands.first()?.size!=4 {return None;}
@@ -111,7 +115,7 @@ pub(crate) fn candidate(insn:&Instruction,address:u64,body:&[u8],lines:&[Value],
     Some(row)
 }
 
-pub const GROUPS:[&str;5]=["integer","shifts","memory","stack","sse"];
+pub const GROUPS:[&str;6]=["integer","shifts","memory","stack","sse","sse-float"];
 
 pub fn checked_manifest(image:&[u8],ir:&Path,index:&Path)->Result<Value>{
     let manifest:Value=serde_json::from_slice(&fs::read(ir.join("manifest.json"))?)?;
@@ -159,7 +163,7 @@ fn select_groups(image:&[u8],ir:&Path,manifest:&Value,limit:usize,per_form:usize
                         xmm|=line.contains("xmm");x87|=line.contains("x87_");memory|=line.contains("m.");
                     }
                     if x87||!states.iter().any(|(&group,state)|state.cases.len()<limit&&
-                        (!xmm||group=="sse")&&(!memory||has_memory(group))){continue;}
+                        (!xmm||is_simd(group))&&(!memory||has_memory(group))){continue;}
                     let address=instruction[0].as_u64().ok_or("missing instruction address")?;
                     let size=instruction[1].as_u64().ok_or("missing instruction size")?;
                     if size==0||size>15{continue;}
@@ -169,7 +173,7 @@ fn select_groups(image:&[u8],ir:&Path,manifest:&Value,limit:usize,per_form:usize
                     let Some(insn)=decoder.decode_detail(body,address)?else{continue;};
                     if insn.size as u64!=size{continue;}
                     for (&group,state) in &mut states{
-                        if state.cases.len()>=limit||(xmm&&group!="sse")||(memory&&!has_memory(group)){continue;}
+                        if state.cases.len()>=limit||(xmm&&!is_simd(group))||(memory&&!has_memory(group)){continue;}
                         let Some(row)=candidate(&insn,address,body,lines,group)else{continue;};
                         let count=state.forms.entry(row["form"].as_str().ok_or("missing form")?.to_owned()).or_default();
                         if *count>=per_form{continue;}
@@ -237,6 +241,14 @@ mod tests {
         assert_eq!(classify(&[0x5c],"stack").unwrap()["form"],"pop reg32 implicit esp");
         assert_eq!(classify(&[0x0f,0x28,0xc1],"sse").unwrap()["memory"],json!({"stack":false}));
         assert!(classify(&[0x0f,0x28,0x04,0x00],"sse").is_none());
+    }
+
+    #[test]
+    fn arithmetic_sse_uses_a_separate_bounded_vector_group(){
+        let row=classify(&[0xf3,0x0f,0x58,0xc1],"sse-float").unwrap();
+        assert_eq!(row["finite_float_vectors"],true);
+        assert!(classify(&[0xf3,0x0f,0x58,0x01],"sse-float").is_none());
+        assert!(classify(&[0xf3,0x0f,0x58,0xc1],"sse").is_none());
     }
 
     #[test]

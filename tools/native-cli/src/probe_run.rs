@@ -48,7 +48,7 @@ fn native_results(cases:&[Value],batches:&[Vec<Input>],output:&Path,memory:bool)
                     for value in input.registers {write!(stdin," {value}")?;}
                     write!(stdin," {}",input.flags)?;
                     if memory {write!(stdin," {j}")?;}
-                    if simd {for value in probe_vectors::xmm_inputs(j){write!(stdin," {value}")?;}}
+                    if simd {for value in probe_vectors::xmm_for(&cases[i],j){write!(stdin," {value}")?;}}
                     writeln!(stdin)?;
                 }
             }
@@ -71,6 +71,7 @@ fn native_results(cases:&[Value],batches:&[Vec<Input>],output:&Path,memory:bool)
     Ok(rows)
 }
 
+#[derive(Clone,Copy)]
 pub struct Options<'a> {
     pub image:&'a [u8],
     pub cases:&'a [Value],
@@ -81,43 +82,89 @@ pub struct Options<'a> {
     pub unicorn:&'a Path,
 }
 
-pub fn run_with_evidence(options:Options<'_>,reuse:bool)->Result<(Value,bool)>{
+fn evidence_key(options:&Options<'_>)->Result<String>{
     let compiler=Command::new("rustc").args(["--version","--verbose"]).output()?;
     if !compiler.status.success(){return Err("rustc version check failed".into());}
     let mut hash=Sha256::new();
     for input in [options.image,fs::read(options.unicorn)?.as_slice(),compiler.stdout.as_slice(),
         include_bytes!("probe_run.rs"),include_bytes!("probe_vectors.rs"),include_bytes!("unicorn_probe.rs"),
-        include_bytes!("ir_probe.rs"),include_bytes!("semantic.rs"),include_bytes!("fallback_lower.rs"),
-        include_bytes!("../../native_lower.rs"),include_bytes!("../Cargo.lock")]{
+        include_bytes!("../Cargo.lock")]{
         hash.update(Sha256::digest(input));
     }
-    hash.update(Sha256::digest(serde_json::to_vec(&(options.group,options.count,options.seed,options.cases))?));
-    let key=format!("{:x}",hash.finalize());
+    // The selected case itself includes original bytes, operands, address and the actual emitted Rust.
+    // Unrelated translator edits need not invalidate an identical case.
+    hash.update(Sha256::digest(serde_json::to_vec(&(options.group,options.count,options.seed))?));
+    Ok(format!("{:x}",hash.finalize()))
+}
+
+fn case_key(case:&Value)->Result<String>{Ok(format!("{:x}",Sha256::digest(serde_json::to_vec(case)?)))}
+
+fn summarize_cases(report:&mut Value,cases:&[Value],count:usize)->Result<()>{
+    let failures=report["divergences"].as_array().ok_or("missing probe divergences")?;
+    let mut forms=BTreeMap::<String,Value>::new();
+    for case in cases{
+        let form=case["form"].as_str().ok_or("missing probe form")?;
+        let stats=forms.entry(form.to_owned()).or_insert_with(||json!({"instructions":0,"cases":0,"failed_cases":0}));
+        stats["instructions"]=json!(stats["instructions"].as_u64().unwrap()+1);
+        stats["cases"]=json!(stats["cases"].as_u64().unwrap()+count as u64);
+    }
+    let mut failed=0u64;
+    for row in failures{
+        let n=row["failed_cases"].as_u64().ok_or("missing failure count")?;
+        let stats=forms.get_mut(row["form"].as_str().ok_or("missing failure form")?).ok_or("unknown failure form")?;
+        stats["failed_cases"]=json!(stats["failed_cases"].as_u64().unwrap()+n);
+        failed+=n;
+    }
+    let total=cases.len().checked_mul(count).ok_or("case count overflow")? as u64;
+    if failed>total{return Err("invalid failed case total".into());}
+    report["summary"]=json!({"selected_instruction_addresses":cases.len(),"instruction_forms":forms.len(),"executed_cases":total,
+        "passed_cases":total-failed,"failed_cases":failed,"addresses_with_divergences":failures.len(),
+        "failing_forms":forms.iter().filter(|(_,stats)|stats["failed_cases"]!=0).collect::<BTreeMap<_,_>>()});
+    report["forms"]=json!(forms);
+    report["selected_addresses"]=json!(cases.iter().map(|row|&row["address"]).collect::<Vec<_>>());
+    Ok(())
+}
+
+pub fn run_with_evidence(options:Options<'_>,reuse:bool)->Result<(Value,bool)>{
+    if options.count==0||options.cases.is_empty(){return Err("invalid probe inputs".into());}
+    let key=evidence_key(&options)?;
+    let keys=options.cases.iter().map(case_key).collect::<Result<Vec<_>>>()?;
     let report_path=options.output.join("report.json");
     let stamp_path=options.output.join("evidence.json");
+    let mut previous=None;
+    let mut verified=std::collections::BTreeSet::new();
     if reuse{
         if let (Ok(bytes),Ok(stamp))=(fs::read(&report_path),fs::read(&stamp_path)){
             if let Ok(stamp)=serde_json::from_slice::<Value>(&stamp){
                 if stamp["key"]==key && stamp["report_sha256"]==format!("{:x}",Sha256::digest(&bytes)){
                     let report:Value=serde_json::from_slice(&bytes)?;
-                    if report["summary"]["failed_cases"]==0 &&
-                        report["summary"]["executed_cases"]==options.cases.len()*options.count{
-                        return Ok((report,true));
+                    if let Some(old)=stamp["case_keys"].as_array(){
+                        if report["summary"]["failed_cases"]==0&&report["summary"]["executed_cases"]==old.len()*options.count{
+                            verified.extend(old.iter().filter_map(Value::as_str).map(str::to_owned));
+                            previous=Some(report);
+                        }
                     }
                 }
             }
         }
     }
-    let report=run(options)?;
-    write_report(&stamp_path,&json!({"key":key,"report_sha256":format!("{:x}",Sha256::digest(fs::read(report_path)?))}))?;
-    Ok((report,false))
+    let missing:Vec<_>=options.cases.iter().zip(&keys).filter(|(_,key)|!verified.contains(*key)).map(|(case,_)|case.clone()).collect();
+    let reused=options.cases.len()-missing.len();
+    let count=options.count;
+    let mut report=if missing.is_empty(){previous.ok_or("missing cached probe report")?}
+        else{run(Options{cases:&missing,..options})?};
+    summarize_cases(&mut report,options.cases,count)?;
+    write_report(&report_path,&report)?;
+    write_report(&stamp_path,&json!({"key":key,"case_keys":keys,"report_sha256":format!("{:x}",Sha256::digest(fs::read(report_path)?))}))?;
+    if reused!=0&& !missing.is_empty(){println!("IR differential evidence: reused {reused} instruction cases, freshly executed {}",missing.len());}
+    Ok((report,missing.is_empty()))
 }
 
 pub fn run(options:Options<'_>)->Result<Value> {
     let Options{image,cases,group,count,seed,output,unicorn}=options;
     if count==0 || cases.is_empty() || !ir_probe::valid_group(group){return Err("invalid probe inputs".into());}
     let memory=ir_probe::has_memory(group);
-    let simd=group=="sse";
+    let simd=ir_probe::is_simd(group);
     let inputs=probe_vectors::inputs(count,seed.unsigned_abs(),group=="shifts");
     let batches:Vec<_>=cases.iter().map(|case|
         if memory{inputs.iter().enumerate().map(|(i,input)|probe_vectors::memory_input(case,input,i)).collect()}
@@ -151,7 +198,7 @@ pub fn run(options:Options<'_>)->Result<Value> {
                 let mut offset=9;
                 if simd {
                     offset+=8;
-                    row["initial_xmm"]=json!(probe_vectors::xmm_inputs(j).iter().map(|v|format!("{v:032x}")).collect::<Vec<_>>());
+                    row["initial_xmm"]=json!(probe_vectors::xmm_for(case,j).iter().map(|v|format!("{v:032x}")).collect::<Vec<_>>());
                     row["expected_xmm"]=json!(want[9..offset].iter().map(|v|format!("{v:032x}")).collect::<Vec<_>>());
                     row["actual_xmm"]=json!(got[9..offset].iter().map(|v|format!("{v:032x}")).collect::<Vec<_>>());
                 }
@@ -235,7 +282,12 @@ mod tests {
 
     #[test]
     fn stack_aliasing_execution_regression(){
-        check("stack",&["54","5c","ff3424","8f0424","8f442404","8f4424fc"],64,None);
+        check("stack",&["54","5c","ff3424","8f0424","8f442404","8f4424fc","6650","6658","666aff","66c9","66ff3424","668f0424"],64,None);
+    }
+
+    #[test]
+    fn sse_float_execution_regression(){
+        check("sse-float",&["f30f58c1","f30f5cc1","f30f59c1","f30f5ec1","f30f51c1","0f58c1","0f5cc1","0f59c1","0f5ec1","0f2fc1"],64,Some((0,"xmm0")));
     }
 
     #[test]

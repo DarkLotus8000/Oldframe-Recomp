@@ -66,10 +66,14 @@ impl Contracts{
         let mut counts=BTreeMap::new();
         let mut continuous=std::collections::BTreeSet::new();
         let mut cases=std::collections::BTreeSet::new();
+        let mut batches=std::collections::BTreeSet::new();
         for plan in plans.iter().flatten(){
             if let Some(name)=&plan.count{
                 if !cases.insert((plan.label.as_str(),plan.arguments.to_string())){
                     return Err(format!("duplicate fixture checkpoint {}: {}",plan.label,plan.arguments));
+                }
+                if let Some(number)=plan.batch{
+                    if !batches.insert(number){return Err(format!("duplicate batched constructor {number}"));}
                 }
                 *counts.entry(name.clone()).or_default()+=1;
             }else if !continuous.insert(plan.label.as_str()){
@@ -79,6 +83,8 @@ impl Contracts{
         let missing:Vec<_>=self.0.keys().filter(|label|!continuous.contains(label.as_str())).collect();
         if !missing.is_empty(){return Err(format!("missing continuous checkpoints: {missing:?}"));}
         crate::startup_verification::validate_counts(&counts)?;
+        let missing:Vec<_>=BATCHED_CONSTRUCTORS.iter().filter(|n|!batches.contains(n)).collect();
+        if !missing.is_empty(){return Err(format!("missing batched constructors: {missing:?}"));}
         Ok(())
     }
 

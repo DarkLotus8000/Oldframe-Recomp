@@ -11,7 +11,9 @@ pub fn expected_counts()->Vec<(String,usize)>{
 }
 
 pub fn validate_counts(counts:&BTreeMap<String,usize>)->Result<()>{
-    for (name,total) in expected_counts(){
+    let expected=expected_counts();
+    if counts.keys().any(|name|!expected.contains_key(name)){return Err("unexpected fixture checkpoint count category".into());}
+    for (name,total) in expected{
         let actual=counts.get(&name).copied().unwrap_or_default();
         if actual!=total{return Err(format!("expected {total} {name}, got {actual}"));}
     }

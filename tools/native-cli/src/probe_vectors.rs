@@ -74,6 +74,23 @@ pub(crate) fn xmm_inputs(index:usize)->[u128;8] {
     std::array::from_fn(|_|random.wide())
 }
 
+pub(crate) fn xmm_for(case:&Value,index:usize)->[u128;8]{
+    let mut values=xmm_inputs(index);
+    if case["finite_float_vectors"]==true{
+        for value in &mut values{
+            let original=*value;
+            *value=0;
+            for lane in 0..4{
+                let bits=(original>>(lane*32)) as u32;
+                // Positive normal finite inputs with moderate exponents; no NaN payload or MXCSR exception claims.
+                let bounded=(bits&0x007fffff)|((112+((bits>>23)&31))<<23);
+                *value|=u128::from(bounded)<<(lane*32);
+            }
+        }
+    }
+    values
+}
+
 pub(crate) fn memory_bytes(seed:usize)->[u8;MEMORY_SIZE] {
     if seed<2 {[255*seed as u8;MEMORY_SIZE]}
     else {std::array::from_fn(|offset|(offset.wrapping_mul(37).wrapping_add(seed.wrapping_mul(53))) as u8)}

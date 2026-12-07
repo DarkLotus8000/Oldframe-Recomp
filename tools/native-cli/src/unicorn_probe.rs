@@ -178,7 +178,7 @@ mod native {
                 for (reg,value) in GPRS.into_iter().zip(input.registers) {uc.set(reg,&value)?;}
                 uc.set(EFLAGS,&(input.flags|2))?;
                 if simd {
-                    for (i,value) in probe_vectors::xmm_inputs(i).into_iter().enumerate() {uc.set(XMM0+i as i32,&value)?;}
+                    for (i,value) in probe_vectors::xmm_for(case,i).into_iter().enumerate() {uc.set(XMM0+i as i32,&value)?;}
                 }
                 let status=unsafe{(self.start)(uc.handle,address,end,0,1)};
                 if let Some((addr,size))=access.outside {return Err(format!("reference memory access outside probe window: {addr:#x}+{size}").into());}
