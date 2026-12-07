@@ -95,6 +95,25 @@ pub fn plan(index: &Index, seeds: &[u64], excluded: &BTreeSet<u64>, limit: Optio
     Plan { work, cycles, missing: missing.into_iter().collect() }
 }
 
+#[derive(Deserialize,Serialize)]
+pub struct Cache{pub key:String,pub plan:Plan}
+
+pub fn cache_key(executable:&std::path::Path,index:&std::path::Path,seeds:&[u64],excluded:&BTreeSet<u64>,limit:Option<usize>)->Result<String,Box<dyn std::error::Error>>{
+    use sha2::{Digest,Sha256};
+    use std::{env,fs};
+    let binary=env::current_exe()?;
+    let mut digest=Sha256::new();
+    for path in [executable,index,&binary]{digest.update(fs::read(path)?);}
+    digest.update(serde_json::to_vec(&(seeds,excluded,limit))?);
+    Ok(format!("{:x}",digest.finalize()))
+}
+
+pub fn cached_plan(path: &std::path::Path, key: &str) -> Option<Plan> {
+    use std::fs;
+    let entry: Cache = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+    (entry.key == key).then_some(entry.plan)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

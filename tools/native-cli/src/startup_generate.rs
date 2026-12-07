@@ -1,0 +1,158 @@
+//! Orchestrate the parity-verified startup stages without Python discovery or code emission.
+use crate::{coverage::Index,pe::FileMappings,startup_discovery,startup_emit,startup_index,startup_scan,worklist,write_report};
+use serde::Deserialize;
+use serde_json::{json,Value};
+use sha2::{Digest,Sha256};
+use std::{collections::{BTreeMap,BTreeSet},fs,path::Path};
+
+type Result<T>=std::result::Result<T,Box<dyn std::error::Error>>;
+type Addresses=BTreeSet<u64>;
+
+#[derive(Deserialize)]
+pub struct Policy{
+    executable_sha256:String,
+    entry:u64,
+    budget:usize,
+    limit:usize,
+    byte_limit:usize,
+    ranges:Vec<[u64;2]>,
+    stops:Addresses,
+    production_roots:Vec<u64>,
+    automatic_roots:Vec<u64>,
+    automatic_ends:BTreeMap<u64,u64>,
+    returning_call_sites:Addresses,
+    special_boundaries:Addresses,
+    constructor_table:[u64;2],
+    assertion_roots:Vec<u64>,
+    factory_batches:Value,
+    imports:BTreeMap<u64,usize>,
+    fixture_imports:BTreeMap<u64,usize>,
+    cdecl:Addresses,
+    indirect_targets:BTreeMap<u64,Vec<u64>>,
+    indirect_imports:BTreeMap<u64,u64>,
+    indirect_expected:BTreeMap<u64,u64>,
+    indirect_variants:BTreeMap<u64,Vec<(u64,u64)>>,
+    u64_div:Addresses,
+    x87_i64:Addresses,
+}
+
+fn unique(values:impl IntoIterator<Item=u64>)->Vec<u64>{
+    let mut seen=Addresses::new();
+    values.into_iter().filter(|&value|seen.insert(value)).collect()
+}
+
+fn parse<T:serde::de::DeserializeOwned>(value:&Value)->Result<T>{Ok(serde_json::from_value(value.clone())?)}
+
+fn config(policy:&Policy,stops:&Addresses,imports:&Addresses,roots:&[u64],targets:&BTreeMap<u64,Vec<u64>>,
+    returning:&Addresses,ends:&BTreeMap<u64,u64>)->Result<startup_discovery::Config>{
+    parse(&json!({"executable_sha256":policy.executable_sha256,"entry":policy.entry,"ranges":policy.ranges,
+        "stops":stops,"imports":imports,"limit":policy.limit,"byte_limit":policy.byte_limit,
+        "indirect_targets":targets,"indirect_imports":policy.indirect_imports.keys().collect::<Vec<_>>(),
+        "auto_function_roots":roots,"returning_targets":returning,"function_ends":ends,
+        "automatic_ends":policy.automatic_ends,"returning_call_sites":policy.returning_call_sites,
+        "special_boundaries":policy.special_boundaries}))
+}
+
+pub struct Inputs<'a>{
+    pub executable:&'a Path,
+    pub policy:&'a Policy,
+    pub index_path:Option<&'a Path>,
+    pub cache:Option<&'a Path>,
+    pub expand:usize,
+    pub output:&'a Path,
+    pub fixture_only:bool,
+    pub compare:Option<&'a Path>,
+}
+
+pub fn generate(input:Inputs<'_>)->Result<Value>{
+    let Inputs{executable,policy,index_path,cache,expand,output,fixture_only,compare}=input;
+    let image=fs::read(executable)?;
+    let digest=format!("{:x}",Sha256::digest(&image));
+    if digest!=policy.executable_sha256{return Err("startup requires the verified U5.1 executable SHA-256".into());}
+    if FileMappings::new(&image)?.entry_point()?!=policy.entry{return Err("unexpected PE entry point".into());}
+    let scan_config:startup_scan::Config=parse(&json!({"executable_sha256":digest,"byte_limit":policy.byte_limit,
+        "constructor_table":policy.constructor_table,"ranges":policy.ranges,"assertion_roots":policy.assertion_roots,
+        "factory_batches":policy.factory_batches}))?;
+    let scan=startup_scan::scan(&image,&scan_config)?;
+    let mut stops=policy.stops.clone();
+    stops.extend(parse::<Addresses>(&scan["assertion_stops"])?);
+    let mut roots=unique(policy.automatic_roots.iter().copied().chain(parse::<Vec<u64>>(&scan["factory_roots"])?));
+    let mut targets=policy.indirect_targets.clone();
+    targets.insert(0xf207eb,parse(&scan["constructor_targets"])?);
+    let mut returning=Addresses::new();
+    let mut ends=BTreeMap::new();
+    let production_roots:Addresses=policy.production_roots.iter().copied().collect();
+    let imports:Addresses=policy.imports.keys().copied().collect();
+    let mut analysis=Value::Null;
+    let mut index=None;
+    if let Some(path)=index_path.filter(|_|!fixture_only){
+        let loaded:Index=serde_json::from_slice(&fs::read(path)?)?;
+        if loaded.executable_sha256!=digest{return Err("analysis index belongs to a different executable".into());}
+        let metadata=startup_index::metadata(&image,&loaded)?;
+        returning=parse(&metadata["returning_functions"])?;
+        ends=parse::<Vec<(u64,u64)>>(&metadata["function_ends"])?.into_iter().collect();
+        let excluded:Addresses=imports.union(&stops).copied().filter(|pc|!production_roots.contains(pc)).collect();
+        let limit=(expand!=0).then_some(expand);
+        let key=cache.map(|_|worklist::cache_key(executable,path,&policy.production_roots,&excluded,limit)).transpose()?;
+        let cached=cache.zip(key.as_deref()).and_then(|(path,key)|worklist::cached_plan(path,key));
+        let cache_hit=cached.is_some();
+        let plan=cached.unwrap_or_else(||worklist::plan(&loaded,&policy.production_roots,&excluded,limit));
+        if let (Some(path),Some(key))=(cache,key){
+            write_report(path,&serde_json::to_value(worklist::Cache{key,plan:plan.clone()})?)?;
+        }
+        for (address,values) in parse::<Vec<(u64,Vec<u64>)>>(&metadata["indirect_sites"])?{
+            targets.entry(address).or_insert(values);
+        }
+        if expand!=0{roots=unique(roots.into_iter().chain(plan.work.iter().copied()));}
+        analysis=json!({"worklist_functions":plan.work.len(),
+            "dependency_cycles":plan.cycles.iter().map(|part|part.iter().map(|pc|format!("{pc:#010x}")).collect::<Vec<_>>()).collect::<Vec<_>>(),
+            "missing_index_targets":plan.missing.iter().map(|pc|format!("{pc:#010x}")).collect::<Vec<_>>(),
+            "admitted_index_functions":plan.work.len().min(expand),"dependency_cache_hit":cache_hit,
+            "returning_functions":returning.len()});
+        index=Some(loaded);
+    }
+    let fixture_roots:Vec<_>=roots.iter().copied().filter(|pc|!production_roots.contains(pc)).collect();
+    let fixture_imports:Addresses=imports.iter().copied().chain(policy.fixture_imports.keys().copied()).collect();
+    let fixture=startup_discovery::discover(&image,&config(policy,&stops,&fixture_imports,&fixture_roots,&targets,&Addresses::new(),&BTreeMap::new())?)?;
+    if fixture_only{return Ok(fixture);}
+    let mut production_stops=stops;
+    for root in &production_roots{
+        if let Some(end)=ends.get(root){production_stops.retain(|pc|*pc<*root||*pc>=*end);}
+    }
+    let production_imports:Addresses=imports.difference(&production_roots).copied().collect();
+    let production=startup_discovery::discover(&image,&config(policy,&production_stops,&production_imports,&roots,&targets,&returning,&ends)?)?;
+    let mut addresses=parse::<Addresses>(&production["addresses"])?;
+    addresses.extend(parse::<Addresses>(&fixture["addresses"])?);
+    let mut report=production["report"].clone();
+    report["production_discovered_instructions"]=json!(production["addresses"].as_array().unwrap().len());
+    report["fixture_discovered_instructions"]=json!(fixture["addresses"].as_array().unwrap().len());
+    report["discovered_instructions"]=json!(addresses.len());
+    report["translated_instructions"]=json!(addresses.len());
+    if let Some(index)=index{
+        let failures=report["automatic_scan_errors"].as_array().ok_or("missing automatic errors")?;
+        analysis["unsupported_ranking"]=startup_index::rank_unsupported(&index,failures)?;
+        report["analysis_index"]=analysis;
+    }
+    let emission:startup_emit::Config=parse(&json!({"executable_sha256":digest,"addresses":addresses,
+        "entry":policy.entry,"budget":policy.budget,"imports":policy.imports,"fixture_imports":policy.fixture_imports,
+        "cdecl":policy.cdecl,"production_roots":production_roots,"indirect_targets":targets,
+        "indirect_imports":policy.indirect_imports,"indirect_expected":policy.indirect_expected,
+        "indirect_variants":policy.indirect_variants,"u64_div":policy.u64_div,"x87_i64":policy.x87_i64}))?;
+    let files=startup_emit::render(&image,&emission)?;
+    if let Some(reference)=compare{
+        startup_emit::compare_files(reference,&files)?;
+        println!("Rust startup orchestration/reference emission: MATCH ({} files)",files.len());
+    }
+    startup_emit::write_files(output,&files)?;
+    println!("Startup: {} reachable instructions, PE {:#x} -> file table 0xf21e42",addresses.len(),policy.entry);
+    Ok(report)
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]
+    fn root_union_preserves_explicit_then_indexed_order(){
+        assert_eq!(unique([8,3,8,2,3,5]),[8,3,2,5]);
+    }
+}

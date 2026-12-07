@@ -111,6 +111,10 @@ impl<'a> FileMappings<'a> {
         Ok(Self { pe })
     }
 
+    pub(crate) fn entry_point(&self)->Result<u64>{
+        Ok(self.pe.base+u64::from(dword(self.pe.data,self.pe.optional+16)?))
+    }
+
     pub(crate) fn headers(&self) -> &'a [u8] {
         &self.pe.data[..self.pe.headers.min(self.pe.data.len())]
     }

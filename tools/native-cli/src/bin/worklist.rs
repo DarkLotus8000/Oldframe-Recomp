@@ -1,23 +1,6 @@
 use oldframe_tools::{compare_report, load_inputs, worklist, write_report};
-use serde::{Deserialize,Serialize};
-use sha2::{Digest,Sha256};
-use std::{collections::BTreeSet, env, fs, path::{Path,PathBuf}, time::Instant};
-
-#[derive(Deserialize,Serialize)]
-struct Cache{key:String,plan:worklist::Plan}
-
-fn cache_key(executable:&Path,index:&Path,seeds:&[u64],excluded:&BTreeSet<u64>,limit:Option<usize>)->Result<String,Box<dyn std::error::Error>>{
-    let binary=env::current_exe()?;
-    let mut digest=Sha256::new();
-    for path in [executable,index,&binary]{digest.update(fs::read(path)?);}
-    digest.update(serde_json::to_vec(&(seeds,excluded,limit))?);
-    Ok(format!("{:x}",digest.finalize()))
-}
-
-fn cached_plan(path: &Path, key: &str) -> Option<worklist::Plan> {
-    let entry: Cache = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
-    (entry.key == key).then_some(entry.plan)
-}
+use oldframe_tools::worklist::{cache_key,cached_plan,Cache};
+use std::{collections::BTreeSet, env, path::PathBuf, time::Instant};
 
 fn address(value: &str) -> Result<u64, std::num::ParseIntError> {
     if let Some(hex) = value.strip_prefix("0x").or_else(|| value.strip_prefix("0X")) {
@@ -81,6 +64,7 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
     fn worklist_cache_tracks_index_content_and_plan_inputs() {
