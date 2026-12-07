@@ -10,3 +10,7 @@
 /CLAUDE.local.md
 /tools/native-cli/target/
 /tools/ida-export/target/
+__pycache__/
+*.py[cod]
+/tools/winmd-export/bin/
+/tools/winmd-export/obj/
