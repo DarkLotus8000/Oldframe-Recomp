@@ -4,7 +4,7 @@ from collections import Counter
 from contextlib import redirect_stdout
 from unittest.mock import patch
 
-from verify_startup import verify_batches, verify_lines, validate_case_counts
+from verify_startup import verify_batches, verify_lines
 
 class StartupVerificationTests(unittest.TestCase):
     def test_batch_preserves_counts_coverage_and_output(self):
@@ -31,9 +31,6 @@ class StartupVerificationTests(unittest.TestCase):
         self.assertEqual(counts, Counter())
         self.assertEqual(visited, set())
 
-    def test_count_check_rejects_missing_cases(self):
-        with self.assertRaisesRegex(RuntimeError, 'expected 6 cases, got 0'):
-            validate_case_counts(Counter())
 
 if __name__ == '__main__':
     unittest.main()

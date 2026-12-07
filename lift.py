@@ -565,10 +565,8 @@ def main():
         image = args.executable.read_bytes()
         source = "\n".join(generate(image)) + "\n"
         from startup_lift import generate_startup
-        startup_report = {}
-        startup = generate_startup(image, startup_report, args.analysis_index,
-                                   args.analysis_expand, args.analysis_cache, args.executable)
-        write_text_if_changed(target.with_name("startup_lifted.rs"), startup)
+        startup_report = generate_startup(args.executable, args.analysis_index,
+                                          args.analysis_expand, args.analysis_cache)
         write_text_if_changed(target, source)
         if args.startup_report:
             args.startup_report.parent.mkdir(parents=True, exist_ok=True)

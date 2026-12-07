@@ -4,7 +4,16 @@ use std::{env,fs,path::PathBuf};
 
 fn run()->Result<(),Box<dyn std::error::Error>>{
     let mut args=env::args_os().skip(1);
-    let directory=PathBuf::from(args.next().ok_or("missing verification reference directory")?);
+    let first=args.next().ok_or("missing verification reference directory or --coverage")?;
+    if first=="--coverage"{
+        let input=PathBuf::from(args.next().ok_or("missing coverage input")?);
+        let output=PathBuf::from(args.next().ok_or("missing coverage output")?);
+        if args.next().is_some(){return Err("unexpected argument".into());}
+        let input:Value=serde_json::from_slice(&fs::read(input)?)?;
+        write_report(&output,&startup_verification::report(&input)?)?;
+        return Ok(());
+    }
+    let directory=PathBuf::from(first);
     if args.next().is_some(){return Err("unexpected argument".into());}
     for (name,compute) in [
         ("dirty",startup_verification::dirty_report as fn(&Value)->Result<Value,String>),

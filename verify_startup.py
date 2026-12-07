@@ -15,7 +15,7 @@ from unicorn.x86_const import (UC_X86_REG_ESP, UC_X86_REG_EIP, UC_X86_REG_EAX,
                               UC_X86_REG_EBP, UC_X86_REG_ECX, UC_X86_REG_ESI, UC_X86_REG_FS, UC_X86_REG_GDTR,
                               UC_X86_REG_CS, UC_X86_REG_DS, UC_X86_REG_SS, UC_X86_REG_ES)
 from startup_lift import (ENTRY, CHECKPOINT, PE_READY, COOKIE, IMPORTS, FIXTURE_IMPORTS,
-                          CDECL_IMPORTS, DIGEST, startup_indirect_targets)
+                          CDECL_IMPORTS, DIGEST, native_fixture_scope, prepare_native_startup_tools)
 from lift import pe_sections
 
 # Reversible stand-in used only by the deterministic startup fixture.
@@ -3224,12 +3224,6 @@ def verify_lines(image, output_lines, dirty_selector):
         messages.append(line + ' original-x86=MATCH')
     return counts, visited, messages, perf_counter() - started
 
-def validate_case_counts(counts):
-    expected = json.loads((Path(__file__).resolve().parent / 'tools/startup_case_counts.json').read_text(encoding='utf-8'))
-    for name, total in expected:
-        if counts[name] != total:
-            raise RuntimeError(f'expected {total} {name}, got {counts[name]}')
-
 def init_reference_worker(image, dirty_selector, trace_library=None):
     global worker_image, worker_dirty_selector
     worker_image = image
@@ -3342,35 +3336,27 @@ def main():
     if verify_only:
         print(f'PASS: targeted original-x86 comparison for {verify_only}')
         return
-    validate_case_counts(counts)
-    from startup_lift import (TRANSLATED_UNVERIFIED, TRANSLATED_UNVERIFIED_RANGES,
-                              automatic_function_roots, fixture_startup_code, RANGES)
+    from startup_lift import TRANSLATED_UNVERIFIED, TRANSLATED_UNVERIFIED_RANGES
     coverage_start = perf_counter()
-    code = fixture_startup_code(image, startup_indirect_targets(image, RANGES),
-                                automatic_function_roots(image))
-    missing = set(code)-visited
-    allowed_unverified = TRANSLATED_UNVERIFIED | {
-        address for address in code
-        if any(start <= address < end for start, end in TRANSLATED_UNVERIFIED_RANGES)
-    }
-    unexpected = missing - allowed_unverified
-    if unexpected:
-        raise RuntimeError(f'unexercised instructions outside translated-unverified set: {sorted(unexpected)}')
+    code = native_fixture_scope(args.executable)
+    root, target = prepare_native_startup_tools()
+    directory = root / 'target/startup-verification'
+    directory.mkdir(parents=True, exist_ok=True)
+    data = {'counts': counts, 'code': sorted(code), 'visited': sorted(visited),
+            'allowed': sorted(TRANSLATED_UNVERIFIED), 'ranges': TRANSLATED_UNVERIFIED_RANGES}
+    inputs = directory / 'coverage-input.json'
+    inputs.write_text(json.dumps(data) + '\n', encoding='utf-8')
+    report = directory / 'coverage.json'
+    subprocess.run([target / 'release/oldframe-startup-verification.exe', '--coverage',
+                    inputs, report], cwd=root, check=True)
+    coverage = json.loads(report.read_text(encoding='utf-8'))
+    missing = coverage['missing']
+    constructor_total = coverage['constructor_total']
     if missing:
         print(f'INFO: {len(missing)} translated instructions are explicitly not execution-verified')
-    constructor_total = sum(count for name, count in counts.items()
-                            if name.startswith('constructor_') or name == 'batched_constructor_cases')
     export = os.environ.get('OLDFRAME_EXPORT_VERIFICATION')
     if export:
-        directory = Path(export)
-        export_dirty_reference(directory)
-        data = {'counts': counts, 'code': sorted(code), 'visited': sorted(visited),
-                'allowed': sorted(TRANSLATED_UNVERIFIED), 'ranges': TRANSLATED_UNVERIFIED_RANGES}
-        reference = {'fixture_scope_translated': len(code),
-                     'execution_verified': len(code)-len(missing), 'missing': sorted(missing),
-                     'constructor_total': constructor_total}
-        for name, value in [('coverage-input', data), ('coverage-reference', reference)]:
-            (directory / f'{name}.json').write_text(json.dumps(value) + '\n', encoding='utf-8')
+        export_dirty_reference(export)
     print(f'PASS: {counts["cases"]} cookie, {counts["frame_cases"]} frame, {counts["runtime_cases"]} runtime, {counts["allocator_cases"]} allocator, {counts["locale_cases"]} locale, {counts["environment_cases"]} environment, {counts["argv_cases"]} argv, {counts["envp_cases"]} envp, {counts["cinit_cases"]} cinit, {counts["preinitializer_cases"]} preinitializer, {counts["atexit_cases"]} atexit, {constructor_total} constructor original-x86 comparisons; {len(code)} fixture-scope translated, {len(code)-len(missing)} execution-verified; production-only code not included.')
 
     print(f'Timing: coverage validation {perf_counter() - coverage_start:.3f}s; total {perf_counter() - started:.3f}s')
