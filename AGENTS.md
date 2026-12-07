@@ -42,7 +42,7 @@ verify-startup.cmd "D:\Warframe 2012"
 Refresh the persistent IDA index via `tools/export_ida_analysis.py` (`export_database(db, output_path, executable_path)`) when needed. Indexed discovery:
 
 ```cmd
-py lift.py --analysis-index target\ida-analysis.json --analysis-cache target\analysis-worklist-cache.json --startup-report target\startup-discovery.json "D:\Warframe 2012\Warframe.exe"
+tools\generate.cmd "D:\Warframe 2012\Warframe.exe" --analysis-index target\ida-analysis.json --analysis-cache target\analysis-worklist-cache.json --report target\startup-discovery.json
 ```
 
 Use `--analysis-expand N` for bounded admission and `oldframe-discovery-frontier` for unresolved dependencies until automated.

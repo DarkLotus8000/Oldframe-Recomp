@@ -14,9 +14,53 @@ from tools.startup_trace import configure_trace, execute_reference, prepare_trac
 from unicorn.x86_const import (UC_X86_REG_ESP, UC_X86_REG_EIP, UC_X86_REG_EAX,
                               UC_X86_REG_EBP, UC_X86_REG_ECX, UC_X86_REG_ESI, UC_X86_REG_FS, UC_X86_REG_GDTR,
                               UC_X86_REG_CS, UC_X86_REG_DS, UC_X86_REG_SS, UC_X86_REG_ES)
-from startup_lift import (ENTRY, CHECKPOINT, PE_READY, COOKIE, IMPORTS, FIXTURE_IMPORTS,
-                          CDECL_IMPORTS, DIGEST, native_fixture_scope, prepare_native_startup_tools)
-from lift import pe_sections
+from functools import lru_cache
+
+ENTRY = 0xF17D46
+CHECKPOINT = 0xF17BD9
+PE_READY = 0xF17C4D
+COOKIE = 0x1310B30
+DIGEST = '614c08f25b531d590c5aa6d9cf35b1e406e83d35fbd50e61188f19247fb176ae'
+ROOT = Path(__file__).resolve().parent
+_fixture_imports = json.loads((ROOT / 'tools/fixture_imports.json').read_text(encoding='utf-8'))
+IMPORTS = {address: (name, slots) for address, name, slots, cdecl in _fixture_imports}
+CDECL_IMPORTS = {address for address, name, slots, cdecl in _fixture_imports if cdecl}
+FIXTURE_IMPORTS = {0xF25852: ('initialize_ctype', 0)}
+del _fixture_imports
+
+@lru_cache(maxsize=1)
+def prepare_native_startup_tools():
+    target = ROOT / 'target/native-cli'
+    subprocess.run(['cargo', 'build', '--release', '--offline', '--locked',
+                    '--manifest-path', ROOT / 'tools/native-cli/Cargo.toml',
+                    '--target-dir', target, '--bin', 'oldframe-startup-generate',
+                    '--bin', 'oldframe-startup-verification'], cwd=ROOT, check=True,
+                   stdout=subprocess.DEVNULL)
+    return ROOT, target
+
+def native_fixture_scope(executable):
+    root, target = prepare_native_startup_tools()
+    output = root / 'target/startup-fixture-scope.json'
+    subprocess.run([target / 'release/oldframe-startup-generate.exe', Path(executable).resolve(),
+                    '--fixture-only', '--report', output], cwd=root, check=True)
+    return json.loads(output.read_text(encoding='utf-8'))
+
+def pe_sections(image):
+    """Read the preferred image base and the PE32 section mappings."""
+    pe = struct.unpack_from("<I", image, 0x3C)[0]
+    if image[:2] != b"MZ" or image[pe:pe + 4] != b"PE\0\0":
+        raise ValueError("expected a Windows PE executable")
+    machine, section_count = struct.unpack_from("<HH", image, pe + 4)
+    optional_size = struct.unpack_from("<H", image, pe + 20)[0]
+    optional = pe + 24
+    if machine != 0x14C or optional_size < 32 or struct.unpack_from("<H", image, optional)[0] != 0x10B:
+        raise ValueError("expected a 32-bit x86 executable")
+    image_base = struct.unpack_from("<I", image, optional + 28)[0]
+
+    first_section = optional + optional_size
+    sections = [struct.unpack_from("<III", image, first_section + 40 * i + 12)
+                for i in range(section_count)]
+    return image_base, sections
 
 # Reversible stand-in used only by the deterministic startup fixture.
 STARTUP_FIXTURE_POINTER_XOR = 0xa5a55a5a
@@ -3336,14 +3380,14 @@ def main():
     if verify_only:
         print(f'PASS: targeted original-x86 comparison for {verify_only}')
         return
-    from startup_lift import TRANSLATED_UNVERIFIED, TRANSLATED_UNVERIFIED_RANGES
     coverage_start = perf_counter()
-    code = native_fixture_scope(args.executable)
+    fixture = native_fixture_scope(args.executable)
+    code = fixture['addresses']
     root, target = prepare_native_startup_tools()
     directory = root / 'target/startup-verification'
     directory.mkdir(parents=True, exist_ok=True)
     data = {'counts': counts, 'code': sorted(code), 'visited': sorted(visited),
-            'allowed': sorted(TRANSLATED_UNVERIFIED), 'ranges': TRANSLATED_UNVERIFIED_RANGES}
+            'allowed': fixture['allowed'], 'ranges': fixture['ranges']}
     inputs = directory / 'coverage-input.json'
     inputs.write_text(json.dumps(data) + '\n', encoding='utf-8')
     report = directory / 'coverage.json'

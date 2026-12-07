@@ -12,7 +12,7 @@ Earlier detailed evidence, including constructor ranges, fixture values and REA 
 
 PE32 base `00400000`, entry RVA `00B17D46` / VA `00F17D46`, build `2012.12.31.16.20`, SHA-256 `614c08f25b531d590c5aa6d9cf35b1e406e83d35fbd50e61188f19247fb176ae`. Addresses below are VAs.
 
-`lift.py` validates cache ranges/jump table; `startup_lift.py` validates full hash/entry. Capstone → Rust preserves guest registers, flags, memory, stack and control flow. Generated files: `src/lifted.rs`, `src/startup_lifted.rs` with 16 KiB guest-address modules, `src/startup_data.bin` (non-executable PE data). Native modules now use the shared `guest::CpuState` rather than a generator-private register structure, providing one state boundary for Rust IR and future compiled Remill dispatch. The complete `oldframe-game` crate builds for `i686-pc-windows-msvc`, matching the compiled Remill objects. Bounded CPU model: XMM0–7, DF-aware REP MOVSD, two x87 slots; restricted flag provenance.
+`oldframe-cache-lift` validates cache ranges/jump table; `oldframe-startup-generate` validates full hash/entry. Capstone → Rust preserves guest registers, flags, memory, stack and control flow. Generated files: `src/lifted.rs`, `src/startup_lifted.rs` with 16 KiB guest-address modules, `src/startup_data.bin` (non-executable PE data). Native modules now use the shared `guest::CpuState` rather than a generator-private register structure, providing one state boundary for Rust IR and future compiled Remill dispatch. The complete `oldframe-game` crate builds for `i686-pc-windows-msvc`, matching the compiled Remill objects. Bounded CPU model: XMM0–7, DF-aware REP MOVSD, two x87 slots; restricted flag provenance.
 
 ## Cache and asset path
 
@@ -146,7 +146,7 @@ Deterministic startup checkpoints retain the existing ctype fixture at `00F25852
 
 ## Discovery and scaling
 
-`oldframe-startup-generate`: bounded root scanning, dependency planning and startup emission; `startup_lift.py` retains the declarative policy and thin invocation client. Indexed RET tails support discovery of possible caller continuations without claiming complete callees; indexed function bounds admit local cleanup calls. Production and deterministic fixture discovery remain separate. `oldframe-worklist`: native BFS/SCC dependency planning. `tools/export_ida_analysis.py`: signed-delta exact addresses, calls and CFG successors (44,130 functions, 3,956,350 instruction instances, 592,360 blocks). Earlier census of unique decoded addresses: 4,096,960. These are analysis estimates, not boot readiness.
+`oldframe-startup-generate`: bounded root scanning, dependency planning and startup emission; `tools/native-cli/src/startup_policy.rs` retains the documented declarative policy. Indexed RET tails support discovery of possible caller continuations without claiming complete callees; indexed function bounds admit local cleanup calls. Production and deterministic fixture discovery remain separate. `oldframe-worklist`: native BFS/SCC dependency planning. `tools/export_ida_analysis.py`: signed-delta exact addresses, calls and CFG successors (44,130 functions, 3,956,350 instruction instances, 592,360 blocks). Earlier census of unique decoded addresses: 4,096,960. These are analysis estimates, not boot readiness.
 
 `oldframe-bulk-translation`: parallel exact-address semantic census, per-function content cache. `oldframe-translation-ir`: unverified IR, address-sharded under `target/translation-ir`; all indexed functions by default, optional dependency roots/bounds. Reuses unchanged shards. Detailed coverage, blocker rankings and timings belong in `target/bulk-translation-report.json` and the IR manifest, not here. Previous cold/warm census: 31.598s/2.661s; modular compilation and targeted replay substantially reduced earlier overhead.
 
@@ -189,7 +189,7 @@ The untouched Python reference remains available in Git at `fae1549` for histori
 
 Indexed startup generation now obtains its dependency plan and persistent content-keyed cache from `oldframe-worklist`. The cache covers the executable, index, planner binary and planning inputs. Consecutive real 256-function-bound runs exercised miss and hit paths, admitted 36 functions and preserved all 371 generated file hashes and the 51,955-instruction count.
 
-`oldframe-startup-index` now supplies that remaining static metadata. It matched Python exactly for 44,130 function ends, 12,207 resolved indirect sites and 42,032 functions with a decoded RET/RETF in their last 16 indexed instructions. The production `lift.py` path uses this report and still preserves all 371 generated hashes; Python retains a metadata fallback only for direct in-memory tests.
+`oldframe-startup-index` now supplies that remaining static metadata. It matched Python exactly for 44,130 function ends, 12,207 resolved indirect sites and 42,032 functions with a decoded RET/RETF in their last 16 indexed instructions. The native startup generator uses this metadata directly; the Python generation path has been retired.
 
 Unsupported-form ranking also moved into `oldframe-startup-index` and matched the real Python report exactly (`call`: two blocked functions/836 potential instructions; `int3`: one/123). The legacy Python index planner is retired; its first run after the native binary changed correctly missed the content cache without changing generated output.
 

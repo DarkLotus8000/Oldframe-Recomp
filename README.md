@@ -15,7 +15,7 @@ py -m pip install -r requirements-verify.txt
 verify-startup.cmd "D:\Warframe 2012"
 ```
 
-This generates code before building, tests startup against original x86 in Unicorn, and verifies caches and assets. Replace the installation path as needed.
+This generates code entirely in Rust before building, tests startup against original x86 in Unicorn, and verifies caches and assets. Replace the installation path as needed.
 
 Asset preview after building (Esc to close; use `--asset-info` for headless verification):
 
