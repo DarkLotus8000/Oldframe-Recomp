@@ -45,10 +45,19 @@ fn blocker(path:&Path)->Result<(u64,String)>{
 }
 
 fn persist(path:&Path,manifest:&Value)->Result<()>{
-    // Keep an independent last-known-good copy; no Git history or tracked inputs are changed.
+    // Publish only a fully written manifest; Windows rename does not replace an existing destination.
     let backup=path.with_extension("previous.json");
-    if path.exists(){fs::copy(path,&backup)?;}
-    write_report(path,manifest)
+    let pending=path.with_extension("pending.json");
+    write_report(&pending,manifest)?;
+    if path.exists(){
+        if backup.exists(){fs::remove_file(&backup)?;}
+        fs::rename(path,&backup)?;
+    }
+    if let Err(error)=fs::rename(&pending,path){
+        if backup.exists(){fs::rename(&backup,path)?;}
+        return Err(error.into());
+    }
+    Ok(())
 }
 
 fn run()->Result<()>{
@@ -77,9 +86,14 @@ fn run()->Result<()>{
     fs::create_dir_all(&directory)?;
     let accepted_path=directory.join("accepted.json");
     let trial_path=directory.join("trial.json");
+    let backup=accepted_path.with_extension("previous.json");
+    if !accepted_path.exists()&&backup.exists(){
+        fs::rename(&backup,&accepted_path)?;
+        println!("Recovered last accepted manifest from interrupted publication");
+    }
     let mut accepted=if accepted_path.exists(){read(&accepted_path)?}else{admission::empty(&image,&index)};
     admission::validated_addresses(&image,&index,ir,&accepted)?;
-    write_report(&accepted_path,&accepted)?;
+    if !accepted_path.exists(){persist(&accepted_path,&accepted)?;}
     // Always reconstruct accepted generated source and binaries first, including after interrupted trials.
     build_trial(&executable,&accepted_path,expand)?;
     checkpoints(&executable)?;
@@ -116,7 +130,11 @@ fn run()->Result<()>{
         })();
         match attempt{
             Ok((candidate,next,next_kind))=>{
-                persist(&accepted_path,&candidate)?;
+                if let Err(error)=persist(&accepted_path,&candidate){
+                    build_trial(&executable,&accepted_path,expand)?;
+                    checkpoints(&executable)?;
+                    return Err(error);
+                }
                 accepted=candidate;
                 history.push(json!({"step":step,"address":format!("{pc:#x}"),"status":"experimental_admitted",
                     "next":format!("{next:#x}"),"next_kind":next_kind}));

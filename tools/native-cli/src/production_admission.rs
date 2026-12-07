@@ -40,12 +40,14 @@ pub fn validated_addresses(image:&[u8],index_sha256:&str,ir:&Path,manifest:&Valu
     let ir_manifest:Value=serde_json::from_slice(&fs::read(ir.join("manifest.json"))?)?;
     crate::translation_ir::validate_manifest(&ir_manifest,&digest(image))?;
     if ir_manifest["analysis_index_sha256"]!=index_sha256{return Err("admission IR belongs to another analysis index".into());}
+    let leaves=manifest["leaves"].as_array().ok_or("missing admission leaves")?;
+    let unicorn_sha256=if leaves.is_empty(){String::new()}else{digest(&fs::read(crate::unicorn_location::resolve(None)?)?)};
     let mut addresses=BTreeSet::new();
     let mut occupied=BTreeSet::new();
     let mut decoder=Decoder::with_details()?;
-    for receipt in manifest["leaves"].as_array().ok_or("missing admission leaves")?{
+    for receipt in leaves{
         let report=&receipt["report"];
-        if receipt["report_sha256"]!=digest(&serde_json::to_vec(report)?)||report["admission_identity"]!=identity{
+        if receipt["report_sha256"]!=digest(&serde_json::to_vec(report)?)||report["admission_identity"]!=identity||report["admission_unicorn_sha256"]!=unicorn_sha256{
             return Err("targeted leaf evidence integrity or identity mismatch".into());
         }
         let leaf=&report["targeted_leaf"];
