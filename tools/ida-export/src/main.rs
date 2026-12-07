@@ -48,6 +48,9 @@ fn run()->Result<()>{
     let db=IDB::open_with(&database_path,false,false).map_err(|error|
         format!("cannot open IDA database {}: {error}; close IDA and release MCP database leases",database_path.display()))?;
     if db.meta().input_file_sha256()!=digest{return Err("database belongs to a different executable".into());}
+    // Match the canonical processor feature used by the index format, not the indirect-jump callback.
+    let processor=unsafe{idalib::ffi::processor::get_ph().as_ref()}.ok_or("missing IDA processor")?;
+    const CF_JUMP:u32=0x04000;
     let mut functions=Vec::with_capacity(db.function_count());
     for (_,function) in db.functions(){
         let (start,end)=(function.start_address(),function.end_address());
@@ -66,7 +69,7 @@ fn run()->Result<()>{
                         }
                         xref=current.next_from();
                     }
-                    instructions.push(Instruction{address,targets,indirect:insn.is_indirect_jump()});
+                    instructions.push(Instruction{address,targets,indirect:processor.get_canon_feature(insn.itype())&CF_JUMP!=0});
                 }
                 let Some(next)=db.next_head_with(address,range.end)else{break;};
                 if next<=address{break;}

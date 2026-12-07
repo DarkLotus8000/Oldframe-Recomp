@@ -75,19 +75,19 @@ pub fn payload(identity:Value,digest:&str,functions:Vec<Value>)->Value{
         indirect+=function["indirect_transfers"].as_u64().unwrap();
         targets.extend(function["direct_callees"].as_array().unwrap().iter().map(|v|v.as_u64().unwrap()));
     }
-    json!({"database_identity":identity,"executable_sha256":digest,"recognized_functions":functions.len(),
+    json!({"format_version":3,"database_identity":identity,"executable_sha256":digest,"recognized_functions":functions.len(),
         "recognized_function_instructions":instructions,"unique_direct_call_targets":targets.len(),
         "indirect_control_transfers":indirect,"functions":functions})
 }
 
-/// Compare every exported evidence field; database identity is local metadata.
+/// Compare every exported evidence field, excluding local database identity and elapsed export time.
 pub fn compare(reference:&Value,actual:&Value)->Result<()>{
     let reference=reference.as_object().ok_or("invalid reference index")?;
     let actual=actual.as_object().ok_or("invalid exported index")?;
     let keys:BTreeSet<_>=reference.keys().chain(actual.keys()).collect();
     let mut mismatches=Vec::new();
     for key in keys{
-        if key=="database_identity"{continue;}
+        if matches!(key.as_str(),"database_identity"|"export_seconds"){continue;}
         if reference.get(key)==actual.get(key){continue;}
         if key=="functions"{
             let expected=reference.get(key).and_then(Value::as_array).ok_or("missing reference functions")?;
@@ -122,7 +122,11 @@ mod tests{
         assert_eq!(expected["recognized_function_instructions"],2);
         let mut actual=expected.clone();
         actual["database_identity"]=json!("different");
+        actual["export_seconds"]=json!(12.5);
         assert!(compare(&expected,&actual).is_ok());
+        actual["format_version"]=json!(2);
+        assert!(compare(&expected,&actual).unwrap_err().to_string().contains("format_version"));
+        actual["format_version"]=json!(3);
         actual["functions"][0]["indirect_sites"]=json!([]);
         assert!(compare(&expected,&actual).unwrap_err().to_string().contains("indirect_sites"));
     }
