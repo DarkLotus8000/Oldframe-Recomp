@@ -21,6 +21,7 @@ echo === Integrated native startup generation ===
 if exist "%REFERENCE%\emission-rust\startup_lifted.rs" set "OLDFRAME_COMPARE_STARTUP=%REFERENCE%\emission-rust"
 py lift.py --analysis-index target\ida-analysis.json --analysis-cache target\analysis-worklist-cache.json --analysis-expand 256 --startup-report target\startup-discovery.json "%GAME_ROOT%\Warframe.exe" || exit /b 1
 set "OLDFRAME_COMPARE_STARTUP="
+cargo run --release --offline --locked --manifest-path "%MANIFEST%" --target-dir "%NATIVE_TARGET%" --bin oldframe-cache-lift -- "%GAME_ROOT%\Warframe.exe" --compare src\lifted.rs --output "%REFERENCE%\lifted-rust.rs" || exit /b 1
 
 echo === Runtime tests and independent x86 checkpoint verification ===
 cargo test --offline --locked --lib || exit /b 1

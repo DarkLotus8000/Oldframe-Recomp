@@ -107,7 +107,7 @@ fn scope(mapped:&FileMappings<'_>,decoder:&mut Decoder,config:&Config,root:u64,r
     Ok((addresses,calls))
 }
 
-fn signed_branches(decoded:&BTreeMap<u64,Instruction>)->Result<()>{
+pub(crate) fn signed_branches(decoded:&BTreeMap<u64,Instruction>)->Result<()>{
     let by_end:BTreeMap<_,_>=decoded.iter().map(|(&pc,insn)|(pc+insn.size as u64,pc)).collect();
     let targets:Addresses=decoded.values().filter(|insn|semantic::control(&insn.mnemonic)&&insn.mnemonic!="ret")
         .filter_map(immediate).collect();

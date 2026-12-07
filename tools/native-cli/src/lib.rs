@@ -1,4 +1,5 @@
 pub mod bulk_translation;
+pub mod cache_lift;
 pub mod coverage;
 pub mod cross_version_match;
 pub mod discovery_frontier;

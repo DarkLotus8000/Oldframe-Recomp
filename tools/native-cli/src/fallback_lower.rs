@@ -216,7 +216,7 @@ pub(crate) fn translate(insn:&Instruction,pc:u64) -> Option<Vec<String>> {
     Some(result)
 }
 
-fn basic(insn:&Instruction) -> Option<Vec<String>> {
+pub(crate) fn basic(insn:&Instruction) -> Option<Vec<String>> {
     let op=insn.mnemonic.as_str();
     let args=&insn.operands;
     let arg=|i:usize|args.get(i);
@@ -441,7 +441,7 @@ mod tests {
         ];
         for (bytes,expected) in cases{
             let body=lower(bytes).unwrap_or_else(||panic!("unsupported {bytes:02x?}")).join("\n");
-            for needle in *expected{assert!(body.contains(needle),"{bytes:02x?}: {body} missing {needle}");}
+            for needle in *expected{assert!(body.contains(*needle),"{bytes:02x?}: {body} missing {needle}");}
         }
     }
 
@@ -459,7 +459,7 @@ mod tests {
         ];
         for (bytes,expected) in cases{
             let body=lower(bytes).unwrap_or_else(||panic!("unsupported {bytes:02x?}")).join("\n");
-            for needle in *expected{assert!(body.contains(needle),"{bytes:02x?}: {body} missing {needle}");}
+            for needle in *expected{assert!(body.contains(*needle),"{bytes:02x?}: {body} missing {needle}");}
         }
         assert_eq!(lower(&[0xfc]).unwrap(),lines!["r.direction = false;"]);
         assert_eq!(lower(&[0xfd]).unwrap(),lines!["r.direction = true;"]);

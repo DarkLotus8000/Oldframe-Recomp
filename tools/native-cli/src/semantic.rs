@@ -58,7 +58,7 @@ pub(crate) fn control(mnemonic: &str) -> bool {
 
 #[path = "fallback_lower.rs"]
 mod fallback_lower;
-pub(crate) use fallback_lower::{translate,value};
+pub(crate) use fallback_lower::{basic as cache_translate,translate,value};
 
 pub(crate) fn supported(instruction: &Instruction) -> bool {
     translate(instruction,0).is_some()

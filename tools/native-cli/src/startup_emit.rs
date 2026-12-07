@@ -39,7 +39,7 @@ impl Config{
     }
 }
 
-fn condition(op:&str)->Option<&'static str>{
+pub(crate) fn condition(op:&str)->Option<&'static str>{
     Some(match op{
         "ja"=>"!r.carry && !r.zero","jae"=>"!r.carry","jb"=>"r.carry","jbe"=>"r.carry || r.zero",
         "je"=>"r.zero","jne"=>"!r.zero","jge"=>"r.sign == r.overflow","jg"=>"!r.zero && r.sign == r.overflow",

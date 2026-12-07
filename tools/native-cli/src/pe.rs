@@ -111,6 +111,8 @@ impl<'a> FileMappings<'a> {
         Ok(Self { pe })
     }
 
+    pub(crate) fn base(&self)->u64{self.pe.base}
+
     pub(crate) fn entry_point(&self)->Result<u64>{
         Ok(self.pe.base+u64::from(dword(self.pe.data,self.pe.optional+16)?))
     }
