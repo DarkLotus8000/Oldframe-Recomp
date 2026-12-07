@@ -33,15 +33,18 @@ fn run()->Result<bool,Box<dyn std::error::Error>>{
     let (mut clang,mut reference)=(None,None);
     let(mut count,mut limit,mut leaves,mut callers)=(64,32,8,16);
     let mut build_only=false;
+    let mut leaf=None;
+    let mut explicit_output=false;
     while let Some(flag)=args.next(){
         if flag=="--build-only"{build_only=true;continue;}
         let value=args.next().ok_or("missing option value")?;
         match flag.to_str(){
             Some("--objects")=>objects=value.into(),Some("--audit")=>audit=value.into(),
             Some("--bitcode-dir")=>bitcode=value.into(),Some("--ir")=>ir=value.into(),Some("--analysis-index")=>index=value.into(),
-            Some("--remill-root")=>root=value.into(),Some("--output")=>output=value.into(),
+            Some("--remill-root")=>root=value.into(),Some("--output")=>{output=value.into();explicit_output=true;},
             Some("--clang")=>clang=Some(PathBuf::from(value)),Some("--unicorn")=>unicorn=Some(PathBuf::from(value)),
             Some("--compare")=>reference=Some(PathBuf::from(value)),
+            Some("--leaf")=>leaf=Some(oldframe_tools::discovery_frontier::address(value.to_str().ok_or("invalid leaf address")?)?),
             Some("--limit")=>limit=value.to_str().ok_or("invalid limit")?.parse()?,
             Some("--native-leaves")=>leaves=value.to_str().ok_or("invalid leaf count")?.parse()?,
             Some("--original-callers")=>callers=value.to_str().ok_or("invalid caller count")?.parse()?,
@@ -56,8 +59,14 @@ fn run()->Result<bool,Box<dyn std::error::Error>>{
     oldframe_tools::ir_probe::checked_manifest(&image,&ir,&index)?;
     let object_report=read(&objects)?;
     let audit_report=read(&audit)?;
-    let selection=remill_bridge_select::select(SelectionInputs{image:&image,objects:&object_report,audit:&audit_report,
-        object_dir:objects.parent().unwrap_or(Path::new(".")),bitcode_dir:&bitcode,ir:&ir,limit,native_leaves:leaves,original_callers:callers})?;
+    let selection=if let Some(root)=leaf{
+        if reference.is_some(){return Err("targeted leaf verification does not use a historical report".into());}
+        if !explicit_output{output=PathBuf::from(format!("target/remill-bridge-leaf-{root:x}"));}
+        remill_bridge_select::select_leaf(&image,&ir,root)?
+    }else{
+        remill_bridge_select::select(SelectionInputs{image:&image,objects:&object_report,audit:&audit_report,
+            object_dir:objects.parent().unwrap_or(Path::new(".")),bitcode_dir:&bitcode,ir:&ir,limit,native_leaves:leaves,original_callers:callers})?
+    };
     let llc=PathBuf::from(object_report["llc"].as_str().ok_or("missing llc path")?);
     let nm=PathBuf::from(object_report["llvm_nm"].as_str().ok_or("missing llvm-nm path")?);
     let dis=remill_compile::find_tool("llvm-dis",audit_report["summary"]["llvm_opt"].as_str().map(Path::new)).ok_or("llvm-dis not found")?;
@@ -76,13 +85,21 @@ fn run()->Result<bool,Box<dyn std::error::Error>>{
     }
     let results=remill_bridge_run::execute(&build,&unicorn,count)?;
     let existing=selection["existing"].as_array().unwrap().len();
-    let report=json!({"status":"bounded_x86_ffi_execution_probe","target":remill_bridge_build::TARGET,
+    let mut report=json!({"status":"bounded_x86_ffi_execution_probe","target":remill_bridge_build::TARGET,
         "bridge_compiler":clang.to_string_lossy(),"bridge_compiler_version":version,
         "existing_candidate_found":existing!=0,"existing_artifacts":existing,
         "original_callers":selection["original_callers"].as_array().unwrap().len(),
         "eligible_native_leaves":selection["eligible_native_leaves"].as_array().unwrap().len(),
         "original_caller_selection":selection["original_caller_selection"],"results":results,
         "elapsed_seconds":(started.elapsed().as_secs_f64()*1000.0).round()/1000.0});
+    if let Some(root)=leaf{
+        let matching:Vec<_>=report["results"].as_array().ok_or("missing probe results")?.iter()
+            .filter(|row|row["kind"]=="native_leaf_call"&&row["native_leaf"]==format!("{root:#x}")).collect();
+        if matching.len()!=1||matching[0]["cases"]!=count{return Err("targeted leaf execution inventory mismatch".into());}
+        let passed=matching[0]["failed"]==0&&matching[0]["passed"]==count;
+        report["targeted_leaf"]=json!({"address":format!("{root:#x}"),"bounded_cases":count,
+            "passed":passed,"production_admitted":false,"candidate":selection["native_leaves"][0]});
+    }
     write_report(&output.join("report.json"),&report)?;
     if let Some(expected)=expected{
         // Compiler discovery may express the same path using a different spelling.

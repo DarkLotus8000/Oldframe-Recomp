@@ -245,6 +245,29 @@ fn leaves(mapped:&FileMappings<'_>,objects:&[Value],ir:&Path,decoder:&mut Decode
     Ok(leaves)
 }
 
+/// Validate exactly one indexed leaf, independently of the current Remill dependency shortlist.
+pub fn select_leaf(image:&[u8],ir:&Path,root:u64)->Result<Value>{
+    if RESERVED.contains(&root){return Err("leaf collides with reserved synthetic probe address".into());}
+    let manifest:Value=serde_json::from_slice(&fs::read(ir.join("manifest.json"))?)?;
+    crate::translation_ir::validate_manifest(&manifest,&digest(image))?;
+    let name=format!("shard_{:04x}.json",root>>16);
+    let meta=manifest["shard_inputs"].get(&name).ok_or("no IR shard for requested leaf")?;
+    let bytes=fs::read(ir.join(&name))?;
+    if meta["sha256"]!=digest(&bytes){return Err("requested leaf IR shard changed".into());}
+    let functions:Vec<Value>=serde_json::from_slice(&bytes)?;
+    let function=functions.iter().find(|row|row[0]==root).ok_or("requested address is not a generated function entry")?;
+    let blocks=function[2].as_array().ok_or("missing native blocks")?;
+    if blocks.len()!=1||blocks[0][0]!=root{return Err("requested function is not a single-entry leaf".into());}
+    let end=blocks[0][1].as_u64().ok_or("missing native block end")?;
+    if end<=root||end-root>64{return Err("requested function is outside the bounded leaf size".into());}
+    let mapped=FileMappings::new(image)?;
+    let body=mapped.exact_body(root,end).ok_or("requested leaf is not mapped")?;
+    let rows=decode_all(&mut Decoder::with_details()?,body,root)?.ok_or("requested leaf cannot be fully decoded")?;
+    let leaf=native_leaf(root,blocks,body,&rows).ok_or("requested leaf does not meet the bounded native ABI and memory contract")?;
+    Ok(json!({"existing":[],"eligible_native_leaves":[leaf],"native_leaves":[leaf],"original_callers":[],
+        "original_caller_selection":{}}))
+}
+
 fn artifact(row:&Value,proof:&Value,object_dir:&Path,bitcode_dir:&Path)->Result<(String,String)>{
     let object=object_dir.join(row["object"].as_str().ok_or("missing object")?);
     let bitcode=bitcode_dir.join(proof["bitcode"].as_str().ok_or("missing bitcode")?);
