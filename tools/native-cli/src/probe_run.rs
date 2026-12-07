@@ -140,16 +140,16 @@ pub fn run_with_evidence(options:Options<'_>,reuse:bool)->Result<(Value,bool)>{
                     let report:Value=serde_json::from_slice(&bytes)?;
                     if let Some(old)=stamp["case_keys"].as_array(){
                         if report["summary"]["executed_cases"]==old.len()*options.count{
-                            let failed:std::collections::BTreeSet<_>=report["divergences"].as_array().ok_or("missing cached divergences")?
-                                .iter().map(case_key).collect::<Result<_>>()?;
-                            // Failed rows contain diagnostics, so use the explicit successful-key inventory below.
-                            if let Some(passed)=stamp["passed_case_keys"].as_array(){
-                                let all:std::collections::BTreeSet<_>=old.iter().filter_map(Value::as_str).collect();
-                                if passed.iter().all(|v|v.as_str().is_some_and(|s|all.contains(s))){
-                                    verified.extend(passed.iter().filter_map(Value::as_str).map(str::to_owned));
+                            let failed=report["divergences"].as_array().ok_or("missing cached divergences")?;
+                            let addresses=report["selected_addresses"].as_array().ok_or("missing cached addresses")?;
+                            let inventory_hash=format!("{:x}",Sha256::digest(serde_json::to_vec(old)?));
+                            if addresses.len()==old.len()&&stamp["inventory_sha256"]==inventory_hash&&
+                                failed.iter().all(|row|addresses.contains(&row["address"])){
+                                for (address,key) in addresses.iter().zip(old){
+                                    if !failed.iter().any(|row|row["address"]==*address){
+                                        if let Some(key)=key.as_str(){verified.insert(key.to_owned());}
+                                    }
                                 }
-                            }else if failed.is_empty()&&report["summary"]["failed_cases"]==0{
-                                verified.extend(old.iter().filter_map(Value::as_str).map(str::to_owned));
                             }
                             previous=Some(report);
                         }
@@ -165,11 +165,9 @@ pub fn run_with_evidence(options:Options<'_>,reuse:bool)->Result<(Value,bool)>{
         else{run(Options{cases:&missing,..options})?};
     summarize_cases(&mut report,options.cases,count)?;
     write_report(&report_path,&report)?;
-    let failures=report["divergences"].as_array().ok_or("missing divergences")?;
-    let passed:Vec<_>=options.cases.iter().zip(&keys).filter(|(case,_)|!failures.iter().any(|row|
-        row["address"]==case["address"]))
-        .map(|(_,key)|key).collect();
-    write_report(&stamp_path,&json!({"key":key,"case_keys":keys,"passed_case_keys":passed,"report_sha256":format!("{:x}",Sha256::digest(fs::read(report_path)?))}))?;
+    write_report(&stamp_path,&json!({"key":key,"case_keys":keys,
+        "inventory_sha256":format!("{:x}",Sha256::digest(serde_json::to_vec(&keys)?)),
+        "report_sha256":format!("{:x}",Sha256::digest(fs::read(report_path)?))}))?;
     if report["summary"]["failed_cases"]!=0{
         let fingerprint=format!("{:x}",Sha256::digest(serde_json::to_vec(&report)?));
         let regression=options.output.join("regressions").join(format!("{fingerprint}.json"));

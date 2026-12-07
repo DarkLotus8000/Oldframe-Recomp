@@ -208,7 +208,8 @@ pub fn build(input:Inputs<'_>)->Result<Value>{
     let sources=remill_bridge_sources::plan(selection)?;
     let lifter=remill_root.join("install/bin/remill-lift-17.exe");
     let mut hash=Sha256::new();
-    for path in [lifter.as_path(),llc,dis]{hash.update(artifact_hash(path)?.as_bytes());}
+    hash.update(crate::remill_frontier::toolchain_digest(&lifter)?);
+    for path in [llc,dis]{hash.update(artifact_hash(path)?.as_bytes());}
     for source in [include_bytes!("remill_bridge_build.rs").as_slice(),include_bytes!("remill_bridge_abi.rs").as_slice(),include_bytes!("../Cargo.lock").as_slice()]{hash.update(Sha256::digest(source));}
     let tool_key=format!("{:x}",hash.finalize());
     let mut blocks=Vec::new();

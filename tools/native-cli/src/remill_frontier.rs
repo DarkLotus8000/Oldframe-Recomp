@@ -226,6 +226,46 @@ fn lift_batch(remill:&Path,output:&Path,tool_digest:&[u8],candidates:&[Candidate
     Ok(rows.into_iter().map(|(_,row)| row).collect())
 }
 
+/// Fingerprint the lifter and installed runtime/semantics files, plus explicitly supplied external dependencies.
+pub fn toolchain_digest(executable:&Path)->Result<[u8;32]>{
+    fn collect(dir:&Path,recursive:bool,files:&mut BTreeSet<std::path::PathBuf>)->Result<()>{
+        if !dir.is_dir(){return Ok(());}
+        for entry in fs::read_dir(dir).map_err(|e|e.to_string())?{
+            let entry=entry.map_err(|e|e.to_string())?;
+            let path=entry.path();
+            let kind=entry.file_type().map_err(|e|e.to_string())?;
+            if kind.is_dir()&&recursive{collect(&path,true,files)?;}
+            else if kind.is_file()||kind.is_symlink(){
+                let name=path.file_name().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
+                if name.ends_with(".dll")||name.ends_with(".bc")||name.ends_with(".ll")||name.ends_with(".dylib")||name.ends_with(".so")||name.contains(".so."){
+                    files.insert(path.canonicalize().map_err(|e|e.to_string())?);
+                }
+            }
+        }
+        Ok(())
+    }
+    let executable=executable.canonicalize().map_err(|e|e.to_string())?;
+    let mut files=BTreeSet::from([executable.clone()]);
+    if let Some(bin)=executable.parent(){
+        collect(bin,false,&mut files)?;
+        if bin.file_name().is_some_and(|name|name.eq_ignore_ascii_case("bin")){
+            if let Some(root)=bin.parent(){
+                collect(&root.join("lib"),true,&mut files)?;
+                collect(&root.join("share"),true,&mut files)?;
+            }
+        }
+    }
+    if let Some(extra)=std::env::var_os("OLDFRAME_REMILL_DEPENDENCIES"){
+        for path in std::env::split_paths(&extra){files.insert(path.canonicalize().map_err(|e|e.to_string())?);}
+    }
+    let mut hash=Sha256::new();
+    for file in files{
+        hash.update(Sha256::digest(file.to_string_lossy().as_bytes()));
+        hash.update(Sha256::digest(fs::read(file).map_err(|e|e.to_string())?));
+    }
+    Ok(hash.finalize().into())
+}
+
 pub fn selection_key(index:&[u8],cache:&[u8],report:&Value,image:&[u8],tool:&[u8],limit:usize) -> String {
     let forms: Vec<_> = report["unsupported_forms"].as_array().into_iter().flatten().map(|row| &row["form"]).collect();
     let mut hash = Sha256::new();
