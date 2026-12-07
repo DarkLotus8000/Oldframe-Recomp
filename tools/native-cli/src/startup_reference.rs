@@ -32,6 +32,7 @@ enum EarlyCase{
     Preinitializers(u32),
     Atexit(u32),
     Batch(u32),
+    Specialized{stop:u32,number:u32},
 }
 
 impl EarlyCase{
@@ -48,6 +49,7 @@ impl EarlyCase{
             ("cinit_case",Self::Cinit),("preinitializer_case",Self::Preinitializers),("atexit_case",Self::Atexit)]{
             if arguments[key]==true{return Ok(case(get("stop")?));}
         }
+        if arguments.get("native_constructor_number").is_some(){return Ok(Self::Specialized{stop:get("stop")?,number:get("native_constructor_number")?});}
         if arguments["constructor_batch_case"]==true{return Ok(Self::Batch(get("stop")?));}
         if arguments.get("runtime_variant").is_some(){return Ok(Self::Runtime{stop:get("stop")?,variant:get("runtime_variant")?});}
         if arguments.get("variant").is_some(){
@@ -573,6 +575,8 @@ unsafe extern "C" fn early_callback(handle:Handle,pc:u64,_size:u32,data:*mut c_v
     (state.uc.api.stop)(handle);
 }
 
+include!("startup_constructor_evidence.rs");
+
 impl Unicorn{
     pub(crate) fn early_reference(&self,image:&[u8],layout:&Value,arguments:&Value,budget:usize)->Result<(Value,BTreeSet<u64>)>{
         let case=EarlyCase::parse(arguments)?;
@@ -586,12 +590,12 @@ impl Unicorn{
         let mut start=STARTUP_ENTRY;
         let mut stop=match case{
             EarlyCase::Frame{stop,..}|EarlyCase::Runtime{stop,..}|EarlyCase::Environment{stop,..}|
-            EarlyCase::Argv(stop)|EarlyCase::Envp(stop)|EarlyCase::Cinit(stop)|EarlyCase::Preinitializers(stop)|EarlyCase::Atexit(stop)|EarlyCase::Batch(stop)=>stop,
+            EarlyCase::Argv(stop)|EarlyCase::Envp(stop)|EarlyCase::Cinit(stop)|EarlyCase::Preinitializers(stop)|EarlyCase::Atexit(stop)|EarlyCase::Batch(stop)|EarlyCase::Specialized{stop,..}=>stop,
             _=>COOKIE_STOP,
         };
         let runtime_variant=match case{
             EarlyCase::Runtime{variant,..}=>Some(variant),
-            EarlyCase::Environment{..}|EarlyCase::Argv(_)|EarlyCase::Envp(_)|EarlyCase::Cinit(_)|EarlyCase::Preinitializers(_)|EarlyCase::Atexit(_)|EarlyCase::Batch(_)=>Some(34),
+            EarlyCase::Environment{..}|EarlyCase::Argv(_)|EarlyCase::Envp(_)|EarlyCase::Cinit(_)|EarlyCase::Preinitializers(_)|EarlyCase::Atexit(_)|EarlyCase::Batch(_)|EarlyCase::Specialized{..}=>Some(34),
             _=>None,
         };
         let environment_variant=match case{EarlyCase::Environment{variant,..}=>Some(variant),_=>None};
@@ -638,12 +642,31 @@ impl Unicorn{
             }
         }
         imports.insert(0xf25852,("initialize_ctype".into(),0,false));
-        if matches!(case,EarlyCase::Batch(_)){
+        if let EarlyCase::Specialized{..}=case{
+            let seed=arguments["constructor_twenty_two_seed"].as_u64().unwrap_or(0);
+            if seed!=0{
+                write_word(&uc,0x1316920,0x70000)?;write_word(&uc,0x70004,0x70100)?;write_word(&uc,0x70038,0)?;
+                uc.write(0x70100,if seed==1{b"SysX\0"}else{b"Sys\0"})?;
+            }
+            if arguments["constructor_forty_five_case"].as_u64()==Some(2){
+                write_word(&uc,0x131c364,1)?;write_word(&uc,0x131c360,0x10ba030)?;
+            }
+            for (key,capacity) in [("constructor_fifty_seven_case",0x80004),("constructor_sixty_case",0x80008)]{
+                if arguments[key].as_u64()==Some(2){
+                    uc.write(0x131b234,&[1])?;
+                    write_word(&uc,0x131b1f0,0x80000)?;write_word(&uc,0x131b1f4,0x80000)?;write_word(&uc,0x131b1f8,capacity)?;
+                }
+            }
+        }
+        let seeded=matches!(case,EarlyCase::Batch(_)|EarlyCase::Specialized{number:145|146|147|148|150|154|156|164|168|178|185|187|229|233|267|268|284|305|321|326|336|340|345|354|388|400|401|416|454|455,..});
+        if seeded{
             write_word(&uc,0x1317f10,1)?;write_word(&uc,0x1317f18,42)?;
         }
         let dirty_before=if arguments["dirty_memory"]==true{Some(read_bytes(&uc,0,0x1400000)?)}else{None};
         let mut state=EarlyHook{uc:&uc,stop,entropy,imports,visited:BTreeSet::new(),calls:vec![],failure:None,
-            heap_next:0x80000,attempts:0,allocation_failures,last_error:0,runtime_variant,environment_variant,tls:BTreeMap::new(),tls_allocations:vec![],locks:vec![],game_allocations:BTreeMap::new(),dirty_before,fail_game_allocate:false};
+            heap_next:0x80000,attempts:0,allocation_failures,last_error:0,runtime_variant,environment_variant,tls:BTreeMap::new(),tls_allocations:vec![],locks:vec![],game_allocations:BTreeMap::new(),dirty_before,fail_game_allocate:["constructor_one_hundred_thirty_one_case","constructor_one_hundred_thirty_seven_case",
+                "constructor_one_hundred_forty_three_case","constructor_one_hundred_forty_four_case","constructor_one_hundred_fifty_case"]
+                .iter().any(|key|arguments[*key].as_u64()==Some(2))};
         let mut hook=0;
         self.check(unsafe{(self.hook)(uc.handle,&mut hook,4,early_callback as *const () as *mut c_void,
             (&mut state as *mut EarlyHook<'_,'_>).cast(),1,0)})?;
@@ -697,6 +720,7 @@ impl Unicorn{
                 let data=hex_bytes(&uc,fields[1],fields[0].checked_mul(4).ok_or("preinitializer size overflow")? as usize)?;
                 json!([stack,uc.get32(EBP)?,uc.get32(EAX)?,state.heap_next,fields,data,state.calls])
             }
+            EarlyCase::Specialized{number,..}=>specialized_constructor_evidence(&uc,number,state.heap_next,&state.calls)?,
             EarlyCase::Batch(_)=>{
                 let (begin,end)=(read_word(&uc,0x1359da8)?^0xa5a55a5a,read_word(&uc,0x1359da4)?^0xa5a55a5a);
                 let callbacks=hex_bytes(&uc,begin,end.checked_sub(begin).ok_or("invalid callback range")? as usize)?;

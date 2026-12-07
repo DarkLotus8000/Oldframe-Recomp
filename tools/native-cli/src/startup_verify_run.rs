@@ -75,7 +75,7 @@ fn aggregate(rows:Vec<Row>,lines:&[String],plans:&[Option<Plan>])->Result<Aggreg
 }
 
 fn native_case(plan:&Plan)->bool{
-    if plan.arguments["constructor_batch_case"]==true{return true;}
+    if plan.arguments["constructor_batch_case"]==true||plan.label.starts_with("STARTUP_CONSTRUCTOR_"){return true;}
     let label=plan.label.as_str();
     matches!(label,"STARTUP_COOKIE_READY"|"STARTUP_FRAME_READY"|"STARTUP_ALLOCATOR_READY"|"STARTUP_LOCALE_READY"|
         "STARTUP_RUNTIME_READY"|"STARTUP_ENVIRONMENT_READY"|"STARTUP_ARGV_READY"|"STARTUP_ENVP_READY"|
@@ -182,7 +182,13 @@ pub fn verify(options:Options)->Result<()>{
                         for row in chunk{
                             if let Some(plan)=plans.get(row.index).and_then(Option::as_ref).filter(|p|native_case(p)){
                                 let started=Instant::now();
-                                let (expected,visited)=api.early_reference(image,layout,&plan.arguments,budget)
+                                let mut arguments=plan.arguments.clone();
+                                if arguments["constructor_batch_case"]!=true{
+                                    if let Some(number)=plan.label.strip_prefix("STARTUP_CONSTRUCTOR_").and_then(|v|v.strip_suffix("_READY")){
+                                        arguments["native_constructor_number"]=json!(number.parse::<u32>().map_err(|e|e.to_string())?);
+                                    }
+                                }
+                                let (expected,visited)=api.early_reference(image,layout,&arguments,budget)
                                     .map_err(|error|format!("{}: {error}",lines[row.index]))?;
                                 if row.expected.as_ref()!=Some(&expected){
                                     let field=expected.as_array().and_then(|values|row.expected.as_ref().and_then(Value::as_array)
