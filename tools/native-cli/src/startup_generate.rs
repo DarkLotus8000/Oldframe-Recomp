@@ -132,12 +132,14 @@ pub fn generate(input:Inputs<'_>)->Result<Value>{
         let loaded:Index=serde_json::from_slice(&index_bytes)?;
         index_digest=Some(format!("{:x}",Sha256::digest(&index_bytes)));
         if loaded.executable_sha256!=digest{return Err("analysis index belongs to a different executable".into());}
-        let metadata=startup_index::metadata(&image,&loaded)?;
+        let metadata_path=cache.map(|p|p.with_extension("metadata.json"));
+        let (metadata,metadata_hit)=startup_index::cached_metadata(&image,&loaded,index_digest.as_deref().unwrap(),metadata_path.as_deref())?;
+        println!("Startup index metadata: {}",if metadata_hit{"reused"}else{"generated"});
         returning=parse(&metadata["returning_functions"])?;
         ends=parse::<Vec<(u64,u64)>>(&metadata["function_ends"])?.into_iter().collect();
         let excluded:Addresses=imports.union(&stops).copied().filter(|pc|!production_roots.contains(pc)).collect();
         let limit=(expand!=0).then_some(expand);
-        let key=cache.map(|_|worklist::cache_key(executable,path,&policy.production_roots,&excluded,limit)).transpose()?;
+        let key=cache.map(|_|worklist::cache_key_hashes(&digest,index_digest.as_deref().unwrap(),&policy.production_roots,&excluded,limit)).transpose()?;
         let cached=cache.zip(key.as_deref()).and_then(|(path,key)|worklist::cached_plan(path,key));
         let cache_hit=cached.is_some();
         let plan=cached.unwrap_or_else(||worklist::plan(&loaded,&policy.production_roots,&excluded,limit));

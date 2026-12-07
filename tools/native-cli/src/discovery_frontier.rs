@@ -110,9 +110,39 @@ pub fn agent_worklist(startup:&Value,ida:&Value,cache:&Value,integration:&Value,
     }
     rows.sort_by_key(|(key,_)|*key);
     let rows:Vec<_>=rows.into_iter().map(|(_,row)|row).collect();
+    let mut grouped=BTreeMap::<String,(BTreeSet<u64>,u64)>::new();
+    for row in &rows{
+        let pc=address(row["address"].as_str().ok_or("invalid candidate address")?)?;
+        let size=row["indexed_instruction_count"].as_u64().unwrap_or_default();
+        for error in row["scan_errors"].as_array().into_iter().flatten(){
+            let form=crate::startup_index::normalized_form(error.as_str().ok_or("invalid scan error")?);
+            let entry=grouped.entry(form).or_default();
+            if entry.0.insert(pc){entry.1+=size;}
+        }
+    }
+    let mut groups:Vec<_>=grouped.into_iter().map(|(form,(roots,size))|json!({
+        "form":form,"blocked_functions":roots.len(),"potential_instructions":size,"sample_address":roots.first().map(|pc|format!("{pc:#010x}"))
+    })).collect();
+    groups.sort_by_key(|row|(std::cmp::Reverse(row["potential_instructions"].as_u64().unwrap_or_default()),
+        std::cmp::Reverse(row["blocked_functions"].as_u64().unwrap_or_default()),row["form"].as_str().unwrap_or_default().to_owned()));
     Ok(json!({"executable_sha256":sha,"status":"prioritized_candidates_not_execution_verified",
+        "failure_groups":groups,
         "semantic_cache_identity_current":cache_current,"integration_executable_matches":integration_current,
         "candidate_count":rows.len(),"candidates":rows}))
+}
+
+pub fn production_blocker(log:&str)->Option<(u64,&str)>{
+    for line in log.lines().rev(){
+        let Some(error)=line.strip_prefix("[Error] ")else{continue;};
+        for (prefix,kind) in [("unresolved startup address ","untranslated_address"),("unimplemented production import slot ","host_import"),
+            ("unresolved indirect call at ","indirect_call"),("unresolved indirect jump at ","indirect_jump")]{
+            if let Some(rest)=error.strip_prefix(prefix){
+                let token=rest.split(|c:char|c.is_whitespace()||c==':').next()?;
+                if let Ok(pc)=address(token){return Some((pc,kind));}
+            }
+        }
+    }
+    None
 }
 
 pub fn compact_worklist(report:&Value,limit:usize)->Result<Value>{
@@ -122,7 +152,8 @@ pub fn compact_worklist(report:&Value,limit:usize)->Result<Value>{
         json!({"address":row["address"],"action":row["action"],"reasons":row["reasons"],
             "indexed_instructions":row["indexed_instruction_count"],"first_scan_error":first_error})
     }).collect();
-    Ok(json!({"status":report["status"],"candidate_count":rows.len(),"shown":top.len(),"next":top}))
+    let groups:Vec<_>=report["failure_groups"].as_array().into_iter().flatten().take(6).collect();
+    Ok(json!({"status":report["status"],"candidate_count":rows.len(),"shown":top.len(),"next":top,"top_failure_groups":groups}))
 }
 
 #[cfg(test)]
@@ -143,6 +174,15 @@ mod tests {
         assert_eq!(report["candidates"][1]["reasons"].as_array().unwrap().len(),3);
         assert_eq!(report["candidates"][1]["execution_verified"],false);
         assert_eq!(compact_worklist(&report,1).unwrap()["shown"],1);
+    }
+
+    #[test]
+    fn production_blocker_only_accepts_real_runtime_errors(){
+        assert_eq!(production_blocker("Oldframe production startup\n[Error] unresolved startup address 0xf2ab5d\n"),Some((0xf2ab5d,"untranslated_address")));
+        assert_eq!(production_blocker("[Error] unresolved indirect call at 0x401000: target 0x1234"),Some((0x401000,"indirect_call")));
+        assert_eq!(production_blocker("[Error] unimplemented production import slot 0x10a7000"),Some((0x10a7000,"host_import")));
+        assert_eq!(production_blocker("unresolved startup address 0x1000"),None);
+        assert_eq!(production_blocker("[Error] startup execution budget exceeded at 0x1000"),None);
     }
 
     #[test]

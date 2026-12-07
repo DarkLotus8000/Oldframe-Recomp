@@ -100,9 +100,14 @@ pub struct Cache{pub key:String,pub plan:Plan}
 
 pub fn cache_key(executable:&std::path::Path,index:&std::path::Path,seeds:&[u64],excluded:&BTreeSet<u64>,limit:Option<usize>)->Result<String,Box<dyn std::error::Error>>{
     use sha2::{Digest,Sha256};
-    use std::fs;
+    let hash=|path:&std::path::Path|->std::io::Result<String>{Ok(format!("{:x}",Sha256::digest(std::fs::read(path)?)))};
+    cache_key_hashes(&hash(executable)?,&hash(index)?,seeds,excluded,limit)
+}
+
+pub fn cache_key_hashes(executable:&str,index:&str,seeds:&[u64],excluded:&BTreeSet<u64>,limit:Option<usize>)->Result<String,Box<dyn std::error::Error>>{
+    use sha2::{Digest,Sha256};
     let mut digest=Sha256::new();
-    for path in [executable,index]{digest.update(Sha256::digest(fs::read(path)?));}
+    for input in [executable,index]{digest.update(Sha256::digest(input.as_bytes()));}
     for input in [include_bytes!("worklist.rs").as_slice(),include_bytes!("coverage.rs").as_slice(),include_bytes!("../Cargo.lock").as_slice()]{
         digest.update(Sha256::digest(input));
     }

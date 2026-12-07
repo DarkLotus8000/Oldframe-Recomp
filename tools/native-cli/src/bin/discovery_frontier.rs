@@ -8,6 +8,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let startup = PathBuf::from(args.next().ok_or("missing startup report")?);
     let ida = PathBuf::from(args.next().ok_or("missing IDA index")?);
     let (mut compare,mut limit,mut blocker,mut output)=(None,None,None,None);
+    let mut runtime_log=None;
     let mut cache=PathBuf::from("target/bulk-translation-cache.json");
     let mut integration=PathBuf::from("target/remill-integration-evidence.json");
     while let Some(flag)=args.next(){
@@ -17,6 +18,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             Some("--agent-limit")=>limit=Some(value.to_str().ok_or("invalid limit")?.parse::<usize>()?),
             Some("--blocker")=>blocker=Some(discovery_frontier::address(value.to_str().ok_or("invalid blocker")?)?),
             Some("--output")=>output=Some(PathBuf::from(value)),
+            Some("--runtime-log")=>runtime_log=Some(PathBuf::from(value)),
             Some("--semantic-cache")=>cache=value.into(),
             Some("--integration")=>integration=value.into(),
             _=>return Err(format!("unknown option: {}",flag.to_string_lossy()).into()),
@@ -46,14 +48,23 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 evidence=Value::Null;
             }
         }
-        let report=discovery_frontier::agent_worklist(&startup,&ida,&optional(cache)?,&evidence,blocker)?;
+        let mut observed=None;
+        if let Some(path)=runtime_log{
+            if blocker.is_some(){return Err("--blocker and --runtime-log are mutually exclusive".into());}
+            let log=fs::read_to_string(path)?;
+            let (pc,kind)=discovery_frontier::production_blocker(&log).ok_or("no recognized production blocker in runtime log")?;
+            blocker=Some(pc);
+            observed=Some(serde_json::json!({"address":format!("{pc:#010x}"),"kind":kind}));
+        }
+        let mut report=discovery_frontier::agent_worklist(&startup,&ida,&optional(cache)?,&evidence,blocker)?;
+        if let Some(observed)=observed{report["observed_blocker"]=observed;}
         let output=output.unwrap_or_else(||PathBuf::from("target/agent-worklist.json"));
         write_report(&output,&report)?;
         println!("{}",serde_json::to_string_pretty(&discovery_frontier::compact_worklist(&report,limit)?)?);
         println!("Full worklist: {}",output.display());
         return Ok(());
     }
-    if blocker.is_some()||output.is_some(){return Err("--blocker and --output require --agent-limit".into());}
+    if blocker.is_some()||output.is_some()||runtime_log.is_some(){return Err("--blocker and --output require --agent-limit".into());}
     let result = discovery_frontier::report(&startup, &ida)?;
     if let Some(reference) = compare {
         compare_report(&reference, &result)?;

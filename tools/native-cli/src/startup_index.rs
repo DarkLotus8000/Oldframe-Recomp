@@ -30,6 +30,29 @@ pub fn metadata(image:&[u8],index:&Index)->Result<Value>{
     Ok(json!({"function_ends":ends,"indirect_sites":indirect,"returning_functions":returning}))
 }
 
+pub fn cached_metadata(image:&[u8],index:&Index,index_digest:&str,path:Option<&std::path::Path>)->std::result::Result<(Value,bool),Box<dyn std::error::Error>>{
+    use sha2::{Digest,Sha256};
+    let mut hash=Sha256::new();
+    for input in [index.executable_sha256.as_bytes(),index_digest.as_bytes(),include_bytes!("startup_index.rs"),
+        include_bytes!("coverage.rs"),include_bytes!("executable_gaps.rs"),include_bytes!("pe.rs"),include_bytes!("../Cargo.lock")]{
+        hash.update(Sha256::digest(input));
+    }
+    let key=format!("{:x}",hash.finalize());
+    if let Some(path)=path{
+        if let Some(row)=std::fs::read(path).ok().and_then(|bytes|serde_json::from_slice::<Value>(&bytes).ok()){
+            let data=&row["metadata"];
+            if row["key"]==key && row["metadata_sha256"]==format!("{:x}",Sha256::digest(serde_json::to_vec(data)?)) &&
+                data["function_ends"].as_array().is_some_and(|v|v.len()==index.functions.len()) &&
+                data["returning_functions"].is_array() && data["indirect_sites"].is_array(){
+                return Ok((data.clone(),true));
+            }
+        }
+        let data=metadata(image,index)?;
+        crate::write_report(path,&json!({"key":key,"metadata_sha256":format!("{:x}",Sha256::digest(serde_json::to_vec(&data)?)),"metadata":data}))?;
+        Ok((data,false))
+    }else{Ok((metadata(image,index)?,false))}
+}
+
 /// Report the actual indexed instructions of one function, without admitting any new code.
 pub fn function_evidence(image:&[u8],index:&Index,root:u64)->Result<Value>{
     let function=index.functions.iter().find(|f|f.start==root).ok_or_else(||format!("no indexed function at {root:#x}"))?;
@@ -56,7 +79,7 @@ pub fn function_evidence(image:&[u8],index:&Index,root:u64)->Result<Value>{
         "indirect_sites":indirect_sites,"instructions":instructions}))
 }
 
-fn normalized_form(text:&str)->String{
+pub(crate) fn normalized_form(text:&str)->String{
     for prefix in ["unsupported instruction ","unresolved "]{
         if let Some(position)=text.find(prefix){
             let value=&text[position+prefix.len()..];
@@ -114,6 +137,23 @@ mod tests{
         assert_eq!(report["indirect_sites"][0]["resolved_targets"][0],"0x00403000");
         assert_eq!(metadata(&image,&index).unwrap()["returning_functions"],json!([0x401000]));
         assert!(function_evidence(&image,&index,0x401001).is_err());
+    }
+
+    #[test]
+    fn metadata_cache_invalidates_changed_index_and_corrupt_payload(){
+        let image=crate::pe::tests::fixture();
+        let index:Index=serde_json::from_value(json!({"executable_sha256":"x","functions":[]})).unwrap();
+        let path=std::env::temp_dir().join(format!("oldframe-startup-metadata-{}.json",std::process::id()));
+        let _=std::fs::remove_file(&path);
+        let (first,hit)=cached_metadata(&image,&index,"a",Some(&path)).unwrap();
+        assert!(!hit);
+        assert_eq!(cached_metadata(&image,&index,"a",Some(&path)).unwrap(),(first,true));
+        assert!(!cached_metadata(&image,&index,"b",Some(&path)).unwrap().1);
+        let mut row:Value=serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        row["metadata"]["returning_functions"]=json!([999]);
+        crate::write_report(&path,&row).unwrap();
+        assert!(!cached_metadata(&image,&index,"b",Some(&path)).unwrap().1);
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]
