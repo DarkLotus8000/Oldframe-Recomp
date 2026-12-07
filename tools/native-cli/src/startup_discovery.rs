@@ -66,7 +66,7 @@ fn scope(mapped:&FileMappings<'_>,decoder:&mut Decoder,config:&Config,root:u64,r
         addresses.insert(pc);
         let op=insn.mnemonic.as_str();
         let following=pc+insn.size as u64;
-        if op=="ret"{continue;}
+        if matches!(op,"ret"|"int3"){continue;}
         if !branch(op){
             validate(&insn,pc)?;
             pending.push(following);
@@ -187,7 +187,7 @@ pub fn discover(image:&[u8],config:&Config)->Result<Value>{
         }
         let op=insn.mnemonic.as_str();
         let following=pc+insn.size as u64;
-        if op!="ret"{
+        if !matches!(op,"ret"|"int3"){
             if branch(op){
                 if let Some(target)=immediate(&insn){
                     if !((matches!(op,"call"|"jmp")&&config.imports.contains(&target))||
@@ -231,6 +231,13 @@ mod tests{
             "byte_limit":0x100,"indirect_targets":{},"indirect_imports":[],"auto_function_roots":[],"returning_targets":[],
             "function_ends":{},"automatic_ends":{},"returning_call_sites":[],"special_boundaries":[]})).unwrap();
         (image,config)
+    }
+
+    #[test]
+    fn breakpoint_has_no_fallthrough(){
+        let(image,config)=fixture(&[0xcc,0x0f,0x0b]);
+        let result=discover(&image,&config).unwrap();
+        assert_eq!(result["addresses"],json!([0x401000]));
     }
 
     #[test]

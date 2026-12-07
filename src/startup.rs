@@ -1,6 +1,7 @@
 //! Original PE/CRT startup translated to Rust, with deterministic Win32 fixtures.
 #[path = "startup_lifted.rs"]
 mod translated;
+use std::collections::BTreeMap;
 const COOKIE: u32 = 0x1310b30;
 // Reversible stand-in used only by the deterministic startup fixture.
 const STARTUP_FIXTURE_POINTER_XOR: u32 = 0xa5a55a5a;
@@ -80,7 +81,9 @@ struct Memory {
     dirty_baseline: Option<Vec<u8>>,
     production: bool,
     production_heap: isize,
-    production_allocations: Vec<(u32, u32)>,
+    production_allocations: BTreeMap<u32, u32>,
+    production_free_ranges: BTreeMap<u32, u32>,
+    production_command_line: Option<u32>,
     production_virtual_allocations: Vec<(u32, u32)>,
     production_virtual_top: u32,
     production_kernel32: isize,
@@ -127,7 +130,9 @@ impl Memory {
             dirty_baseline: None,
             production,
             production_heap: 0,
-            production_allocations: Vec::new(),
+            production_allocations: BTreeMap::new(),
+            production_free_ranges: BTreeMap::new(),
+            production_command_line: None,
             production_virtual_allocations: Vec::new(),
             production_virtual_top: 0x400000,
             production_kernel32: 0,
@@ -189,17 +194,47 @@ impl Memory {
 
     fn production_allocate(&mut self, size: u32, zero: bool) -> Result<u32, String> {
         let aligned = size.max(1).checked_add(15).ok_or("guest heap size overflow")? & !15;
-        let pointer = self.heap_next;
-        let end = pointer.checked_add(aligned).ok_or("guest heap size overflow")?;
-        if end > self.production_virtual_top {
-            return Err("production guest heap arena exhausted".into());
-        }
-        self.heap_next = end;
+        let free = self.production_free_ranges.iter().find(|(_, length)| **length >= aligned)
+            .map(|(&start, &length)| (start, length));
+        let pointer = if let Some((start, length)) = free {
+            self.production_free_ranges.remove(&start);
+            if length > aligned {
+                self.production_free_ranges.insert(start + aligned, length - aligned);
+            }
+            start
+        } else {
+            let start = self.heap_next;
+            let end = start.checked_add(aligned).ok_or("guest heap size overflow")?;
+            if end > self.production_virtual_top {
+                return Err("production guest heap arena exhausted".into());
+            }
+            self.heap_next = end;
+            start
+        };
         if zero {
-            self.bytes[pointer as usize..end as usize].fill(0);
+            self.bytes[pointer as usize..(pointer + aligned) as usize].fill(0);
         }
-        self.production_allocations.push((pointer, aligned));
+        self.production_allocations.insert(pointer, aligned);
         Ok(pointer)
+    }
+
+    fn production_release(&mut self, pointer: u32) -> bool {
+        if self.production_command_line == Some(pointer) { return false; }
+        let Some(length) = self.production_allocations.remove(&pointer) else { return false; };
+        let mut start = pointer;
+        let mut end = pointer + length;
+        if let Some((&previous, &size)) = self.production_free_ranges.range(..pointer).next_back() {
+            if previous + size == pointer {
+                start = previous;
+                self.production_free_ranges.remove(&previous);
+            }
+        }
+        if let Some(size) = self.production_free_ranges.remove(&end) {
+            end += size;
+        }
+        // Do not move heap_next across bottom-up virtual allocations or alignment gaps.
+        self.production_free_ranges.insert(start, end - start);
+        true
     }
 
     fn read8(&self, addr: u32) -> u32 {
@@ -1304,10 +1339,9 @@ impl Memory {
                 if pointer == 0 {
                     return Ok(0);
                 }
-                let index = self.production_allocations.iter()
-                    .position(|(address, _)| *address == pointer)
-                    .ok_or_else(|| format!("free of unknown guest allocation {pointer:#x}"))?;
-                self.production_allocations.swap_remove(index);
+                if !self.production_release(pointer) {
+                    return Err(format!("free of unknown or permanent guest allocation {pointer:#x}"));
+                }
                 Ok(0)
             }
             0xf17ba1 => {
@@ -1382,6 +1416,7 @@ impl Memory {
                 Ok(unsafe { GetModuleFileNameA(0, buffer.as_mut_ptr(), size) })
             }
             0x10a7278 => {
+                if let Some(pointer) = self.production_command_line { return Ok(pointer); }
                 let source = unsafe { GetCommandLineA() };
                 if source.is_null() {
                     return Ok(0);
@@ -1397,6 +1432,7 @@ impl Memory {
                 let bytes = unsafe { std::slice::from_raw_parts(source, length + 1) };
                 self.bytes[destination as usize..destination as usize + length + 1]
                     .copy_from_slice(bytes);
+                self.production_command_line = Some(destination);
                 Ok(destination)
             }
             0x10a72e4 => {
@@ -1418,7 +1454,13 @@ impl Memory {
                     }
                     length += 1;
                 }
-                let destination = self.production_allocate((length * 2) as u32, false)?;
+                let destination = match self.production_allocate((length * 2) as u32, false) {
+                    Ok(pointer) => pointer,
+                    Err(error) => {
+                        unsafe { FreeEnvironmentStringsW(source) };
+                        return Err(error);
+                    }
+                };
                 let words = unsafe { std::slice::from_raw_parts(source, length) };
                 for (index, word) in words.iter().copied().enumerate() {
                     self.write16(destination + index as u32 * 2, word.into());
@@ -1428,13 +1470,7 @@ impl Memory {
             }
             0x10a72e0 => {
                 let pointer = self.read32(stack);
-                let Some(index) = self.production_allocations.iter()
-                    .position(|(address, _)| *address == pointer)
-                else {
-                    return Ok(0);
-                };
-                self.production_allocations.swap_remove(index);
-                Ok(1)
+                Ok(u32::from(self.production_release(pointer)))
             }
             0x10a72c4 => {
                 let code_page = self.read32(stack);
@@ -1760,8 +1796,7 @@ impl Memory {
                     return Err("HeapSize received an unknown guest heap handle".into());
                 }
                 let pointer = self.read32(stack + 8);
-                self.production_allocations.iter().find(|(address, _)| *address == pointer)
-                    .map(|(_, size)| *size)
+                self.production_allocations.get(&pointer).copied()
                     .ok_or_else(|| format!("HeapSize received an unknown guest allocation {pointer:#x}"))
             }
             0x10a7314 => Ok(unsafe { GetACP() }),
@@ -4437,6 +4472,37 @@ mod tests {
         assert!(invoke(&mut m, 1, destination, 260).is_err());
     }
 
+    #[test]
+    fn production_heap_reuses_and_coalesces_freed_ranges() {
+        let mut m = Memory::new(true);
+        let first = m.production_allocate(16, false).unwrap();
+        let second = m.production_allocate(32, false).unwrap();
+        let third = m.production_allocate(16, false).unwrap();
+        m.bytes[first as usize..third as usize].fill(0x55);
+        assert!(m.production_release(second));
+        assert!(m.production_release(first));
+        assert!(!m.production_release(first));
+        assert_eq!(m.production_free_ranges, BTreeMap::from([(first, 48)]));
+        m.production_virtual_top = m.heap_next;
+        assert_eq!(m.production_allocate(17, true).unwrap(), first);
+        assert!(m.bytes[first as usize..first as usize + 32].iter().all(|&b| b == 0));
+        assert_eq!(m.production_allocate(16, false).unwrap(), first + 32);
+        assert!(m.production_allocate(1, false).is_err());
+        assert!(m.production_release(third));
+        assert_eq!(m.production_allocate(1, false).unwrap(), third);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn production_command_line_pointer_is_stable() {
+        let mut m = Memory::new(true);
+        let first = m.production_import(0x10a7278, INITIAL_STACK, 0).unwrap();
+        assert_ne!(first, 0);
+        assert_eq!(m.production_import(0x10a7278, INITIAL_STACK, 0).unwrap(), first);
+        assert_eq!(m.production_allocations.len(), 1);
+        assert!(!m.production_release(first));
+    }
+
     #[cfg(windows)]
     #[test]
     fn production_free_null_and_zero_size_allocations() {
@@ -4451,7 +4517,7 @@ mod tests {
         m.write32(stack, first);
         assert_eq!(m.production_import(0xf1f0dc, stack, 0).unwrap(), 0);
         assert!(m.production_import(0xf1f0dc, stack, 0).is_err());
-        assert_eq!(m.production_allocations, vec![(second, 16)]);
+        assert_eq!(m.production_allocations, BTreeMap::from([(second, 16)]));
     }
 
     #[cfg(windows)]

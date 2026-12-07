@@ -180,6 +180,23 @@ pub fn generate(input:Inputs<'_>)->Result<Value>{
         if let Some(end)=ends.get(root){production_stops.retain(|pc|*pc<*root||*pc>=*end);}
     }
     let production_imports:Addresses=imports.difference(&production_roots).copied().collect();
+    let admitted=if let Some(path)=admissions{
+        let manifest:Value=serde_json::from_slice(&fs::read(path)?)?;
+        let additional=crate::production_admission::validated_addresses(&image,index_digest.as_deref().ok_or("admission requires an index")?,
+            Path::new("target/translation-ir"),&manifest)?;
+        if additional.iter().any(|pc|imports.contains(pc)||policy.fixture_imports.contains_key(pc)||policy.special_boundaries.contains(pc)||
+            production_stops.contains(pc)){
+            return Err("admitted leaf overlaps a reserved fixture or import boundary".into());
+        }
+        let leaves=manifest["leaves"].as_array().ok_or("missing admitted leaves")?;
+        let mut entries=Addresses::new();
+        for row in leaves{
+            entries.insert(crate::discovery_frontier::address(row["report"]["targeted_leaf"]["address"].as_str().ok_or("missing leaf address")?)?);
+        }
+        returning.extend(&entries);
+        roots=unique(roots.into_iter().chain(entries.iter().copied()));
+        Some((additional,entries.len()))
+    }else{None};
     let production=startup_discovery::discover(&image,&config(policy,&production_stops,&production_imports,&roots,&targets,&returning,&ends)?)?;
     if let Some(directory)=compare_stages{
         compare_report(&directory.join("discovery/production-reference.json"),&production)?;
@@ -188,17 +205,10 @@ pub fn generate(input:Inputs<'_>)->Result<Value>{
     let mut addresses=parse::<Addresses>(&production["addresses"])?;
     addresses.extend(parse::<Addresses>(&fixture["addresses"])?);
     let mut report=production["report"].clone();
-    if let Some(path)=admissions{
-        let manifest:Value=serde_json::from_slice(&fs::read(path)?)?;
-        let additional=crate::production_admission::validated_addresses(&image,index_digest.as_deref().ok_or("admission requires an index")?,
-            Path::new("target/translation-ir"),&manifest)?;
-        if additional.iter().any(|pc|imports.contains(pc)||policy.fixture_imports.contains_key(pc)||policy.special_boundaries.contains(pc)||
-            production_stops.contains(pc)){
-            return Err("admitted leaf overlaps a reserved fixture or import boundary".into());
-        }
+    if let Some((additional,count))=admitted{
         crate::production_admission::check_overlap(&image,&addresses,&additional)?;
-        report["experimental_admitted_instructions"]=json!(additional.difference(&addresses).count());
-        report["experimental_leaf_count"]=json!(manifest["leaves"].as_array().ok_or("missing admitted leaves")?.len());
+        report["experimental_admitted_instructions"]=json!(additional.len());
+        report["experimental_leaf_count"]=json!(count);
         addresses.extend(additional);
     }
     report["executable_sha256"]=json!(digest);
