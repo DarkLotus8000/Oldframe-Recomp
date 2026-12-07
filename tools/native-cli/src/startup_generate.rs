@@ -8,6 +8,9 @@ use std::{collections::{BTreeMap,BTreeSet},fs,path::Path};
 type Result<T>=std::result::Result<T,Box<dyn std::error::Error>>;
 type Addresses=BTreeSet<u64>;
 
+#[path = "startup_policy.rs"]
+mod policy;
+
 #[derive(Deserialize)]
 pub struct Policy{
     executable_sha256:String,
@@ -34,6 +37,28 @@ pub struct Policy{
     indirect_variants:BTreeMap<u64,Vec<(u64,u64)>>,
     u64_div:Addresses,
     x87_i64:Addresses,
+    #[serde(default)]
+    translated_unverified:Addresses,
+    #[serde(default)]
+    translated_unverified_ranges:Vec<[u64;2]>,
+}
+
+impl Policy{
+    pub fn builtin()->Self{policy::builtin()}
+
+    pub fn apply_environment(&mut self)->Result<()>{
+        fn bound(name:&str,default:usize,min:usize,max:usize)->Result<usize>{
+            let Ok(value)=std::env::var(name) else{return Ok(default);};
+            let parsed=if let Some(hex)=value.strip_prefix("0x").or_else(||value.strip_prefix("0X")){
+                usize::from_str_radix(hex,16)?
+            }else{value.parse()?};
+            if !(min..=max).contains(&parsed){return Err(format!("{name} must be between {min} and {max}").into());}
+            Ok(parsed)
+        }
+        self.budget=bound("OLDFRAME_TRANSLATED_STARTUP_BUDGET",self.budget,524288,16777216)?;
+        self.limit=bound("OLDFRAME_STARTUP_DISCOVERY_LIMIT",self.limit,16384,1048576)?;
+        Ok(())
+    }
 }
 
 fn unique(values:impl IntoIterator<Item=u64>)->Vec<u64>{
@@ -119,7 +144,12 @@ pub fn generate(input:Inputs<'_>)->Result<Value>{
     let fixture_roots:Vec<_>=roots.iter().copied().filter(|pc|!production_roots.contains(pc)).collect();
     let fixture_imports:Addresses=imports.iter().copied().chain(policy.fixture_imports.keys().copied()).collect();
     let fixture=startup_discovery::discover(&image,&config(policy,&stops,&fixture_imports,&fixture_roots,&targets,&Addresses::new(),&BTreeMap::new())?)?;
-    if fixture_only{return Ok(fixture);}
+    if fixture_only{
+        let mut fixture=fixture;
+        fixture["allowed"]=json!(policy.translated_unverified);
+        fixture["ranges"]=json!(policy.translated_unverified_ranges);
+        return Ok(fixture);
+    }
     if let Some(directory)=compare_stages{
         compare_report(&directory.join("discovery/fixture-reference.json"),&fixture)?;
         println!("Integrated fixture discovery: MATCH");
