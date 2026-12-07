@@ -130,54 +130,117 @@ pub fn render(image:&[u8])->Result<String>{
         blocks.last_mut().ok_or("missing first cache block")?.push((pc,insn));
     }
     let mut lines=Vec::<String>::new();
-    macro_rules! out{($($line:expr),* $(,)?)=>{$(lines.push($line.to_string());)*};}
-    out!("// Derived locally from the verified U5.1 executable by lift.py.","use super::Memory;","#[derive(Default)]",
-        "struct Registers { eax: u32, ebx: u32, ecx: u32, edx: u32, esi: u32, edi: u32, ebp: u32, esp: u32, xmm0: u128, carry: bool, zero: bool, parity: bool, sign: bool, overflow: bool }",
-        format!("const LITERAL_TARGETS: [u32; {TABLE_SIZE}] = ["));
-    for target in jump_targets{out!(format!("    {target:#x},"));}
-    out!("];");
-    for (name,address) in [("CALLER",caller),("STREAM",base+STREAM_RVA),("CTOR",base+CTOR_RVA),("SETUP",base+SETUP_RVA),
-        ("READ_PAGES",base+READ_PAGES_RVA),("START_IO",base+START_IO_RVA),("READ_COMPLETE",base+READ_COMPLETE_RVA),("SELECT_PAGE_SPAN",base+SELECT_PAGE_SPAN_RVA)]{
-        out!(format!("pub(super) const {name}: u32 = {address:#x};"));
+    macro_rules! out{
+        ($depth:expr; $($line:expr),+ $(,)?)=>{
+            $(lines.push(format!("{}{}", "    ".repeat($depth), $line));)+
+        };
     }
-    out!("pub(super) fn run(m: &mut Memory, stack: u32, start: u32, ecx: u32) -> u32 {",
-        "    let mut r = Registers { esp: stack, ecx, ..Registers::default() };",
-        "    let mut block = start;","    loop {","        match block {","            0 => return r.eax,",
-        format!("            {span_ready:#x} => {{"),"                m.selected_span = Some((r.edi, r.esi));",
-        "                return 1;","            }",format!("            {copy:#x} => {{"),
-        "                let dest = m.read32(r.esp + 4);","                m.move_bytes(dest, m.read32(r.esp + 8), m.read32(r.esp + 12));",
-        "                r.eax = dest;","                block = m.read32(r.esp);","                r.esp += 4;","            }",
-        format!("            {allocate:#x} => {{"),"                let Some(ptr) = m.allocate_scratch(m.read32(r.esp + 8), m.read32(r.esp + 12)) else {",
-        "                    m.unsupported = true;","                    return 0;","                };","                r.eax = ptr;",
-        "                block = m.read32(r.esp);","                r.esp += 4;","            }",
-        format!("            {interleave:#x} | {job:#x} => {{ m.unsupported = true; return 0; }}"));
+    out!(0;
+        "// Derived locally from the verified U5.1 executable by lift.py.",
+        "use super::Memory;",
+        "#[derive(Default)]",
+        "struct Registers { eax: u32, ebx: u32, ecx: u32, edx: u32, esi: u32, edi: u32, ebp: u32, esp: u32, xmm0: u128, carry: bool, zero: bool, parity: bool, sign: bool, overflow: bool }",
+        format!("const LITERAL_TARGETS: [u32; {TABLE_SIZE}] = ["),
+    );
+    for target in jump_targets{
+        out!(1; format!("{target:#x},"));
+    }
+    out!(0; "];");
+    for (name,address) in [
+        ("CALLER",caller),("STREAM",base+STREAM_RVA),("CTOR",base+CTOR_RVA),("SETUP",base+SETUP_RVA),
+        ("READ_PAGES",base+READ_PAGES_RVA),("START_IO",base+START_IO_RVA),
+        ("READ_COMPLETE",base+READ_COMPLETE_RVA),("SELECT_PAGE_SPAN",base+SELECT_PAGE_SPAN_RVA),
+    ]{
+        out!(0; format!("pub(super) const {name}: u32 = {address:#x};"));
+    }
+    out!(0; "pub(super) fn run(m: &mut Memory, stack: u32, start: u32, ecx: u32) -> u32 {");
+    out!(1;
+        "let mut r = Registers { esp: stack, ecx, ..Registers::default() };",
+        "let mut block = start;",
+        "loop {",
+    );
+    out!(2; "match block {");
+    out!(3;
+        "0 => return r.eax,",
+        format!("{span_ready:#x} => {{"),
+    );
+    out!(4;
+        "m.selected_span = Some((r.edi, r.esi));",
+        "return 1;",
+    );
+    out!(3;
+        "}",
+        format!("{copy:#x} => {{"),
+    );
+    out!(4;
+        "let dest = m.read32(r.esp + 4);",
+        "m.move_bytes(dest, m.read32(r.esp + 8), m.read32(r.esp + 12));",
+        "r.eax = dest;",
+        "block = m.read32(r.esp);",
+        "r.esp += 4;",
+    );
+    out!(3;
+        "}",
+        format!("{allocate:#x} => {{"),
+    );
+    out!(4; "let Some(ptr) = m.allocate_scratch(m.read32(r.esp + 8), m.read32(r.esp + 12)) else {");
+    out!(5;
+        "m.unsupported = true;",
+        "return 0;",
+    );
+    out!(4;
+        "};",
+        "r.eax = ptr;",
+        "block = m.read32(r.esp);",
+        "r.esp += 4;",
+    );
+    out!(3;
+        "}",
+        format!("{interleave:#x} | {job:#x} => {{ m.unsupported = true; return 0; }}"),
+    );
     for block in blocks{
-        out!(format!("            {:#x} => {{",block[0].0));
+        out!(3; format!("{:#x} => {{",block[0].0));
         let (pc,tail)=block.last().unwrap();
         let pc=*pc;
         let op=tail.mnemonic.as_str();
         let limit=block.len()-if semantic::control(op){1}else{0};
         for (address,insn) in &block[..limit]{
             let lowered=semantic::cache_translate(insn).ok_or_else(||format!("unsupported cache instruction {} at {address:#x}",insn.mnemonic))?;
-            for line in lowered{out!(format!("                {line}"));}
+            for line in lowered{
+                out!(4; line);
+            }
         }
         let following=pc+tail.size as u64;
         if op=="ret"{
-            if entry<=pc&&pc<base+DECODER_END_RVA{out!("                m.decoded_lengths.push(r.eax);");}
-            out!("                block = m.read32(r.esp);",format!("                r.esp = r.esp.wrapping_add({});",4+immediate(tail).unwrap_or_default()));
+            if entry<=pc&&pc<base+DECODER_END_RVA{
+                out!(4; "m.decoded_lengths.push(r.eax);");
+            }
+            out!(4;
+                "block = m.read32(r.esp);",
+                format!("r.esp = r.esp.wrapping_add({});",4+immediate(tail).unwrap_or_default()),
+            );
         }else if op=="int3"{
-            out!("                m.unsupported = true;","                return 0;");
+            out!(4; "m.unsupported = true;", "return 0;");
         }else if let Some(OperandKind::Memory{disp,..})=tail.operands.first().map(|operand|&operand.kind).filter(|_|op=="call"){
             if let Some(&(argc,method))=imports.get(&(*disp as u64)){
                 let args=(0..argc).map(|i|if i==0{"m.read32(r.esp)".to_owned()}else{format!("m.read32(r.esp + {})",i*4)}).collect::<Vec<_>>().join(", ");
-                out!(format!("                r.eax = m.{method}({args});"),format!("                r.esp += {};",argc*4),format!("                block = {following:#x};"));
-            }else{out!("                m.unsupported = true;","                return 0;");}
+                out!(4;
+                    format!("r.eax = m.{method}({args});"),
+                    format!("r.esp += {};",argc*4),
+                    format!("block = {following:#x};"),
+                );
+            }else{
+                out!(4; "m.unsupported = true;", "return 0;");
+            }
         }else{
             let next=if let Some(condition)=condition(op){
                 let target=immediate(tail).ok_or("missing conditional target")?;
                 format!("if {condition} {{ {target:#x} }} else {{ {following:#x} }}")
             }else if op=="call"{
-                out!("                r.esp = r.esp.wrapping_sub(4);",format!("                m.write32(r.esp, {following:#x});"));
+                out!(4;
+                    "r.esp = r.esp.wrapping_sub(4);",
+                    format!("m.write32(r.esp, {following:#x});"),
+                );
                 format!("{:#x}",immediate(tail).ok_or("missing call target")?)
             }else if op=="jmp"{
                 immediate(tail).map_or_else(||"LITERAL_TARGETS[r.edx as usize]".to_owned(),|target|format!("{target:#x}"))
@@ -185,11 +248,14 @@ pub fn render(image:&[u8])->Result<String>{
                 if !starts.contains(&following){return Err(format!("missing fallthrough at {pc:#x}"));}
                 format!("{following:#x}")
             };
-            out!(format!("                block = {next};"));
+            out!(4; format!("block = {next};"));
         }
-        out!("            }");
+        out!(3; "}");
     }
-    out!("            _ => unreachable!(\"unknown translated block {block:#x}\"),","        }","    }","}");
+    out!(3; "_ => unreachable!(\"unknown translated block {block:#x}\"),");
+    out!(2; "}");
+    out!(1; "}");
+    out!(0; "}");
     Ok(lines.join("\n")+"\n")
 }
 
