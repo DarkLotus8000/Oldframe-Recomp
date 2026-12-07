@@ -79,6 +79,39 @@ pub fn function_evidence(image:&[u8],index:&Index,root:u64)->Result<Value>{
         "indirect_sites":indirect_sites,"instructions":instructions}))
 }
 
+pub fn function_packet(image:&[u8],index:&Index,root:u64)->Result<Value>{
+    let mut report=function_evidence(image,index,root)?;
+    let function=index.functions.iter().find(|f|f.start==root).ok_or("missing indexed function")?;
+    let mapped=FileMappings::new(image)?;
+    let mut decoder=Decoder::with_details()?;
+    let callers:Vec<_>=index.functions.iter().filter(|f|f.direct_callees.contains(&root))
+        .map(|f|format!("{:#010x}",f.start)).collect();
+    let mut unsupported=BTreeMap::<String,usize>::new();
+    let mut lowered=0usize;
+    let instructions=report["instructions"].as_array_mut().ok_or("missing instructions")?;
+    for row in instructions{
+        let pc=address(&row["address"])?;
+        if let Some(insn)=decoder.decode_detail(mapped.address_bytes(pc),pc)?{
+            if crate::semantic::control(&insn.mnemonic){row["translation_status"]=json!("control_requires_cfg");}
+            else if let Some(lines)=crate::semantic::translate(&insn,pc){
+                row["translation_status"]=json!("rendered_unverified");
+                row["rust"]=json!(lines);
+                lowered+=1;
+            }else{
+                row["translation_status"]=json!("unsupported");
+                *unsupported.entry(insn.form()).or_default()+=1;
+            }
+        }
+    }
+    report["status"]=json!("function_evidence_not_execution_verified");
+    report["executable_sha256"]=json!(index.executable_sha256);
+    report["basic_blocks"]=json!(function.basic_blocks);
+    report["direct_callers"]=json!(callers);
+    report["native_lowered_instructions"]=json!(lowered);
+    report["unsupported_forms"]=json!(unsupported);
+    Ok(report)
+}
+
 pub(crate) fn normalized_form(text:&str)->String{
     for prefix in ["unsupported instruction ","unresolved "]{
         if let Some(position)=text.find(prefix){

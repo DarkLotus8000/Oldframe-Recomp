@@ -156,8 +156,42 @@ pub fn run_with_evidence(options:Options<'_>,reuse:bool)->Result<(Value,bool)>{
     summarize_cases(&mut report,options.cases,count)?;
     write_report(&report_path,&report)?;
     write_report(&stamp_path,&json!({"key":key,"case_keys":keys,"report_sha256":format!("{:x}",Sha256::digest(fs::read(report_path)?))}))?;
+    if report["summary"]["failed_cases"]!=0{
+        let fingerprint=format!("{:x}",Sha256::digest(serde_json::to_vec(&report)?));
+        let regression=options.output.join("regressions").join(format!("{fingerprint}.json"));
+        write_report(&regression,&report)?;
+        println!("Saved reproducible divergence: {}",regression.display());
+    }
     if reused!=0&& !missing.is_empty(){println!("IR differential evidence: reused {reused} instruction cases, freshly executed {}",missing.len());}
     Ok((report,missing.is_empty()))
+}
+
+pub fn replay_failures(image:&[u8],previous:&Value,output:&Path,unicorn:&Path)->Result<Value>{
+    if previous["executable_sha256"]!=format!("{:x}",Sha256::digest(image)){return Err("regression belongs to a different executable".into());}
+    let group=previous["group"].as_str().ok_or("missing regression probe group")?;
+    let seed=previous["seed"].as_i64().ok_or("missing regression seed")?;
+    let addresses=previous["summary"]["selected_instruction_addresses"].as_u64().ok_or("missing regression address count")?;
+    let total=previous["summary"]["executed_cases"].as_u64().ok_or("missing regression case count")?;
+    if addresses==0||total==0||total%addresses!=0{return Err("invalid regression inventory".into());}
+    let count=usize::try_from(total/addresses)?;
+    let mapped=crate::pe::FileMappings::new(image)?;
+    let mut decoder=crate::executable_gaps::Decoder::with_details()?;
+    let mut cases=Vec::new();
+    for row in previous["divergences"].as_array().ok_or("missing divergences")?{
+        let address=row["address"].as_u64().ok_or("missing divergence address")?;
+        let body=unhex(row["bytes"].as_str().ok_or("missing divergence bytes")?)?;
+        let end=address.checked_add(body.len() as u64).ok_or("regression address overflow")?;
+        if mapped.exact_body(address,end)!=Some(body.as_slice()){return Err(format!("regression original bytes changed at {address:#x}").into());}
+        let insn=decoder.decode_detail(&body,address)?.ok_or("regression decode failed")?;
+        let lines=crate::semantic::translate(&insn,address).ok_or_else(||format!("current translator does not support {address:#x}"))?;
+        let lines:Vec<_>=lines.into_iter().map(Value::String).collect();
+        cases.push(ir_probe::candidate(&insn,address,&body,&lines,group).ok_or("regression no longer eligible for bounded probe")?);
+    }
+    if cases.is_empty(){return Err("no divergences to replay".into());}
+    let mut report=run(Options{image,cases:&cases,group,count,seed,output,unicorn})?;
+    report["status"]=json!("bounded_current_translator_regression_replay");
+    write_report(&output.join("report.json"),&report)?;
+    Ok(report)
 }
 
 fn reference_results(cases:&[Value],batches:&[Vec<Input>],unicorn:&Path,memory:bool)->Result<Vec<Vec<Vec<u128>>>>{

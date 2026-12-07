@@ -51,8 +51,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 evidence=Value::Null;
             }
         }
+        let mut binary_sha=None;
         if let Some(binary)=runtime_binary{
             if runtime_log.is_some()||blocker.is_some(){return Err("choose only one runtime blocker source".into());}
+            binary_sha=Some(format!("{:x}",Sha256::digest(fs::read(&binary)?)));
             let path=PathBuf::from("target/production-probe.log");
             discovery_frontier::probe_production(&binary,&path)?;
             runtime_log=Some(path);
@@ -63,7 +65,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             let log=fs::read_to_string(path)?;
             let (pc,kind)=discovery_frontier::production_blocker(&log).ok_or("no recognized production blocker in runtime log")?;
             blocker=Some(pc);
-            observed=Some(serde_json::json!({"address":format!("{pc:#010x}"),"kind":kind}));
+            let observation=serde_json::json!({"address":format!("{pc:#010x}"),"kind":kind,
+                "binary_sha256":binary_sha,"log_sha256":format!("{:x}",Sha256::digest(log.as_bytes())),
+                "executable_sha256":ida["executable_sha256"],"analysis_index_sha256":startup["analysis_index_sha256"]});
+            let history=PathBuf::from("target/production-blockers.json");
+            let mut rows:Vec<Value>=if history.exists(){serde_json::from_slice(&fs::read(&history)?)?}else{Vec::new()};
+            if !rows.contains(&observation){rows.push(observation.clone());write_report(&history,&serde_json::json!(rows))?;}
+            observed=Some(observation);
         }
         let mut report=discovery_frontier::agent_worklist(&startup,&ida,&optional(cache)?,&evidence,blocker)?;
         if let Some(observed)=observed{report["observed_blocker"]=observed;}

@@ -10,6 +10,7 @@ fn run()->Result<(),Box<dyn std::error::Error>> {
     let mut output=None;
     let mut compare=None;
     let mut reuse=false;
+    let mut replay=None;
     let mut unicorn=env::var_os("UNICORN_DLL").map(PathBuf::from);
     let mut group="integer".to_owned();
     let(mut limit,mut per_form,mut count,mut seed)=(256,4,40,0x51i64);
@@ -21,6 +22,7 @@ fn run()->Result<(),Box<dyn std::error::Error>> {
             Some("--ir")=>ir=value.into(),
             Some("--output")=>output=Some(PathBuf::from(value)),
             Some("--compare")=>compare=Some(PathBuf::from(value)),
+            Some("--replay-report")=>replay=Some(PathBuf::from(value)),
             Some("--unicorn")=>unicorn=Some(PathBuf::from(value)),
             Some("--group")=>group=value.into_string().map_err(|_|"invalid group")?,
             Some("--limit")=>limit=value.to_str().ok_or("invalid limit")?.parse()?,
@@ -34,6 +36,16 @@ fn run()->Result<(),Box<dyn std::error::Error>> {
     if unicorn.is_dir(){
         unicorn=["unicorn.dll","unicorn2.dll"].iter().map(|name|unicorn.join(name)).find(|path|path.is_file())
             .ok_or("no Unicorn DLL in directory")?;
+    }
+    if let Some(path)=replay{
+        if reuse||compare.is_some(){return Err("regression replay requires fresh execution".into());}
+        let previous:serde_json::Value=serde_json::from_slice(&fs::read(path)?)?;
+        let image=fs::read(installation.join("Warframe.exe"))?;
+        let output=output.unwrap_or_else(||PathBuf::from("target/native-ir-replay"));
+        let report=probe_run::replay_failures(&image,&previous,&output,&unicorn)?;
+        println!("{}",serde_json::to_string_pretty(&report["summary"])?);
+        if report["summary"]["failed_cases"]!=0{return Err("regression replay still diverges".into());}
+        return Ok(());
     }
     let all=group=="all";
     if all&&(compare.is_some()||output.is_some()){return Err("--group all uses separate default output directories and cannot compare a single report".into());}

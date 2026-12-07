@@ -8,7 +8,9 @@ fn run()->Result<(),Box<dyn std::error::Error>>{
     let mut output=PathBuf::from("target/startup-index.json");
     let mut failures=None;
     let mut function=None;
+    let mut packet=false;
     while let Some(flag)=args.next(){
+        if flag=="--packet"{packet=true;continue;}
         let value=args.next().ok_or("missing option value")?;
         match flag.to_str(){
             Some("--analysis-index")=>index=value.into(),Some("--output")=>output=value.into(),
@@ -23,14 +25,17 @@ fn run()->Result<(),Box<dyn std::error::Error>>{
         }
     }
     if function.is_some() && failures.is_some(){return Err("--function and --rank-failures are mutually exclusive".into());}
+    if packet&&function.is_none(){return Err("--packet requires --function ADDRESS".into());}
     let (image,index)=load_inputs(&installation,&index)?;
     let report=if let Some(root)=function{
-        startup_index::function_evidence(&image,&index,root)?
+        if packet{startup_index::function_packet(&image,&index,root)?}else{startup_index::function_evidence(&image,&index,root)?}
     }else if let Some(path)=failures{
         let failures:serde_json::Value=serde_json::from_slice(&fs::read(path)?)?;
         startup_index::rank_unsupported(&index,failures.as_array().ok_or("failures must be an array")?)?
     }else{startup_index::metadata(&image,&index)?};
     write_report(&output,&report)?;
+    if packet{println!("Function {}: {} indexed instructions, {} native lowered, {} caller functions; evidence: {}",
+        report["start"],report["indexed_instruction_count"],report["native_lowered_instructions"],report["direct_callers"].as_array().unwrap().len(),output.display());}
     Ok(())
 }
 
