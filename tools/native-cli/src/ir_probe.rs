@@ -33,7 +33,7 @@ fn memory_operand(insn:&Instruction,simd:bool)->Option<Value> {
     let operands:Vec<_>=insn.operands.iter().filter(|arg|matches!(arg.kind,OperandKind::Memory{..})).collect();
     let stack=stack(&insn.mnemonic);
     if stack {
-        if insn.prefix.contains(&0x66) || insn.operands.iter().any(|arg|arg.size!=4) {return None;}
+        if insn.address_size!=4 || insn.operands.iter().any(|arg|!matches!(arg.size,1|2|4)) {return None;}
     } else if operands.len()!=1 && !(simd && operands.is_empty()) {return None;}
     if operands.is_empty() {return Some(json!({"stack":stack}));}
     if operands.len()!=1 || !(if simd {matches!(operands[0].size,4|8|16)} else {matches!(operands[0].size,1|2|4)}) {return None;}
@@ -94,6 +94,7 @@ pub(crate) fn candidate(insn:&Instruction,address:u64,body:&[u8],lines:&[Value],
         form.push_str(match (base,index) {
             (Some(_),Some(_))=>" base+index",(Some(_),None)=>" base",(None,Some(_))=>" index",_=>" implicit",
         });
+        if stack && insn.prefix.contains(&0x66){form.push_str(" operand16");}
         if op=="pop" && insn.operands_text=="esp" {form.push_str(" esp");}
         if spec["stack"]==true && base==Some("esp") {form.push_str(" esp-base");}
         row["memory"]=spec;
@@ -139,7 +140,7 @@ pub fn select_cases(image:&[u8],ir:&Path,limit:usize,per_form:usize,group:&str)-
                     if size==0 || size>15 {continue;}
                     let Some(end)=address.checked_add(size) else {continue;};
                     let Some(body)=mapped.exact_body(address,end) else {continue;};
-                    if !examined.insert(body) {continue;}
+                    if !examined.insert((body,serde_json::to_string(lines)?)) {continue;}
                     let Some(insn)=decoder.decode_detail(body,address)? else {continue;};
                     if insn.size as u64!=size {continue;}
                     let Some(row)=candidate(&insn,address,body,lines,group) else {continue;};

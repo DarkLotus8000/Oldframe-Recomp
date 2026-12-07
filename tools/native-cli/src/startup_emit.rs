@@ -133,6 +133,10 @@ fn lower(config:&Config,pc:u64,insn:&Instruction)->Result<Vec<String>>{
                 }
             }
         }
+        "rep movsd" if insn.address_size==4=>lines!["if r.ecx != 0 {","    let value = m.read32(r.esi);","    m.write32(r.edi, value);",
+            "    if r.direction {","        r.esi = r.esi.wrapping_sub(4);","        r.edi = r.edi.wrapping_sub(4);",
+            "    } else {","        r.esi = r.esi.wrapping_add(4);","        r.edi = r.edi.wrapping_add(4);","    }","    r.ecx -= 1;","}",
+            format!("if r.ecx == 0 {{ pc = {following:#x}; }}")],
         "ret"=>lines!["pc = m.read32(r.esp);",format!("r.esp += {};",4+immediate.unwrap_or_default())],
         "jmp"=>{
             let mut body=Vec::new();

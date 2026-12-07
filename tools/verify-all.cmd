@@ -12,9 +12,13 @@ if not "%~2"=="" if not defined CHECK_REFERENCE (
     echo Usage: tools\verify-all.cmd [game-root] [--reference]
     exit /b 2
 )
-if defined CHECK_REFERENCE if not exist "%REFERENCE%\verification\coverage-reference.json" (
-    echo Missing saved reference coverage report in %REFERENCE%
-    exit /b 1
+if defined CHECK_REFERENCE (
+    for %%R in ("target\startup-policy.json" "%REFERENCE%\emission-rust\startup_lifted.rs" "%REFERENCE%\scan\reference.json" "%REFERENCE%\discovery\fixture-reference.json" "%REFERENCE%\discovery\production-reference.json" "%REFERENCE%\lifted-rust.rs" "%REFERENCE%\verification\coverage-reference.json" "%REFERENCE%\verification\dirty-reference.json") do (
+        if not exist "%%~R" (
+            echo Missing required reference file: %%~R
+            exit /b 1
+        )
+    )
 )
 set "OLDFRAME_COMPARE_STARTUP="
 set "OLDFRAME_COMPARE_STARTUP_STAGES="

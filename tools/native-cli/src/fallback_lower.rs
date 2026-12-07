@@ -12,8 +12,9 @@ fn memory(operand:&Operand) -> Option<String> {
         if segment!="fs" {return None;}
         parts.push("m.fs_base".to_owned());
     }
-    if !base.is_empty() {parts.push(format!("r.{base}"));}
+    if !base.is_empty() {if register(base)?.1!=32{return None;}parts.push(format!("r.{base}"));}
     if !index.is_empty() {
+        if register(index)?.1!=32{return None;}
         parts.push(if *scale==1 {format!("r.{index}")} else {format!("r.{index}.wrapping_mul({scale})")});
     }
     if *disp!=0 || parts.is_empty() {parts.push(format!("{:#x}u32",*disp as u32));}
@@ -96,6 +97,7 @@ fn arithmetic_operator(op:&str) -> &'static str {
 }
 
 pub(crate) fn translate(insn:&Instruction,pc:u64) -> Option<Vec<String>> {
+    if insn.address_size!=4 && insn.operands.iter().any(Operand::memory){return None;}
     let op=insn.mnemonic.as_str();
     let args=&insn.operands;
     let arg=|i:usize|args.get(i);
@@ -217,6 +219,7 @@ pub(crate) fn translate(insn:&Instruction,pc:u64) -> Option<Vec<String>> {
 }
 
 pub(crate) fn basic(insn:&Instruction) -> Option<Vec<String>> {
+    if insn.address_size!=4 && insn.operands.iter().any(Operand::memory){return None;}
     let op=insn.mnemonic.as_str();
     let args=&insn.operands;
     let arg=|i:usize|args.get(i);
@@ -230,6 +233,8 @@ pub(crate) fn basic(insn:&Instruction) -> Option<Vec<String>> {
     let result=match op {
         "mov" if two && reg(0).is_some() && reg(0)==reg(1)=>vec![],
         "not"=>lines![s(0,&format!("!{}",v(0)?))?],
+        "leave" if insn.prefix.contains(&0x66)=>lines!["r.esp = r.ebp;","let popped = m.read16(r.esp);",
+            "r.esp = r.esp.wrapping_add(2);","r.ebp = (r.ebp & !0xffff) | popped;"],
         "leave"=>lines!["r.esp = r.ebp;","r.ebp = m.read32(r.esp);","r.esp += 4;"],
         "cdq"=>lines!["r.edx = if r.eax & 0x80000000 != 0 { u32::MAX } else { 0 };"],
         "fnclex"=>vec![],
@@ -249,7 +254,7 @@ pub(crate) fn basic(insn:&Instruction) -> Option<Vec<String>> {
         "movss" if two && reg(0)==Some("xmm0")=>lines![format!("r.xmm0 = m.read32({}) as _;",m(1)?)],
         "movss" if two && reg(1)==Some("xmm0")=>lines![format!("m.write32({}, r.xmm0 as u32);",m(0)?)],
         "mulss" if reg(0)==Some("xmm0")=>lines![format!("let product = f32::from_bits(r.xmm0 as u32) * f32::from_bits(m.read32({}));",m(1)?),
-            "r.xmm0 = u64::from(product.to_bits()) as _;"],
+            "r.xmm0 = (r.xmm0 & (!0u128 << 32)) | u128::from(product.to_bits());"],
         "pxor"|"xorpd"|"xorps" if args.iter().all(|arg|arg.register()==Some("xmm0"))=>lines!["r.xmm0 = 0;"],
         "shufps" if args.len()==3 && imm(2)==Some(0) && reg(0)==Some("xmm0") && reg(1)==Some("xmm0")=>
             lines!["let lane = r.xmm0 as u32 as u128;","r.xmm0 = lane | (lane << 32) | (lane << 64) | (lane << 96);"],
@@ -259,8 +264,17 @@ pub(crate) fn basic(insn:&Instruction) -> Option<Vec<String>> {
             }
             lines![s(0,&m(1)?)?]
         }
-        "push"=>lines![format!("let pushed = {};",v(0)?),"r.esp = r.esp.wrapping_sub(4);","m.write32(r.esp, pushed);"],
-        "pop"=>lines!["let popped = m.read32(r.esp);","r.esp = r.esp.wrapping_add(4);",s(0,"popped")?],
+        "push"|"pop"=>{
+            let width=if insn.prefix.contains(&0x66){16}else{32};
+            if !matches!(arg(0)?.size,1|2|4){return None;}
+            let bytes=width/8;
+            if op=="push"{
+                lines![format!("let pushed = {};",v(0)?),format!("r.esp = r.esp.wrapping_sub({bytes});"),
+                    format!("m.write{width}(r.esp, pushed);")]
+            }else{
+                lines![format!("let popped = m.read{width}(r.esp);"),format!("r.esp = r.esp.wrapping_add({bytes});"),s(0,"popped")?]
+            }
+        }
         "cmovae"=>lines![format!("if !r.carry {{ {} }}",s(0,&v(1)?)?)],
         "setb"|"setne"|"sete"=>lines![s(0,match op {"setb"=>"u32::from(r.carry)","setne"=>"u32::from(!r.zero)",_=>"u32::from(r.zero)"})?],
         "inc"|"dec"=>{
@@ -356,6 +370,17 @@ mod tests {
     fn lower(bytes:&[u8]) -> Option<Vec<String>> {
         let mut decoder=Decoder::with_details().unwrap();
         translate(&decoder.decode_detail(bytes,0x401000).unwrap()?,0x401000)
+    }
+
+    #[test]
+    fn operand_size_and_address_overrides_are_not_silently_mistranslated(){
+        assert_eq!(lower(&[0x66,0x50]).unwrap(),lines!["let pushed = u32::from(r.eax as u16);","r.esp = r.esp.wrapping_sub(2);","m.write16(r.esp, pushed);"]);
+        assert_eq!(lower(&[0x66,0x58]).unwrap(),lines!["let popped = m.read16(r.esp);","r.esp = r.esp.wrapping_add(2);","r.eax = (r.eax & !0xffff) | ((popped) & 0xffff);"]);
+        assert!(lower(&[0x67,0x8b,0x00]).is_none());
+        assert!(lower(&[0x66,0xc9]).unwrap().iter().any(|line|line.contains("read16")));
+        let mut decoder=Decoder::with_details().unwrap();
+        let insn=decoder.decode_detail(&[0xf3,0x0f,0x59,0x00],0x401000).unwrap().unwrap();
+        assert!(basic(&insn).unwrap().last().unwrap().contains("!0u128 << 32"));
     }
 
     #[test]
