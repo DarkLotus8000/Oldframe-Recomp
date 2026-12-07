@@ -1,5 +1,6 @@
 use oldframe_tools::{translation_ir::{self,Inputs},bulk_translation};
 use serde_json::{json,Value};
+use sha2::{Digest,Sha256};
 use std::{env,fs,path::{Path,PathBuf},time::Instant};
 
 fn read(path:&Path) -> Result<Value,Box<dyn std::error::Error>> {
@@ -50,7 +51,9 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
     }
     translation_ir::validate_output_scope(&output,&seeds,limit)?;
     let image=fs::read(installation.join("Warframe.exe"))?;
-    let index=read(&index)?;
+    let index_bytes=fs::read(&index)?;
+    let index_sha256=format!("{:x}",Sha256::digest(&index_bytes));
+    let index:Value=serde_json::from_slice(&index_bytes)?;
     let mut previous=read(&cache).unwrap_or_default();
     if !bulk_translation::cache_current(&index,&previous) {
         println!("Refreshing stale semantic cache before IR generation");
@@ -61,7 +64,7 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
         fs::write(&cache,bytes)?;
         previous=fresh;
     }
-    let mut report=translation_ir::generate(Inputs{image:&image,index:&index,cache:&previous,output:&output,
+    let mut report=translation_ir::generate(Inputs{image:&image,index:&index,index_sha256:&index_sha256,cache:&previous,output:&output,
         remill_manifest:&remill,donor_matches:&donor,winapi_manifest:&winapi,seeds:&seeds,limit,workers})?;
     if let Some(reference)=compare {
         translation_ir::compare(&reference,&output)?;

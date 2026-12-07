@@ -1,5 +1,5 @@
-use oldframe_tools::{compare_report,ir_probe,probe_run::{self,Options},load_inputs};
-use std::{env,path::PathBuf,time::Instant};
+use oldframe_tools::{compare_report,ir_probe,probe_run::{self,Options}};
+use std::{env,fs,path::PathBuf,time::Instant};
 
 fn run()->Result<(),Box<dyn std::error::Error>> {
     let started=Instant::now();
@@ -35,26 +35,41 @@ fn run()->Result<(),Box<dyn std::error::Error>> {
         unicorn=["unicorn.dll","unicorn2.dll"].iter().map(|name|unicorn.join(name)).find(|path|path.is_file())
             .ok_or("no Unicorn DLL in directory")?;
     }
-    let (image,_)=load_inputs(&installation,&index)?;
-    let cases=ir_probe::select_cases(&image,&ir,limit,per_form,&group)?;
-    let output=output.unwrap_or_else(||PathBuf::from(if group=="integer" {"target/native-ir-probe".to_owned()}else{format!("target/native-ir-probe-{group}")}));
-    if let Some(reference)=&compare{
-        if reference.canonicalize().ok()==output.join("report.json").canonicalize().ok() && reference.is_file(){
-            return Err("use a separate probe output for parity verification".into());
+    let all=group=="all";
+    if all&&(compare.is_some()||output.is_some()){return Err("--group all uses separate default output directories and cannot compare a single report".into());}
+    if reuse&&compare.is_some(){return Err("historical comparison requires fresh execution".into());}
+    let groups:Vec<&str>=if all{ir_probe::GROUPS.to_vec()}else{vec![group.as_str()]};
+    let image=fs::read(installation.join("Warframe.exe"))?;
+    let selection=ir.join(format!("probe-selection-{group}-{limit}-{per_form}.json"));
+    let (mut cases,hit)=ir_probe::cached_groups(&image,&ir,&index,limit,per_form,&groups,&selection,reuse)?;
+    println!("IR case selection: {} ({:.3}s)",if hit{"reused verified shard inventory"}else{"scanned current IR shards"},started.elapsed().as_secs_f64());
+    let mut failed_groups=0;
+    for group in groups{
+        println!("=== Independent IR probe: {group} ===");
+        let probe_started=Instant::now();
+        let cases=cases.remove(group).ok_or("missing group selection")?;
+        let output=output.clone().unwrap_or_else(||PathBuf::from(if group=="integer"{"target/native-ir-probe".to_owned()}else{format!("target/native-ir-probe-{group}")}));
+        if let Some(reference)=&compare{
+            if reference.canonicalize().ok()==output.join("report.json").canonicalize().ok()&&reference.is_file(){
+                return Err("use a separate probe output for parity verification".into());
+            }
+        }
+        let (report,reused)=probe_run::run_with_evidence(Options{image:&image,cases:&cases,group,count,seed,output:&output,unicorn:&unicorn},reuse)?;
+        println!("IR differential evidence: {}",if reused{"reused exact prior successful evidence"}else{"fresh execution"});
+        if let Some(reference)=&compare{
+            compare_report(reference,&report)?;
+            println!("Rust/reference {group} differential IR probe: MATCH");
+        }
+        let mut summary=report["summary"].clone();
+        summary["elapsed_seconds"]=serde_json::json!(probe_started.elapsed().as_secs_f64());
+        println!("{}",serde_json::to_string_pretty(&summary)?);
+        if summary["failed_cases"].as_u64().ok_or("missing failed case count")?!=0{
+            eprintln!("{group}: differential cases failed; details: {}",output.join("report.json").display());
+            failed_groups+=1;
         }
     }
-    if reuse&&compare.is_some(){return Err("historical comparison requires fresh execution".into());}
-    let (report,reused)=probe_run::run_with_evidence(Options{image:&image,cases:&cases,group:&group,count,seed,output:&output,unicorn:&unicorn},reuse)?;
-    println!("IR differential evidence: {}",if reused{"reused exact prior successful evidence"}else{"fresh execution"});
-    if let Some(reference)=compare{
-        compare_report(&reference,&report)?;
-        println!("Rust/reference {group} differential IR probe: MATCH");
-    }
-    let mut summary=report["summary"].clone();
-    summary["elapsed_seconds"]=serde_json::json!(started.elapsed().as_secs_f64());
-    println!("{}",serde_json::to_string_pretty(&summary)?);
-    let failed=summary["failed_cases"].as_u64().ok_or("missing failed case count")?;
-    if failed!=0{return Err(format!("{group}: {failed} differential cases failed; details: {}",output.join("report.json").display()).into());}
+    println!("Total IR verification: {:.3}s",started.elapsed().as_secs_f64());
+    if failed_groups!=0{return Err(format!("{failed_groups} differential probe group(s) failed").into());}
     Ok(())
 }
 

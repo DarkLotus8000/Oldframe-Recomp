@@ -1,6 +1,6 @@
-use oldframe_tools::{ir_probe,write_report,load_inputs,compare_report};
+use oldframe_tools::{ir_probe,write_report,compare_report};
 use serde_json::{json,Value};
-use std::{env,path::PathBuf,time::Instant};
+use std::{env,fs,path::PathBuf,time::Instant};
 
 fn run()->Result<(),Box<dyn std::error::Error>> {
     let started=Instant::now();
@@ -26,7 +26,8 @@ fn run()->Result<(),Box<dyn std::error::Error>> {
             _=>return Err(format!("unknown option: {}",flag.to_string_lossy()).into()),
         }
     }
-    let (image,_)=load_inputs(&installation,&index)?;
+    let image=fs::read(installation.join("Warframe.exe"))?;
+    ir_probe::checked_manifest(&image,&ir,&index)?;
     let cases=ir_probe::select_cases(&image,&ir,limit,per_form,&group)?;
     if cases.is_empty() {return Err("no eligible IR instructions".into());}
     let count=cases.len();

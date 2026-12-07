@@ -111,49 +111,110 @@ pub(crate) fn candidate(insn:&Instruction,address:u64,body:&[u8],lines:&[Value],
     Some(row)
 }
 
-pub fn select_cases(image:&[u8],ir:&Path,limit:usize,per_form:usize,group:&str)->Result<Vec<Value>> {
-    if !valid_group(group) || limit==0 || per_form==0 {return Err("invalid probe selection options".into());}
-    let mapped=FileMappings::new(image)?;
-    let mut decoder=Decoder::with_details()?;
+pub const GROUPS:[&str;5]=["integer","shifts","memory","stack","sse"];
+
+pub fn checked_manifest(image:&[u8],ir:&Path,index:&Path)->Result<Value>{
     let manifest:Value=serde_json::from_slice(&fs::read(ir.join("manifest.json"))?)?;
     crate::translation_ir::validate_manifest(&manifest,&format!("{:x}",Sha256::digest(image)))?;
+    crate::translation_ir::validate_index_identity(&manifest,index)?;
+    Ok(manifest)
+}
+
+fn shard_bytes(ir:&Path,name:&str,metadata:&Value)->Result<Vec<u8>>{
+    if name.len()<=11||!name.starts_with("shard_")||!name.ends_with(".json")||
+        !name[6..name.len()-5].chars().all(|ch|ch.is_ascii_hexdigit()){
+        return Err(format!("invalid IR shard name: {name}").into());
+    }
+    let bytes=fs::read(ir.join(name))?;
+    if metadata["sha256"]!=format!("{:x}",Sha256::digest(&bytes)){return Err(format!("IR shard content mismatch: {name}").into());}
+    Ok(bytes)
+}
+
+#[derive(Default)]
+struct Selection{
+    forms:BTreeMap<String,usize>,
+    cases:Vec<Value>,
+}
+
+fn select_groups(image:&[u8],ir:&Path,manifest:&Value,limit:usize,per_form:usize,groups:&[&str])->Result<BTreeMap<String,Vec<Value>>>{
+    if groups.is_empty()||groups.iter().any(|group|!valid_group(group))||limit==0||per_form==0{return Err("invalid probe selection options".into());}
+    let mapped=FileMappings::new(image)?;
+    let mut decoder=Decoder::with_details()?;
     let shards=manifest["shard_inputs"].as_object().ok_or("missing IR shard inventory")?;
     let mut examined=HashSet::new();
-    let mut forms=BTreeMap::<String,usize>::new();
-    let mut cases=Vec::new();
-    for (name,metadata) in shards {
-        let data=fs::read(ir.join(name))?;
-        if metadata["sha256"]!=format!("{:x}",Sha256::digest(&data)) {return Err(format!("IR shard content mismatch: {name}").into());}
+    let mut states:BTreeMap<_,Selection>=groups.iter().map(|&group|(group,Selection::default())).collect();
+    for (name,metadata) in shards{
+        let data=shard_bytes(ir,name,metadata)?;
+        if states.values().all(|state|state.cases.len()>=limit){continue;}
         let functions:Value=serde_json::from_slice(&data)?;
-        for function in functions.as_array().ok_or("invalid IR shard")? {
-            for block in function[2].as_array().ok_or("invalid IR function")? {
-                for instruction in block[4].as_array().ok_or("invalid IR block")? {
+        for function in functions.as_array().ok_or("invalid IR shard")?{
+            for block in function[2].as_array().ok_or("invalid IR function")?{
+                for instruction in block[4].as_array().ok_or("invalid IR block")?{
                     let operation=instruction[2].as_array().ok_or("invalid IR instruction")?;
-                    if operation.first().and_then(Value::as_str)!=Some("rust") {continue;}
+                    if operation.first().and_then(Value::as_str)!=Some("rust"){continue;}
                     let lines=&operation[1..];
-                    if lines.iter().any(|line|{
-                        let line=line.as_str().unwrap_or_default();
-                        (group!="sse" && line.contains("xmm")) || line.contains("x87_") || (!has_memory(group) && line.contains("m."))
-                    }) {continue;}
+                    let (mut xmm,mut x87,mut memory)=(false,false,false);
+                    for line in lines{
+                        let line=line.as_str().ok_or("non-string native IR statement")?;
+                        xmm|=line.contains("xmm");x87|=line.contains("x87_");memory|=line.contains("m.");
+                    }
+                    if x87||!states.iter().any(|(&group,state)|state.cases.len()<limit&&
+                        (!xmm||group=="sse")&&(!memory||has_memory(group))){continue;}
                     let address=instruction[0].as_u64().ok_or("missing instruction address")?;
                     let size=instruction[1].as_u64().ok_or("missing instruction size")?;
-                    if size==0 || size>15 {continue;}
-                    let Some(end)=address.checked_add(size) else {continue;};
-                    let Some(body)=mapped.exact_body(address,end) else {continue;};
-                    if !examined.insert((body,serde_json::to_string(lines)?)) {continue;}
-                    let Some(insn)=decoder.decode_detail(body,address)? else {continue;};
-                    if insn.size as u64!=size {continue;}
-                    let Some(row)=candidate(&insn,address,body,lines,group) else {continue;};
-                    let count=forms.entry(row["form"].as_str().unwrap().to_owned()).or_default();
-                    if *count>=per_form {continue;}
-                    *count+=1;
-                    cases.push(row);
-                    if cases.len()==limit {return Ok(cases);}
+                    if size==0||size>15{continue;}
+                    let Some(end)=address.checked_add(size)else{continue;};
+                    let Some(body)=mapped.exact_body(address,end)else{continue;};
+                    if !examined.insert((body,serde_json::to_string(lines)?)){continue;}
+                    let Some(insn)=decoder.decode_detail(body,address)?else{continue;};
+                    if insn.size as u64!=size{continue;}
+                    for (&group,state) in &mut states{
+                        if state.cases.len()>=limit||(xmm&&group!="sse")||(memory&&!has_memory(group)){continue;}
+                        let Some(row)=candidate(&insn,address,body,lines,group)else{continue;};
+                        let count=state.forms.entry(row["form"].as_str().ok_or("missing form")?.to_owned()).or_default();
+                        if *count>=per_form{continue;}
+                        *count+=1;
+                        state.cases.push(row);
+                    }
                 }
             }
         }
     }
-    Ok(cases)
+    Ok(states.into_iter().map(|(group,state)|(group.to_owned(),state.cases)).collect())
+}
+
+pub fn select_cases(image:&[u8],ir:&Path,limit:usize,per_form:usize,group:&str)->Result<Vec<Value>>{
+    let manifest:Value=serde_json::from_slice(&fs::read(ir.join("manifest.json"))?)?;
+    crate::translation_ir::validate_manifest(&manifest,&format!("{:x}",Sha256::digest(image)))?;
+    select_groups(image,ir,&manifest,limit,per_form,&[group])?.remove(group).ok_or("missing probe selection".into())
+}
+
+pub fn cached_groups(image:&[u8],ir:&Path,index:&Path,limit:usize,per_form:usize,groups:&[&str],cache:&Path,reuse:bool)->Result<(BTreeMap<String,Vec<Value>>,bool)>{
+    let manifest=checked_manifest(image,ir,index)?;
+    let shards=manifest["shard_inputs"].as_object().ok_or("missing IR shard inventory")?;
+    let key=format!("{:x}",Sha256::digest(serde_json::to_vec(&json!([
+        manifest["executable_sha256"],manifest["analysis_index_sha256"],manifest["translator_sha256"],
+        manifest["ir_generator_sha256"],shards,limit,per_form,groups,
+        format!("{:x}",Sha256::digest(include_bytes!("ir_probe.rs"))),
+        format!("{:x}",Sha256::digest(include_bytes!("../Cargo.lock")))
+    ]))?));
+    if reuse{
+        if let Ok(bytes)=fs::read(cache){
+            if let Ok(previous)=serde_json::from_slice::<Value>(&bytes){
+                if previous["key"]==key && previous["cases_sha256"]==format!("{:x}",Sha256::digest(serde_json::to_vec(&previous["cases"])?)){
+                    if let Ok(cases)=serde_json::from_value::<BTreeMap<String,Vec<Value>>>(previous["cases"].clone()){
+                        if cases.len()==groups.len()&&groups.iter().all(|group|cases.get(*group).is_some_and(|rows|!rows.is_empty()&&rows.len()<=limit)){
+                            for (name,metadata) in shards{shard_bytes(ir,name,metadata)?;}
+                            return Ok((cases,true));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let cases=select_groups(image,ir,&manifest,limit,per_form,groups)?;
+    crate::write_report(cache,&json!({"key":key,"cases_sha256":format!("{:x}",Sha256::digest(serde_json::to_vec(&cases)?)),"cases":cases}))?;
+    Ok((cases,false))
 }
 
 #[cfg(test)]
@@ -172,7 +233,7 @@ mod tests {
         assert_eq!(row["memory"],json!({"base":"ebx","index":"ecx","scale":4,"disp":-16,"stack":false,"aligned":false}));
         assert!(classify(&[0x64,0x8b,0x00],"memory").is_none());
         assert!(classify(&[0xa1,0,0x10,0x40,0],"memory").is_none());
-        assert!(classify(&[0x66,0x50],"stack").is_none());
+        assert_eq!(classify(&[0x66,0x50],"stack").unwrap()["form"],"push reg16 implicit operand16");
         assert_eq!(classify(&[0x5c],"stack").unwrap()["form"],"pop reg32 implicit esp");
         assert_eq!(classify(&[0x0f,0x28,0xc1],"sse").unwrap()["memory"],json!({"stack":false}));
         assert!(classify(&[0x0f,0x28,0x04,0x00],"sse").is_none());

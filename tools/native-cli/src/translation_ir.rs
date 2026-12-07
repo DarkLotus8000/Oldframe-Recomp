@@ -244,6 +244,7 @@ fn outside(tasks:&Tasks<'_>,mapped:&FileMappings<'_>,imports:&[u32],remill:&[Val
 pub struct Inputs<'a> {
     pub image:&'a [u8],
     pub index:&'a Value,
+    pub index_sha256:&'a str,
     pub cache:&'a Value,
     pub output:&'a Path,
     pub remill_manifest:&'a Path,
@@ -279,7 +280,7 @@ pub fn validate_output_scope(output:&Path,seeds:&[u64],limit:Option<usize>)->Res
 }
 
 pub fn generate(input:Inputs<'_>) -> Result<Value> {
-    let Inputs{image,index,cache,output,remill_manifest,donor_matches,winapi_manifest,seeds,limit,workers}=input;
+    let Inputs{image,index,index_sha256,cache,output,remill_manifest,donor_matches,winapi_manifest,seeds,limit,workers}=input;
     validate_output_scope(output,seeds,limit)?;
     let sha=digest(image);
     let translator=bulk_translation::translator_digest();
@@ -360,7 +361,7 @@ pub fn generate(input:Inputs<'_>) -> Result<Value> {
         ("winapi_bindings.json",&bindings,true),("blocked_blocks.json",&blocked,false),("outside_flowchart.json",&outside,false)
     ] {sidecar(&output.join(name),rows,optional)?;}
     let sum=|key:&str|shard_inputs.values().map(|row|number(row,key)).sum::<u64>();
-    let mut manifest=json!({"executable_sha256":sha,"translator_sha256":translator,"ir_generator_sha256":digest(include_bytes!("translation_ir.rs")),"seeds":seeds,"function_limit":limit,"planned_functions":plan.work.len(),
+    let mut manifest=json!({"executable_sha256":sha,"analysis_index_sha256":index_sha256,"translator_sha256":translator,"ir_generator_sha256":digest(include_bytes!("translation_ir.rs")),"seeds":seeds,"function_limit":limit,"planned_functions":plan.work.len(),
         "generated_functions":sum("functions"),"native_rendered_functions":sum("native_functions"),"generated_blocks":sum("blocks"),
         "generated_instruction_instances":sum("instructions"),"generated_unresolved_exit_blocks":sum("unresolved"),"generated_trap_blocks":sum("traps"),
         "remill_generated_unverified_blocks":remill_blocks.len(),"remaining_nonempty_blocked_ranges":blocked.iter().filter(|row|
@@ -380,6 +381,13 @@ pub fn validate_manifest(manifest:&Value,sha:&str)->Result<()>{
     if manifest["executable_sha256"]!=sha{return Err("IR manifest has missing or different executable identity; regenerate IR".into());}
     if manifest["translator_sha256"]!=bulk_translation::translator_digest()||manifest["ir_generator_sha256"]!=digest(include_bytes!("translation_ir.rs")){
         return Err("IR manifest has stale translator or generator identity; regenerate IR".into());
+    }
+    Ok(())
+}
+
+pub fn validate_index_identity(manifest:&Value,index:&Path)->Result<()>{
+    if manifest["analysis_index_sha256"]!=digest(&fs::read(index)?){
+        return Err("IR manifest belongs to a different analysis index; regenerate IR".into());
     }
     Ok(())
 }
