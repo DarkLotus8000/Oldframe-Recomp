@@ -31,6 +31,7 @@ enum EarlyCase{
     Cinit(u32),
     Preinitializers(u32),
     Atexit(u32),
+    Batch(u32),
 }
 
 impl EarlyCase{
@@ -47,6 +48,7 @@ impl EarlyCase{
             ("cinit_case",Self::Cinit),("preinitializer_case",Self::Preinitializers),("atexit_case",Self::Atexit)]{
             if arguments[key]==true{return Ok(case(get("stop")?));}
         }
+        if arguments["constructor_batch_case"]==true{return Ok(Self::Batch(get("stop")?));}
         if arguments.get("runtime_variant").is_some(){return Ok(Self::Runtime{stop:get("stop")?,variant:get("runtime_variant")?});}
         if arguments.get("variant").is_some(){
             let (stop,variant,previous)=(get("stop")?,get("variant")?,get("previous")?);
@@ -72,6 +74,26 @@ fn read_bytes(uc:&Engine<'_>,address:u32,size:usize)->Result<Vec<u8>>{
     let mut bytes=vec![0;size];
     uc.read(u64::from(address),&mut bytes)?;
     Ok(bytes)
+}
+
+fn c_string(uc:&Engine<'_>,address:u32,size:u32)->Result<Vec<u8>>{
+    let mut data=read_bytes(uc,address,size as usize)?;
+    if let Some(end)=data.iter().position(|&b|b==0){data.truncate(end);}
+    Ok(data)
+}
+
+fn read_wide_bytes(uc:&Engine<'_>,address:u32,count:u32)->Result<Vec<u8>>{
+    let mut data=Vec::new();
+    for offset in 0..count{
+        let unit=read_bytes(uc,address+offset*2,2)?;
+        if unit==[0,0]{break;}
+        data.extend(unit);
+    }
+    Ok(data)
+}
+
+fn decode_wide(bytes:&[u8])->Result<String>{
+    Ok(String::from_utf16(&bytes.chunks_exact(2).map(|p|u16::from_le_bytes([p[0],p[1]])).collect::<Vec<_>>())?)
 }
 
 fn hex_bytes(uc:&Engine<'_>,address:u32,size:usize)->Result<String>{
@@ -142,6 +164,9 @@ struct EarlyHook<'a,'b>{
     tls:BTreeMap<u32,u32>,
     tls_allocations:Vec<u32>,
     locks:Vec<u32>,
+    game_allocations:BTreeMap<u32,u32>,
+    dirty_before:Option<Vec<u8>>,
+    fail_game_allocate:bool,
 }
 
 impl EarlyHook<'_,'_>{
@@ -149,6 +174,7 @@ impl EarlyHook<'_,'_>{
         self.visited.insert(pc);
         let pc=u32::try_from(pc)?;
         let uc=self.uc;
+        if pc==0x401140&&self.stop!=pc&&self.dirty_before.is_some(){self.dirty_before=Some(read_bytes(uc,0,0x1400000)?);}
         if pc==self.stop{return uc.api.check(unsafe{(uc.api.stop)(uc.handle)});}
         if pc==0x41d560{self.calls.push(pc);return Ok(());}
         let Some((name,argc,cdecl))=self.imports.get(&pc)else{return Ok(());};
@@ -171,6 +197,47 @@ impl EarlyHook<'_,'_>{
             "GetCurrentThreadId"=>0x5678,
             "GetVersion"=>0x00060001,
             "GetTickCount"=>self.entropy^0x11223344^0x55667788^0x1234^0x5678^0x01020304^0x05060708,
+            "GetModuleFileNameW"=>{
+                let values=args(3)?;
+                require(values[0]==0x400000&&values[2]==260)?;
+                let path="D:\\Warframe 2012\\Warframe.exe";
+                let data:Vec<_>=path.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect();
+                uc.write(u64::from(values[1]),&data)?;
+                (data.len()/2-1) as u32
+            }
+            "GetFullPathNameW"|"GetLongPathNameW"=>{
+                let (source,capacity,output)=if name=="GetFullPathNameW"{
+                    require(arg(3)?==0)?;(arg(0)?,arg(1)?,arg(2)?)
+                }else{(arg(0)?,arg(2)?,arg(1)?)};
+                require(capacity==260)?;
+                let mut data=read_wide_bytes(uc,source,capacity)?;
+                let length=(data.len()/2) as u32;
+                data.extend([0,0]);uc.write(u64::from(output),&data)?;length
+            }
+            "QueryActCtxW"=>{
+                let a=args(7)?;
+                require(a[..4]==[0x80000010,0x128b000,0,1]&&a[5..]==[8,0])?;
+                write_word(uc,a[4],0x70003)?;write_word(uc,a[4]+4,0)?;1
+            }
+            "ActivateActCtx"=>{require(arg(0)?==0x70003)?;write_word(uc,arg(1)?,0x70004)?;1}
+            "FindActCtxSectionStringW"=>{require(args(4)?==[0,0,2,0x10abcc4])?;0}
+            "DeactivateActCtx"=>{require(args(2)?==[0,0x70004])?;1}
+            "InitCommonControlsEx"=>{
+                let ptr=arg(0)?;require(read_word(uc,ptr)?==8&&read_word(uc,ptr+4)?==0x6ff)?;1
+            }
+            "GetSystemInfo"=>{let ptr=arg(0)?;uc.write(u64::from(ptr),&[0;36])?;write_word(uc,ptr+20,4)?;0}
+            "CreateIoCompletionPort"=>{require(args(4)?==[u32::MAX,0,0,4])?;0x70001}
+            "CreateSemaphoreW"=>{require(args(4)?==[0,1,1,0x11d4180])?;0x70002}
+            "CreateMutexW"=>{
+                let a=args(3)?;require(a[0]==0&&a[1]==1&&a[2]!=0)?;
+                require(decode_wide(&read_wide_bytes(uc,a[2],0x105)?)?=="D:_Warframe 2012_")?;0x70005
+            }
+            "name_thread"=>{require(c_string(uc,arg(0)?,64)?==b"ServerFramework")?;0}
+            "OleInitialize"=>{require(arg(0)?==0)?;0}
+            "load_library_w"=>{
+                let library=decode_wide(&read_wide_bytes(uc,arg(0)?,260)?)?.to_ascii_lowercase();
+                require(matches!(library.as_str(),"kernel32.dll"|"riched20.dll"))?;0x90000
+            }
             "GetStartupInfoW"=>{
                 let ptr=arg(0)?;
                 let mut data=[0u8;68];
@@ -302,6 +369,149 @@ impl EarlyHook<'_,'_>{
                 uc.write(u64::from(result),&bytes)?;
                 self.heap_next=(result+size+15)&!15;result
             }
+            "concat_small_string"|"concat_two_strings"|"copy_small_string"|"inline_small_string"=>{
+                let (obj,mut data,terminator)=match name.as_str(){
+                    "concat_small_string"=>{
+                        let (obj,source,suffix)=(arg(0)?,arg(1)?,arg(2)?);
+                        let mut data=read_bytes(uc,read_word(uc,source)?,read_word(uc,source+4)? as usize)?;
+                        data.extend(c_string(uc,suffix,256)?);(obj,data,0)
+                    }
+                    "concat_two_strings"=>{
+                        let (obj,left,right)=(arg(0)?,arg(1)?,arg(2)?);
+                        let mut data=read_bytes(uc,read_word(uc,left)?,read_word(uc,left+4)? as usize)?;
+                        data.extend(read_bytes(uc,read_word(uc,right)?,read_word(uc,right+4)? as usize)?);(obj,data,0)
+                    }
+                    "copy_small_string"=>{
+                        let (obj,source)=(uc.get32(ECX)?,arg(0)?);
+                        let length=read_word(uc,source+4)?;
+                        let mut data=read_bytes(uc,read_word(uc,source)?,length as usize+1)?;
+                        let last=data.pop().ok_or("missing small string terminator")?;
+                        (obj,data,last)
+                    }
+                    _=>{
+                        let data=c_string(uc,arg(0)?,256)?;
+                        require(data.len()<256)?;
+                        (uc.get32(ECX)?,data,0)
+                    }
+                };
+                let length=data.len() as u32;
+                let destination=if length>15{let ptr=self.heap_next;self.heap_next=(ptr+length+1+15)&!15;ptr}else{obj+12};
+                write_word(uc,obj,destination)?;write_word(uc,obj+4,length)?;write_word(uc,obj+8,length.max(15))?;
+                data.push(terminator);uc.write(u64::from(destination),&data)?;obj
+            }
+            "reserve_small_string"=>{
+                let (obj,requested)=(uc.get32(ECX)?,arg(0)?);
+                let (current,length,capacity)=(read_word(uc,obj)?,read_word(uc,obj+4)?,read_word(uc,obj+8)?);
+                if requested>capacity{
+                    let destination=self.heap_next;
+                    uc.write(u64::from(destination),&read_bytes(uc,current,length as usize+1)?)?;
+                    write_word(uc,obj,destination)?;write_word(uc,obj+8,requested)?;
+                    self.heap_next=(destination+requested+1+15)&!15;
+                    self.game_allocations.insert(destination,requested+1);
+                }
+                obj
+            }
+            "game_free"=>{require(matches!(arg(0)?,0|0x128cad0|0x128cd2c))?;0}
+            "assertion_predicate"=>{require(arg(0)?==0x12940b4)?;0}
+            "game_allocate"=>{
+                let (descriptor,size,count)=(arg(0)?,arg(1)?,arg(2)?);
+                require(count==1&&size!=0&&match descriptor{
+                    0x128cad0=>size==28,0x128cd2c|0x128f238=>true,0x129a4c8=>size==8,
+                    0x129ea6c=>matches!(size,4|8|12|16|24|36|52|76|112),
+                    0x12a18a8|0x12a79f0=>size==0x30,0x1313c98=>size==0x38,
+                    0x12cacec=>matches!(size,8|44),
+                    0x12cdb7c|0x12e1930|0x12ea368|0x130f57c=>size==8,
+                    0x12cde28=>matches!(size,8|20|24|36),0x12d0b1c=>size==32,
+                    0x12f2278=>matches!(size,0x2c|0x30|0x48|0x130),_=>false,
+                })?;
+                if descriptor==0x129a4c8&&self.fail_game_allocate{0}else{
+                    let result=self.heap_next;
+                    uc.write(u64::from(result),&vec![0;size as usize])?;
+                    self.heap_next=(result+size+15)&!15;
+                    self.game_allocations.insert(result,size);result
+                }
+            }
+            "game_reallocate"=>{
+                let (descriptor,old,size,count)=(arg(0)?,arg(1)?,arg(2)?,arg(3)?);
+                require(descriptor==0x128cad0&&count==1&&size!=0)?;
+                let old_size=self.game_allocations.remove(&old).ok_or("unknown original allocation")?;
+                let result=self.heap_next;
+                let mut data=read_bytes(uc,old,old_size.min(size) as usize)?;
+                data.resize(size as usize,0);uc.write(u64::from(result),&data)?;
+                self.heap_next=(result+size+15)&!15;
+                self.game_allocations.insert(result,size);result
+            }
+            "copy_bounded"=>{
+                let (destination,capacity,source)=(arg(0)?,arg(1)?,arg(2)?);
+                if capacity==0{0}else{
+                    let mut data=c_string(uc,source,capacity)?;
+                    data.truncate(capacity as usize-1);let length=data.len() as u32;
+                    data.push(0);uc.write(u64::from(destination),&data)?;length
+                }
+            }
+            "lower_bound_empty"=>{
+                let (output,begin,end)=(arg(0)?,arg(1)?,arg(2)?);
+                let object_key=|obj:u32|->Result<(Vec<u8>,Vec<u8>)>{
+                    Ok((c_string(uc,read_word(uc,obj+4)?,256)?,c_string(uc,read_word(uc,obj+8)?,256)?))
+                };
+                let wanted=object_key(read_word(uc,arg(3)?)?)?;
+                let (mut low,mut high)=(0,end.checked_sub(begin).ok_or("invalid lower-bound range")?/4);
+                while low<high{
+                    let mid=low+(high-low)/2;
+                    if object_key(read_word(uc,begin+mid*4)?)?<wanted{low=mid+1;}else{high=mid;}
+                }
+                write_word(uc,output,begin+low*4)?;output
+            }
+            "vector_insert_ptr"|"vector_insert_u32"|"vector_insert_u8"=>{
+                let vector=uc.get32(ECX)?;
+                let (position,count,source)=(arg(0)?,arg(1)?,arg(2)?);
+                let (begin,end,capacity)=(read_word(uc,vector)?,read_word(uc,vector+4)?,read_word(uc,vector+8)?);
+                if name=="vector_insert_ptr"{
+                    require(vector==read_word(uc,0x131c580)?&&position>=begin&&position<=end&&(position-begin)%4==0&&count==1&&end+4<=capacity&&begin!=0)?;
+                    uc.write(u64::from(position+4),&read_bytes(uc,position,(end-position) as usize)?)?;
+                    write_word(uc,position,read_word(uc,source)?)?;write_word(uc,vector+4,end+4)?;0
+                }else if name=="vector_insert_u32"{
+                    require(vector==0x131b1f0&&position==end&&count==1&&end==capacity)?;
+                    let existing=if begin==0{0}else{(end-begin)/4};
+                    let result=self.heap_next;
+                    if existing!=0{uc.write(u64::from(result),&read_bytes(uc,begin,(existing*4) as usize)?)?;}
+                    let length=existing+1;
+                    let capacity=if existing>=2{length*2}else{length};
+                    write_word(uc,result+existing*4,read_word(uc,source)?)?;
+                    write_word(uc,vector,result)?;write_word(uc,vector+4,result+length*4)?;write_word(uc,vector+8,result+capacity*4)?;
+                    self.heap_next=(result+capacity*4+15)&!15;result
+                }else{
+                    require(matches!(vector,0x131c2ac|0x131c2c4)&&position==begin&&count==1&&begin==end&&end==capacity)?;
+                    let result=self.heap_next;
+                    uc.write(u64::from(result),&read_bytes(uc,source,1)?)?;
+                    write_word(uc,vector,result)?;write_word(uc,vector+4,result+1)?;write_word(uc,vector+8,result+1)?;
+                    self.heap_next=(result+1+15)&!15;result
+                }
+            }
+            "manager_register"=>{
+                let manager=uc.get32(ECX)?;
+                let (obj,name_ptr)=(arg(0)?,arg(1)?);
+                require(manager==read_word(uc,0x131ad88)?&&matches!(obj,0x131ad98|0x131ae20|0x131aec0|0x131af48)&&matches!(name_ptr,0x10b0a38|0x10b07d4))?;
+                let (mut item,cursor)=(read_word(uc,manager)?,read_word(uc,manager+4)?);
+                let mut existing=0;
+                while item<cursor{
+                    let node=read_word(uc,item)?;
+                    if read_word(uc,node+0x14)?==name_ptr{existing=node;break;}
+                    item+=4;
+                }
+                if existing!=0{write_word(uc,obj+0x10,existing)?;}else{
+                    let node=self.heap_next;
+                    uc.write(u64::from(node),&[0;0x20])?;
+                    write_word(uc,node+0x14,name_ptr)?;write_word(uc,node+0x1c,u32::MAX)?;
+                    let cursor=read_word(uc,manager+4)?;
+                    require(cursor!=0&&cursor+4<=read_word(uc,manager+8)?)?;
+                    write_word(uc,cursor,node)?;write_word(uc,manager+4,cursor+4)?;write_word(uc,obj+0x10,node)?;
+                    self.heap_next=(node+0x20+15)&!15;
+                }
+                0
+            }
+            "string_pool_init"=>0x131a960,
+            "intern_string"=>arg(0)?,
             "CloseHandle"=>1,
             "GetLastError"=>self.last_error,
             "SetLastError"=>{self.last_error=arg(0)?;0}
@@ -376,12 +586,12 @@ impl Unicorn{
         let mut start=STARTUP_ENTRY;
         let mut stop=match case{
             EarlyCase::Frame{stop,..}|EarlyCase::Runtime{stop,..}|EarlyCase::Environment{stop,..}|
-            EarlyCase::Argv(stop)|EarlyCase::Envp(stop)|EarlyCase::Cinit(stop)|EarlyCase::Preinitializers(stop)|EarlyCase::Atexit(stop)=>stop,
+            EarlyCase::Argv(stop)|EarlyCase::Envp(stop)|EarlyCase::Cinit(stop)|EarlyCase::Preinitializers(stop)|EarlyCase::Atexit(stop)|EarlyCase::Batch(stop)=>stop,
             _=>COOKIE_STOP,
         };
         let runtime_variant=match case{
             EarlyCase::Runtime{variant,..}=>Some(variant),
-            EarlyCase::Environment{..}|EarlyCase::Argv(_)|EarlyCase::Envp(_)|EarlyCase::Cinit(_)|EarlyCase::Preinitializers(_)|EarlyCase::Atexit(_)=>Some(34),
+            EarlyCase::Environment{..}|EarlyCase::Argv(_)|EarlyCase::Envp(_)|EarlyCase::Cinit(_)|EarlyCase::Preinitializers(_)|EarlyCase::Atexit(_)|EarlyCase::Batch(_)=>Some(34),
             _=>None,
         };
         let environment_variant=match case{EarlyCase::Environment{variant,..}=>Some(variant),_=>None};
@@ -428,8 +638,12 @@ impl Unicorn{
             }
         }
         imports.insert(0xf25852,("initialize_ctype".into(),0,false));
+        if matches!(case,EarlyCase::Batch(_)){
+            write_word(&uc,0x1317f10,1)?;write_word(&uc,0x1317f18,42)?;
+        }
+        let dirty_before=if arguments["dirty_memory"]==true{Some(read_bytes(&uc,0,0x1400000)?)}else{None};
         let mut state=EarlyHook{uc:&uc,stop,entropy,imports,visited:BTreeSet::new(),calls:vec![],failure:None,
-            heap_next:0x80000,attempts:0,allocation_failures,last_error:0,runtime_variant,environment_variant,tls:BTreeMap::new(),tls_allocations:vec![],locks:vec![]};
+            heap_next:0x80000,attempts:0,allocation_failures,last_error:0,runtime_variant,environment_variant,tls:BTreeMap::new(),tls_allocations:vec![],locks:vec![],game_allocations:BTreeMap::new(),dirty_before,fail_game_allocate:false};
         let mut hook=0;
         self.check(unsafe{(self.hook)(uc.handle,&mut hook,4,early_callback as *const () as *mut c_void,
             (&mut state as *mut EarlyHook<'_,'_>).cast(),1,0)})?;
@@ -483,6 +697,49 @@ impl Unicorn{
                 let data=hex_bytes(&uc,fields[1],fields[0].checked_mul(4).ok_or("preinitializer size overflow")? as usize)?;
                 json!([stack,uc.get32(EBP)?,uc.get32(EAX)?,state.heap_next,fields,data,state.calls])
             }
+            EarlyCase::Batch(_)=>{
+                let (begin,end)=(read_word(&uc,0x1359da8)?^0xa5a55a5a,read_word(&uc,0x1359da4)?^0xa5a55a5a);
+                let callbacks=hex_bytes(&uc,begin,end.checked_sub(begin).ok_or("invalid callback range")? as usize)?;
+                let dirty=if let Some(before)=&state.dirty_before{
+                    let detailed=std::env::var("OLDFRAME_VERIFY_DIRTY_PAGE").ok().filter(|v|!v.is_empty())
+                        .map(|v|usize::from_str_radix(v.trim_start_matches("0x").trim_start_matches("0X"),16)).transpose()?;
+                    crate::dirty_pages::dirty_page_hashes(before,&read_bytes(&uc,0,0x1400000)?,stack as usize,0x1000,detailed)
+                }else{"-".into()};
+                let eax=uc.get32(EAX)?;
+                let mut values=vec![json!(stack),json!(uc.get32(EBP)?),json!(eax),json!(state.heap_next),
+                    json!(hex_bytes(&uc,0x1327000,0x1000)?),json!(hex_bytes(&uc,0x80000,(state.heap_next-0x80000) as usize)?),
+                    json!(callbacks),json!(dirty),json!(state.calls)];
+                if let Some(globals)=arguments["checkpoint_globals"].as_array().filter(|v|!v.is_empty()){
+                    let words=globals.iter().map(|v|read_word(&uc,u32::try_from(v.as_u64().ok_or("invalid global address")?)?)).collect::<Result<Vec<_>>>()?;
+                    values.push(json!(words));
+                }
+                if let Some(size)=arguments["checkpoint_eax_size"].as_u64().filter(|&v|v!=0){
+                    values.push(json!(hex_bytes(&uc,eax,size as usize)?));
+                }
+                for key in ["checkpoint_stack_ranges","checkpoint_pointer_ranges"]{
+                    if let Some(ranges)=arguments[key].as_array().filter(|v|!v.is_empty()){
+                        let mut data=Vec::new();
+                        for range in ranges{
+                            let offset=u32::try_from(range[0].as_u64().ok_or("invalid stack offset")?)?;
+                            let size=usize::try_from(range[1].as_u64().ok_or("invalid range size")?)?;
+                            let address=stack.checked_add(offset).ok_or("stack offset overflow")?;
+                            if key=="checkpoint_pointer_ranges"{
+                                let pointer=read_word(&uc,address)?;
+                                data.push(json!([pointer,hex_bytes(&uc,pointer,size)?]));
+                            }else{data.push(json!(hex_bytes(&uc,address,size)?));}
+                        }
+                        values.push(json!(data));
+                    }
+                }
+                if let Some(registers)=arguments["checkpoint_registers"].as_array().filter(|v|!v.is_empty()){
+                    let mut data=Vec::new();
+                    for reg in registers{
+                        data.push(uc.get32(match reg.as_str(){Some("ecx")=>ECX,Some("esi")=>29,_=>return Err("unknown checkpoint register".into())})?);
+                    }
+                    values.push(json!(data));
+                }
+                json!(values)
+            }
             EarlyCase::Atexit(_)=>{
                 let encoded_begin=read_word(&uc,0x1359da8)?;
                 let encoded_end=read_word(&uc,0x1359da4)?;
@@ -514,7 +771,7 @@ mod early_tests{
             uc.set(ESP,&0x1800u32).unwrap();
             let name=if fail{"unknown_fixture"}else{"GetCurrentProcessId"};
             let mut state=EarlyHook{uc:&uc,stop:0x1006,entropy:0,imports:BTreeMap::from([(0x1010,(name.into(),0,false))]),
-                visited:BTreeSet::new(),calls:vec![],failure:None,heap_next:0x80000,attempts:0,allocation_failures:0,last_error:0,runtime_variant:None,environment_variant:None,tls:BTreeMap::new(),tls_allocations:vec![],locks:vec![]};
+                visited:BTreeSet::new(),calls:vec![],failure:None,heap_next:0x80000,attempts:0,allocation_failures:0,last_error:0,runtime_variant:None,environment_variant:None,tls:BTreeMap::new(),tls_allocations:vec![],locks:vec![],game_allocations:BTreeMap::new(),dirty_before:None,fail_game_allocate:false};
             let mut hook=0;
             api.check(unsafe{(api.hook)(uc.handle,&mut hook,4,early_callback as *const () as *mut c_void,
                 (&mut state as *mut EarlyHook<'_,'_>).cast(),1,0)}).unwrap();
