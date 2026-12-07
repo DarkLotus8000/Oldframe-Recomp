@@ -24,6 +24,13 @@ enum EarlyCase{
     Frame{stop:u32,variant:u32,previous:u32},
     Allocator(usize),
     Locale,
+    Runtime{stop:u32,variant:u32},
+    Environment{stop:u32,variant:u32},
+    Argv(u32),
+    Envp(u32),
+    Cinit(u32),
+    Preinitializers(u32),
+    Atexit(u32),
 }
 
 impl EarlyCase{
@@ -35,6 +42,12 @@ impl EarlyCase{
         if arguments.get("allocator_variant").is_some(){
             return Ok(Self::Allocator(get("allocator_variant")? as usize));
         }
+        if arguments.get("environment_variant").is_some(){return Ok(Self::Environment{stop:get("stop")?,variant:get("environment_variant")?});}
+        for (key,case) in [("argv_case",Self::Argv as fn(u32)->Self),("envp_case",Self::Envp),
+            ("cinit_case",Self::Cinit),("preinitializer_case",Self::Preinitializers),("atexit_case",Self::Atexit)]{
+            if arguments[key]==true{return Ok(case(get("stop")?));}
+        }
+        if arguments.get("runtime_variant").is_some(){return Ok(Self::Runtime{stop:get("stop")?,variant:get("runtime_variant")?});}
         if arguments.get("variant").is_some(){
             let (stop,variant,previous)=(get("stop")?,get("variant")?,get("previous")?);
             if !matches!(stop,0xf17be5|0xf17c4d)||variant>5{return Err("invalid frame case".into());}
@@ -124,6 +137,11 @@ struct EarlyHook<'a,'b>{
     attempts:u32,
     allocation_failures:u32,
     last_error:u32,
+    runtime_variant:Option<u32>,
+    environment_variant:Option<u32>,
+    tls:BTreeMap<u32,u32>,
+    tls_allocations:Vec<u32>,
+    locks:Vec<u32>,
 }
 
 impl EarlyHook<'_,'_>{
@@ -137,6 +155,12 @@ impl EarlyHook<'_,'_>{
         self.calls.push(pc);
         let sp=uc.get32(ESP)?;
         let arg=|n:u32|read_word(uc,sp+4+n*4);
+        let args=|count:u32|->Result<Vec<u32>>{(0..count).map(arg).collect()};
+        let require=|condition:bool|->Result<()>{
+            if condition{Ok(())}else{Err(format!("unexpected original {name} arguments").into())}
+        };
+        let runtime=self.runtime_variant;
+        let environment=self.environment_variant;
         let result=match name.as_str(){
             "GetSystemTimeAsFileTime"|"QueryPerformanceCounter"=>{
                 let value=if name=="GetSystemTimeAsFileTime"{0x1122334455667788u64}else{0x0102030405060708};
@@ -147,6 +171,138 @@ impl EarlyHook<'_,'_>{
             "GetCurrentThreadId"=>0x5678,
             "GetVersion"=>0x00060001,
             "GetTickCount"=>self.entropy^0x11223344^0x55667788^0x1234^0x5678^0x01020304^0x05060708,
+            "GetStartupInfoW"=>{
+                let ptr=arg(0)?;
+                let mut data=[0u8;68];
+                data[..4].copy_from_slice(&68u32.to_le_bytes());
+                if matches!(runtime,Some(28|33)){data[50]=1;}
+                if runtime==Some(33){data[52..56].copy_from_slice(&0x18000u32.to_le_bytes());}
+                uc.write(u64::from(ptr),&data)?;
+                0
+            }
+            "HeapSetInformation"=>{require(args(4)?==[0,1,0,0])?;1}
+            "HeapCreate"=>{require(args(3)?==[0,0x1000,0])?;if runtime==Some(0){0}else{0x60000}}
+            "GetModuleHandleW"|"LoadLibraryW"=>{
+                let bytes=read_bytes(uc,arg(0)?,26)?;
+                let units:Vec<_>=bytes.chunks_exact(2).map(|p|u16::from_le_bytes([p[0],p[1]])).collect();
+                let actual=String::from_utf16(&units)?.to_ascii_lowercase();
+                if name=="GetModuleHandleW"{
+                    require(actual=="kernel32.dll\0")?;
+                    if runtime==Some(1){0}else{0x70000000}
+                }else{require(actual=="comctl32.dll\0")?;0x70010000}
+            }
+            "GetProcAddress"=>{
+                let data=read_bytes(uc,arg(1)?,32)?;
+                let end=data.iter().position(|&b|b==0).unwrap_or(data.len());
+                let index=["FlsAlloc","FlsGetValue","FlsSetValue","FlsFree","GetFinalPathNameByHandleW",
+                    "QueryActCtxW","ActivateActCtx","FindActCtxSectionStringW","DeactivateActCtx","InitCommonControlsEx"]
+                    .iter().position(|&n|n.as_bytes()==&data[..end]).ok_or("unexpected original procedure name")?;
+                require(arg(0)?==if index==4{0x90000}else if index==9{0x70010000}else{0x70000000})?;
+                let variant=runtime.ok_or("GetProcAddress requires a runtime variant")?;
+                let mask=if variant>=8{if matches!(variant,9|16|18|22|27){0}else{15}}
+                    else if variant<3{15}else if variant==3{0}else{15^(1<<(variant-4))};
+                if index>=4||mask&(1<<index)!=0{0x50000+index as u32*16}else{0}
+            }
+            "TlsAlloc"=>{
+                let value=if self.tls_allocations.is_empty(){if runtime==Some(10){u32::MAX}else{7}}
+                    else if runtime==Some(18){u32::MAX}else{8};
+                self.tls_allocations.push(value);value
+            }
+            "TlsGetValue"|"FlsGetValue"=>{
+                let slot=arg(0)?;
+                require(if name=="TlsGetValue"{matches!(slot,7|8)}else{slot==9})?;
+                self.last_error=0;
+                self.tls.get(&slot).copied().unwrap_or(0)
+            }
+            "TlsSetValue"|"FlsSetValue"=>{
+                let slot=arg(0)?;
+                require(if name=="TlsSetValue"{matches!(slot,7|8)}else{slot==9})?;
+                let result=u32::from(runtime!=Some(if slot==7{11}else{23}));
+                if result!=0{self.tls.insert(slot,arg(1)?);}
+                result
+            }
+            "FlsAlloc"=>{require(arg(0)?==0xf22d03)?;if runtime==Some(17){u32::MAX}else{9}}
+            "InitializeCriticalSectionAndSpinCount"=>{
+                let ptr=arg(0)?;
+                require(arg(1)?==4000)?;
+                self.locks.push(ptr);
+                let fail=match runtime{Some(13)=>1,Some(14)=>7,Some(32)=>15,_=>usize::MAX};
+                if self.locks.len()==fail{0}else{
+                    let data:Vec<_>=[0u32,u32::MAX,0,0,0,4000].into_iter().flat_map(u32::to_le_bytes).collect();
+                    uc.write(u64::from(ptr),&data)?;1
+                }
+            }
+            "EnterCriticalSection"|"LeaveCriticalSection"=>{
+                let ptr=arg(0)?;
+                require(self.locks.contains(&ptr))?;
+                let delta=if name=="EnterCriticalSection"{1}else{u32::MAX};
+                require(delta==1||read_word(uc,ptr+8)?!=0)?;
+                for offset in [4,8]{write_word(uc,ptr+offset,read_word(uc,ptr+offset)?.wrapping_add(delta))?;}
+                write_word(uc,ptr+12,if read_word(uc,ptr+8)?!=0{0x5678}else{0})?;
+                0
+            }
+            "GetStdHandle"=>{
+                let selector=arg(0)?;
+                let index=[0xfffffff6,0xfffffff5,0xfffffff4].iter().position(|&v|v==selector).ok_or("unexpected standard handle")?;
+                match runtime{Some(29)=>0,Some(30)=>u32::MAX,_=>0x90000+index as u32*4}
+            }
+            "GetFileType"=>{
+                let handle=arg(0)?;
+                let index=[0x90000,0x90004,0x90008].iter().position(|&v|v==handle).ok_or("unexpected file handle")?;
+                if runtime==Some(31){0}else{[2,3,1][index]}
+            }
+            "SetHandleCount"=>{require(arg(0)?==32)?;32}
+            "GetCommandLineA"=>0x18000,
+            "GetEnvironmentStringsW"=>if environment==Some(1){0}else{0x18100},
+            "WideCharToMultiByte"=>{
+                let values=args(8)?;
+                require(values[..4]==[0,0,0x18100,13]&&values[6..]==[0,0])?;
+                let converted=b"A=B\0LANG=ru\0\0";
+                if environment==Some(2){0}else{
+                    if values[4]!=0{uc.write(u64::from(values[4]),converted)?;}
+                    converted.len() as u32
+                }
+            }
+            "FreeEnvironmentStringsW"=>{require(arg(0)?==0x18100)?;1}
+            "GetModuleFileNameA"=>{
+                require(args(3)?==[0,0x1358b60,0x104])?;
+                uc.write(0x1358b60,b"Warframe.exe\0")?;12
+            }
+            "isleadbyte"=>0,
+            "strlen"|"strchr"|"strrchr"=>{
+                let ptr=arg(0)?;
+                let data=read_bytes(uc,ptr,0x1000)?;
+                let end=data.iter().position(|&b|b==0).ok_or("unterminated original string")?;
+                if name=="strlen"{end as u32}else{
+                    let needle=arg(1)? as u8;
+                    let offset=if name=="strchr"{data[..=end].iter().position(|&b|b==needle)}
+                        else{data[..end].iter().rposition(|&b|b==needle)};
+                    offset.map_or(0,|n|ptr+n as u32)
+                }
+            }
+            "toupper"=>u32::from((arg(0)? as u8).to_ascii_uppercase()),
+            "tolower"=>u32::from((arg(0)? as u8).to_ascii_lowercase()),
+            "copy_s"=>{
+                let data=read_bytes(uc,arg(2)?,arg(1)? as usize)?;
+                let end=data.iter().position(|&b|b==0).ok_or("unterminated original copy_s")?;
+                uc.write(u64::from(arg(0)?),&data[..=end])?;0
+            }
+            "is_nonwritable_image_pointer"=>{require(arg(0)?==0x1210d58)?;1}
+            "raw_dll_main"=>{require(arg(0)?==1)?;0}
+            "IsProcessorFeaturePresent"=>{require(arg(0)?==10)?;1}
+            "SetUnhandledExceptionFilter"=>{require(matches!(arg(0)?,0xf222e1|0x420870))?;0}
+            "timeGetDevCaps"=>{require(arg(1)?==8)?;write_word(uc,arg(0)?,1)?;write_word(uc,arg(0)?+4,1)?;0}
+            "timeBeginPeriod"=>{require(arg(0)?==1)?;0}
+            "allocation_size"=>{require(arg(0)?!=0)?;128}
+            "reallocate"=>{
+                let (old,size)=(arg(0)?,arg(1)?);
+                require(size==256)?;
+                let result=self.heap_next;
+                let mut bytes=read_bytes(uc,old,128)?;bytes.resize(size as usize,0);
+                uc.write(u64::from(result),&bytes)?;
+                self.heap_next=(result+size+15)&!15;result
+            }
+            "CloseHandle"=>1,
             "GetLastError"=>self.last_error,
             "SetLastError"=>{self.last_error=arg(0)?;0}
             "security_cookie_check"=>{
@@ -159,7 +315,7 @@ impl EarlyHook<'_,'_>{
                 let (heap,flags,size)=(arg(0)?,arg(1)?,arg(2)?);
                 if heap!=0x60000||!matches!(flags,0|8){return Err("unexpected original HeapAlloc arguments".into());}
                 self.attempts+=1;
-                if self.attempts<=self.allocation_failures{0}else{
+                if self.attempts<=self.allocation_failures||(runtime==Some(25)&&self.attempts==2){0}else{
                     let result=self.heap_next;
                     let end=result.checked_add(size).filter(|&v|v<=0x100000).ok_or("original heap arena exhausted")?;
                     if flags&8!=0{uc.write(u64::from(result),&vec![0;size as usize])?;}
@@ -218,8 +374,18 @@ impl Unicorn{
         let uc=self.engine()?;
         initialize_reference(&uc,image,layout,initial,variant,previous)?;
         let mut start=STARTUP_ENTRY;
-        let mut stop=match case{EarlyCase::Frame{stop,..}=>stop,_=>COOKIE_STOP};
-        let mut allocation_failures=0;
+        let mut stop=match case{
+            EarlyCase::Frame{stop,..}|EarlyCase::Runtime{stop,..}|EarlyCase::Environment{stop,..}|
+            EarlyCase::Argv(stop)|EarlyCase::Envp(stop)|EarlyCase::Cinit(stop)|EarlyCase::Preinitializers(stop)|EarlyCase::Atexit(stop)=>stop,
+            _=>COOKIE_STOP,
+        };
+        let runtime_variant=match case{
+            EarlyCase::Runtime{variant,..}=>Some(variant),
+            EarlyCase::Environment{..}|EarlyCase::Argv(_)|EarlyCase::Envp(_)|EarlyCase::Cinit(_)|EarlyCase::Preinitializers(_)|EarlyCase::Atexit(_)=>Some(34),
+            _=>None,
+        };
+        let environment_variant=match case{EarlyCase::Environment{variant,..}=>Some(variant),_=>None};
+        let mut allocation_failures=u32::from(runtime_variant==Some(20));
         if let EarlyCase::Allocator(index)=case{
             let &(entry,count,size,failures,retry,handler,end)=
                 [(0xf3038d,0,123,0,0,0,0),(0xf3038d,1,32,1,0,0,0),
@@ -263,7 +429,7 @@ impl Unicorn{
         }
         imports.insert(0xf25852,("initialize_ctype".into(),0,false));
         let mut state=EarlyHook{uc:&uc,stop,entropy,imports,visited:BTreeSet::new(),calls:vec![],failure:None,
-            heap_next:0x80000,attempts:0,allocation_failures,last_error:0};
+            heap_next:0x80000,attempts:0,allocation_failures,last_error:0,runtime_variant,environment_variant,tls:BTreeMap::new(),tls_allocations:vec![],locks:vec![]};
         let mut hook=0;
         self.check(unsafe{(self.hook)(uc.handle,&mut hook,4,early_callback as *const () as *mut c_void,
             (&mut state as *mut EarlyHook<'_,'_>).cast(),1,0)})?;
@@ -279,6 +445,51 @@ impl Unicorn{
             EarlyCase::Frame{..}=>json!([stack,uc.get32(EBP)?,read_word(&uc,0x10000)?,hex_bytes(&uc,0x1ff70,0x90)?,state.calls]),
             EarlyCase::Allocator(_)=>json!([uc.get32(EAX)?,stack,read_word(&uc,0x18000)?,state.heap_next,state.attempts,hex_bytes(&uc,0x80000,0x400)?,state.calls]),
             EarlyCase::Locale=>json!([uc.get32(EAX)?,stack,hex_bytes(&uc,0x70000,0x1000)?,state.calls]),
+            EarlyCase::Runtime{..}=>{
+                let mut values=vec![uc.get32(EAX)?];
+                for addr in [0x1358c78,0x1358c68,0x1358c6c,0x1358c70,0x1358c74,0x1310ef4]{values.push(read_word(&uc,addr)?);}
+                values.push(state.tls.get(&7).copied().unwrap_or(0));
+                for addr in [0x1358d7c,0x1358048,0x1358c7c,0x1358d90,0x1358d68,0x1358d6c,0x1358d70,0x1358d74,0x1358d8c]{values.push(read_word(&uc,addr)?);}
+                values.extend([read_word(&uc,0x1310ef0)?,state.heap_next,state.attempts,
+                    state.tls.get(&8).or_else(||state.tls.get(&9)).copied().unwrap_or(0),
+                    read_word(&uc,0x10000)?,read_word(&uc,0x1359ca0)?,read_word(&uc,0x1359c88)?]);
+                let locks=hex_bytes(&uc,0x1310d90,36*8)?+&hex_bytes(&uc,0x13580b8,36*24)?;
+                let thread=hex_bytes(&uc,0x80000,0x214)?+&hex_bytes(&uc,0x1310f30,0x770)?;
+                json!([stack,uc.get32(EBP)?,values,state.calls,locks,thread,hex_bytes(&uc,0x80220,0x800)?])
+            }
+            EarlyCase::Environment{..}=>{
+                let environment=read_word(&uc,0x1358030)?;
+                let data=if environment==0{String::new()}else{hex_bytes(&uc,environment,13)?};
+                json!([stack,uc.get32(EBP)?,uc.get32(EAX)?,read_word(&uc,0x1359db8)?,environment,state.heap_next,data,state.calls])
+            }
+            EarlyCase::Argv(_)|EarlyCase::Envp(_)=>{
+                let argv=matches!(case,EarlyCase::Argv(_));
+                let ptr=read_word(&uc,if argv{0x1358070}else{0x1358078})?;
+                let argc=read_word(&uc,0x135806c)?;
+                let count=if argv{argc.checked_add(1).ok_or("argc overflow")?}else{3};
+                if count>0x10000{return Err("invalid argument pointer count".into());}
+                let pointers=(0..count).map(|i|read_word(&uc,ptr+i*4)).collect::<Result<Vec<_>>>()?;
+                let data=hex_bytes(&uc,ptr,state.heap_next.checked_sub(ptr).ok_or("invalid argument memory range")? as usize)?;
+                if argv{json!([stack,uc.get32(EBP)?,uc.get32(EAX)?,argc,ptr,state.heap_next,pointers,data,state.calls])}
+                else{json!([stack,uc.get32(EBP)?,uc.get32(EAX)?,ptr,read_word(&uc,0x1359da0)?,state.heap_next,pointers,data,state.calls])}
+            }
+            EarlyCase::Cinit(_)=>{
+                let pointers=(0..10).map(|i|read_word(&uc,0x1310ef8+i*4)).collect::<Result<Vec<_>>>()?;
+                json!([stack,uc.get32(EBP)?,uc.get32(EAX)?,pointers,state.calls])
+            }
+            EarlyCase::Preinitializers(_)=>{
+                let fields=[0x135ade0,0x1359dc0,0x1359da8,0x1359da4,0x1358040,0x1358044,0x1359c84,0x1359c7c,0x1359dac]
+                    .into_iter().map(|addr|read_word(&uc,addr)).collect::<Result<Vec<_>>>()?;
+                let data=hex_bytes(&uc,fields[1],fields[0].checked_mul(4).ok_or("preinitializer size overflow")? as usize)?;
+                json!([stack,uc.get32(EBP)?,uc.get32(EAX)?,state.heap_next,fields,data,state.calls])
+            }
+            EarlyCase::Atexit(_)=>{
+                let encoded_begin=read_word(&uc,0x1359da8)?;
+                let encoded_end=read_word(&uc,0x1359da4)?;
+                let (begin,end)=(encoded_begin^0xa5a55a5a,encoded_end^0xa5a55a5a);
+                let data=hex_bytes(&uc,begin,end.checked_sub(begin).ok_or("invalid callback range")? as usize)?;
+                json!([stack,uc.get32(EBP)?,uc.get32(EAX)?,begin,end,encoded_begin,encoded_end,data,state.calls])
+            }
         };
         // The callback has been removed before releasing its context.
         let visited=std::mem::take(&mut state.visited);
@@ -303,7 +514,7 @@ mod early_tests{
             uc.set(ESP,&0x1800u32).unwrap();
             let name=if fail{"unknown_fixture"}else{"GetCurrentProcessId"};
             let mut state=EarlyHook{uc:&uc,stop:0x1006,entropy:0,imports:BTreeMap::from([(0x1010,(name.into(),0,false))]),
-                visited:BTreeSet::new(),calls:vec![],failure:None,heap_next:0x80000,attempts:0,allocation_failures:0,last_error:0};
+                visited:BTreeSet::new(),calls:vec![],failure:None,heap_next:0x80000,attempts:0,allocation_failures:0,last_error:0,runtime_variant:None,environment_variant:None,tls:BTreeMap::new(),tls_allocations:vec![],locks:vec![]};
             let mut hook=0;
             api.check(unsafe{(api.hook)(uc.handle,&mut hook,4,early_callback as *const () as *mut c_void,
                 (&mut state as *mut EarlyHook<'_,'_>).cast(),1,0)}).unwrap();

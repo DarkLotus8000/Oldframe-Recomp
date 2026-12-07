@@ -75,7 +75,9 @@ fn aggregate(rows:Vec<Row>,lines:&[String],plans:&[Option<Plan>])->Result<Aggreg
 }
 
 fn early_label(label:&str)->bool{
-    matches!(label,"STARTUP_COOKIE_READY"|"STARTUP_FRAME_READY"|"STARTUP_ALLOCATOR_READY"|"STARTUP_LOCALE_READY")
+    matches!(label,"STARTUP_COOKIE_READY"|"STARTUP_FRAME_READY"|"STARTUP_ALLOCATOR_READY"|"STARTUP_LOCALE_READY"|
+        "STARTUP_RUNTIME_READY"|"STARTUP_ENVIRONMENT_READY"|"STARTUP_ARGV_READY"|"STARTUP_ENVP_READY"|
+        "STARTUP_CINIT_POINTERS_READY"|"STARTUP_PREINITIALIZERS_READY"|"STARTUP_ATEXIT_READY")
 }
 
 fn reference_budget()->Result<usize>{
@@ -171,7 +173,8 @@ pub fn verify(options:Options)->Result<()>{
             let budget=reference_budget()?;
             for row in &mut rows{
                 if let Some(plan)=plans.get(row.index).and_then(Option::as_ref).filter(|p|early_label(&p.label)){
-                    let (expected,visited)=api.early_reference(&image,&layout,&plan.arguments,budget)?;
+                    let (expected,visited)=api.early_reference(&image,&layout,&plan.arguments,budget)
+                        .map_err(|error|format!("{}: {error}",lines[row.index]))?;
                     if row.expected.as_ref()!=Some(&expected){return Err(format!("native/Python reference evidence mismatch: {}",lines[row.index]).into());}
                     if row.visited!=visited{
                         return Err(format!("native/Python reference coverage mismatch: {} ({} versus {} addresses)",lines[row.index],visited.len(),row.visited.len()).into());
