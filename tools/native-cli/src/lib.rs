@@ -49,6 +49,15 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{fs, path::Path};
 
+/// Hold an OS-backed exclusive lock for the lifetime of an artifact writer.
+pub fn lock_output(directory:&Path)->Result<fs::File,Box<dyn std::error::Error>>{
+    fs::create_dir_all(directory)?;
+    let path=directory.join(".writer.lock");
+    let file=fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&path)?;
+    file.try_lock().map_err(|error|format!("cannot lock {}: {error}",path.display()))?;
+    Ok(file)
+}
+
 pub fn load_inputs(installation: &Path, index_path: &Path) -> Result<(Vec<u8>, coverage::Index), Box<dyn std::error::Error>> {
     let image = fs::read(installation.join("Warframe.exe"))?;
     let digest = format!("{:x}", Sha256::digest(&image));

@@ -51,6 +51,7 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
     eprintln!("Remill: checking installed toolchain and semantic cache");
     let tool=remill_frontier::toolchain_digest(&remill)?;
     let key=remill_frontier::selection_key(&index_bytes,&cache_bytes,&coverage,&image,&tool,limit);
+    let _writer=oldframe_tools::lock_output(&output)?;
     let manifest=manifest.unwrap_or_else(|| output.join("manifest.json"));
     let previous:Value=fs::read(&manifest).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     let reused=!retry_failed&&remill_frontier::reusable(&previous,&key,&output);

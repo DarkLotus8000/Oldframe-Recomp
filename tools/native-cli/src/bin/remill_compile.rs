@@ -32,6 +32,7 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
     let opt = audit["summary"]["llvm_opt"].as_str().map(Path::new);
     let llc = llc.or_else(|| remill_compile::find_tool("llc",opt)).filter(|p| p.is_file()).ok_or("LLVM llc not found")?;
     let nm = nm.or_else(|| remill_compile::find_tool("llvm-nm",opt)).filter(|p| p.is_file()).ok_or("llvm-nm not found")?;
+    let _writer=oldframe_tools::lock_output(&output)?;
     let path = output.join("manifest.json");
     let previous: Value = fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     let cached = previous["objects"].as_object().cloned().unwrap_or_default();

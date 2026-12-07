@@ -38,10 +38,10 @@ fn checkpoints(executable:&Path)->Result<()>{
 }
 
 fn blocker(path:&Path)->Result<(u64,String)>{
-    discovery_frontier::probe_production(Path::new("target/debug/oldframe-game.exe"),path)?;
-    let log=fs::read_to_string(path)?;
-    let (pc,kind)=discovery_frontier::production_blocker(&log).ok_or("no recognized production blocker")?;
-    Ok((pc,kind.to_owned()))
+    match discovery_frontier::production_outcome(Path::new("target/debug/oldframe-game.exe"),path)?{
+        discovery_frontier::ProductionOutcome::Blocked{address,kind}=>Ok((address,kind)),
+        other=>Err(format!("production outcome {other:?}; no new recognized blocker (see {})",path.display()).into()),
+    }
 }
 
 fn persist(path:&Path,manifest:&Value)->Result<()>{
@@ -83,7 +83,7 @@ fn run()->Result<()>{
     let ir=Path::new("target/translation-ir");
     oldframe_tools::ir_probe::checked_manifest(&image,ir,Path::new("target/ida-analysis.json"))?;
     let directory=PathBuf::from("target/production-iteration");
-    fs::create_dir_all(&directory)?;
+    let _writer=oldframe_tools::lock_output(&directory)?;
     let accepted_path=directory.join("accepted.json");
     let trial_path=directory.join("trial.json");
     let backup=accepted_path.with_extension("previous.json");
@@ -99,7 +99,24 @@ fn run()->Result<()>{
     checkpoints(&executable)?;
     let(mut pc,mut kind)=blocker(&directory.join("baseline.log"))?;
     let mut seen=BTreeSet::new();
-    let mut history=Vec::new();
+    let history_path=directory.join("history.json");
+    let history_identity=admission::proof_identity(&image,&index);
+    let mut history:Vec<Value>=if history_path.exists(){
+        let saved=read(&history_path)?;
+        if saved["identity"]==history_identity &&
+            saved["sha256"]==admission::digest(&serde_json::to_vec(&saved["rows"])?){
+            serde_json::from_value(saved["rows"].clone())?
+        }else{
+            // Preserve incompatible history for investigation, never reuse it as proof.
+            let archive=directory.join(format!("history-{}.json",admission::digest(&fs::read(&history_path)?)));
+            fs::copy(&history_path,archive)?;
+            Vec::new()
+        }
+    }else{Vec::new()};
+    let save_history=|rows:&[Value]|->Result<()>{
+        write_report(&history_path,&json!({"identity":history_identity,"rows":rows,
+            "sha256":admission::digest(&serde_json::to_vec(rows)?)}))
+    };
     let unicorn=oldframe_tools::unicorn_location::resolve(None)?;
     for step in 1..=steps{
         println!("Production iteration {step}/{steps}: {pc:#x} ({kind})");
@@ -136,16 +153,16 @@ fn run()->Result<()>{
                     return Err(error);
                 }
                 accepted=candidate;
-                history.push(json!({"step":step,"address":format!("{pc:#x}"),"status":"experimental_admitted",
+                history.push(json!({"sequence":history.len()+1,"step":step,"address":format!("{pc:#x}"),"status":"experimental_admitted",
                     "next":format!("{next:#x}"),"next_kind":next_kind}));
-                write_report(&directory.join("history.json"),&json!(history))?;
+                save_history(&history)?;
                 println!("Accepted bounded leaf {pc:#x}; next observed blocker {next:#x}");
                 pc=next;
                 kind=next_kind;
             }
             Err(error)=>{
-                history.push(json!({"step":step,"address":format!("{pc:#x}"),"status":"rejected","reason":error.to_string()}));
-                write_report(&directory.join("history.json"),&json!(history))?;
+                history.push(json!({"sequence":history.len()+1,"step":step,"address":format!("{pc:#x}"),"status":"rejected","reason":error.to_string()}));
+                save_history(&history)?;
                 println!("Rejected {pc:#x}: {error}. Restoring accepted generated source and binaries.");
                 build_trial(&executable,&accepted_path,expand)?;
                 checkpoints(&executable)?;

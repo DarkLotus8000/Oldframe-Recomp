@@ -131,19 +131,48 @@ pub fn agent_worklist(startup:&Value,ida:&Value,cache:&Value,integration:&Value,
         "candidate_count":rows.len(),"candidates":rows}))
 }
 
-pub fn probe_production(binary:&std::path::Path,log:&std::path::Path)->std::result::Result<(),Box<dyn std::error::Error>>{
+#[derive(Debug,PartialEq,Eq)]
+pub enum ProductionOutcome{
+    ExitedSuccessfully,
+    Blocked{address:u64,kind:String},
+    UnrecognizedFailure,
+    TimedOut,
+}
+
+pub fn classify_production(success:bool,output:&str)->ProductionOutcome{
+    if success{return ProductionOutcome::ExitedSuccessfully;}
+    match production_blocker(output){
+        Some((address,kind))=>ProductionOutcome::Blocked{address,kind:kind.to_owned()},
+        None=>ProductionOutcome::UnrecognizedFailure,
+    }
+}
+
+pub fn production_outcome(binary:&std::path::Path,log:&std::path::Path)->std::result::Result<ProductionOutcome,Box<dyn std::error::Error>>{
     let binary=binary.canonicalize()?;
-    let (success,stdout,stderr)=crate::remill_audit::execute_input(
-        std::process::Command::new(&binary).current_dir(binary.parent().ok_or("missing runtime directory")?),None,30)
-        .map_err(|error|format!("production probe failed: {error}"))?;
+    if let Some(parent)=log.parent().filter(|p|!p.as_os_str().is_empty()){std::fs::create_dir_all(parent)?;}
+    let (success,stdout,stderr)=match crate::remill_audit::execute_input(
+        std::process::Command::new(&binary).current_dir(binary.parent().ok_or("missing runtime directory")?),None,30){
+        Ok(result)=>result,
+        Err(error) if error.kind()==std::io::ErrorKind::TimedOut=>{
+            std::fs::write(log,"Production probe timed out; no blocker established\n")?;
+            return Ok(ProductionOutcome::TimedOut);
+        }
+        Err(error)=>return Err(format!("production probe failed: {error}").into()),
+    };
     let mut output=String::from_utf8_lossy(&stdout).into_owned();
     output.push('\n');
     output.push_str(&String::from_utf8_lossy(&stderr));
-    if let Some(parent)=log.parent().filter(|p|!p.as_os_str().is_empty()){std::fs::create_dir_all(parent)?;}
     std::fs::write(log,&output)?;
-    if success{return Err("production returned success; no unresolved startup blocker established".into());}
-    if production_blocker(&output).is_none(){return Err(format!("unrecognized production failure; see {}",log.display()).into());}
-    Ok(())
+    Ok(classify_production(success,&output))
+}
+
+pub fn probe_production(binary:&std::path::Path,log:&std::path::Path)->std::result::Result<(),Box<dyn std::error::Error>>{
+    match production_outcome(binary,log)?{
+        ProductionOutcome::Blocked{..}=>Ok(()),
+        ProductionOutcome::ExitedSuccessfully=>Err("production exited successfully; no unresolved startup blocker established".into()),
+        ProductionOutcome::TimedOut=>Err("production probe timed out; no blocker established".into()),
+        ProductionOutcome::UnrecognizedFailure=>Err(format!("unrecognized production failure; see {}",log.display()).into()),
+    }
 }
 
 pub fn production_blocker(log:&str)->Option<(u64,&str)>{
@@ -175,6 +204,14 @@ pub fn compact_worklist(report:&Value,limit:usize)->Result<Value>{
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn distinguishes_process_exit_from_recognized_blocker(){
+        let log="[Error] unresolved startup address 0x401000";
+        assert_eq!(classify_production(true,log),ProductionOutcome::ExitedSuccessfully);
+        assert_eq!(classify_production(false,log),ProductionOutcome::Blocked{address:0x401000,kind:"untranslated_address".into()});
+        assert_eq!(classify_production(false,"unexpected crash"),ProductionOutcome::UnrecognizedFailure);
+    }
 
     #[test]
     fn prioritizes_observed_runtime_and_deduplicates_scan_and_dispatch_evidence(){
