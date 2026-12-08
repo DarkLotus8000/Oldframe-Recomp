@@ -407,6 +407,8 @@ const STOPS:&[u64]=&[0xf23011, 0xf23016, 0xf17c56, 0xf22eb4, 0xf17c67,
 const PRODUCTION_ONLY_ROOTS:&[u64]=&[0xf180b1, 0xf18111, 0xf25852, 0xf256b8, 0xf18c3a, 0xf19300,
                          0x4132a0, 0x415310, 0x4158d0, 0x415b30, 0x421860, 0x423280,
                          0x423730, 0x443a20, 0x460ac0,
+                         // Manager registration: translate original code in production, keep its fixture contract.
+                         0x43eb90,
                          0xf18390, 0xf196d0, 0xf1a754, 0xf1a94e, 0xf1abc0, 0xf1abf0,
                          0xf1ccd7, 0xf1cd65,
                          0xf1cede, 0xf23cff, 0xf2ab5d,
@@ -557,7 +559,7 @@ const VERIFIED_RETURNING_CALL_SITES:&[u64]=&[
     // The initialized-state path probe at 00419FA0 returns here.
     0x41ae5a,
 ];
-const AUTO_FUNCTION_ENDS:&[(u64,u64)]=&[(0x6c5a78,0x6c5f03), (0xc3ce8b,0xc3ce91),
+const AUTO_FUNCTION_ENDS:&[(u64,u64)]=&[(0x43eb90,0x43ed65), (0x6c5a78,0x6c5f03), (0xc3ce8b,0xc3ce91),
                       (0xc3ce91,0xc3ce9d), (0xc3ce9d,0xc3cea3),
                       (0xc3cea3,0xc3ceef), (0x4014bf,0x4014c5),
                       (0x4014c5,0x4014cb), (0x4014cb,0x4014d1),
@@ -657,6 +659,7 @@ const INDIRECT_IMPORTS:&[(u64,u64)]=&[
 ];
 // Closed verified sets can mix guest functions and host import tokens.
 const INDIRECT_TARGETS:&[(u64,&[u64])]=&[
+    (0x43ebae,&[0x421860]), (0x43ed50,&[0x421860]),
     (0xf22fc1,&[0x50000,0xf22b05]),
     (0xf22c87,&[0x50010]),
     (0xf22cb6,&[0x50020]),
