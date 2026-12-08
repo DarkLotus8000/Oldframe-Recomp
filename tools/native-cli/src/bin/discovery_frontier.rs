@@ -10,9 +10,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let (mut compare,mut limit,mut blocker,mut output)=(None,None,None,None);
     let mut runtime_log=None;
     let mut runtime_binary=None;
+    let mut agent_text=false;
     let mut cache=oldframe_tools::logging::native_path("target/bulk-translation-cache.json");
     let mut integration=oldframe_tools::logging::native_path("target/remill-integration-evidence.json");
     while let Some(flag)=args.next(){
+        if flag=="--agent-text"{agent_text=true;continue;}
         let value=args.next().ok_or("missing option value")?;
         match flag.to_str(){
             Some("--compare")=>compare=Some(PathBuf::from(value)),
@@ -81,7 +83,19 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         let output=output.unwrap_or_else(||oldframe_tools::logging::native_path("target/agent-worklist.json"));
         write_report(&output,&report)?;
         let compact=discovery_frontier::compact_worklist(&report,limit)?;
-        if env::var("OLDFRAME_COMPACT_LOG").ok().as_deref()==Some("1"){
+        if agent_text{
+            println!("Worklist: {} candidates; {} shown (not execution-verified)",compact["candidate_count"],compact["shown"]);
+            for row in compact["next"].as_array().ok_or("missing compact worklist")?{
+                let address=row["address"].as_str().ok_or("missing candidate address")?;
+                let action=row["action"].as_str().ok_or("missing candidate action")?;
+                let reason=row["first_scan_error"].as_str().unwrap_or(action);
+                println!("{address} | {} instructions | {reason}",row["indexed_instructions"]);
+            }
+            for group in compact["top_failure_groups"].as_array().into_iter().flatten(){
+                println!("Shared failure {}: {} functions, {} potential instructions",
+                    group["form"].as_str().unwrap_or("unknown"),group["blocked_functions"],group["potential_instructions"]);
+            }
+        }else if env::var("OLDFRAME_COMPACT_LOG").ok().as_deref()==Some("1"){
             println!("{}",serde_json::to_string(&compact)?);
         }else{
             println!("{}",serde_json::to_string_pretty(&compact)?);
@@ -100,7 +114,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         return Ok(());
     }
-    if blocker.is_some()||output.is_some()||runtime_log.is_some()||runtime_binary.is_some(){return Err("runtime blocker and output options require --agent-limit".into());}
+    if agent_text||blocker.is_some()||output.is_some()||runtime_log.is_some()||runtime_binary.is_some(){return Err("runtime blocker and output options require --agent-limit".into());}
     let result = discovery_frontier::report(&startup, &ida)?;
     if let Some(reference) = compare {
         compare_report(&reference, &result)?;

@@ -1,11 +1,15 @@
 //! Reuse startup generation only when every generated file and the report match.
 use serde_json::{json,Value};
-use sha2::{Digest,Sha256};
 use std::{collections::BTreeMap,fs,path::Path};
 
 type Result<T>=std::result::Result<T,Box<dyn std::error::Error>>;
 
-fn digest(path:&Path)->Result<String>{Ok(format!("{:x}",Sha256::digest(fs::read(path)?)))}
+fn digest(path:&Path)->Result<String>{
+    use std::fmt::Write;
+    let mut text=String::with_capacity(64);
+    for byte in crate::report_cache::file_digest(path)?{write!(text,"{byte:02x}").unwrap();}
+    Ok(text)
+}
 
 fn inventory(output:&Path,report:&Path)->Result<BTreeMap<String,String>>{
     let mut files=BTreeMap::new();

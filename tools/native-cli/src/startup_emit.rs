@@ -305,8 +305,7 @@ pub fn write_files(output:&Path,files:&Files)->std::io::Result<usize>{
     let mut changed=0;
     for (name,data) in files{
         let path=output.join(name);
-        if fs::metadata(&path).is_ok_and(|metadata|metadata.len()==data.len() as u64)
-            && fs::read(&path).ok().as_deref()==Some(data.as_slice()){continue;}
+        if crate::file_matches(&path,data){continue;}
         fs::create_dir_all(path.parent().unwrap())?;
         fs::write(path,data)?;
         changed+=1;

@@ -92,12 +92,24 @@ fn report_bytes(report:&Value)->Result<Vec<u8>,serde_json::Error>{
     Ok(rendered)
 }
 
+/// Compare existing large artifacts without allocating a second full copy.
+pub fn file_matches(path:&Path,bytes:&[u8])->bool{
+    use std::io::Read;
+    let Ok(mut file)=fs::File::open(path)else{return false;};
+    if !file.metadata().is_ok_and(|metadata|metadata.len()==bytes.len() as u64){return false;}
+    let mut buffer=[0;65536];
+    for expected in bytes.chunks(buffer.len()){
+        let part=&mut buffer[..expected.len()];
+        if file.read_exact(part).is_err()||part!=expected{return false;}
+    }
+    file.read(&mut buffer[..1]).is_ok_and(|count|count==0)
+}
+
 fn write_report_bytes(path:&Path,rendered:&[u8])->Result<(),Box<dyn std::error::Error>>{
     if let Some(parent) = path.parent().filter(|path| !path.as_os_str().is_empty()) {
         fs::create_dir_all(parent)?;
     }
-    if !fs::metadata(path).is_ok_and(|metadata|metadata.len()==rendered.len() as u64)
-        || fs::read(path).ok().as_deref() != Some(rendered) {
+    if !file_matches(path,rendered) {
         fs::write(path, rendered)?;
     }
     Ok(())
@@ -156,6 +168,22 @@ pub fn test_scratch(name:&str)->std::path::PathBuf{
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn streaming_file_comparison_checks_every_byte(){
+        let directory=test_scratch("streaming-file-comparison");
+        let path=directory.join("data");
+        let mut bytes=vec![42;131073];
+        assert!(!file_matches(&path,&bytes));
+        fs::write(&path,&bytes).unwrap();
+        assert!(file_matches(&path,&bytes));
+        bytes[65536]=43;
+        assert!(!file_matches(&path,&bytes));
+        bytes[65536]=42;
+        assert!(!file_matches(&path,&bytes[..131072]));
+        fs::write(&path,[]).unwrap();
+        assert!(file_matches(&path,&[]));
+    }
 
     #[test]
     fn compact_inventory_preserves_json_and_unchanged_files(){

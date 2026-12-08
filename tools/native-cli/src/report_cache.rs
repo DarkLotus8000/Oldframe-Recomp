@@ -7,7 +7,7 @@ type Result<T>=std::result::Result<T,Box<dyn std::error::Error>>;
 
 fn digest(bytes:&[u8])->String{format!("{:x}",Sha256::digest(bytes))}
 
-fn file_digest(path:&Path)->Result<[u8;32]>{
+pub(crate) fn file_digest(path:&Path)->Result<[u8;32]>{
     let mut file=fs::File::open(path)?;
     let mut hash=Sha256::new();
     let mut buffer=[0;65536];

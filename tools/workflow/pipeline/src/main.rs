@@ -75,7 +75,7 @@ fn plan(game: &Path, reuse: bool, _jobs: usize) -> Vec<Stage<Task>> {
         tool("ir-probe", &["ir"], "ir-probe", ir_probe),
         tool("bridge", &["objects", "ir"], "remill-bridge-probe", game_args()),
         tool("production", &["validation", "tooling-tests", "coverage", "integration", "ir-probe", "bridge"], "discovery-frontier",
-            args(&["target/startup-discovery.json", "target/ida-analysis.json", "--agent-limit", "12",
+            args(&["target/startup-discovery.json", "target/ida-analysis.json", "--agent-limit", "12", "--agent-text",
                 "--probe-production", "target/debug/oldframe-game.exe"])),
     ];
     // A long-running stage must be able to use the whole CPU even after its
@@ -166,6 +166,10 @@ fn replay(path: &Path, compact: bool) -> std::io::Result<()> {
         if let Some(message) = line.strip_prefix("ERROR: ") { logging::error(message); }
         else if let Some(message) = line.strip_prefix("WARNING: ") { logging::warning(message); }
         else if let Some(message) = line.strip_prefix("PASS: ") { logging::pass(message); }
+        else if cfg!(windows)&&line.trim_start().starts_with("Running unittests "){
+            // Cargo itself may print a mixture of native and portable path separators.
+            println!("{}",line.replace('/',"\\"));
+        }
         else { println!("{line}"); }
     }
     Ok(())

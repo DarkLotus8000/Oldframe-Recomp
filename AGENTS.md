@@ -85,3 +85,5 @@ Use native Windows backslashes for filesystem paths in commands and console diag
 For multiple related function investigations, run `tools\function-evidence.cmd "0x0044a690,0x0041cec0,0x00417630" "D:\Warframe 2012" --compact`. It loads the executable and index once, reuses the decoder and scans callers once for the entire batch. Omit `--compact` when emitted Rust bodies or all callers are needed. Packets remain unverified translation evidence, not execution proof.
 
 The parallel workflow has separate tooling-tests and runtime validation stages. Both must pass; do not treat an isolated runtime validation pass as full verification. Use `--jobs 2` or `--jobs 1` if concurrent Cargo compilation and analysis cause memory pressure.
+
+The parallel production stage prints a concise address/action/error worklist rather than repeating JSON field names and provenance hashes. The full machine-readable candidate inventory and provenance remain in `target/agent-worklist.json`. Standalone discovery retains its JSON output unless `--agent-text` is requested.
