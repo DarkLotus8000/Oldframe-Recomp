@@ -419,8 +419,8 @@ mod tests{
 
     #[test]
     fn unchanged_generated_files_keep_mtime_and_stale_chunks_are_removed(){
-        let output=std::env::temp_dir().join(format!("oldframe-startup-write-test-{}",std::process::id()));
-        let _=fs::remove_dir_all(&output);
+        let output=crate::test_scratch("oldframe-startup-write-test");
+
         let mut files=Files::from([("startup_lifted/chunk_000100.rs".to_owned(),b"first\n".to_vec())]);
         assert_eq!(write_files(&output,&files).unwrap(),1);
         let file=output.join("startup_lifted/chunk_000100.rs");
@@ -433,6 +433,6 @@ mod tests{
         files.clear();
         write_files(&output,&files).unwrap();
         assert!(!file.exists());
-        fs::remove_dir_all(output).unwrap();
+
     }
 }

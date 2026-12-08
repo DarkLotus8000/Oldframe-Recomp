@@ -455,7 +455,7 @@ mod tests{
         assert_ne!(key,reference_key(&plans,524288,"verifier","changed",None).unwrap());
         assert_ne!(key,reference_key(&plans,524288,"changed","dll",None).unwrap());
         assert_ne!(key,reference_key(&plans,524288,"verifier","dll",Some("1000")).unwrap());
-        let path=std::env::temp_dir().join(format!("oldframe-startup-reference-{}.json",std::process::id()));
+        let path=crate::test_scratch("oldframe-startup-reference").join("fixture.json");
         write_reference_evidence(&path,&key,ReferenceEvidence{
             expected:vec![row(0).expected],visited:BTreeSet::from([1,2])
         }).unwrap();
@@ -466,7 +466,7 @@ mod tests{
         damaged["payload"]["visited"]=json!([3]);
         write_report(&path,&damaged).unwrap();
         assert!(read_reference_evidence(&path,&key,&plans).is_none());
-        fs::remove_file(path).unwrap();
+
     }
 
     #[test]

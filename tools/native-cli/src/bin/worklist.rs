@@ -68,7 +68,7 @@ mod tests {
 
     #[test]
     fn worklist_cache_tracks_index_content_and_plan_inputs() {
-        let directory=env::temp_dir().join(format!("oldframe-worklist-cache-{}",std::process::id()));
+        let directory=oldframe_tools::test_scratch("oldframe-worklist-cache");
         fs::create_dir_all(&directory).unwrap();
         let executable=directory.join("Warframe.exe");
         let index=directory.join("index.json");
@@ -91,6 +91,6 @@ mod tests {
         assert_ne!(changed,cache_key(&executable,&index,&seeds,&BTreeSet::from([2]),None).unwrap());
         fs::write(&cache,b"{").unwrap();
         assert!(cached_plan(&cache,&key).is_none());
-        fs::remove_dir_all(directory).unwrap();
+
     }
 }

@@ -414,7 +414,7 @@ mod tests {
 
     #[test]
     fn signature_receipt_requires_matching_inputs_and_payload(){
-        let path=std::env::temp_dir().join(format!("oldframe-signatures-{}.json",std::process::id()));
+        let path=crate::test_scratch("oldframe-signatures").join("fixture.json");
         let payload=json!({"helper":[{"llvm_declaration_or_definition":"declare void @helper()","sample_modules":["a.bc"]}]});
         let mut receipt=json!({"key":"same","payload_sha256":digest(&serde_json::to_vec(&payload).unwrap()),"payload":payload});
         crate::write_report(&path,&receipt).unwrap();
@@ -423,7 +423,7 @@ mod tests {
         receipt["payload"]["helper"]=json!([]);
         crate::write_report(&path,&receipt).unwrap();
         assert!(cached_signatures(&path,"same").is_none());
-        fs::remove_file(path).unwrap();
+
     }
 
     #[test]
@@ -456,7 +456,7 @@ mod tests {
             if body.len()%2 != 0 {result.push(b'\n');}
             result
         }
-        let directory = std::env::temp_dir().join(format!("oldframe-archive-test-{}",std::process::id()));
+        let directory = crate::test_scratch("oldframe-archive-test");
         fs::create_dir_all(&directory).unwrap();
         let path = directory.join("runtime.lib");
         let mut linker = Vec::new();
@@ -476,12 +476,12 @@ mod tests {
             let matches = archive_symbols(&path,&wanted).unwrap();
             assert_eq!(matches,if machine == 0x14c {Names::from(["_sqrtf".into()])} else {Names::new()});
         }
-        fs::remove_dir_all(directory).unwrap();
+
     }
 
     #[test]
     fn dispatch_requires_instruction_at_function_entry() {
-        let directory = std::env::temp_dir().join(format!("oldframe-dispatch-test-{}",std::process::id()));
+        let directory = crate::test_scratch("oldframe-dispatch-test");
         fs::create_dir_all(&directory).unwrap();
         let rows = json!([[16,[],[[16,17,"supported",[],[[16,1,["ret",0]]]]]],
             [32,[],[[33,34,"supported",[],[[33,1,["ret",0]]]]]]]);
@@ -501,6 +501,6 @@ mod tests {
         assert_eq!(rows,dispatch_worklist(&dependencies,&objects,&directory,&manifest,4).unwrap());
         assert_eq!(rows.iter().map(|r| r["status"].as_str().unwrap()).collect::<Vec<_>>(),
             vec!["native_ir_entry","remill_range_at_entry","entry_artifact_not_found","native_ir_entry"]);
-        fs::remove_dir_all(directory).unwrap();
+
     }
 }

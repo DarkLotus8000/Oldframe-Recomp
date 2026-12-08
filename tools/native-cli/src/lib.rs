@@ -134,6 +134,16 @@ fn compare_values(reference: &Value, report: &Value) -> Result<(), String> {
     Err("report mismatch".into())
 }
 
+/// Small isolated fixture directories are retained for manual inspection.
+#[doc(hidden)]
+pub fn test_scratch(name:&str)->std::path::PathBuf{
+    let nonce=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let path=Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/test-fixtures")
+        .join(format!("{name}-{}-{nonce}",std::process::id()));
+    fs::create_dir_all(&path).unwrap();
+    path
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -158,7 +168,7 @@ mod tests {
 
     #[test]
     fn index_requires_exact_instruction_metadata_and_identity() {
-        let directory = std::env::temp_dir().join(format!("oldframe-index-validation-{}", std::process::id()));
+        let directory = crate::test_scratch("oldframe-index-validation");
         fs::create_dir_all(&directory).unwrap();
         let image = b"fixture executable";
         fs::write(directory.join("Warframe.exe"), image).unwrap();
@@ -173,6 +183,6 @@ mod tests {
         index["functions"][0].as_object_mut().unwrap().remove("instruction_deltas");
         write_report(&path,&index).unwrap();
         assert!(load_inputs(&directory,&path).err().unwrap().to_string().contains("instruction_deltas"));
-        fs::remove_dir_all(directory).unwrap();
+
     }
 }

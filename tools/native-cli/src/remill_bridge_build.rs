@@ -329,7 +329,7 @@ mod tests{
 
     #[test]
     fn fresh_output_removes_stale_artifacts(){
-        let directory=env::temp_dir().join(format!("oldframe-bridge-fresh-{}",std::process::id()));
+        let directory=crate::test_scratch("oldframe-bridge-fresh");
         fs::create_dir_all(&directory).unwrap();
         for name in ["lifted.bc","lifted.obj","lifted.tmp"]{
             let path=directory.join(name);
@@ -338,13 +338,13 @@ mod tests{
             assert!(!path.exists());
             fresh_output(&path).unwrap();
         }
-        fs::remove_dir(directory).unwrap();
+
         assert!(unhex("xx").is_err());
     }
 
     #[test]
     fn bitcode_validation_rejects_empty_and_stale_outputs(){
-        let directory=env::temp_dir().join(format!("oldframe-bridge-bitcode-{}",std::process::id()));
+        let directory=crate::test_scratch("oldframe-bridge-bitcode");
         fs::create_dir_all(&directory).unwrap();
         let path=directory.join("lifted.tmp");
         for data in [&b""[..],&b"stale"[..]]{
@@ -353,6 +353,6 @@ mod tests{
         }
         fs::write(&path,b"BC\xc0\xdevalid").unwrap();
         validate_bitcode(&path).unwrap();
-        fs::remove_dir_all(directory).unwrap();
+
     }
 }

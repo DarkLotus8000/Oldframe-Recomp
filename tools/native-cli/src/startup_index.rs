@@ -196,8 +196,8 @@ mod tests{
     fn metadata_cache_invalidates_changed_index_and_corrupt_payload(){
         let image=crate::pe::tests::fixture();
         let index:Index=serde_json::from_value(json!({"executable_sha256":"x","functions":[]})).unwrap();
-        let path=std::env::temp_dir().join(format!("oldframe-startup-metadata-{}.json",std::process::id()));
-        let _=std::fs::remove_file(&path);
+        let path=crate::test_scratch("oldframe-startup-metadata").join("fixture.json");
+
         let (first,hit)=cached_metadata(&image,&index,"a",Some(&path)).unwrap();
         assert!(!hit);
         assert_eq!(cached_metadata(&image,&index,"a",Some(&path)).unwrap(),(first,true));
@@ -206,7 +206,7 @@ mod tests{
         row["metadata"]["returning_functions"]=json!([999]);
         crate::write_report(&path,&row).unwrap();
         assert!(!cached_metadata(&image,&index,"b",Some(&path)).unwrap().1);
-        std::fs::remove_file(path).unwrap();
+
     }
 
     #[test]

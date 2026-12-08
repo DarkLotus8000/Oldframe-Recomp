@@ -517,7 +517,7 @@ mod tests {
 
     #[test]
     fn focused_scope_cannot_replace_full_output(){
-        let root=std::env::temp_dir().join(format!("oldframe-ir-scope-{}",std::process::id()));
+        let root=crate::test_scratch("oldframe-ir-scope");
         fs::create_dir_all(&root).unwrap();
         fs::write(root.join("manifest.json"),br#"{"seeds":[],"function_limit":null}"#).unwrap();
         assert!(validate_output_scope(&root,&[],None).is_ok());
@@ -528,7 +528,7 @@ mod tests {
         fs::remove_file(root.join("manifest.json")).unwrap();
         fs::write(root.join("shard_0040.json"),"[]").unwrap();
         assert!(validate_output_scope(&root,&[1],None).is_err());
-        fs::remove_dir_all(root).unwrap();
+
     }
 
     #[test]

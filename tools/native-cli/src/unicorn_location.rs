@@ -34,8 +34,8 @@ mod tests{
     use std::fs;
     #[test]
     fn resolves_library_file_and_directory_candidates(){
-        let root=env::temp_dir().join(format!("oldframe-unicorn-location-{}",std::process::id()));
-        let _=fs::remove_dir_all(&root);
+        let root=crate::test_scratch("oldframe-unicorn-location");
+
         let path=root.join("unicorn");
         fs::create_dir_all(&path).unwrap();
         let dll=path.join("unicorn.dll");
@@ -43,6 +43,6 @@ mod tests{
         assert_eq!(dll_in(&path),Some(dll.clone()));
         assert_eq!(dll_in(&dll),Some(dll));
         assert!(dll_in(&root).is_none());
-        fs::remove_dir_all(root).unwrap();
+
     }
 }

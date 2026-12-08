@@ -337,17 +337,21 @@ mod tests {
             return;
         };
         let dll=PathBuf::from(dll);
-        let output=std::env::temp_dir().join(format!("oldframe-ir-regression-{group}-{}",std::process::id()));
+        // Keep generated probe binaries across test runs, but execute both implementations fresh.
+        let output=PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/test-probe-cache").join(group);
+        let _writer=crate::lock_output(&output).unwrap();
         let mut cases:Vec<_>=bodies.iter().map(|body|case(body,group)).collect();
-        let execute=|cases:&[Value]| run(Options{image:&[],cases,group,count,seed:81,output:&output,unicorn:&dll}).unwrap();
-        let report=execute(&cases);
+        let execute=|cases:&[Value],variant:&str| {
+            let directory=output.join(variant);
+            run(Options{image:&[],cases,group,count,seed:81,output:&directory,unicorn:&dll}).unwrap()
+        };
+        let report=execute(&cases,"positive");
         assert_eq!(report["summary"]["failed_cases"],0,"{}",report["divergences"]);
         if let Some((i,difference))=wrong {
             cases[i]["lines"]=json!([]);
-            let report=execute(&cases[i..i+1]);
+            let report=execute(&cases[i..i+1],"negative");
             assert!(report["divergences"][0]["first_divergence"]["differences"].as_array().unwrap().iter().any(|v|v==difference));
         }
-        fs::remove_dir_all(output).unwrap();
     }
 
     #[test]

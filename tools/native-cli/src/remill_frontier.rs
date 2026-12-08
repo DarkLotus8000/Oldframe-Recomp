@@ -435,7 +435,7 @@ mod tests {
 
     #[test]
     fn durable_receipts_reject_corruption_and_wrong_identity(){
-        let directory=std::env::temp_dir().join(format!("oldframe-remill-receipt-{}",std::process::id()));
+        let directory=crate::test_scratch("oldframe-remill-receipt");
         fs::create_dir_all(&directory).unwrap();
         let path=directory.join("entry.receipt.json");
         let payload=json!({"key":"abc","artifact_sha256":"valid"});
@@ -446,7 +446,7 @@ mod tests {
         row["payload"]["artifact_sha256"]=json!("damaged");
         fs::write(&path,serde_json::to_vec(&row).unwrap()).unwrap();
         assert!(read_receipt(&path,"abc").is_none());
-        fs::remove_dir_all(directory).unwrap();
+
     }
 
     #[test]
@@ -462,7 +462,7 @@ mod tests {
 
     #[test]
     fn artifact_reuse_checks_header_and_recorded_digest(){
-        let root=std::env::temp_dir().join(format!("oldframe-remill-artifact-{}",std::process::id()));
+        let root=crate::test_scratch("oldframe-remill-artifact");
         fs::create_dir_all(&root).unwrap();
         let file=root.join("block.bc");
         fs::write(&file,b"invalid").unwrap();
@@ -473,7 +473,7 @@ mod tests {
         assert!(artifact_matches(&file,&row));
         fs::write(&file,b"BC\xc0\xdeother").unwrap();
         assert!(!artifact_matches(&file,&row));
-        fs::remove_dir_all(root).unwrap();
+
     }
 
     #[test]

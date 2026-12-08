@@ -51,7 +51,7 @@ fn safe_directory(root:&Path,relative:&Path)->io::Result<bool>{
     Ok(true)
 }
 
-fn candidates(build_cache:bool)->Vec<PathBuf>{
+fn candidates(build_cache:bool,test_fixtures:bool)->Vec<PathBuf>{
     let mut rows=Vec::new();
     for target in ["target","target/native-cli","target/workflow","tools/native-cli/target",
         "tools/ida-export/target","tools/workflow/target"]{
@@ -63,6 +63,7 @@ fn candidates(build_cache:bool)->Vec<PathBuf>{
             }
         }
     }
+    if test_fixtures{rows.push(PathBuf::from("target/test-fixtures"));}
     rows
 }
 
@@ -95,12 +96,13 @@ fn inventory(root:&Path)->Result<()>{
 }
 
 fn run()->Result<()>{
-    let (mut apply,mut build_cache,mut show_inventory)=(false,false,false);
+    let (mut apply,mut build_cache,mut show_inventory,mut test_fixtures)=(false,false,false,false);
     for argument in env::args().skip(1){
         match argument.as_str(){
             "--apply"=>apply=true,
             "--build-cache"=>build_cache=true,
             "--inventory"=>show_inventory=true,
+            "--test-fixtures"=>test_fixtures=true,
             _=>return Err(format!("unknown option: {argument}").into()),
         }
     }
@@ -113,7 +115,7 @@ fn run()->Result<()>{
     if show_inventory{return inventory(&root);}
     let mut rows=Vec::new();
     let mut total=Usage::default();
-    for relative in candidates(build_cache){
+    for relative in candidates(build_cache,test_fixtures){
         if !safe_directory(&root,&relative)?{continue;}
         let row=usage(&root.join(&relative))?;
         if row.linked||tracked(&root,&relative)?{
@@ -167,10 +169,10 @@ mod tests{
     use super::*;
     #[test]
     fn only_known_cargo_cache_subdirectories_are_selected(){
-        assert!(candidates(false).iter().all(|path|path.ends_with("incremental")));
-        assert!(candidates(true).iter().all(|path|["incremental","deps","build",".fingerprint"]
+        assert!(candidates(false,false).iter().all(|path|path.ends_with("incremental")));
+        assert!(candidates(true,false).iter().all(|path|["incremental","deps","build",".fingerprint"]
             .iter().any(|name|path.ends_with(name))));
-        assert!(!candidates(true).iter().any(|path|path.starts_with("target/remill-frontier")||
+        assert!(!candidates(true,false).iter().any(|path|path.starts_with("target/remill-frontier")||
             path.starts_with("target/remill-objects")||path.starts_with("target/translation-ir")));
     }
 }

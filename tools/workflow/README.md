@@ -13,4 +13,6 @@ Close agents, game processes and build tools first. No automated workflow or age
 - `tools\cleanup.cmd --build-cache` previews additional disposable Cargo artifacts.
 - Add `--apply` to either preview command and type DELETE at the confirmation prompt to remove only those listed directories.
 
+Add `--test-fixtures` to include retained small isolated test fixtures. The reusable `target/test-probe-cache` is protected so tests can run fresh against already compiled probes.
+
 Original inputs, IR, Remill artifacts, regression evidence and vendored libraries are not cleanup candidates. Logical file sizes can overstate physical reclaimable disk space when files are hard-linked.

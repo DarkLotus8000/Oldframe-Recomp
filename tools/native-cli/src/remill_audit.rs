@@ -285,10 +285,10 @@ mod tests {
         hash.update([0xc3]);
         let mut row = json!({"start":start,"end":start+1,"status":"generated","bitcode":"block.bc",
             "sha256":format!("{:x}",hash.finalize())});
-        let directory = std::env::temp_dir().join(format!("oldframe-audit-test-{}",std::process::id()));
+        let directory = crate::test_scratch("oldframe-audit-test");
         fs::create_dir_all(&directory).unwrap();
         let path = directory.join("block.bc");
-        let _ = fs::remove_file(&path);
+
         let check = |row: &Value| audit_one(row,&mapped,tool,&directory,None,&Map::new(),"").unwrap();
         assert_eq!(check(&row)["artifact_status"],"missing_artifact");
         fs::write(&path,b"not bitcode").unwrap();
@@ -297,6 +297,6 @@ mod tests {
         assert_eq!(check(&row)["llvm_status"],"not_checked");
         row["sha256"] = json!("wrong");
         assert_eq!(check(&row)["artifact_status"],"input_key_mismatch");
-        fs::remove_dir_all(directory).unwrap();
+
     }
 }

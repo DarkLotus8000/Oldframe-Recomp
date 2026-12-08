@@ -53,7 +53,7 @@ mod tests{
     use super::*;
     #[test]
     fn report_cache_rejects_changed_inputs_or_output(){
-        let directory=std::env::temp_dir().join(format!("oldframe-report-cache-{}",std::process::id()));
+        let directory=crate::test_scratch("oldframe-report-cache");
         fs::create_dir_all(&directory).unwrap();
         let output=directory.join("report.json");
         let value=json!({"status":"fixture","count":42});
@@ -63,6 +63,6 @@ mod tests{
         assert!(load(&output,"different").is_none());
         fs::write(&output,b"{\"count\":43}").unwrap();
         assert!(load(&output,"input").is_none());
-        fs::remove_dir_all(directory).unwrap();
+
     }
 }

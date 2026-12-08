@@ -232,7 +232,7 @@ mod tests {
 
     #[test]
     fn local_dll_export_evidence_rejects_distinct_builds() {
-        let directory = std::env::temp_dir().join(format!("oldframe-binding-test-{}",std::process::id()));
+        let directory = crate::test_scratch("oldframe-binding-test");
         fs::create_dir_all(directory.join("bin")).unwrap();
         let mut image = crate::pe::tests::export_fixture();
         image[0x19c..0x1a0].copy_from_slice(&0x20000000u32.to_le_bytes());
@@ -248,6 +248,6 @@ mod tests {
         fs::write(directory.join("sample.dll"),&image).unwrap();
         let report = generate(&abi,&metadata,Some(&directory)).unwrap();
         assert!(report["bindings"][0]["local_export"].is_null());
-        fs::remove_dir_all(directory).unwrap();
+
     }
 }
