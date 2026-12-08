@@ -29,7 +29,10 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
     let image = fs::read(installation.join("Warframe.exe"))?;
     let input: Value = serde_json::from_slice(&fs::read(&manifest)?)?;
     let mut previous: Value = fs::read(&output).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
-    let cached=match previous["inspections"].take(){Value::Object(rows)=>rows,_=>Default::default()};
+    let cached=match previous.as_object_mut().and_then(|report|report.remove("inspections")){
+        Some(Value::Object(rows))=>rows,
+        _=>Default::default(),
+    };
     drop(previous);
     let report = remill_audit::audit(&image,&input,manifest.parent().unwrap_or(Path::new(".")),
         opt.as_deref(),cached,limit,workers)?;

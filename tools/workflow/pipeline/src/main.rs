@@ -167,6 +167,26 @@ fn replay(path: &Path, compact: bool) -> std::io::Result<()> {
     Ok(())
 }
 
+// Extract the latest passed run with the same scheduler mode. History is
+// informational: changing source and cache state can affect comparability.
+fn comparable_history(history:&str,jobs:usize,reuse:bool)->std::collections::BTreeMap<&str,f64>{
+    let mut previous=std::collections::BTreeMap::new();
+    let mut current=std::collections::BTreeMap::new();
+    let mut run=None;
+    for line in history.lines().skip(1){
+        let mut fields=line.split('\t');
+        let (Some(id),Some(j),Some(r),Some(stage),Some(status),Some(seconds))=
+            (fields.next(),fields.next(),fields.next(),fields.next(),fields.next(),fields.next())else{continue;};
+        if j.parse::<usize>().ok()!=Some(jobs)||r.parse::<bool>().ok()!=Some(reuse){continue;}
+        if run!=Some(id){current.clear();run=Some(id);}
+        let Ok(seconds)=seconds.parse::<f64>()else{continue;};
+        if !seconds.is_finite()||seconds<0.0{continue;}
+        if status=="passed"{current.insert(stage,seconds);}
+        if stage=="total"&&status=="passed"{previous=std::mem::take(&mut current);}
+    }
+    previous
+}
+
 // Historical timings are hints only. Ignore failed, malformed or missing rows.
 fn estimates(stages:&[Stage<Task>],previous:&str)->Vec<Duration>{
     let mut times=std::collections::BTreeMap::new();
@@ -221,6 +241,9 @@ fn main_result() -> Result<(), Box<dyn std::error::Error>> {
     lock.try_lock().map_err(|error| format!("pipeline already running: {error}"))?;
     let previous=fs::read_to_string(directory.join("timings.tsv")).unwrap_or_default();
     let costs=estimates(&stages,&previous);
+    let history_path=directory.join("timings-history.tsv");
+    let previous_history=fs::read_to_string(&history_path).unwrap_or_default();
+    let baseline=comparable_history(&previous_history,jobs,reuse);
     let run_id=SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis();
     let started = Instant::now();
     let rows = run_estimated(&stages, jobs, &costs, |stage| execute(stage, directory), |stage, row| {
@@ -234,7 +257,6 @@ fn main_result() -> Result<(), Box<dyn std::error::Error>> {
     let passed=rows.iter().all(|row|row.state==State::Passed);
     let mut report=fs::File::create(directory.join("timings.tsv"))?;
     writeln!(report,"stage\tstatus\twall_seconds\tstart_seconds")?;
-    let history_path=directory.join("timings-history.tsv");
     let mut history=fs::OpenOptions::new().create(true).append(true).open(&history_path)?;
     if history.metadata()?.len()==0{
         writeln!(history,"run_id\tjobs\treuse\tstage\tstatus\twall_seconds\tstart_seconds")?;
@@ -257,6 +279,22 @@ fn main_result() -> Result<(), Box<dyn std::error::Error>> {
     slowest.sort_by_key(|(_,row)|std::cmp::Reverse(row.elapsed));
     let summary:Vec<_>=slowest.iter().take(3).map(|(stage,row)|format!("{} {:.3}s",stage.name,row.elapsed.as_secs_f64())).collect();
     println!("Slowest stages: {}",summary.join(", "));
+    if passed{
+        if let Some(&before)=baseline.get("total"){
+            println!("Previous successful run (same mode; cache state may differ): {:.3}s; change {:+.3}s",
+                before,total.as_secs_f64()-before);
+        }
+        let mut changes:Vec<_>=stages.iter().zip(&rows).filter_map(|(stage,row)|{
+            let before=*baseline.get(stage.name)?;
+            let after=row.elapsed.as_secs_f64();
+            let delta=after-before;
+            (delta.abs()>=1.0&&delta.abs()>=before*0.15).then_some((stage.name,before,after,delta))
+        }).collect();
+        changes.sort_by(|a,b|b.3.abs().total_cmp(&a.3.abs()));
+        for (stage,before,after,delta) in changes.into_iter().take(5){
+            println!("Timing change: {stage} {before:.3}s -> {after:.3}s ({delta:+.3}s)");
+        }
+    }
     println!("Pipeline timings: {}",logging::path_text(directory.join("timings.tsv")));
     println!("Timing history: {}",logging::path_text(&history_path));
     if rows.iter().any(|row| row.state != State::Passed) { return Err("pipeline failed; downstream stages were blocked".into()); }
@@ -292,6 +330,21 @@ mod tests{
         assert_eq!(validation.dependencies,["preflight"]);
         let rows=run(&stages,2,|_|Ok(()),|_,_|{}).unwrap();
         assert!(rows.iter().all(|row|row.state==State::Passed));
+    }
+
+    #[test]
+    fn timing_baseline_uses_last_complete_matching_run(){
+        let history=concat!("run_id\tjobs\treuse\tstage\tstatus\twall_seconds\tstart_seconds\n",
+            "1\t2\ttrue\tbuild\tpassed\t4\t0\n",
+            "1\t2\ttrue\ttotal\tpassed\t10\t0\n",
+            "2\t1\ttrue\ttotal\tpassed\t20\t0\n",
+            "3\t2\ttrue\tbuild\tpassed\t9\t0\n",
+            "3\t2\ttrue\ttotal\tfailed\t9\t0\n",
+            "4\t2\tfalse\ttotal\tpassed\t25\t0\n");
+        let baseline=comparable_history(history,2,true);
+        assert_eq!(baseline.get("total"),Some(&10.0));
+        assert_eq!(baseline.get("build"),Some(&4.0));
+        assert_eq!(comparable_history(history,2,false).get("total"),Some(&25.0));
     }
 
     #[test]

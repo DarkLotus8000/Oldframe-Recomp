@@ -35,7 +35,10 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
     let _writer=oldframe_tools::lock_output(&output)?;
     let path = output.join("manifest.json");
     let mut previous: Value = fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-    let cached=match previous["objects"].take(){Value::Object(rows)=>rows,_=>Default::default()};
+    let cached=match previous.as_object_mut().and_then(|report|report.remove("objects")){
+        Some(Value::Object(rows))=>rows,
+        _=>Default::default(),
+    };
     drop(previous);
     let report = remill_compile::compile(&input,&audit,manifest.parent().unwrap_or(Path::new(".")),
         &output,&llc,&nm,cached,limit,workers)?;
