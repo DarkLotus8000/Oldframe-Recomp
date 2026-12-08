@@ -123,15 +123,19 @@ fn render_function(task:Task<'_>,mapped:&FileMappings<'_>,imports:&[u32],decoder
 fn emit_shard(batch:&[Task<'_>],mapped:&FileMappings<'_>,imports:&[u32],path:&Path,key:&str,decoder:&mut Decoder) -> WorkerResult<(Value,bool)> {
     let mut counts=[0usize;5];
     let mut bytes=vec![b'['];
+    let mut offsets=Vec::with_capacity(batch.len());
     for (i,&task) in batch.iter().enumerate() {
         if i>0 {bytes.push(b',');}
         let (row,n)=render_function(task,mapped,imports,decoder)?;
+        offsets.push((number(task.0,"start"),bytes.len(),row.len()));
         bytes.extend(row.as_bytes());
         for (total,n) in counts.iter_mut().zip(n) {*total+=n;}
     }
     bytes.extend(b"]\n");
     let changed=write_bytes(path,&bytes).map_err(|e|e.to_string())?;
-    Ok((json!({"key":key,"sha256":digest(&bytes),"functions":batch.len(),"blocks":counts[0],
+    let index=crate::ir_shards::offset_index(&offsets);
+    write_bytes(&path.with_extension("idx"),&index).map_err(|e|e.to_string())?;
+    Ok((json!({"key":key,"sha256":digest(&bytes),"offset_index_sha256":digest(&index),"functions":batch.len(),"blocks":counts[0],
         "instructions":counts[1],"unresolved":counts[2],"traps":counts[3],"native_functions":counts[4]}),changed))
 }
 
@@ -363,7 +367,9 @@ pub fn generate(input:Inputs<'_>) -> Result<Value> {
                         let name=format!("shard_{shard:04x}.json");
                         let key=content(&(identity,batch));
                         let old=&previous["shard_inputs"][&name];
-                        let hit=old["key"]==key&&fs::read(output.join(&name)).is_ok_and(|bytes|old["sha256"]==digest(&bytes));
+                        let path=output.join(&name);
+                        let hit=old["key"]==key&&fs::read(&path).is_ok_and(|bytes|old["sha256"]==digest(&bytes))
+                            &&fs::read(path.with_extension("idx")).is_ok_and(|bytes|old["offset_index_sha256"]==digest(&bytes));
                         (name,key,batch,hit)
                     }).collect::<Vec<_>>()
                 })
@@ -483,7 +489,9 @@ pub fn compare(reference:&Path,output:&Path) -> Result<()> {
     for manifest in [&mut a,&mut b] {
         manifest.as_object_mut().ok_or("invalid IR manifest")?.remove("outside_cache");
         for row in manifest["shard_inputs"].as_object_mut().ok_or("missing shard inputs")?.values_mut() {
-            row.as_object_mut().ok_or("invalid shard row")?.remove("key");
+            let row=row.as_object_mut().ok_or("invalid shard row")?;
+            row.remove("key");
+            row.remove("offset_index_sha256");
         }
     }
     if a!=b {

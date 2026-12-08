@@ -223,12 +223,10 @@ fn dispatch_worklist(dependencies: &[Value],objects: &Value,ir: &Path,manifest:&
                 for &(name,addresses) in batch{
                     let metadata=&manifest["shard_inputs"][name];
                     if metadata.is_null(){continue;}
-                    let data=fs::read(ir.join(name)).map_err(|error|error.to_string())?;
-                    if metadata["sha256"]!=digest(&data){return Err(format!("IR shard content mismatch: {name}"));}
                     use serde::de::IgnoredAny;
                     type Instruction=(u64,IgnoredAny,IgnoredAny);
                     type Block=(u64,u64,String,IgnoredAny,Vec<Instruction>);
-                    let shard=crate::ir_shards::selected_functions::<Vec<Block>>(&data,addresses).map_err(|error|error.to_string())?;
+                    let shard=crate::ir_shards::read_selected::<Vec<Block>>(&ir.join(name),metadata,addresses).map_err(|error|error.to_string())?;
                     for (root,blocks) in shard{
                         for (start,end,status,_,instructions) in blocks{
                             if start==root&&instructions.first().is_some_and(|row|row.0==root){

@@ -230,9 +230,7 @@ fn leaves(mapped:&FileMappings<'_>,objects:&[Value],ir:&Path,manifest:&Value,dec
     let mut leaves=Vec::new();
     for (shard,addresses) in wanted{
         let Some(meta)=manifest["shard_inputs"].get(&shard) else{continue;};
-        let data=fs::read(ir.join(&shard))?;
-        if meta["sha256"]!=digest(&data){return Err(format!("IR shard content mismatch: {shard}").into());}
-        let functions=crate::ir_shards::selected_functions::<Vec<Value>>(&data,&addresses)?;
+        let functions=crate::ir_shards::read_selected::<Vec<Value>>(&ir.join(&shard),meta,&addresses)?;
         for (root,blocks) in functions{
             if blocks.len()!=1||blocks[0][0]!=root{continue;}
             let end=blocks[0][1].as_u64().ok_or("missing native block end")?;
@@ -253,9 +251,7 @@ pub fn select_leaf(image:&[u8],ir:&Path,root:u64)->Result<Value>{
     crate::translation_ir::validate_manifest(&manifest,&digest(image))?;
     let name=format!("shard_{:04x}.json",root>>16);
     let meta=manifest["shard_inputs"].get(&name).ok_or("no IR shard for requested leaf")?;
-    let bytes=fs::read(ir.join(&name))?;
-    if meta["sha256"]!=digest(&bytes){return Err("requested leaf IR shard changed".into());}
-    let functions=crate::ir_shards::selected_functions::<Vec<Value>>(&bytes,&BTreeSet::from([root]))?;
+    let functions=crate::ir_shards::read_selected::<Vec<Value>>(&ir.join(&name),meta,&BTreeSet::from([root]))?;
     let (_,blocks)=functions.first().ok_or("requested address is not a generated function entry")?;
     if blocks.len()!=1||blocks[0][0]!=root{return Err("requested function is not a single-entry leaf".into());}
     let end=blocks[0][1].as_u64().ok_or("missing native block end")?;

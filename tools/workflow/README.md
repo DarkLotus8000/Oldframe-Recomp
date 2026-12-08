@@ -16,3 +16,7 @@ Close agents, game processes and build tools first. No automated workflow or age
 Add `--test-fixtures` to include retained small isolated test fixtures. The reusable `target/test-probe-cache` is protected so tests can run fresh against already compiled probes.
 
 Original inputs, IR, Remill artifacts, regression evidence and vendored libraries are not cleanup candidates. Logical file sizes can overstate physical reclaimable disk space when files are hard-linked.
+
+## Indexed IR storage
+
+New IR shards retain their exact JSON representation and include a binary `.idx` sidecar with fixed-width function addresses, byte offsets and lengths. The manifest fingerprints both artifacts. Sparse integration and bridge queries use the sidecar to deserialize selected functions only. Historical shards still use the validated streaming JSON reader. The first generation after this change refreshes the shard cache; LLVM bitcode and object identities are unchanged.
