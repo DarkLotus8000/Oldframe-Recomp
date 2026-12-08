@@ -33,6 +33,7 @@ struct Aggregate{
     visited:BTreeSet<u64>,
     messages:Vec<String>,
     seconds:f64,
+    expected:Vec<Option<Value>>,
 }
 
 fn select_lines(output:&str,only:Option<&str>)->Result<Vec<String>>{
@@ -125,13 +126,14 @@ fn native_output(native:&std::path::Path,root:&std::path::Path,jobs:usize)->Resu
     Ok((merged,visited,traces))
 }
 
-fn aggregate(rows:Vec<Row>,lines:&[String],plans:&[Option<Plan>])->Result<Aggregate>{
+fn aggregate(rows:Vec<Row>,lines:&[String],plans:&[Option<Plan>],save_expected:bool)->Result<Aggregate>{
     let mut ordered=BTreeMap::new();
     for row in rows{
         if row.index>=lines.len()||ordered.insert(row.index,row).is_some(){return Err("duplicate or unknown worker result index".into());}
     }
     if ordered.len()!=lines.len(){return Err(format!("expected {} worker results, got {}",lines.len(),ordered.len()).into());}
     let mut result=Aggregate::default();
+    if save_expected{result.expected.reserve(lines.len());}
     for (index,row) in ordered{
         if let Some(plan)=&plans[index]{
             let expected=row.expected.as_ref().ok_or("missing original-x86 checkpoint evidence")?;
@@ -145,6 +147,7 @@ fn aggregate(rows:Vec<Row>,lines:&[String],plans:&[Option<Plan>])->Result<Aggreg
         }
         result.visited.extend(row.visited);
         result.seconds+=row.seconds;
+        if save_expected{result.expected.push(row.expected);}
     }
     Ok(result)
 }
@@ -164,10 +167,17 @@ fn reference_key(plans:&[Option<Plan>],budget:usize,verifier:&str,unicorn:&str,d
     Ok(evidence_digest(&serde_json::to_vec(&json!([DIGEST,verifier,unicorn,budget,dirty_page,inputs]))?))
 }
 
+#[derive(Serialize,Deserialize)]
+struct ReferenceReceipt{
+    key:String,
+    payload_sha256:String,
+    payload:ReferenceEvidence,
+}
+
 fn read_reference_evidence(path:&std::path::Path,key:&str,plans:&[Option<Plan>])->Option<ReferenceEvidence>{
-    let receipt:Value=serde_json::from_slice(&fs::read(path).ok()?).ok()?;
-    if receipt["key"]!=key || receipt["payload_sha256"]!=evidence_digest(&serde_json::to_vec(&receipt["payload"]).ok()?){return None;}
-    let payload:ReferenceEvidence=serde_json::from_value(receipt["payload"].clone()).ok()?;
+    let receipt:ReferenceReceipt=serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+    if receipt.key!=key || receipt.payload_sha256!=evidence_digest(&serde_json::to_vec(&receipt.payload).ok()?){return None;}
+    let payload=receipt.payload;
     if payload.visited.is_empty() || payload.expected.len()!=plans.len() ||
         !payload.expected.iter().zip(plans).all(|(expected,plan)|expected.is_some()==plan.is_some() &&
             expected.as_ref().is_none_or(Value::is_array)){return None;}
@@ -175,8 +185,13 @@ fn read_reference_evidence(path:&std::path::Path,key:&str,plans:&[Option<Plan>])
 }
 
 fn write_reference_evidence(path:&std::path::Path,key:&str,payload:ReferenceEvidence)->Result<()>{
-    let payload=serde_json::to_value(payload)?;
-    write_report(path,&json!({"key":key,"payload_sha256":evidence_digest(&serde_json::to_vec(&payload)?),"payload":payload}))
+    let receipt=ReferenceReceipt{key:key.to_owned(),payload_sha256:evidence_digest(&serde_json::to_vec(&payload)?),payload};
+    let mut file=std::io::BufWriter::new(fs::File::create(path)?);
+    serde_json::to_writer(&mut file,&receipt)?;
+    use std::io::Write;
+    file.write_all(b"\n")?;
+    file.flush()?;
+    Ok(())
 }
 
 fn reference_budget()->Result<usize>{
@@ -297,12 +312,8 @@ pub fn verify(options:Options)->Result<()>{
             "checkpoints":details.into_iter().map(|(_,row)|row).collect::<Vec<_>>()}))?;
         println!("Detailed checkpoint observations: {}",directory.join("dispatch-checkpoints.json").display());
     }
-    let cache_expected=if evidence_key.is_some()&&!reused{
-        let mut expected=vec![None;plans.len()];
-        for row in &rows{expected[row.index]=row.expected.clone();}
-        Some(expected)
-    }else{None};
-    let mut result=aggregate(rows,&lines,&plans)?;
+    let save_expected=evidence_key.is_some()&&!reused;
+    let mut result=aggregate(rows,&lines,&plans,save_expected)?;
     result.visited.extend(cached_visited);
     println!("Original PE mapping: validated executable SHA-256 and section layout");
     if options.summary&&only.is_none(){
@@ -344,11 +355,11 @@ pub fn verify(options:Options)->Result<()>{
     let coverage=startup_verification::report(&input)?;
     write_report(&directory.join("coverage.json"),&coverage)?;
     println!("INFO: {} translated instructions are explicitly not execution-verified",coverage["missing"].as_array().unwrap().len());
+    if let Some(key)=evidence_key.filter(|_|save_expected){
+        write_reference_evidence(&evidence_path,&key,ReferenceEvidence{expected:result.expected,visited:result.visited})?;
+    }
     crate::logging::pass(format_args!("{} original-x86 checkpoint comparisons; {} constructor comparisons; {} fixture-scope translated, {} execution-verified; production-only code not included.",
         result.messages.len(),coverage["constructor_total"],coverage["fixture_scope_translated"],coverage["execution_verified"]));
-    if let (Some(key),Some(expected))=(evidence_key,cache_expected){
-        write_reference_evidence(&evidence_path,&key,ReferenceEvidence{expected,visited:result.visited})?;
-    }
     println!("Timing: coverage validation {:.3}s; total {:.3}s",coverage_start.elapsed().as_secs_f64(),started.elapsed().as_secs_f64());
     Ok(())
 }
@@ -376,13 +387,14 @@ mod tests{
         let lines=vec![line.to_owned(),line.to_owned()];
         let contracts=Contracts::load();
         let plans=lines.iter().map(|line|contracts.plan(line,"0").unwrap()).collect::<Vec<_>>();
-        let result=aggregate(vec![row(1),row(0)],&lines,&plans).unwrap();
+        let result=aggregate(vec![row(1),row(0)],&lines,&plans,true).unwrap();
         assert_eq!(result.counts["cases"],2);
         assert_eq!(result.visited,BTreeSet::from([1,2,3]));
         assert_eq!(result.messages,vec![format!("{line} original-x86=MATCH");2]);
         assert_eq!(result.seconds,0.5);
-        assert!(aggregate(vec![row(0)],&lines,&plans).is_err());
-        assert!(aggregate(vec![row(0),row(0)],&lines,&plans).is_err());
+        assert_eq!(result.expected,vec![row(0).expected,row(1).expected]);
+        assert!(aggregate(vec![row(0)],&lines,&plans,false).is_err());
+        assert!(aggregate(vec![row(0),row(0)],&lines,&plans,false).is_err());
     }
 
     #[test]

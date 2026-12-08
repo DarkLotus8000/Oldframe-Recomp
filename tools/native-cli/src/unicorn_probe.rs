@@ -131,7 +131,7 @@ mod native {
             let mut results=Vec::with_capacity(inputs.len());
             for input in inputs{
                 if input.len()!=INPUT_WIDTH{return Err("invalid bridge input width".into());}
-                let initial:Vec<_>=input[43..].iter().map(|&v|v as u8).collect();
+                let initial:[u8;MEMORY_SIZE]=std::array::from_fn(|i|input[43+i] as u8);
                 uc.write(u64::from(MEMORY_BASE),&initial)?;
                 for (reg,value) in GPRS.into_iter().zip(&input[..8]){uc.set(reg,value)?;}
                 uc.set(EFLAGS,&(input[8]|2))?;

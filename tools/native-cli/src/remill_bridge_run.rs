@@ -20,11 +20,18 @@ fn register(name:&str)->Result<usize>{
 
 pub(crate) fn words(value:u128)->[u32;4]{std::array::from_fn(|i|(value>>(i*32)) as u32)}
 
-fn prepare_original_memory(block:&Value,values:&mut[u32;8],initial:&mut[u8;MEMORY_SIZE])->Result<()>{
+struct OriginalMemory{
+    registers:[u32;8],
+    writes:Vec<(usize,[u8;4])>,
+}
+
+// Register setup and pointer writes depend only on the caller, not the case seed.
+fn prepare_original_memory(block:&Value)->Result<OriginalMemory>{
     let mut actual:[u32;8]=std::array::from_fn(|i|MEMORY_BASE+16+i as u32*12);
     actual[4]=MEMORY_BASE+96;
-    *values=actual;
-    values[3]^=u32::MAX;
+    let mut registers=actual;
+    registers[3]^=u32::MAX;
+    let mut writes=Vec::new();
     let mut cursor=MEMORY_BASE+160;
     let mut decoder=Decoder::with_details()?;
     let body=unhex(block["body"].as_str().ok_or("missing caller bytes")?)?;
@@ -44,7 +51,7 @@ fn prepare_original_memory(block:&Value,values:&mut[u32;8],initial:&mut[u8;MEMOR
         if insn.mnemonic=="mov"{
             if let Some(OperandKind::Register(name))=insn.operands.first().map(|op|&op.kind){
                 if let Ok(reg)=register(name){
-                    initial[position as usize..position as usize+4].copy_from_slice(&cursor.to_le_bytes());
+                    writes.push((position as usize,cursor.to_le_bytes()));
                     actual[reg]=cursor;
                     cursor+=8;
                 }
@@ -58,13 +65,14 @@ fn prepare_original_memory(block:&Value,values:&mut[u32;8],initial:&mut[u8;MEMOR
             return Err("native leaf memory base escaped the bounded arena".into());
         }
     }
-    Ok(())
+    Ok(OriginalMemory{registers,writes})
 }
 
 pub(crate) fn inputs(block:&Value,count:usize)->Result<Vec<Vec<u32>>>{
     let mut rows=Vec::with_capacity(count);
     let pc=block["start"].as_u64().ok_or("missing block start")?;
     let kind=block["kind"].as_str().ok_or("missing block kind")?;
+    let original=(kind=="original_leaf_call").then(||prepare_original_memory(block)).transpose()?;
     for (i,input) in probe_vectors::inputs(count,0x51,false).into_iter().enumerate(){
         let mut values=input.registers;
         let flags=(input.flags|((i as u32&1)<<4))&FLAGS;
@@ -85,8 +93,12 @@ pub(crate) fn inputs(block:&Value,count:usize)->Result<Vec<Vec<u32>>>{
             values[register(base)?]=value^if base=="ebx"{u32::MAX}else{0};
         }
         let mut initial=std::array::from_fn(|offset|offset.wrapping_mul(37).wrapping_add(i.wrapping_mul(53)) as u8);
-        if kind=="original_leaf_call"{prepare_original_memory(block,&mut values,&mut initial)?;}
-        let mut row=values.to_vec();
+        if let Some(original)=&original{
+            values=original.registers;
+            for (position,bytes) in &original.writes{initial[*position..*position+4].copy_from_slice(bytes);}
+        }
+        let mut row=Vec::with_capacity(INPUT_WIDTH);
+        row.extend(values);
         row.extend([flags,u32::try_from(pc)?,u32::try_from(i)?]);
         row.extend(probe_vectors::xmm_inputs(i).into_iter().flat_map(words));
         row.extend(initial.into_iter().map(u32::from));
@@ -104,11 +116,13 @@ fn compare(block:&Value,inputs:&[Vec<u32>],mut expected:Vec<Vec<u32>>,actual:&[V
     let mut first=Value::Null;
     for (i,(want,got)) in expected.iter_mut().zip(actual).enumerate(){
         want[8]&=mask;
-        let mut got=got.clone();
-        got[8]&=mask;
-        if *want!=got{
+        if want[..8]!=got[..8]||want[8]!=(got[8]&mask)||want[9..]!=got[9..]{
             failed+=1;
-            if first.is_null(){first=json!({"input":inputs[i],"expected":want,"actual":got});}
+            if first.is_null(){
+                let mut got=got.clone();
+                got[8]&=mask;
+                first=json!({"input":inputs[i],"expected":want,"actual":got});
+            }
         }
     }
     Ok(json!({"cases":inputs.len(),"passed":inputs.len()-failed,"failed":failed,"first_divergence":first}))
@@ -183,6 +197,18 @@ mod tests{
         assert_eq!(&rows[0][43..47],&[0,37,74,111]);
         assert_eq!(&rows[1][43..47],&[53,90,127,164]);
         assert_eq!(rows[1][8]&16,16);
+    }
+
+    #[test]
+    fn original_memory_setup_is_identical_across_cases(){
+        let block=json!({"kind":"original_leaf_call","start":0x401000,"body":"8b01",
+            "leaf":{"memory":{"base":"eax","disp":0}}});
+        let rows=inputs(&block,2).unwrap();
+        assert_eq!(&rows[0][..8],&rows[1][..8]);
+        let pointer=(MEMORY_BASE+160).to_le_bytes().map(u32::from);
+        assert_eq!(&rows[0][43+28..43+32],&pointer);
+        assert_eq!(&rows[1][43+28..43+32],&pointer);
+        assert_ne!(rows[0][43],rows[1][43]);
     }
 
     #[test]
