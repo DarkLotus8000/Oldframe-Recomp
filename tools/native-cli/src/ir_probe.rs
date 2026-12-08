@@ -1,5 +1,7 @@
 //! Select exact, bounded original instructions from verified IR shard contents.
 use crate::{executable_gaps::Decoder,pe::FileMappings,semantic::{Instruction,OperandKind}};
+use serde::{Deserialize,Deserializer,Serialize};
+use serde::de::{IgnoredAny,SeqAccess,Visitor};
 use serde_json::{json,Value};
 use sha2::{Digest,Sha256};
 use std::{collections::{BTreeMap,HashSet},fs,path::Path};
@@ -126,7 +128,7 @@ fn candidate_metadata(insn:&Instruction,body:&[u8],group:&str)->Option<Value> {
     Some(row)
 }
 
-fn complete_candidate(mut row:Value,insn:&Instruction,address:u64,body:&[u8],lines:&[Value])->Value{
+fn complete_candidate(mut row:Value,insn:&Instruction,address:u64,body:&[u8],lines:&[impl Serialize])->Value{
     row["address"]=json!(address);
     row["bytes"]=json!(hex(body));
     row["mnemonic"]=json!(insn.mnemonic);
@@ -158,6 +160,33 @@ fn shard_bytes(ir:&Path,name:&str,metadata:&Value)->Result<Vec<u8>>{
     Ok(bytes)
 }
 
+// Only native Rust operations are eligible. Skip other operation payloads at parse time.
+enum ProbeOperation{
+    Rust(Vec<String>),
+    Other,
+}
+
+impl<'de> Deserialize<'de> for ProbeOperation{
+    fn deserialize<D:Deserializer<'de>>(d:D)->std::result::Result<Self,D::Error>{
+        struct OperationVisitor;
+        impl<'de> Visitor<'de> for OperationVisitor{
+            type Value=ProbeOperation;
+            fn expecting(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result{f.write_str("IR operation array")}
+            fn visit_seq<A:SeqAccess<'de>>(self,mut seq:A)->std::result::Result<ProbeOperation,A::Error>{
+                if seq.next_element::<Value>()?.as_ref().and_then(Value::as_str)==Some("rust"){
+                    let mut lines=Vec::new();
+                    while let Some(line)=seq.next_element::<String>()?{lines.push(line);}
+                    Ok(ProbeOperation::Rust(lines))
+                }else{
+                    while seq.next_element::<IgnoredAny>()?.is_some(){}
+                    Ok(ProbeOperation::Other)
+                }
+            }
+        }
+        d.deserialize_seq(OperationVisitor)
+    }
+}
+
 #[derive(Default)]
 struct Selection{
     forms:BTreeMap<String,usize>,
@@ -175,19 +204,16 @@ fn select_groups(image:&[u8],ir:&Path,manifest:&Value,limit:usize,per_form:usize
         let data=shard_bytes(ir,name,metadata)?;
         if states.values().all(|state|state.cases.len()>=limit){continue;}
         // The probe needs instruction rows, not function/CFG metadata.
-        use serde::de::IgnoredAny;
-        type InstructionRow=(u64,u64,Vec<Value>);
+        type InstructionRow=(u64,u64,ProbeOperation);
         type BlockRow=(IgnoredAny,IgnoredAny,IgnoredAny,IgnoredAny,Vec<InstructionRow>);
         type FunctionRow=(IgnoredAny,IgnoredAny,Vec<BlockRow>);
         let functions:Vec<FunctionRow>=serde_json::from_slice(&data)?;
         for (_,_,blocks) in functions{
             for (_,_,_,_,instructions) in blocks{
                 for (address,size,operation) in instructions{
-                    if operation.first().and_then(Value::as_str)!=Some("rust"){continue;}
-                    let lines=&operation[1..];
+                    let ProbeOperation::Rust(lines)=operation else{continue;};
                     let (mut xmm,mut x87,mut memory)=(false,false,false);
-                    for line in lines{
-                        let line=line.as_str().ok_or("non-string native IR statement")?;
+                    for line in &lines{
                         xmm|=line.contains("xmm");x87|=line.contains("x87_");memory|=line.contains("m.");
                     }
                     if x87||!states.iter().any(|(&group,state)|state.cases.len()<limit&&
@@ -195,17 +221,20 @@ fn select_groups(image:&[u8],ir:&Path,manifest:&Value,limit:usize,per_form:usize
                     if size==0||size>15{continue;}
                     let Some(end)=address.checked_add(size)else{continue;};
                     let Some(body)=mapped.exact_body(address,end)else{continue;};
-                    if !examined.insert((body,serde_json::to_string(lines)?)){continue;}
-                    let Some(insn)=decoder.decode_detail(body,address)?else{continue;};
-                    if insn.size as u64!=size{continue;}
-                    for (&group,state) in &mut states{
-                        if state.cases.len()>=limit||(xmm&&!is_simd(group))||(memory&&!has_memory(group)){continue;}
-                        let Some(row)=candidate_metadata(&insn,body,group)else{continue;};
-                        let count=state.forms.entry(row["form"].as_str().ok_or("missing form")?.to_owned()).or_default();
-                        if *count>=per_form{continue;}
-                        *count+=1;
-                        state.cases.push(complete_candidate(row,&insn,address,body,lines));
+                    // Exact string-vector equality replaces redundant JSON encoding of every candidate.
+                    let key=(body,lines);
+                    if examined.contains(&key){continue;}
+                    if let Some(insn)=decoder.decode_detail(body,address)?.filter(|insn|insn.size as u64==size){
+                        for (&group,state) in &mut states{
+                            if state.cases.len()>=limit||(xmm&&!is_simd(group))||(memory&&!has_memory(group)){continue;}
+                            let Some(row)=candidate_metadata(&insn,body,group)else{continue;};
+                            let count=state.forms.entry(row["form"].as_str().ok_or("missing form")?.to_owned()).or_default();
+                            if *count>=per_form{continue;}
+                            *count+=1;
+                            state.cases.push(complete_candidate(row,&insn,address,body,&key.1));
+                        }
                     }
+                    examined.insert(key);
                 }
             }
         }
@@ -273,6 +302,15 @@ mod tests {
         let mut decoder=Decoder::with_details().unwrap();
         let instruction=decoder.decode_detail(body,0x401000).unwrap()?;
         candidate(&instruction,0x401000,body,&[],group)
+    }
+
+    #[test]
+    fn probe_operation_keeps_exact_strings_and_skips_other_payloads(){
+        let native:ProbeOperation=serde_json::from_str(r#"["rust","r.eax = 0;","m.write32(1, 2);"]"#).unwrap();
+        let ProbeOperation::Rust(lines)=native else{panic!("missing Rust operation");};
+        assert_eq!(lines,["r.eax = 0;","m.write32(1, 2);"]);
+        assert!(matches!(serde_json::from_str::<ProbeOperation>(r#"["call",123,{"unused":[1,2]}]"#).unwrap(),ProbeOperation::Other));
+        assert!(serde_json::from_str::<ProbeOperation>(r#"["rust",1]"#).is_err());
     }
 
     #[test]
