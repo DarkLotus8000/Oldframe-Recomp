@@ -43,7 +43,8 @@ fn run()->Result<(),Box<dyn std::error::Error>>{
         cache:cache.as_deref(),expand,output:&output,fixture_only,admissions:admissions.as_deref(),compare:compare.as_deref(),compare_stages:compare_stages.as_deref()},&image)?;
     if let Some(source)=cache_source{
         let target=output.join("lifted.rs");
-        if fs::read(&target).ok().as_deref()!=Some(source.as_bytes()){fs::write(target,source)?;}
+        if !fs::metadata(&target).is_ok_and(|metadata|metadata.len()==source.len() as u64)
+            || fs::read(&target).ok().as_deref()!=Some(source.as_bytes()){fs::write(target,source)?;}
         println!("Generated src/lifted.rs from 17 verified code regions and 32 jump targets.");
     }
     write_report(&report,&result)?;

@@ -196,9 +196,26 @@ pub fn use_discovery(config:&mut Config,production:&serde_json::Value,fixture:&s
 }
 
 pub fn render(image:&[u8],config:&Config)->Result<Files>{
+    render_with_workers(image,config,std::thread::available_parallelism().map_or(1,usize::from).min(8))
+}
+
+fn render_chunk(mapped:&FileMappings<'_>,config:&Config,decoder:&mut Decoder,addresses:&[u64])->Result<Vec<u8>>{
+    let mut body=lines![GENERATED,"use super::{Dispatch, Memory, Registers};","#[allow(unused_variables)]",
+        "pub(super) fn execute(r: &mut Registers, m: &mut Memory, next_pc: &mut u32, stop: u32) -> Result<Dispatch, String> {",
+        "let mut pc = *next_pc;","match pc {"];
+    for &pc in addresses{
+        let insn=decoder.decode_detail(mapped.address_bytes(pc),pc)?.ok_or_else(||format!("cannot decode startup address {pc:#x}"))?;
+        body.push(format!("{pc:#x} => {{ // {} {}",insn.mnemonic,insn.operands_text));
+        body.extend(lower(config,pc,&insn)?);
+        body.push("},".into());
+    }
+    body.extend(lines!["_ => return Ok(Dispatch::Miss),","}","*next_pc = pc;","Ok(Dispatch::Continue)","}"]);
+    Ok(finish(body))
+}
+
+fn render_with_workers(image:&[u8],config:&Config,workers:usize)->Result<Files>{
     if format!("{:x}",Sha256::digest(image))!=config.executable_sha256{return Err("emission configuration belongs to a different executable".into());}
     let mapped=FileMappings::new(image)?;
-    let mut decoder=Decoder::with_details()?;
     let mut buckets=BTreeMap::<u64,Vec<u64>>::new();
     for &pc in &config.addresses{buckets.entry(pc>>14).or_default().push(pc);}
     let mut files=Files::new();
@@ -219,19 +236,34 @@ pub fn render(image:&[u8],config:&Config)->Result<Files>{
         }
     }
     main.push("let dispatch = match pc >> 14 {".into());
-    for (bucket,addresses) in buckets{
+    for bucket in buckets.keys(){
         main.push(format!("{bucket:#x} => chunk_{bucket:06x}::execute(&mut r, m, &mut pc, stop),"));
-        let mut body=lines![GENERATED,"use super::{Dispatch, Memory, Registers};","#[allow(unused_variables)]",
-            "pub(super) fn execute(r: &mut Registers, m: &mut Memory, next_pc: &mut u32, stop: u32) -> Result<Dispatch, String> {",
-            "let mut pc = *next_pc;","match pc {"];
-        for pc in addresses{
-            let insn=decoder.decode_detail(mapped.address_bytes(pc),pc)?.ok_or_else(||format!("cannot decode startup address {pc:#x}"))?;
-            body.push(format!("{pc:#x} => {{ // {} {}",insn.mnemonic,insn.operands_text));
-            body.extend(lower(config,pc,&insn)?);
-            body.push("},".into());
-        }
-        body.extend(lines!["_ => return Ok(Dispatch::Miss),","}","*next_pc = pc;","Ok(Dispatch::Continue)","}"]);
-        files.insert(format!("startup_lifted/chunk_{bucket:06x}.rs"),finish(body));
+    }
+    // Chunks are independent; each worker owns its Capstone decoder.
+    let tasks:Vec<_>=buckets.into_iter().collect();
+    if !tasks.is_empty(){
+        let workers=workers.max(1).min(tasks.len());
+        let next=std::sync::atomic::AtomicUsize::new(0);
+        std::thread::scope(|scope|->Result<()>{
+            let handles:Vec<_>=(0..workers).map(|_|{
+                let (mapped,tasks,next)=(&mapped,&tasks,&next);
+                scope.spawn(move||->Result<Files>{
+                    let mut decoder=Decoder::with_details()?;
+                    let mut chunks=Files::new();
+                    loop{
+                        let i=next.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
+                        let Some((bucket,addresses))=tasks.get(i)else{break;};
+                        chunks.insert(format!("startup_lifted/chunk_{bucket:06x}.rs"),
+                            render_chunk(mapped,config,&mut decoder,addresses)?);
+                    }
+                    Ok(chunks)
+                })
+            }).collect();
+            for handle in handles{
+                files.extend(handle.join().map_err(|_|"startup emission worker panicked")??);
+            }
+            Ok(())
+        })?;
     }
     main.extend(lines!["_ => Ok(Dispatch::Miss),"," }?;","match dispatch {","Dispatch::Continue => {},",
         format!("Dispatch::Complete => {{ {COMPLETE} }},"),
@@ -271,7 +303,8 @@ pub fn write_files(output:&Path,files:&Files)->std::io::Result<usize>{
     let mut changed=0;
     for (name,data) in files{
         let path=output.join(name);
-        if fs::read(&path).ok().as_deref()==Some(data.as_slice()){continue;}
+        if fs::metadata(&path).is_ok_and(|metadata|metadata.len()==data.len() as u64)
+            && fs::read(&path).ok().as_deref()==Some(data.as_slice()){continue;}
         fs::create_dir_all(path.parent().unwrap())?;
         fs::write(path,data)?;
         changed+=1;
@@ -358,6 +391,7 @@ mod tests{
         assert!(use_discovery(&mut config,&serde_json::json!({"addresses":[0x401000]}),&serde_json::json!({"addresses":[]})).is_err());
         use_discovery(&mut config,&serde_json::json!({"addresses":[0x401000]}),&serde_json::json!({"addresses":[0x401005]})).unwrap();
         let files=render(&image,&config).unwrap();
+        assert_eq!(files,render_with_workers(&image,&config,1).unwrap());
         let main=std::str::from_utf8(&files["startup_lifted.rs"]).unwrap();
         assert!(main.contains("if !m.production && pc == 0x402100"));
         let chunk=std::str::from_utf8(&files["startup_lifted/chunk_000100.rs"]).unwrap();

@@ -79,7 +79,7 @@ fn unique(values:impl IntoIterator<Item=u64>)->Vec<u64>{
     values.into_iter().filter(|&value|seen.insert(value)).collect()
 }
 
-fn parse<T:serde::de::DeserializeOwned>(value:&Value)->Result<T>{Ok(serde_json::from_value(value.clone())?)}
+fn parse<T:serde::de::DeserializeOwned>(value:&Value)->Result<T>{Ok(T::deserialize(value)?)}
 
 fn config(policy:&Policy,stops:&Addresses,imports:&Addresses,roots:&[u64],targets:&BTreeMap<u64,Vec<u64>>,
     returning:&Addresses,ends:&BTreeMap<u64,u64>)->Result<startup_discovery::Config>{
