@@ -52,11 +52,13 @@ fn signature_samples(audit: &Value,wanted: &Names,limit: usize) -> BTreeMap<Stri
     let mut selected = BTreeMap::<String,Names>::new();
     let mut counts = BTreeMap::<String,usize>::new();
     for row in audit["entries"].as_array().into_iter().flatten() {
+        if counts.len()==wanted.len() && counts.values().all(|&count|count>=limit){break;}
         if row["llvm_status"] != "verified" { continue; }
         let Some(key) = row["inspection_key"].as_str() else {continue;};
         let info = &audit["inspections"][key];
         let names: BTreeSet<_> = ["declared_functions","defined_functions"].into_iter()
-            .flat_map(|field| info[field].as_array().into_iter().flatten().filter_map(Value::as_str)).collect();
+            .flat_map(|field| info[field].as_array().into_iter().flatten().filter_map(Value::as_str))
+            .filter(|name|wanted.contains(name.trim_matches('"'))).collect();
         for name in names {
             let name = name.trim_matches('"');
             if !wanted.contains(name) { continue; }
@@ -72,10 +74,37 @@ fn signature_samples(audit: &Value,wanted: &Names,limit: usize) -> BTreeMap<Stri
     selected
 }
 
-fn inspect_signatures(dis: &Path,directory: &Path,audit: &Value,wanted: &Names,workers: usize) -> (Evidence,Vec<Value>,usize) {
+// The sampled module list and requested symbols are part of the receipt identity.
+fn signature_key(dis:&Path,directory:&Path,selected:&[(String,Names)],expected:&BTreeMap<&str,&str>)->Result<String>{
+    let mut inputs=Vec::with_capacity(selected.len());
+    for (relative,names) in selected{
+        let hash=digest(&fs::read(directory.join(relative))?);
+        if expected.get(relative.as_str()).copied()!=Some(hash.as_str()){
+            return Err("bitcode changed since audit".into());
+        }
+        inputs.push((relative,names,hash));
+    }
+    Ok(digest(&serde_json::to_vec(&(
+        digest(&fs::read(dis)?),digest(include_bytes!("remill_integration_evidence.rs")),
+        digest(include_bytes!("remill_audit.rs")),digest(include_bytes!("../Cargo.lock")),inputs
+    ))?))
+}
+
+fn cached_signatures(path:&Path,key:&str)->Option<Evidence>{
+    let value=read_json(path).ok()?;
+    if value["key"]!=key || value["payload_sha256"]!=digest(&serde_json::to_vec(&value["payload"]).ok()?){return None;}
+    serde_json::from_value(value["payload"].clone()).ok()
+}
+
+fn inspect_signatures(dis: &Path,directory: &Path,audit: &Value,wanted: &Names,workers: usize,cache:Option<&Path>) -> Result<(Evidence,Vec<Value>,usize)> {
     let selected: Vec<_> = signature_samples(audit,wanted,3).into_iter().collect();
     let expected: BTreeMap<_,_> = audit["entries"].as_array().into_iter().flatten()
         .filter_map(|row| Some((row["bitcode"].as_str()?,row["artifact_sha256"].as_str()?))).collect();
+    let key=cache.and_then(|_|signature_key(dis,directory,&selected,&expected).ok());
+    if let Some(evidence)=cache.zip(key.as_deref()).and_then(|(path,key)|cached_signatures(path,key)){
+        println!("LLVM signatures: {} content-checked samples reused",selected.len());
+        return Ok((evidence,Vec::new(),selected.len()));
+    }
     let cursor = AtomicUsize::new(0);
     let mut rows = thread::scope(|scope| {
         let mut handles = Vec::new();
@@ -118,9 +147,16 @@ fn inspect_signatures(dis: &Path,directory: &Path,audit: &Value,wanted: &Names,w
             Err(error) => errors.push(json!({"bitcode":relative,"error":error})),
         }
     }
-    let evidence = signatures.into_iter().map(|(name,lines)| (name,lines.into_iter().map(|(line,modules)|
+    let evidence:Evidence = signatures.into_iter().map(|(name,lines)| (name,lines.into_iter().map(|(line,modules)|
         json!({"llvm_declaration_or_definition":line,"sample_modules":modules})).collect())).collect();
-    (evidence,errors,selected.len())
+    if errors.is_empty(){
+        if let Some((path,key))=cache.zip(key){
+            let payload=serde_json::to_value(&evidence)?;
+            crate::write_report(path,&json!({"key":key,"payload_sha256":digest(&serde_json::to_vec(&payload)?),"payload":payload}))?;
+        }
+    }
+    println!("LLVM signatures: {} samples inspected",selected.len());
+    Ok((evidence,errors,selected.len()))
 }
 
 fn directory_entries(path: &Path) -> Vec<PathBuf> {
@@ -242,6 +278,7 @@ fn archive_symbols(path: &Path,wanted: &Names) -> Result<Names> {
     stream.read_exact(&mut body)?;
     let count = u32::from_be_bytes(body[..4].try_into().unwrap()) as usize;
     if count > (size-4)/4 {return Err("invalid archive linker symbol count".into());}
+    let mut machines=BTreeMap::new();
     let mut names = body[4+4*count..].splitn(count+1,|&b| b == 0);
     for i in 0..count {
         let raw=names.next().ok_or("truncated archive linker names")?;
@@ -252,12 +289,17 @@ fn archive_symbols(path: &Path,wanted: &Names) -> Result<Names> {
         };
         if !wanted.contains(name.as_ref()) {continue;}
         let offset = u32::from_be_bytes(body[4+i*4..8+i*4].try_into().unwrap());
-        stream.seek(SeekFrom::Start(u64::from(offset)))?;
-        if stream.read_exact(&mut header).is_err() || &header[58..] != b"\x60\n" {continue;}
-        let mut obj = [0;8];
-        if stream.read_exact(&mut obj).is_err() {continue;}
-        let offset = if obj.starts_with(b"\0\0\xff\xff") {6} else {0};
-        if u16::from_le_bytes(obj[offset..offset+2].try_into().unwrap()) == 0x14c {matches.insert(name.into_owned());}
+        let x86=if let Some(&known)=machines.get(&offset){known}else{
+            stream.seek(SeekFrom::Start(u64::from(offset)))?;
+            if stream.read_exact(&mut header).is_err() || &header[58..] != b"\x60\n" {continue;}
+            let mut obj = [0;8];
+            if stream.read_exact(&mut obj).is_err() {continue;}
+            let machine = if obj.starts_with(b"\0\0\xff\xff") {6} else {0};
+            let x86=u16::from_le_bytes(obj[machine..machine+2].try_into().unwrap())==0x14c;
+            machines.insert(offset,x86);
+            x86
+        };
+        if x86{matches.insert(name.into_owned());}
     }
     if names.next().is_none(){return Err("truncated archive linker names".into());}
     Ok(matches)
@@ -293,7 +335,7 @@ pub fn library_paths(extra_dirs: &[PathBuf],extra_files: &[PathBuf],dis: &Path) 
 }
 
 pub fn report(dependencies: &Value,objects: &Value,audit: &Value,bitcode: &Path,ir: &Path,dis: &Path,
-              remill_root: &Path,libraries: &[PathBuf],workers: usize) -> Result<Value> {
+              remill_root: &Path,libraries: &[PathBuf],workers: usize,signature_cache:Option<&Path>) -> Result<Value> {
     let manifest=read_json(&ir.join("manifest.json"))?;
     let sha=dependencies["executable_sha256"].as_str().ok_or("missing executable identity")?;
     crate::translation_ir::validate_manifest(&manifest,sha)?;
@@ -310,7 +352,7 @@ pub fn report(dependencies: &Value,objects: &Value,audit: &Value,bitcode: &Path,
         }
     }
     let names = helpers.union(&other).map(|s| llvm_name(s).to_owned()).collect();
-    let (signatures,errors,sampled) = inspect_signatures(dis,bitcode,audit,&names,workers);
+    let (signatures,errors,sampled) = inspect_signatures(dis,bitcode,audit,&names,workers,signature_cache)?;
     let roots: Vec<_> = ["include","install/include","lib/Arch/Runtime","lib/Arch/X86/Runtime"]
         .into_iter().map(|p| remill_root.join(p)).collect();
     let headers = header_evidence(&roots,&helpers.iter().map(|s| llvm_name(s).to_owned()).collect())?;
@@ -357,6 +399,20 @@ pub fn report(dependencies: &Value,objects: &Value,audit: &Value,bitcode: &Path,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn signature_receipt_requires_matching_inputs_and_payload(){
+        let path=std::env::temp_dir().join(format!("oldframe-signatures-{}.json",std::process::id()));
+        let payload=json!({"helper":[{"llvm_declaration_or_definition":"declare void @helper()","sample_modules":["a.bc"]}]});
+        let mut receipt=json!({"key":"same","payload_sha256":digest(&serde_json::to_vec(&payload).unwrap()),"payload":payload});
+        crate::write_report(&path,&receipt).unwrap();
+        assert!(cached_signatures(&path,"same").is_some());
+        assert!(cached_signatures(&path,"changed").is_none());
+        receipt["payload"]["helper"]=json!([]);
+        crate::write_report(&path,&receipt).unwrap();
+        assert!(cached_signatures(&path,"same").is_none());
+        fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn signatures_expand_module_local_attributes() {

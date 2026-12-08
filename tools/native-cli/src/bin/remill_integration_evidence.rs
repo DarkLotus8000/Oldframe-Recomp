@@ -51,7 +51,9 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
     let opt = audit["summary"]["llvm_opt"].as_str().map(Path::new);
     let dis = dis.or_else(|| remill_compile::find_tool("llvm-dis",opt)).filter(|p| p.is_file()).ok_or("llvm-dis not found")?;
     let libraries = remill_integration_evidence::library_paths(&dirs,&extra,&dis)?;
-    let mut report = remill_integration_evidence::report(&dependencies,&objects,&audit,&bitcode,&ir,&dis,&remill_root,&libraries,workers)?;
+    let signature_cache=output.with_extension("signatures.json");
+    let mut report = remill_integration_evidence::report(&dependencies,&objects,&audit,&bitcode,&ir,&dis,&remill_root,&libraries,workers,
+        if compare.is_none(){Some(signature_cache.as_path())}else{None})?;
     report["source_sha256"]=json!({
         "analysis_index":dependencies["source_sha256"]["analysis_index"],
         "bindings":dependencies["source_sha256"]["bindings"],

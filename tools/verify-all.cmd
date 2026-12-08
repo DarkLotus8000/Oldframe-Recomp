@@ -56,10 +56,11 @@ echo === Runtime tests and independent x86 checkpoint verification ===
 cargo test --quiet --offline --locked --lib || exit /b 1
 set "RUNTIME_PROFILE=debug"
 if /i "%OLDFRAME_VERIFY_PROFILE%"=="release" (
-    cargo build --release --offline --locked --bins || exit /b 1
+    cargo build --release --offline --locked --bin warframe-u51-decoder-recomp || exit /b 1
+    cargo build --offline --locked --bin oldframe-game || exit /b 1
     set "RUNTIME_PROFILE=release"
 ) else (
-    cargo build --offline --locked --bins || exit /b 1
+    cargo build --offline --locked --bin warframe-u51-decoder-recomp --bin oldframe-game || exit /b 1
 )
 call tools\verify-native.cmd "%GAME_ROOT%\Warframe.exe" --native target\%RUNTIME_PROFILE%\warframe-u51-decoder-recomp.exe --summary %REUSE% || exit /b 1
 if defined CHECK_REFERENCE echo === Saved independent dirty-memory and coverage oracle ===
