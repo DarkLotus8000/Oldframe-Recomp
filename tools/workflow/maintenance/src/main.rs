@@ -51,10 +51,14 @@ fn safe_directory(root:&Path,relative:&Path)->io::Result<bool>{
     Ok(true)
 }
 
-fn candidates(build_cache:bool,test_fixtures:bool)->Vec<PathBuf>{
+fn candidates(build_cache:bool,test_fixtures:bool,duplicate_builds:bool)->Vec<PathBuf>{
     let mut rows=Vec::new();
-    for target in ["target","target/native-cli","target/workflow","tools/native-cli/target",
-        "tools/ida-export/target","tools/workflow/target"]{
+    for target in ["target","target/native-cli","target/workflow","target/i686-pc-windows-msvc",
+        "tools/native-cli/target","tools/ida-export/target","tools/workflow/target"]{
+        if duplicate_builds&&matches!(target,"tools/native-cli/target"|"tools/workflow/target"){
+            rows.push(Path::new(target).components().collect());
+            continue;
+        }
         for profile in ["debug","release"]{
             let path=Path::new(target).components().collect::<PathBuf>().join(profile);
             rows.push(path.join("incremental"));
@@ -96,13 +100,14 @@ fn inventory(root:&Path)->Result<()>{
 }
 
 fn run()->Result<()>{
-    let (mut apply,mut build_cache,mut show_inventory,mut test_fixtures)=(false,false,false,false);
+    let (mut apply,mut build_cache,mut show_inventory,mut test_fixtures,mut duplicate_builds)=(false,false,false,false,false);
     for argument in env::args().skip(1){
         match argument.as_str(){
             "--apply"=>apply=true,
             "--build-cache"=>build_cache=true,
             "--inventory"=>show_inventory=true,
             "--test-fixtures"=>test_fixtures=true,
+            "--duplicate-builds"=>duplicate_builds=true,
             _=>return Err(format!("unknown option: {argument}").into()),
         }
     }
@@ -115,8 +120,12 @@ fn run()->Result<()>{
     if show_inventory{return inventory(&root);}
     let mut rows=Vec::new();
     let mut total=Usage::default();
-    for relative in candidates(build_cache,test_fixtures){
+    for relative in candidates(build_cache,test_fixtures,duplicate_builds){
         if !safe_directory(&root,&relative)?{continue;}
+        if relative.ends_with("target")&&!root.join(&relative).join("CACHEDIR.TAG").is_file(){
+            println!("Preserved {} (not a recognized Cargo cache)",relative.display());
+            continue;
+        }
         let row=usage(&root.join(&relative))?;
         if row.linked||tracked(&root,&relative)?{
             println!("Preserved {} (linked, special or tracked files)",relative.display());
@@ -129,7 +138,7 @@ fn run()->Result<()>{
     println!("Reclaimable logical file size: {:.2} MiB across {} files",mib(total.bytes),total.files);
     println!("Protected: game files, IDA indexes, IR, Remill bitcode/objects, verification evidence and vendored DLLs.");
     if !apply{
-        println!("Preview only. Add --apply to request deletion; --build-cache includes more Cargo artifacts.");
+        println!("Preview only. Add --apply to request deletion; --build-cache or --duplicate-builds includes more Cargo artifacts.");
         return Ok(());
     }
     if rows.is_empty(){return Ok(());}
@@ -150,7 +159,8 @@ fn run()->Result<()>{
     let lock=fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(lock_path)?;
     lock.try_lock().map_err(|error|format!("pipeline is running: {error}"))?;
     for relative in rows{
-        if !safe_directory(&root,&relative)?||usage(&root.join(&relative))?.linked||tracked(&root,&relative)?{
+        if !safe_directory(&root,&relative)?||usage(&root.join(&relative))?.linked||tracked(&root,&relative)?
+            ||relative.ends_with("target")&&!root.join(&relative).join("CACHEDIR.TAG").is_file(){
             return Err(format!("cleanup target changed: {}",relative.display()).into());
         }
         fs::remove_dir_all(root.join(&relative))?;
@@ -168,11 +178,22 @@ fn main(){
 mod tests{
     use super::*;
     #[test]
+    fn duplicate_builds_select_only_old_local_targets(){
+        let rows=candidates(false,false,true);
+        let native=Path::new("tools").join("native-cli").join("target");
+        let workflow=Path::new("tools").join("workflow").join("target");
+        assert!(rows.contains(&native)&&rows.contains(&workflow));
+        assert!(!rows.iter().any(|path|path!=&native&&path.starts_with(&native)));
+        assert!(!rows.iter().any(|path|path!=&workflow&&path.starts_with(&workflow)));
+        assert!(!rows.contains(&Path::new("tools").join("ida-export").join("target")));
+    }
+
+    #[test]
     fn only_known_cargo_cache_subdirectories_are_selected(){
-        assert!(candidates(false,false).iter().all(|path|path.ends_with("incremental")));
-        assert!(candidates(true,false).iter().all(|path|["incremental","deps","build",".fingerprint"]
+        assert!(candidates(false,false,false).iter().all(|path|path.ends_with("incremental")));
+        assert!(candidates(true,false,false).iter().all(|path|["incremental","deps","build",".fingerprint"]
             .iter().any(|name|path.ends_with(name))));
-        assert!(!candidates(true,false).iter().any(|path|path.starts_with("target/remill-frontier")||
+        assert!(!candidates(true,false,false).iter().any(|path|path.starts_with("target/remill-frontier")||
             path.starts_with("target/remill-objects")||path.starts_with("target/translation-ir")));
     }
 }

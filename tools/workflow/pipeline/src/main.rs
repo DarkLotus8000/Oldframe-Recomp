@@ -102,26 +102,49 @@ fn execute(stage: &Stage<Task>, directory: &Path) -> Result<(), String> {
     command.args(&stage.task.args).envs(stage.task.environment.iter().map(|(key, value)| (key, value)))
         .env("OLDFRAME_COMPACT_LOG", "1").stdin(Stdio::null()).stdout(file).stderr(stderr);
     let mut child=command.spawn().map_err(|error|format!("{}: {error}",stage.task.program.to_string_lossy()))?;
-    // Only show actual new progress, never a repeated generic running message.
-    let status=if stage.name=="objects"{
-        let mut reader=BufReader::new(fs::File::open(&path).map_err(|error|error.to_string())?);
-        let mut last=String::new();
+    let status=if stage.name=="objects"{wait_with_progress(&mut child,&path)}else{child.wait()}
+        .map_err(|error|error.to_string())?;
+    if status.success() { Ok(()) } else { Err(format!("{} exited with {status}", stage.name)) }
+}
+
+// Wake immediately when the tool exits instead of adding a fixed polling delay.
+// Retain partial lines so a concurrent writer cannot lose a progress message.
+fn wait_with_progress(child:&mut std::process::Child,path:&Path)->std::io::Result<std::process::ExitStatus>{
+    let Ok(file)=fs::File::open(path)else{return child.wait();};
+    let mut reader=BufReader::new(file);
+    let mut pending=Vec::new();
+    let mut last=String::new();
+    let (send,receive)=std::sync::mpsc::channel();
+    std::thread::scope(|scope|{
+        scope.spawn(move||{let _=send.send(child.wait());});
         loop{
-            if let Some(status)=child.try_wait().map_err(|error|error.to_string())?{break status;}
-            std::thread::sleep(std::time::Duration::from_secs(2));
-            let mut line=String::new();
+            match receive.recv_timeout(std::time::Duration::from_secs(2)){
+                Ok(status)=>return status,
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected)=>return Err(std::io::Error::other("process waiter disconnected")),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout)=>{}
+            }
             let mut latest=None;
-            while reader.read_line(&mut line).map_err(|error|error.to_string())?!=0{
-                if line.starts_with("LLVM objects: "){latest=Some(line.trim_end().to_owned());}
-                line.clear();
+            loop{
+                match reader.read_until(b'\n',&mut pending){
+                    Ok(0)=>break,
+                    Ok(_) if pending.last()==Some(&b'\n')=>{
+                        let line=String::from_utf8_lossy(&pending);
+                        if line.starts_with("LLVM objects: "){latest=Some(line.trim_end().to_owned());}
+                        pending.clear();
+                    }
+                    Ok(_)=>break,
+                    Err(error)=>{
+                        logging::warning(format!("progress log unavailable: {error}"));
+                        return receive.recv().map_err(|_|std::io::Error::other("process waiter disconnected"))?;
+                    }
+                }
             }
             if let Some(progress)=latest.filter(|value|value!=&last){
                 println!("{progress}");
                 last=progress;
             }
         }
-    }else{child.wait().map_err(|error|error.to_string())?};
-    if status.success() { Ok(()) } else { Err(format!("{} exited with {status}", stage.name)) }
+    })
 }
 
 fn replay(path: &Path, compact: bool) -> std::io::Result<()> {

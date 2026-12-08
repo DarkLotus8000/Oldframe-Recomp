@@ -274,6 +274,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn process_wait_preserves_output_and_exit_status(){
+        let mut command=if cfg!(windows){Command::new("cmd.exe")}else{Command::new("sh")};
+        if cfg!(windows){command.args(["/D","/C","echo stdout & echo stderr 1>&2 & exit /b 7"]);}
+        else{command.args(["-c","echo stdout; echo stderr >&2; exit 7"]);}
+        let (success,out,err)=execute(&mut command).unwrap();
+        assert!(!success);
+        assert_eq!(String::from_utf8_lossy(&out).trim(),"stdout");
+        assert_eq!(String::from_utf8_lossy(&err).trim(),"stderr");
+    }
+
+    #[test]
     fn llvm_definition_and_declaration_inventory() {
         let report = inspect_text("target triple = \"i386-pc-windows-msvc\"\ndefine void @lifted() {\n ret void\n}\ndeclare void @helper()\ndeclare void @\"quoted symbol\"()\n");
         assert_eq!(report,json!({"llvm_status":"verified","target_triple":"i386-pc-windows-msvc",

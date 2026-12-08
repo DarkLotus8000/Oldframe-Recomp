@@ -11,6 +11,7 @@ Close agents, game processes and build tools first. No automated workflow or age
 - `tools\cleanup.cmd --inventory` lists logical sizes and file counts by artifact directory.
 - `tools\cleanup.cmd` previews disposable incremental compiler caches.
 - `tools\cleanup.cmd --build-cache` previews additional disposable Cargo artifacts.
+- `tools\cleanup.cmd --duplicate-builds` also previews obsolete local Cargo target directories under `tools\native-cli` and `tools\workflow` if their cache marker is present. Current pipeline builds use the repository-level target directories.
 - Add `--apply` to either preview command and type DELETE at the confirmation prompt to remove only those listed directories.
 
 Add `--test-fixtures` to include retained small isolated test fixtures. The reusable `target/test-probe-cache` is protected so tests can run fresh against already compiled probes.

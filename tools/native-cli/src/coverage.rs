@@ -224,6 +224,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn delta_fast_path_preserves_signed_and_wide_values(){
+        assert_eq!(decode(&STANDARD.encode([2,4,1,0,0x80,1]),100).unwrap(),[101,103,102,102,166]);
+        let mut wide=vec![0xff;9];
+        wide.push(1);
+        assert_eq!(decode(&STANDARD.encode(&wide),1u64<<63).unwrap(),[0]);
+        wide[9]=2;
+        assert!(decode(&STANDARD.encode(&wide),0).is_err());
+        assert!(decode(&STANDARD.encode([0x80]),0).is_err());
+        assert!(decode(&STANDARD.encode([1]),0).is_err());
+    }
+
+    #[test]
     fn signed_deltas_and_truncated_streams() {
         assert_eq!(decode(&STANDARD.encode([0x1f, 0x22, 0xfe, 0x01, 0]), 0x401000).unwrap(),
                    [0x400ff0, 0x401001, 0x401080, 0x401080]);
