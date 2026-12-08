@@ -139,7 +139,7 @@ pub fn render(image:&[u8])->Result<String>{
         "// Derived locally from the verified U5.1 executable by oldframe-cache-lift.",
         "use super::Memory;",
         "#[derive(Default)]",
-        "struct Registers { eax: u32, ebx: u32, ecx: u32, edx: u32, esi: u32, edi: u32, ebp: u32, esp: u32, xmm0: u128, x87_exception_pending: bool, carry: bool, zero: bool, parity: bool, sign: bool, overflow: bool }",
+        "struct Registers { eax: u32, ebx: u32, ecx: u32, edx: u32, esi: u32, edi: u32, ebp: u32, esp: u32, xmm0: u128, #[allow(dead_code)] x87_exception_pending: bool, carry: bool, zero: bool, parity: bool, sign: bool, overflow: bool }",
         format!("const LITERAL_TARGETS: [u32; {TABLE_SIZE}] = ["),
     );
     for target in jump_targets{
