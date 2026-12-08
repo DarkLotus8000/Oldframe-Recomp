@@ -47,7 +47,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 !matches("target/remill-link-dependencies.json","dependencies")||
                 !matches("target/remill-audit.json","audit")||
                 !matches("target/translation-ir/manifest.json","ir"){
-                eprintln!("Ignoring stale integration evidence; refresh with tools\\prepare-integration.cmd");
+                oldframe_tools::logging::warning("Ignoring stale integration evidence; refresh with tools\\prepare-integration.cmd");
                 evidence=Value::Null;
             }
         }
@@ -60,6 +60,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             runtime_log=Some(path);
         }
         let mut observed=None;
+        let mut console_log=None;
         if let Some(path)=runtime_log{
             if blocker.is_some(){return Err("--blocker and --runtime-log are mutually exclusive".into());}
             let log=fs::read_to_string(path)?;
@@ -72,6 +73,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             let mut rows:Vec<Value>=if history.exists(){serde_json::from_slice(&fs::read(&history)?)?}else{Vec::new()};
             if !rows.contains(&observation){rows.push(observation.clone());write_report(&history,&serde_json::json!(rows))?;}
             observed=Some(observation);
+            if binary_sha.is_some(){console_log=Some(log);}
         }
         let mut report=discovery_frontier::agent_worklist(&startup,&ida,&optional(cache)?,&evidence,blocker)?;
         if let Some(observed)=observed{report["observed_blocker"]=observed;}
@@ -79,6 +81,17 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         write_report(&output,&report)?;
         println!("{}",serde_json::to_string_pretty(&discovery_frontier::compact_worklist(&report,limit)?)?);
         println!("Full worklist: {}",output.display());
+        if let Some(log)=console_log{
+            for line in log.lines().filter(|line|!line.is_empty()){
+                if let Some(message)=line.strip_prefix("ERROR: ").or_else(||line.strip_prefix("[Error] ")){
+                    oldframe_tools::logging::error(message);
+                }else if let Some(message)=line.strip_prefix("WARNING: "){
+                    oldframe_tools::logging::warning(message);
+                }else{
+                    eprintln!("{line}");
+                }
+            }
+        }
         return Ok(());
     }
     if blocker.is_some()||output.is_some()||runtime_log.is_some()||runtime_binary.is_some(){return Err("runtime blocker and output options require --agent-limit".into());}
