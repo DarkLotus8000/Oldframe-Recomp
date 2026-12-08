@@ -48,7 +48,9 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
     }
     let image=fs::read(installation.join("Warframe.exe"))?;
     let index_bytes=fs::read(&index)?;
-    let stage_key=digest(&serde_json::to_vec(&(digest(&image),digest(&index_bytes),bulk_translation::translator_digest(),
+    let image_sha=digest(&image);
+    let index_sha=digest(&index_bytes);
+    let stage_key=digest(&serde_json::to_vec(&(&image_sha,&index_sha,bulk_translation::translator_digest(),
         digest(include_bytes!("bulk_translation.rs"))))?);
     let stamp=report.with_extension("stage.json");
     if compare_cache.is_none()&&compare_report.is_none(){
@@ -64,7 +66,7 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
     let index:Value=serde_json::from_slice(&index_bytes)?;
     let previous=read(&cache).unwrap_or_default();
     let (mut result,new_cache)=bulk_translation::census(&image,&index,&previous,workers)?;
-    result["analysis_index_sha256"]=json!(format!("{:x}",Sha256::digest(&index_bytes)));
+    result["analysis_index_sha256"]=json!(index_sha);
     result["translator_sha256"]=new_cache["translator_sha256"].clone();
     if let Some(reference)=compare_cache {
         bulk_translation::compare_cache(&read(&reference)?,&new_cache)?;

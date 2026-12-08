@@ -95,13 +95,15 @@ pub fn function_batch(image:&[u8],index:&Index,roots:&[u64],packet:bool)->Result
     let wanted:BTreeSet<_>=roots.iter().copied().collect();
     let mut selected=BTreeMap::new();
     let mut callers:BTreeMap<u64,Vec<u64>>=BTreeMap::new();
+    let mut seen_targets=Vec::new();
     for function in &index.functions{
         if wanted.contains(&function.start){selected.entry(function.start).or_insert(function);}
         if packet{
+            seen_targets.clear();
             for &target in &function.direct_callees{
-                if wanted.contains(&target){
-                    let entries=callers.entry(target).or_default();
-                    if entries.last()!=Some(&function.start){entries.push(function.start);}
+                if wanted.contains(&target)&&!seen_targets.contains(&target){
+                    callers.entry(target).or_default().push(function.start);
+                    seen_targets.push(target);
                 }
             }
         }

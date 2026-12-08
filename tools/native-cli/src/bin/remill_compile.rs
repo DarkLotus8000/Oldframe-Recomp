@@ -1,4 +1,4 @@
-use oldframe_tools::{remill_compile, write_report};
+use oldframe_tools::{remill_compile, write_compact_report};
 use serde_json::Value;
 use std::{env,fs,path::{Path,PathBuf},time::Instant};
 
@@ -34,8 +34,9 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
     let nm = nm.or_else(|| remill_compile::find_tool("llvm-nm",opt)).filter(|p| p.is_file()).ok_or("llvm-nm not found")?;
     let _writer=oldframe_tools::lock_output(&output)?;
     let path = output.join("manifest.json");
-    let previous: Value = fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-    let cached = previous["objects"].as_object().cloned().unwrap_or_default();
+    let mut previous: Value = fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let cached=match previous["objects"].take(){Value::Object(rows)=>rows,_=>Default::default()};
+    drop(previous);
     let report = remill_compile::compile(&input,&audit,manifest.parent().unwrap_or(Path::new(".")),
         &output,&llc,&nm,cached,limit,workers)?;
     if let Some(reference) = compare {
@@ -52,7 +53,7 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
         }
         println!("Rust/reference Remill compile: MATCH");
     }
-    write_report(&path,&report)?;
+    write_compact_report(&path,&report)?;
     if env::var("OLDFRAME_COMPACT_LOG").ok().as_deref()==Some("1"){
         let mut summary=report["summary"].clone();
         if let Some(fields)=summary.as_object_mut(){

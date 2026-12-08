@@ -1,4 +1,5 @@
 use oldframe_tools::{remill_frontier,write_report,coverage::Index};
+use serde::Deserialize;
 use serde_json::{json,Value};
 use sha2::{Digest,Sha256};
 use std::{env,fs,path::PathBuf,time::Instant};
@@ -36,15 +37,16 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
     let image=fs::read(installation.join("Warframe.exe"))?;
     let index_bytes=fs::read(index)?;
     let cache_bytes=fs::read(cache)?;
-    let index:Index=serde_json::from_slice(&index_bytes)?;
-    if index.executable_sha256!=format!("{:x}",Sha256::digest(&image)) {return Err("analysis index belongs to a different executable".into());}
+    let full_index:Value=serde_json::from_slice(&index_bytes)?;
+    let image_sha=format!("{:x}",Sha256::digest(&image));
+    let index_sha=format!("{:x}",Sha256::digest(&index_bytes));
+    if full_index["executable_sha256"]!=image_sha {return Err("analysis index belongs to a different executable".into());}
     let cache:Value=serde_json::from_slice(&cache_bytes)?;
     let coverage:Value=serde_json::from_slice(&fs::read(coverage)?)?;
-    if coverage["analysis_index_sha256"]!=format!("{:x}",Sha256::digest(&index_bytes))||
+    if coverage["analysis_index_sha256"]!=index_sha||
         coverage["translator_sha256"]!=cache["translator_sha256"]{
         return Err("stale semantic coverage report; run oldframe-bulk-translation before frontier selection".into());
     }
-    let full_index:Value=serde_json::from_slice(&index_bytes)?;
     if !oldframe_tools::bulk_translation::cache_current(&full_index,&cache){
         return Err("stale semantic cache; run oldframe-bulk-translation before frontier selection".into());
     }
@@ -57,6 +59,8 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
     let reused=!retry_failed&&remill_frontier::reusable(&previous,&key,&output,workers);
     if reused{eprintln!("Remill: reused complete content-checked frontier");}else{eprintln!("Remill: selecting candidate ranges");}
     let mut report=if reused {previous} else {
+        // Only construct the typed function index when candidate selection is necessary.
+        let index=Index::deserialize(&full_index)?;
         remill_frontier::report(&image,&index,&cache,&coverage,&remill,&output,&tool,&key,limit,workers,&previous,retry_failed)?
     };
     if let Some(reference)=compare {

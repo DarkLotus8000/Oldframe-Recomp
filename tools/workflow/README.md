@@ -21,3 +21,5 @@ Original inputs, IR, Remill artifacts, regression evidence and vendored librarie
 ## Indexed IR storage
 
 New IR shards retain their exact JSON representation and include a binary `.idx` sidecar with fixed-width function addresses, byte offsets and lengths. The manifest fingerprints both artifacts. Sparse integration and bridge queries use the sidecar to deserialize selected functions only. Historical shards still use the validated streaming JSON reader. The first generation after this change refreshes the shard cache; LLVM bitcode and object identities are unchanged.
+
+The large LLVM audit and object inventories are stored as compact JSON to reduce disk usage and serialization overhead. They retain the same fields, schema and artifact validation. Other reports remain human-readable.

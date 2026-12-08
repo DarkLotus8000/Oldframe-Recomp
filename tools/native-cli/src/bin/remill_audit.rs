@@ -1,4 +1,4 @@
-use oldframe_tools::{remill_audit, write_report};
+use oldframe_tools::{remill_audit, write_compact_report};
 use serde_json::Value;
 use std::{env,fs,path::{Path,PathBuf},time::Instant};
 
@@ -28,8 +28,9 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
     if opt.as_ref().is_some_and(|path| !path.is_file()) { return Err("LLVM opt executable not found".into()); }
     let image = fs::read(installation.join("Warframe.exe"))?;
     let input: Value = serde_json::from_slice(&fs::read(&manifest)?)?;
-    let previous: Value = fs::read(&output).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
-    let cached = previous["inspections"].as_object().cloned().unwrap_or_default();
+    let mut previous: Value = fs::read(&output).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
+    let cached=match previous["inspections"].take(){Value::Object(rows)=>rows,_=>Default::default()};
+    drop(previous);
     let report = remill_audit::audit(&image,&input,manifest.parent().unwrap_or(Path::new(".")),
         opt.as_deref(),cached,limit,workers)?;
     if let Some(reference) = compare {
@@ -47,7 +48,7 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
         }
         println!("Rust/reference Remill audit: MATCH");
     }
-    write_report(&output,&report)?;
+    write_compact_report(&output,&report)?;
     println!("{}",serde_json::to_string_pretty(&report["summary"])?);
     println!("Elapsed: {:.3}s",started.elapsed().as_secs_f64());
     Ok(())
