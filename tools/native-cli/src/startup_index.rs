@@ -6,7 +6,7 @@ use std::{collections::{BTreeMap,BTreeSet},sync::atomic::{AtomicUsize,Ordering}}
 type Result<T>=std::result::Result<T,String>;
 
 pub fn metadata(image:&[u8],index:&Index)->Result<Value>{
-    metadata_with_workers(image,index,std::thread::available_parallelism().map_or(1,usize::from))
+    metadata_with_workers(image,index,crate::available_workers())
 }
 
 fn metadata_with_workers(image:&[u8],index:&Index,workers:usize)->Result<Value>{

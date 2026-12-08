@@ -56,6 +56,17 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{fs, path::Path};
 
+/// The scheduler's per-stage budget applies to nested parallel generation too.
+pub(crate) fn available_workers()->usize{
+    let cpus=std::thread::available_parallelism().map_or(1,usize::from);
+    worker_budget(cpus,std::env::var("OLDFRAME_WORKER_BUDGET").ok().as_deref())
+}
+
+fn worker_budget(cpus:usize,setting:Option<&str>)->usize{
+    setting.and_then(|value|value.parse::<usize>().ok()).filter(|&value|value!=0)
+        .map_or(cpus,|value|value.min(cpus))
+}
+
 /// Hold an OS-backed exclusive lock for the lifetime of an artifact writer.
 pub fn lock_output(directory:&Path)->Result<fs::File,Box<dyn std::error::Error>>{
     fs::create_dir_all(directory)?;
@@ -168,6 +179,15 @@ pub fn test_scratch(name:&str)->std::path::PathBuf{
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nested_worker_budget_stays_within_cpu_capacity(){
+        assert_eq!(worker_budget(12,None),12);
+        assert_eq!(worker_budget(12,Some("4")),4);
+        assert_eq!(worker_budget(12,Some("16")),12);
+        assert_eq!(worker_budget(12,Some("0")),12);
+        assert_eq!(worker_budget(12,Some("invalid")),12);
+    }
 
     #[test]
     fn streaming_file_comparison_checks_every_byte(){

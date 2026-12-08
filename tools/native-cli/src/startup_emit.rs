@@ -196,7 +196,7 @@ pub fn use_discovery(config:&mut Config,production:&serde_json::Value,fixture:&s
 }
 
 pub fn render(image:&[u8],config:&Config)->Result<Files>{
-    render_with_workers(image,config,std::thread::available_parallelism().map_or(1,usize::from))
+    render_with_workers(image,config,crate::available_workers())
 }
 
 fn render_chunk(mapped:&FileMappings<'_>,config:&Config,decoder:&mut Decoder,addresses:&[u64])->Result<Vec<u8>>{

@@ -90,6 +90,8 @@ fn worker_limit(name:&str,capacity:usize)->usize{
 
 fn configure_workers(command:&mut Command,name:&str,workers:usize){
     let value=workers.to_string();
+    // The generation and metadata helpers also respect the same budget.
+    command.env("OLDFRAME_WORKER_BUDGET",&value);
     match name{
         "build"|"tooling-tests"|"validation"=>{
             command.env("CARGO_BUILD_JOBS",&value).env("RUST_TEST_THREADS",&value);
@@ -228,12 +230,14 @@ fn main_result() -> Result<(), Box<dyn std::error::Error>> {
     let cpus=std::thread::available_parallelism().map_or(1,usize::from);
     let mut jobs=cpus;
     let mut capacity=cpus;
+    let mut repeat=1usize;
     let mut reuse = true;
     let mut show_plan = false;
     while let Some(arg) = input.next() {
         match arg.to_str() {
             Some("--jobs") => jobs = input.next().ok_or("missing job count")?.to_str().ok_or("invalid job count")?.parse()?,
             Some("--cpu-budget")=>capacity=input.next().ok_or("missing CPU budget")?.to_str().ok_or("invalid CPU budget")?.parse()?,
+            Some("--repeat")=>repeat=input.next().ok_or("missing repeat count")?.to_str().ok_or("invalid repeat count")?.parse()?,
             Some("--fresh") => reuse = false,
             Some("--plan") => show_plan = true,
             Some(value) if !value.starts_with("--") && !explicit_game => { game = arg.into(); explicit_game = true; }
@@ -241,6 +245,7 @@ fn main_result() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     if jobs==0||capacity==0||capacity>cpus{return Err("--jobs must be positive and --cpu-budget must be within available logical CPUs".into());}
+    if !(1..=10).contains(&repeat){return Err("--repeat must be 1..10".into());}
     let stages = plan(&game, reuse, jobs);
     let limits:Vec<_>=stages.iter().map(|stage|worker_limit(stage.name,capacity)).collect();
     if show_plan {
@@ -258,15 +263,29 @@ fn main_result() -> Result<(), Box<dyn std::error::Error>> {
     fs::create_dir_all(directory)?;
     let lock = fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(directory.join(".writer.lock"))?;
     lock.try_lock().map_err(|error| format!("pipeline already running: {error}"))?;
+    let mut elapsed=Vec::with_capacity(repeat);
+    for pass in 1..=repeat{
+        if repeat>1{println!("=== Pipeline run {pass}/{repeat} ===");}
+        elapsed.push(run_once(&stages,&limits,directory,jobs,capacity,reuse)?);
+    }
+    if repeat>1{
+        println!("Repeated pipeline timings (seconds): {}",elapsed.iter().map(|time|format!("{:.3}",time.as_secs_f64())).collect::<Vec<_>>().join(", "));
+        if reuse{println!("First run may include compilation or cache refresh; subsequent runs retain all artifacts.");}
+    }
+    Ok(())
+}
+
+fn run_once(stages:&[Stage<Task>],limits:&[usize],directory:&Path,jobs:usize,capacity:usize,reuse:bool)
+    ->Result<Duration,Box<dyn std::error::Error>>{
     let previous=fs::read_to_string(directory.join("timings.tsv")).unwrap_or_default();
-    let costs=estimates(&stages,&previous);
+    let costs=estimates(stages,&previous);
     let history_path=directory.join("timings-budgeted-history.tsv");
     let previous_history=fs::read_to_string(&history_path).unwrap_or_default();
     let baseline=comparable_history(&previous_history,jobs,reuse,capacity);
     let run_id=SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis();
     let started = Instant::now();
     println!("Pipeline capacity: {capacity} worker slots, up to {jobs} concurrent stages");
-    let rows=run_budgeted(&stages,jobs,capacity,&limits,&costs,|stage,workers|execute(stage,directory,workers),|stage,row|{
+    let rows=run_budgeted(stages,jobs,capacity,limits,&costs,|stage,workers|execute(stage,directory,workers),|stage,row|{
         let log = directory.join(format!("{}.log", stage.name));
         println!("--- {}: {} ({:.3}s) ---", stage.name, row.state.label(), row.elapsed.as_secs_f64());
         if let Err(error) = replay(&log, row.state == State::Passed) { logging::warning(error); }
@@ -319,7 +338,7 @@ fn main_result() -> Result<(), Box<dyn std::error::Error>> {
     println!("Timing history: {}",logging::path_text(&history_path));
     if rows.iter().any(|row| row.state != State::Passed) { return Err("pipeline failed; downstream stages were blocked".into()); }
     logging::pass("scheduled verification and production blocker discovery");
-    Ok(())
+    Ok(total)
 }
 
 fn main() {
@@ -336,8 +355,8 @@ mod tests{
         assert_eq!(command.get_args().collect::<Vec<_>>(),["--workers","12"]);
         let mut command=Command::new("fixture");
         configure_workers(&mut command,"validation",7);
-        let env:std::collections::BTreeMap<_,_>=command.get_envs().collect();
-        assert_eq!(env.get(std::ffi::OsStr::new("CARGO_BUILD_JOBS")).copied().flatten(),Some(std::ffi::OsStr::new("7")));
+        assert!(command.get_envs().any(|(key,value)|key=="CARGO_BUILD_JOBS"&&value==Some(std::ffi::OsStr::new("7"))));
+        assert!(command.get_envs().any(|(key,value)|key=="OLDFRAME_WORKER_BUDGET"&&value==Some(std::ffi::OsStr::new("7"))));
         assert_eq!(worker_limit("coverage",12),1);
         assert_eq!(worker_limit("objects",12),12);
     }
