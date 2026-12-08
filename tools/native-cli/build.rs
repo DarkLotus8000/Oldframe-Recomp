@@ -6,7 +6,10 @@ fn main(){
         "TARGET","HOST","PROFILE","OPT_LEVEL","DEBUG"];
     let mut identity=Vec::new();
     for variable in variables{
-        println!("cargo:rerun-if-env-changed={variable}");
+        // Cargo itself manages the target/profile-specific build-script outputs.
+        if !matches!(variable,"TARGET"|"HOST"|"PROFILE"|"OPT_LEVEL"|"DEBUG"){
+            println!("cargo:rerun-if-env-changed={variable}");
+        }
         identity.push((variable,env::var_os(variable)));
     }
     let version=Command::new(env::var_os("RUSTC").expect("Cargo rustc"))

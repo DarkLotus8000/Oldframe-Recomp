@@ -1,19 +1,28 @@
 //! Reuse deterministic reports only when the exact inputs, tool and output bytes match.
 use serde_json::{json,Value};
 use sha2::{Digest,Sha256};
-use std::{fs,path::Path};
+use std::{fs,io::Read,path::Path};
 
 type Result<T>=std::result::Result<T,Box<dyn std::error::Error>>;
 
 fn digest(bytes:&[u8])->String{format!("{:x}",Sha256::digest(bytes))}
 
+fn file_digest(path:&Path)->Result<[u8;32]>{
+    let mut file=fs::File::open(path)?;
+    let mut hash=Sha256::new();
+    let mut buffer=[0;65536];
+    loop{
+        let count=file.read(&mut buffer)?;
+        if count==0{break;}
+        hash.update(&buffer[..count]);
+    }
+    Ok(hash.finalize().into())
+}
+
 pub fn key(inputs:&[&[u8]])->Result<String>{
     let mut hash=Sha256::new();
     // Stream the executable hash rather than allocating its entire contents.
-    let mut executable=fs::File::open(std::env::current_exe()?)?;
-    let mut binary=Sha256::new();
-    std::io::copy(&mut executable,&mut binary)?;
-    hash.update(binary.finalize());
+    hash.update(file_digest(&std::env::current_exe()?)?);
     for input in inputs{hash.update(Sha256::digest(input));}
     Ok(format!("{:x}",hash.finalize()))
 }
@@ -49,6 +58,7 @@ mod tests{
         let output=directory.join("report.json");
         let value=json!({"status":"fixture","count":42});
         save(&output,"input",&value).unwrap();
+        assert_eq!(file_digest(&output).unwrap().as_slice(),Sha256::digest(fs::read(&output).unwrap()).as_slice());
         assert_eq!(load(&output,"input"),Some(value));
         assert!(load(&output,"different").is_none());
         fs::write(&output,b"{\"count\":43}").unwrap();

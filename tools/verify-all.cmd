@@ -27,12 +27,14 @@ set "OLDFRAME_COMPARE_STARTUP_STAGES="
 set "OLDFRAME_COMPARE_STARTUP_POLICY="
 set "OLDFRAME_VERIFY_ONLY_CHECKPOINT="
 
+echo === Build native validation tools ===
+cargo build --release --offline --locked --manifest-path "%MANIFEST%" --target-dir "%NATIVE_TARGET%" --bin oldframe-format --bin oldframe-startup-verification --bin oldframe-startup-generate --bin oldframe-log || exit /b 1
 echo === Native formatting ===
-cargo run --release --offline --locked --manifest-path "%MANIFEST%" --target-dir "%NATIVE_TARGET%" --bin oldframe-format || exit /b 1
+"%NATIVE_TARGET%\release\oldframe-format.exe" || exit /b 1
 
 echo === Rust tooling tests with actual Unicorn execution ===
 set "UNICORN_PATH="
-for /f "delims=" %%I in ('cargo run --quiet --release --offline --locked --manifest-path "%MANIFEST%" --target-dir "%NATIVE_TARGET%" --bin oldframe-startup-verification -- --find-unicorn') do set "UNICORN_PATH=%%I"
+for /f "delims=" %%I in ('%NATIVE_TARGET%\release\oldframe-startup-verification.exe --find-unicorn') do set "UNICORN_PATH=%%I"
 if not defined UNICORN_PATH exit /b 1
 set "UNICORN_DLL=%UNICORN_PATH%"
 cargo test --quiet --release --offline --locked --manifest-path "%MANIFEST%" --target-dir "%NATIVE_TARGET%" --lib --bin oldframe-native-lower --bin oldframe-worklist || exit /b 1
@@ -44,9 +46,9 @@ if defined CHECK_REFERENCE if exist "%REFERENCE%\scan\reference.json" if exist "
 set "CACHE_REFERENCE="
 if defined CHECK_REFERENCE if exist "%REFERENCE%\lifted-rust.rs" set "CACHE_REFERENCE=%REFERENCE%\lifted-rust.rs"
 if defined CACHE_REFERENCE (
-    call tools\generate.cmd "%GAME_ROOT%\Warframe.exe" --analysis-index target\ida-analysis.json --analysis-cache target\analysis-worklist-cache.json --analysis-expand 256 --compare-cache "%CACHE_REFERENCE%" || exit /b 1
+    "%NATIVE_TARGET%\release\oldframe-startup-generate.exe" "%GAME_ROOT%\Warframe.exe" --analysis-index target\ida-analysis.json --analysis-cache target\analysis-worklist-cache.json --analysis-expand 256 --compare-cache "%CACHE_REFERENCE%" || exit /b 1
 ) else (
-    call tools\generate.cmd "%GAME_ROOT%\Warframe.exe" --analysis-index target\ida-analysis.json --analysis-cache target\analysis-worklist-cache.json --analysis-expand 256 || exit /b 1
+    "%NATIVE_TARGET%\release\oldframe-startup-generate.exe" "%GAME_ROOT%\Warframe.exe" --analysis-index target\ida-analysis.json --analysis-cache target\analysis-worklist-cache.json --analysis-expand 256 || exit /b 1
 )
 set "OLDFRAME_COMPARE_STARTUP="
 set "OLDFRAME_COMPARE_STARTUP_STAGES="
@@ -62,16 +64,16 @@ if /i "%OLDFRAME_VERIFY_PROFILE%"=="release" (
 ) else (
     cargo build --offline --locked --bin warframe-u51-decoder-recomp --bin oldframe-game || exit /b 1
 )
-call tools\verify-native.cmd "%GAME_ROOT%\Warframe.exe" --native target\%RUNTIME_PROFILE%\warframe-u51-decoder-recomp.exe --summary %REUSE% || exit /b 1
+"%NATIVE_TARGET%\release\oldframe-startup-verification.exe" --verify "%GAME_ROOT%\Warframe.exe" --native target\%RUNTIME_PROFILE%\warframe-u51-decoder-recomp.exe --summary %REUSE% || exit /b 1
 if defined CHECK_REFERENCE echo === Saved independent dirty-memory and coverage oracle ===
 if defined CHECK_REFERENCE if exist "%REFERENCE%\verification\coverage-reference.json" (
-    cargo run --release --offline --locked --manifest-path "%MANIFEST%" --target-dir "%NATIVE_TARGET%" --bin oldframe-startup-verification -- --compare-current "%REFERENCE%\verification\coverage-reference.json" || exit /b 1
+    "%NATIVE_TARGET%\release\oldframe-startup-verification.exe" --compare-current "%REFERENCE%\verification\coverage-reference.json" || exit /b 1
 )
 if defined CHECK_REFERENCE if exist "%REFERENCE%\verification\dirty-reference.json" if exist "%REFERENCE%\verification\coverage-reference.json" (
-    cargo run --release --offline --locked --manifest-path "%MANIFEST%" --target-dir "%NATIVE_TARGET%" --bin oldframe-startup-verification -- "%REFERENCE%\verification" || exit /b 1
+    "%NATIVE_TARGET%\release\oldframe-startup-verification.exe" "%REFERENCE%\verification" || exit /b 1
 )
 
 echo === Final formatting and whitespace gate ===
-cargo run --release --offline --locked --manifest-path "%MANIFEST%" --target-dir "%NATIVE_TARGET%" --bin oldframe-format || exit /b 1
+"%NATIVE_TARGET%\release\oldframe-format.exe" || exit /b 1
 git diff --check || exit /b 1
-cargo run --quiet --release --offline --locked --manifest-path "%MANIFEST%" --target-dir "%NATIVE_TARGET%" --bin oldframe-log -- "full Rust validation" || exit /b 1
+"%NATIVE_TARGET%\release\oldframe-log.exe" "full Rust validation" || exit /b 1
