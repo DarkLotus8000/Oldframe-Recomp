@@ -5,8 +5,8 @@ fn run()->Result<(),Box<dyn std::error::Error>> {
     let started=Instant::now();
     let mut args=env::args_os().skip(1);
     let installation=PathBuf::from(args.next().ok_or("missing installation directory")?);
-    let mut index=PathBuf::from("target/ida-analysis.json");
-    let mut ir=PathBuf::from("target/translation-ir");
+    let mut index=oldframe_tools::logging::native_path("target/ida-analysis.json");
+    let mut ir=oldframe_tools::logging::native_path("target/translation-ir");
     let mut output=None;
     let mut compare=None;
     let mut reuse=false;
@@ -37,7 +37,7 @@ fn run()->Result<(),Box<dyn std::error::Error>> {
         if reuse||compare.is_some(){return Err("regression replay requires fresh execution".into());}
         let previous:serde_json::Value=serde_json::from_slice(&fs::read(path)?)?;
         let image=fs::read(installation.join("Warframe.exe"))?;
-        let output=output.unwrap_or_else(||PathBuf::from("target/native-ir-replay"));
+        let output=output.unwrap_or_else(||oldframe_tools::logging::native_path("target/native-ir-replay"));
         let report=probe_run::replay_failures(&image,&previous,&output,&unicorn)?;
         println!("{}",serde_json::to_string_pretty(&report["summary"])?);
         if report["summary"]["failed_cases"]!=0{return Err("regression replay still diverges".into());}
@@ -80,7 +80,7 @@ fn run()->Result<(),Box<dyn std::error::Error>> {
             println!("{}",serde_json::to_string_pretty(&summary)?);
         }
         if failed!=0{
-            eprintln!("{group}: differential cases failed; details: {}",output.join("report.json").display());
+            eprintln!("{group}: differential cases failed; details: {}",oldframe_tools::logging::path_text(&output.join("report.json")));
             failed_groups+=1;
         }
     }

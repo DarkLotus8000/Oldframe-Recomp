@@ -6,8 +6,8 @@ fn run()->Result<(),Box<dyn std::error::Error>> {
     let started=Instant::now();
     let mut args=env::args_os().skip(1);
     let installation=PathBuf::from(args.next().ok_or("missing installation directory")?);
-    let mut index=PathBuf::from("target/ida-analysis.json");
-    let mut ir=PathBuf::from("target/translation-ir");
+    let mut index=oldframe_tools::logging::native_path("target/ida-analysis.json");
+    let mut ir=oldframe_tools::logging::native_path("target/translation-ir");
     let mut output=None;
     let mut compare=None;
     let mut group="integer".to_owned();

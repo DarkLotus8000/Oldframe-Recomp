@@ -4,7 +4,7 @@ use std::{env,fs,path::PathBuf};
 fn run()->Result<(),Box<dyn std::error::Error>>{
     let mut args=env::args_os().skip(1);
     let executable=PathBuf::from(args.next().ok_or("missing executable")?);
-    let mut output=PathBuf::from("target/lifted-rust.rs");
+    let mut output=oldframe_tools::logging::native_path("target/lifted-rust.rs");
     let mut compare=None;
     while let Some(flag)=args.next(){
         let value=args.next().ok_or("missing option value")?;

@@ -59,7 +59,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
     if !fix && !failures.is_empty() {
         return Err(format!("formatting violations: {}", failures.iter()
-            .map(|path| path.display().to_string()).collect::<Vec<_>>().join(", ")).into());
+            .map(|path| oldframe_tools::logging::path_text(&path).to_string()).collect::<Vec<_>>().join(", ")).into());
     }
     if fix {
         println!("formatted {} files", failures.len());

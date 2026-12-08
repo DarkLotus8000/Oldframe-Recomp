@@ -6,9 +6,9 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
     let started = Instant::now();
     let mut args = env::args_os().skip(1);
     let installation = PathBuf::from(args.next().ok_or("missing installation directory")?);
-    let mut index = PathBuf::from("target/ida-analysis.json");
-    let mut evidence = PathBuf::from("target/lua-api-evidence.json");
-    let mut output = PathBuf::from("target/lua-xrefs.json");
+    let mut index = oldframe_tools::logging::native_path("target/ida-analysis.json");
+    let mut evidence = oldframe_tools::logging::native_path("target/lua-api-evidence.json");
+    let mut output = oldframe_tools::logging::native_path("target/lua-xrefs.json");
     let mut compare = None;
     while let Some(flag) = args.next() {
         let value = PathBuf::from(args.next().ok_or("missing option value")?);
