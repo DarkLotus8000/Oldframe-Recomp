@@ -297,8 +297,9 @@ pub(crate) fn basic(insn:&Instruction) -> Option<Vec<String>> {
             }
         }
         "cmovae"=>lines![format!("if !r.carry {{ {} }}",s(0,&v(1)?)?)],
-        "setb"|"setne"|"sete"|"sets"=>lines![s(0,match op {"setb"=>"u32::from(r.carry)",
-            "setne"=>"u32::from(!r.zero)","sets"=>"u32::from(r.sign)",_=>"u32::from(r.zero)"})?],
+        "setb"|"setne"|"sete"|"sets"|"setle" if args.len()==1 && bits()==8=>lines![s(0,match op {"setb"=>"u32::from(r.carry)",
+            "setne"=>"u32::from(!r.zero)","sets"=>"u32::from(r.sign)",
+            "setle"=>"u32::from(r.zero || r.sign != r.overflow)",_=>"u32::from(r.zero)"})?],
         "inc"|"dec"=>{
             let lhs=v(0)?;
             let bits=bits();
@@ -353,6 +354,25 @@ pub(crate) fn basic(insn:&Instruction) -> Option<Vec<String>> {
                 "r.parity = (result as u8).count_ones() & 1 == 0;",format!("r.sign = (result & {sign:#x}) != 0;"),"r.overflow = false;"];
             if op!="test" {rows.push(s(0,"result")?);}
             rows
+        }
+        "sar" if two && matches!(bits(),8|16) && (imm(1).is_some()||reg(1)==Some("cl"))=>{
+            let bits=bits();
+            let mask=(1u32<<bits)-1;
+            let sign=1u32<<(bits-1);
+            lines![format!("let count: u32 = {} & 31;",v(1)?),"if count != 0 {",format!("let signed = {} as i{bits} as i32;",v(0)?),
+                "r.carry = ((signed >> (count - 1)) & 1) != 0;",
+                format!("let result = ((signed >> count) as u32) & {mask:#x};"),
+                "r.zero = result == 0;","r.parity = (result as u8).count_ones() & 1 == 0;",
+                format!("r.sign = (result & {sign:#x}) != 0;"),
+                "if count == 1 { r.overflow = false; }",s(0,"result")?,"}"]
+        }
+        "rcr" if two && bits()==32 && (imm(1).is_some()||reg(1)==Some("cl"))=>{
+            lines![format!("let count: u32 = {} & 31;",v(1)?),
+                "if count != 0 {",format!("let value = u64::from({}) | (u64::from(r.carry) << 32);",v(0)?),
+                "let rotated = (value >> count) | (value << (33 - count));",
+                "r.carry = (rotated & 0x100000000) != 0;","let result = rotated as u32;",
+                "if count == 1 { r.overflow = ((result ^ (result << 1)) & 0x80000000) != 0; }",
+                s(0,"result")?,"}"]
         }
         "shl"|"shr"|"sar" if two && bits()==32 && imm(1).is_some()=>{
             let lhs=v(0)?;
@@ -520,6 +540,24 @@ mod tests {
             let body=lower(bytes).unwrap_or_else(||panic!("unsupported {bytes:02x?}")).join("\n");
             for needle in *expected{assert!(body.contains(*needle),"{bytes:02x?}: {body} missing {needle}");}
         }
+    }
+
+    #[test]
+    fn signed_condition_and_shift_regressions(){
+        assert_eq!(lower(&[0x0f,0x9e,0xc0]).unwrap(),lines![
+            "r.eax = (r.eax & !0xff) | ((u32::from(r.zero || r.sign != r.overflow)) & 0xff);"]);
+        let narrow=lower(&[0x66,0xd1,0xf8]).unwrap().join("\n");
+        assert!(narrow.contains("as i16 as i32"));
+        assert!(narrow.contains("result & 0x8000"));
+        let byte=lower(&[0xd2,0xf8]).unwrap().join("\n");
+        assert!(byte.contains("u32::from(r.ecx as u8) & 31"));
+        assert!(byte.contains("as i8 as i32"));
+        let rotate=lower(&[0xd1,0xd8]).unwrap().join("\n");
+        assert!(rotate.contains("u64::from(r.carry) << 32"));
+        assert!(rotate.contains("r.carry = (rotated & 0x100000000) != 0;"));
+        assert!(!rotate.contains("r.zero ="));
+        assert!(lower(&[0xd3,0xda]).unwrap().join("\n").contains("u32::from(r.ecx as u8) & 31"));
+        assert!(lower(&[0x66,0xd1,0xd8]).is_none());
     }
 
     #[test]

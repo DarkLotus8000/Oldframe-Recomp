@@ -15,9 +15,9 @@ pub const MEMORY_SIZE:usize=256;
 
 fn integer(op:&str)->bool {
     matches!(op,"mov"|"movzx"|"movsx"|"not"|"xchg"|"cdq"|"cld"|"std"|"nop"|"add"|"sub"|"cmp"|
-        "inc"|"dec"|"neg"|"adc"|"sbb"|"and"|"or"|"xor"|"test"|"imul"|"setb"|"setne"|"sete"|"sets"|"cmovae"|"pause")
+        "inc"|"dec"|"neg"|"adc"|"sbb"|"and"|"or"|"xor"|"test"|"imul"|"setb"|"setne"|"sete"|"sets"|"setle"|"cmovae"|"pause")
 }
-pub(crate) fn shift(op:&str)->bool {matches!(op,"shl"|"shr"|"sar"|"shld"|"shrd")}
+pub(crate) fn shift(op:&str)->bool {matches!(op,"shl"|"shr"|"sar"|"shld"|"shrd"|"rcr")}
 fn stack(op:&str)->bool {matches!(op,"push"|"pop"|"leave")}
 fn vector(op:&str)->bool {
     matches!(op,"movaps"|"movups"|"movdqa"|"movq"|"movss"|"movsd"|"movlpd"|"pxor"|"xorps"|"xorpd"|"andps"|"shufps"|"unpcklps")
@@ -117,7 +117,7 @@ pub(crate) fn candidate(insn:&Instruction,address:u64,body:&[u8],lines:&[Value],
         if group=="sse-float"{row["finite_float_vectors"]=json!(true);}
     }
     if shift(op) {
-        if insn.operands.first()?.size!=4 {return None;}
+        if insn.operands.first()?.size!=4 && !(op=="sar" && matches!(insn.operands.first()?.size,1|2)) {return None;}
         let count=shift_count(insn)?;
         form.push_str(" count=");
         form.push_str(if count=="cl" {"cl"} else if count==0 {"0"} else if count==1 {"1"} else {"2-31"});
@@ -269,5 +269,8 @@ mod tests {
         assert_eq!(classify(&[0xd3,0xe0],"shifts").unwrap()["shift_count"],"cl");
         assert_eq!(classify(&[0xc1,0xe0,0x20],"shifts").unwrap()["form"],"shl reg32,imm8 count=0");
         assert!(classify(&[0x66,0xd1,0xe0],"shifts").is_none());
+        assert_eq!(classify(&[0x66,0xd1,0xf8],"shifts").unwrap()["shift_count"],1);
+        assert_eq!(classify(&[0xd1,0xd8],"shifts").unwrap()["shift_count"],1);
+        assert!(classify(&[0x0f,0x9e,0xc0],"integer").is_some());
     }
 }
