@@ -31,7 +31,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let ida:Value=serde_json::from_slice(&index_bytes)?;
     if let Some(limit)=limit{
         if limit==0||compare.is_some(){return Err("--agent-limit must be positive and cannot be combined with --compare".into());}
-        if startup["analysis_index_sha256"]!=format!("{:x}",Sha256::digest(&index_bytes)){
+        let index_sha=format!("{:x}",Sha256::digest(&index_bytes));
+        if startup["analysis_index_sha256"]!=index_sha{
             return Err("startup discovery report was not generated from this index; refresh it with indexed tools\\generate.cmd".into());
         }
         let optional=|path:PathBuf|->Result<Value,Box<dyn std::error::Error>>{
@@ -41,7 +42,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         if !evidence.is_null(){
             let matches=|path:&str,field:&str|fs::read(path).ok().is_some_and(|bytes|
                 evidence["source_sha256"][field]==format!("{:x}",Sha256::digest(&bytes)));
-            if evidence["source_sha256"]["analysis_index"]!=format!("{:x}",Sha256::digest(&index_bytes))||
+            if evidence["source_sha256"]["analysis_index"]!=index_sha||
                 !matches("target/winapi-bindings.json","bindings")||
                 !matches("target/remill-objects/manifest.json","objects")||
                 !matches("target/remill-link-dependencies.json","dependencies")||
@@ -79,7 +80,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         if let Some(observed)=observed{report["observed_blocker"]=observed;}
         let output=output.unwrap_or_else(||PathBuf::from("target/agent-worklist.json"));
         write_report(&output,&report)?;
-        println!("{}",serde_json::to_string_pretty(&discovery_frontier::compact_worklist(&report,limit)?)?);
+        let compact=discovery_frontier::compact_worklist(&report,limit)?;
+        if env::var("OLDFRAME_COMPACT_LOG").ok().as_deref()==Some("1"){
+            println!("{}",serde_json::to_string(&compact)?);
+        }else{
+            println!("{}",serde_json::to_string_pretty(&compact)?);
+        }
         println!("Full worklist: {}",output.display());
         if let Some(log)=console_log{
             for line in log.lines().filter(|line|!line.is_empty()){

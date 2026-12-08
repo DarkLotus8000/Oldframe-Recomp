@@ -1,4 +1,4 @@
-use oldframe_tools::formatting::formatted;
+use oldframe_tools::formatting::{formatted,is_formatted};
 use std::{collections::BTreeSet, env, fs, path::{Path, PathBuf}, process::Command};
 
 fn repository_paths(root: &Path) -> Result<BTreeSet<PathBuf>, Box<dyn std::error::Error>> {
@@ -50,11 +50,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     for relative in repository_paths(root)? {
         let path = root.join(&relative);
         let original = fs::read_to_string(&path)?;
-        let updated = formatted(&path, &original);
-        if updated != original {
+        if !is_formatted(&path,&original) {
             failures.push(relative);
             if fix {
-                fs::write(path, updated)?;
+                fs::write(&path,formatted(&path,&original))?;
             }
         }
     }

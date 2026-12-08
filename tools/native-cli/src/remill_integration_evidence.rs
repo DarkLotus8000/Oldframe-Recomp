@@ -202,37 +202,49 @@ fn header_evidence(roots: &[PathBuf],names: &Names) -> Result<Evidence> {
     Ok(results)
 }
 
-fn dispatch_worklist(dependencies: &[Value],objects: &Value,ir: &Path) -> Result<Vec<Value>> {
+fn dispatch_worklist(dependencies: &[Value],objects: &Value,ir: &Path,manifest:&Value,workers:usize) -> Result<Vec<Value>> {
     let mut wanted = BTreeMap::new();
     for row in dependencies {
         if row["availability"] == "not_defined_in_batch" {
             wanted.insert(row["guest_address"].as_u64().ok_or("missing guest address")?,row);
         }
     }
-    let manifest = read_json(&ir.join("manifest.json"))?;
     let mut by_shard = BTreeMap::<String,BTreeSet<u64>>::new();
     for &address in wanted.keys() {
         by_shard.entry(format!("shard_{:04x}.json",address >> 16)).or_default().insert(address);
     }
     let mut native = BTreeMap::new();
-    for (name,addresses) in by_shard {
-        let metadata = &manifest["shard_inputs"][&name];
-        if metadata.is_null() {continue;}
-        let data = fs::read(ir.join(&name))?;
-        if metadata["sha256"] != digest(&data) {return Err(format!("IR shard content mismatch: {name}").into());}
-        // Only entry addresses and block metadata are needed, not generated Rust bodies.
-        use serde::de::IgnoredAny;
-        type Instruction = (u64,IgnoredAny,IgnoredAny);
-        type Block = (u64,u64,String,IgnoredAny,Vec<Instruction>);
-        let shard=crate::ir_shards::selected_functions::<Vec<Block>>(&data,&addresses)?;
-        for (root,blocks) in shard {
-            for (start,end,status,_,instructions) in blocks {
-                if start==root && instructions.first().is_some_and(|row|row.0==root) {
-                    native.insert(root,json!({"shard":name,"start":start,"end":end,"block_status":status}));
-                    break;
+    let batches:Vec<_>=by_shard.iter().collect();
+    if !batches.is_empty(){
+        thread::scope(|scope|->Result<()>{
+            let size=batches.len().div_ceil(workers.max(1).min(4));
+            let handles:Vec<_>=batches.chunks(size).map(|batch|scope.spawn(move||->std::result::Result<BTreeMap<u64,Value>,String>{
+                let mut entries=BTreeMap::new();
+                for &(name,addresses) in batch{
+                    let metadata=&manifest["shard_inputs"][name];
+                    if metadata.is_null(){continue;}
+                    let data=fs::read(ir.join(name)).map_err(|error|error.to_string())?;
+                    if metadata["sha256"]!=digest(&data){return Err(format!("IR shard content mismatch: {name}"));}
+                    use serde::de::IgnoredAny;
+                    type Instruction=(u64,IgnoredAny,IgnoredAny);
+                    type Block=(u64,u64,String,IgnoredAny,Vec<Instruction>);
+                    let shard=crate::ir_shards::selected_functions::<Vec<Block>>(&data,addresses).map_err(|error|error.to_string())?;
+                    for (root,blocks) in shard{
+                        for (start,end,status,_,instructions) in blocks{
+                            if start==root&&instructions.first().is_some_and(|row|row.0==root){
+                                entries.insert(root,json!({"shard":name,"start":start,"end":end,"block_status":status}));
+                                break;
+                            }
+                        }
+                    }
                 }
+                Ok(entries)
+            })).collect();
+            for handle in handles{
+                native.extend(handle.join().map_err(|_|"dispatch worklist worker panicked")??);
             }
-        }
+            Ok(())
+        })?;
     }
     let mut remill = BTreeMap::<u64,Vec<Value>>::new();
     for row in objects["entries"].as_array().ok_or("missing objects")? {
@@ -356,7 +368,7 @@ pub fn report(dependencies: &Value,objects: &Value,audit: &Value,bitcode: &Path,
     let roots: Vec<_> = ["include","install/include","lib/Arch/Runtime","lib/Arch/X86/Runtime"]
         .into_iter().map(|p| remill_root.join(p)).collect();
     let headers = header_evidence(&roots,&helpers.iter().map(|s| llvm_name(s).to_owned()).collect())?;
-    let dispatch = dispatch_worklist(dependencies["categories"]["guest_address"].as_array().map(Vec::as_slice).unwrap_or_default(),objects,ir)?;
+    let dispatch = dispatch_worklist(dependencies["categories"]["guest_address"].as_array().map(Vec::as_slice).unwrap_or_default(),objects,ir,&manifest,workers)?;
     let mut providers = BTreeMap::<String,Vec<String>>::new();
     let mut library_errors = Vec::new();
     // Each archive is independent; keep provider ordering identical to the input list.

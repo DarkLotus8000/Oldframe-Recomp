@@ -213,14 +213,18 @@ fn flag_mask(rows:&[Decoded])->u32{
 }
 
 fn leaves(mapped:&FileMappings<'_>,objects:&[Value],ir:&Path,manifest:&Value,decoder:&mut Decoder)->Result<Vec<Value>>{
-    let defined:BTreeSet<_>=objects.iter().filter(|row|compiled(row)).flat_map(|row|names(&row["defined_symbols"])).collect();
+    let symbols=|field:&str|->BTreeSet<&str>{
+        objects.iter().filter(|row|compiled(row)).flat_map(|row|
+            row[field].as_array().unwrap().iter().map(|value|value.as_str().unwrap())).collect()
+    };
+    let defined=symbols("defined_symbols");
+    let undefined=symbols("undefined_symbols");
     let mut wanted=BTreeMap::<String,BTreeSet<u64>>::new();
-    for row in objects.iter().filter(|row|compiled(row)){
-        for symbol in names(&row["undefined_symbols"]){
-            if defined.contains(symbol)||!symbol.starts_with("_sub_"){continue;}
-            if let Some(pc)=guest_address(symbol).filter(|pc|!RESERVED.contains(pc)){
-                wanted.entry(format!("shard_{:04x}.json",pc>>16)).or_default().insert(pc);
-            }
+    // Decode each distinct undefined symbol once instead of once per referencing object.
+    for &symbol in undefined.difference(&defined){
+        if !symbol.starts_with("_sub_"){continue;}
+        if let Some(pc)=guest_address(symbol).filter(|pc|!RESERVED.contains(pc)){
+            wanted.entry(format!("shard_{:04x}.json",pc>>16)).or_default().insert(pc);
         }
     }
     let mut leaves=Vec::new();
