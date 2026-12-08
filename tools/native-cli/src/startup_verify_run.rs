@@ -1,6 +1,6 @@
 //! Native orchestration of independent original-x86 checkpoint workers.
 use crate::{startup_checkpoints::{Contracts,Plan},startup_generate::{self,Inputs,Policy},
-    startup_verification,pe::FileMappings,write_report};
+    startup_verification,startup_trace::ReferenceTrace,pe::FileMappings,write_report};
 use serde::{Deserialize,Serialize};
 use serde_json::{json,Value};
 use sha2::{Digest,Sha256};
@@ -253,20 +253,21 @@ pub fn verify(options:Options)->Result<()>{
     let cached=if options.reuse_evidence{
         evidence_key.as_deref().and_then(|key|read_reference_evidence(&evidence_path,key,&plans))
     }else{None};
-    let mut cached_visited=BTreeSet::new();
+    let mut reference_visited=BTreeSet::new();
     let reused=cached.is_some();
     let cursor=std::sync::atomic::AtomicUsize::new(0);
     let rows=if let Some(evidence)=cached{
-        cached_visited=evidence.visited;
+        reference_visited=evidence.visited;
         evidence.expected.into_iter().enumerate().map(|(index,expected)|Row{
             index,expected,visited:BTreeSet::new(),seconds:0.0
         }).collect()
     }else{std::thread::scope(|scope|->Result<Vec<Row>>{
         let handles:Vec<_>=(0..jobs).map(|_|{
             let (dll,image,layout,plans,cursor)=(&dll,&image,&layout,&plans,&cursor);
-            scope.spawn(move||->std::result::Result<Vec<Row>,String>{
+            scope.spawn(move||->std::result::Result<(Vec<Row>,ReferenceTrace),String>{
                 let api=crate::unicorn_probe::Unicorn::load(dll).map_err(|e|e.to_string())?;
                 let mut rows=Vec::new();
+                let mut trace=ReferenceTrace::new();
                 loop{
                     let index=cursor.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
                     if index>=plans.len(){break;}
@@ -280,15 +281,25 @@ pub fn verify(options:Options)->Result<()>{
                         }
                         let (expected,visited)=api.early_reference(image,layout,&arguments,budget)
                             .map_err(|error|format!("checkpoint {index} {}: {error}",plan.label))?;
+                        let visited=if detailed{visited.addresses()}else{
+                            trace.merge(visited);
+                            BTreeSet::new()
+                        };
                         (Some(expected),visited)
                     }else{(None,BTreeSet::new())};
                     rows.push(Row{index,expected,visited,seconds:started.elapsed().as_secs_f64()});
                 }
-                Ok(rows)
+                Ok((rows,trace))
             })
         }).collect();
         let mut rows=Vec::with_capacity(lines.len());
-        for handle in handles{rows.extend(handle.join().map_err(|_|"native reference worker panicked")??);}
+        let mut trace=ReferenceTrace::new();
+        for handle in handles{
+            let (batch,visited)=handle.join().map_err(|_|"native reference worker panicked")??;
+            rows.extend(batch);
+            trace.merge(visited);
+        }
+        if !detailed{reference_visited=trace.addresses();}
         Ok(rows)
     })?};
     let count=rows.iter().filter(|row|row.expected.is_some()).count();
@@ -314,7 +325,7 @@ pub fn verify(options:Options)->Result<()>{
     }
     let save_expected=evidence_key.is_some()&&!reused;
     let mut result=aggregate(rows,&lines,&plans,save_expected)?;
-    result.visited.extend(cached_visited);
+    result.visited.extend(reference_visited);
     println!("Original PE mapping: validated executable SHA-256 and section layout");
     if options.summary&&only.is_none(){
         let log=directory.join("checkpoint-results.txt");

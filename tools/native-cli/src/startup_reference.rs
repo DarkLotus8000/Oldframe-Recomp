@@ -1,5 +1,7 @@
 // Independent original-x86 execution for the bounded early startup cases.
-use std::collections::{BTreeMap,BTreeSet};
+use std::collections::BTreeMap;
+#[cfg(test)]
+use std::collections::BTreeSet;
 use serde_json::json;
 
 const STARTUP_ENTRY:u32=0xf17d46;
@@ -153,39 +155,6 @@ fn initialize_reference(uc:&Engine<'_>,image:&[u8],layout:&Value,initial:u32,var
     uc.write(0x18100,&environment)?;
     uc.set(ESP,&0x20000u32)?;
     Ok(())
-}
-
-// One bit per executed address, with pages allocated only when visited.
-struct ReferenceTrace{
-    pages:Vec<Option<Box<[u64;64]>>>,
-}
-
-impl ReferenceTrace{
-    fn new()->Self{Self{pages:vec![None;0x2000000/4096]}}
-
-    fn record(&mut self,pc:u64)->Result<()>{
-        let page=self.pages.get_mut(usize::try_from(pc>>12)?).ok_or("reference trace outside guest mapping")?;
-        let words=page.get_or_insert_with(||Box::new([0;64]));
-        let offset=(pc&4095) as usize;
-        words[offset>>6]|=1u64<<(offset&63);
-        Ok(())
-    }
-
-    fn addresses(&self)->BTreeSet<u64>{
-        let mut addresses=BTreeSet::new();
-        for (page,words) in self.pages.iter().enumerate(){
-            let Some(words)=words else{continue;};
-            for (index,&word) in words.iter().enumerate(){
-                let mut bits=word;
-                while bits!=0{
-                    let bit=bits.trailing_zeros();
-                    addresses.insert(page as u64*4096+index as u64*64+u64::from(bit));
-                    bits&=bits-1;
-                }
-            }
-        }
-        addresses
-    }
 }
 
 // Most executed addresses are not on a page containing any fixture import.
@@ -652,7 +621,7 @@ unsafe extern "C" fn early_callback(handle:Handle,pc:u64,_size:u32,data:*mut c_v
 include!("startup_constructor_evidence.rs");
 
 impl Unicorn{
-    pub(crate) fn early_reference(&self,image:&[u8],layout:&Value,arguments:&Value,budget:usize)->Result<(Value,BTreeSet<u64>)>{
+    pub(crate) fn early_reference(&self,image:&[u8],layout:&Value,arguments:&Value,budget:usize)->Result<(Value,ReferenceTrace)>{
         let case=EarlyCase::parse(arguments)?;
         let (initial,entropy,variant,previous)=match case{
             EarlyCase::Cookie{initial,entropy}=>(initial,entropy,0,0xffffffff),
@@ -843,9 +812,7 @@ impl Unicorn{
             }
         };
         // The callback has been removed before releasing its context.
-        let visited=state.visited.addresses();
-        drop(state);
-        Ok((result,visited))
+        Ok((result,state.visited))
     }
 }
 

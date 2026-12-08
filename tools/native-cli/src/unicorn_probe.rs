@@ -1,5 +1,5 @@
 //! Minimal Unicorn 2.1 C ABI for bounded independent x86 reference execution.
-use crate::probe_vectors::Input;
+use crate::{probe_vectors::Input,startup_trace::ReferenceTrace};
 #[cfg(windows)]
 use crate::{ir_probe::{MEMORY_BASE,MEMORY_SIZE,MODELED_FLAGS},probe_vectors};
 use serde_json::Value;
@@ -247,7 +247,7 @@ pub(crate) use native::Unicorn;
 pub(crate) struct Unicorn;
 #[cfg(not(windows))]
 impl Unicorn {
-    pub(crate) fn early_reference(&self,_:&[u8],_:&Value,_:&Value,_:usize)->Result<(Value,std::collections::BTreeSet<u64>)>{
+    pub(crate) fn early_reference(&self,_:&[u8],_:&Value,_:&Value,_:usize)->Result<(Value,ReferenceTrace)>{
         Err("native startup reference currently requires Windows".into())
     }
     pub fn load(_:&Path)->Result<Self> {Err("native Unicorn probe currently requires Windows".into())}
