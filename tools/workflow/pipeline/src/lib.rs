@@ -82,6 +82,23 @@ pub fn run_estimated<T: Sync>(
     run_budgeted(stages,jobs,jobs,&vec![1;stages.len()],costs,|stage,_|execute(stage),completed)
 }
 
+// Allocate one slot to every admitted stage, then distribute the remaining
+// slots by estimated marginal savings under an idealized parallel speedup.
+// Keep a small floor so zero-duration or unmeasured stages still share fairly.
+fn allocate(ready:&[usize],free:usize,limits:&[usize],costs:&[Duration])->Vec<usize>{
+    let mut slots=vec![1;ready.len()];
+    for _ in ready.len()..free{
+        let best=(0..ready.len()).filter(|&i|slots[i]<limits[ready[i]])
+            .max_by(|&a,&b|{
+                let gain=|i:usize|costs[ready[i]].as_secs_f64().max(0.25)/(slots[i] as f64*(slots[i]+1) as f64);
+                gain(a).total_cmp(&gain(b)).then_with(||b.cmp(&a))
+            });
+        let Some(i)=best else{break;};
+        slots[i]+=1;
+    }
+    slots
+}
+
 /// Share a finite worker budget between ready stages. A lone parallel stage
 /// receives the full budget; independent lightweight stages reserve one slot.
 /// Budgets are advisory limits for external tools, not OS CPU affinities.
@@ -110,11 +127,8 @@ pub fn run_budgeted<T:Sync>(
                     outcomes[index].is_none()&&!active.contains(&index)&&edges[index].iter().all(|&dep|
                         outcomes[dep].as_ref().is_some_and(|row:&Outcome|row.state==State::Passed)))
                     .take((jobs-active.len()).min(free)).collect();
-                for (position,&index) in ready.iter().enumerate(){
-                    let remaining=&ready[position..];
-                    let light=remaining.iter().filter(|&&i|limits[i]==1).count();
-                    let parallel=remaining.len()-light;
-                    let workers=if limits[index]==1{1}else{(free-light).div_ceil(parallel).min(limits[index])};
+                let allocation=allocate(&ready,free,limits,costs);
+                for (index,workers) in ready.into_iter().zip(allocation){
                     free-=workers;
                     active.insert(index);
                     let stage=&stages[index];
@@ -192,6 +206,19 @@ mod tests {
         assert_eq!(*order.lock().unwrap(),["long","consumer","short","join"]);
         assert!(rows.iter().all(|row|row.started.is_some()));
         assert!(run_estimated(&stages,1,&costs[..3],|_|Ok(()),|_,_|{}).is_err());
+    }
+
+    #[test]
+    fn measured_expensive_stage_receives_more_workers(){
+        let costs=[76,3,4,1].map(Duration::from_secs);
+        let limits=[12,12,12,1];
+        let slots=allocate(&[0,1,2,3],12,&limits,&costs);
+        assert_eq!(slots.iter().sum::<usize>(),12);
+        assert!(slots[0]>=7);
+        assert_eq!(slots[3],1);
+        assert!(slots[1]>0&&slots[2]>0);
+        assert_eq!(allocate(&[0],12,&limits,&costs),[12]);
+        assert_eq!(allocate(&[3],12,&limits,&costs),[1]);
     }
 
     #[test]

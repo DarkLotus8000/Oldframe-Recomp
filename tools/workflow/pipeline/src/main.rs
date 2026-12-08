@@ -215,7 +215,11 @@ fn estimates(stages:&[Stage<Task>],previous:&str)->Vec<Duration>{
         let (Some(name),Some("passed"),Some(seconds))=(fields.next(),fields.next(),fields.next())else{continue;};
         let Ok(seconds)=seconds.parse::<f64>()else{continue;};
         if seconds.is_finite()&&(0.0..=86400.0).contains(&seconds){
-            times.insert(name,Duration::from_secs_f64(seconds));
+            // Approximate work rather than reusing a wall time measured with
+            // a different number of workers. This reduces allocation oscillation.
+            let workers=fields.nth(1).and_then(|value|value.parse::<usize>().ok())
+                .unwrap_or(1).clamp(1,256);
+            times.insert(name,Duration::from_secs_f64(seconds*workers as f64));
         }
     }
     stages.iter().map(|stage|times.get(stage.name).copied().unwrap_or_else(||
@@ -409,6 +413,8 @@ mod tests{
         assert_eq!(cost("build"),Duration::from_millis(1500));
         assert_eq!(cost("validation"),Duration::from_secs(30));
         assert_eq!(cost("objects"),Duration::from_secs(5));
+        let measured=estimates(&stages,"stage\tstatus\twall_seconds\tstart_seconds\tworkers\nvalidation\tpassed\t15.0\t0\t4\n");
+        assert_eq!(measured[stages.iter().position(|stage|stage.name=="validation").unwrap()],Duration::from_secs(60));
     }
 
     #[test]

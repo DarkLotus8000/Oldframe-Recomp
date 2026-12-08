@@ -31,3 +31,5 @@ The scheduler separates the native tooling tests from runtime generation and che
 Use `tools\iterate-parallel.cmd "D:\Warframe 2012" --repeat 2` to measure a first run and its warm-cache successor in one invocation. Both runs perform the complete configured verification; the pipeline lock is held across the sequence, and execution stops on failure. The timing history retains both measurements. Nested startup emission and index metadata workers also respect the assigned stage budget.
 
 Tooling regression tests run concurrently through the test harness; their nested IR reference pools use one worker per test to avoid multiplying worker counts. Startup generation cache lookups stream the analysis-index digest without loading the complete index, while retaining the same content-key format.
+
+Worker allocation now favors expensive stages based on previous elapsed time multiplied by their allocated workers. Each ready admitted stage receives at least one slot; extra slots go to the largest estimated marginal time saving. This is a scheduling heuristic, not a claim of linear speedup. A single parallel stage may still use all available slots.
