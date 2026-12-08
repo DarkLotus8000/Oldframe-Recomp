@@ -1,6 +1,8 @@
-use oldframe_pipeline::{run, Stage, State};
+use oldframe_pipeline::{run_estimated, Stage, State};
+#[cfg(test)]
+use oldframe_pipeline::run;
 use std::{env, ffi::OsString, fs, io::{BufRead, BufReader, Write}, path::{Path, PathBuf},
-    process::{Command, Stdio}, time::Instant};
+    process::{Command, Stdio}, time::{Duration,Instant,SystemTime,UNIX_EPOCH}};
 
 #[path = "../../../../src/logging.rs"]
 mod logging;
@@ -165,6 +167,26 @@ fn replay(path: &Path, compact: bool) -> std::io::Result<()> {
     Ok(())
 }
 
+// Historical timings are hints only. Ignore failed, malformed or missing rows.
+fn estimates(stages:&[Stage<Task>],previous:&str)->Vec<Duration>{
+    let mut times=std::collections::BTreeMap::new();
+    for line in previous.lines().skip(1){
+        let mut fields=line.split('\t');
+        let (Some(name),Some("passed"),Some(seconds))=(fields.next(),fields.next(),fields.next())else{continue;};
+        let Ok(seconds)=seconds.parse::<f64>()else{continue;};
+        if seconds.is_finite()&&(0.0..=86400.0).contains(&seconds){
+            times.insert(name,Duration::from_secs_f64(seconds));
+        }
+    }
+    stages.iter().map(|stage|times.get(stage.name).copied().unwrap_or_else(||
+        Duration::from_secs(match stage.name{
+            "build"|"validation"=>30,
+            "audit"|"objects"=>5,
+            "bridge"=>4,
+            _=>1,
+        }))).collect()
+}
+
 fn main_result() -> Result<(), Box<dyn std::error::Error>> {
     let mut input = env::args_os().skip(1);
     let mut game = PathBuf::from(r"D:\Warframe 2012");
@@ -197,22 +219,46 @@ fn main_result() -> Result<(), Box<dyn std::error::Error>> {
     fs::create_dir_all(directory)?;
     let lock = fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(directory.join(".writer.lock"))?;
     lock.try_lock().map_err(|error| format!("pipeline already running: {error}"))?;
+    let previous=fs::read_to_string(directory.join("timings.tsv")).unwrap_or_default();
+    let costs=estimates(&stages,&previous);
+    let run_id=SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis();
     let started = Instant::now();
-    let rows = run(&stages, jobs, |stage| execute(stage, directory), |stage, row| {
+    let rows = run_estimated(&stages, jobs, &costs, |stage| execute(stage, directory), |stage, row| {
         let log = directory.join(format!("{}.log", stage.name));
         println!("--- {}: {} ({:.3}s) ---", stage.name, row.state.label(), row.elapsed.as_secs_f64());
         if let Err(error) = replay(&log, row.state == State::Passed) { logging::warning(error); }
         if let Some(error) = &row.error { logging::error(error); }
         println!("Stage log: {}", logging::path_text(&log));
     })?;
-    let mut report = fs::File::create(directory.join("timings.tsv"))?;
-    writeln!(report, "stage\tstatus\twall_seconds")?;
-    for (stage, row) in stages.iter().zip(&rows) {
-        writeln!(report, "{}\t{}\t{:.6}", stage.name, row.state.label(), row.elapsed.as_secs_f64())?;
+    let total=started.elapsed();
+    let passed=rows.iter().all(|row|row.state==State::Passed);
+    let mut report=fs::File::create(directory.join("timings.tsv"))?;
+    writeln!(report,"stage\tstatus\twall_seconds\tstart_seconds")?;
+    let history_path=directory.join("timings-history.tsv");
+    let mut history=fs::OpenOptions::new().create(true).append(true).open(&history_path)?;
+    if history.metadata()?.len()==0{
+        writeln!(history,"run_id\tjobs\treuse\tstage\tstatus\twall_seconds\tstart_seconds")?;
     }
-    writeln!(report, "total\t{}\t{:.6}", if rows.iter().all(|row| row.state == State::Passed) { "passed" } else { "failed" }, started.elapsed().as_secs_f64())?;
+    for (stage,row) in stages.iter().zip(&rows){
+        let offset=row.started.map_or_else(String::new,|value|format!("{:.6}",value.as_secs_f64()));
+        let line=format!("{}\t{}\t{:.6}\t{offset}",stage.name,row.state.label(),row.elapsed.as_secs_f64());
+        writeln!(report,"{line}")?;
+        writeln!(history,"{run_id}\t{jobs}\t{reuse}\t{line}")?;
+    }
+    let status=if passed{"passed"}else{"failed"};
+    let line=format!("total\t{status}\t{:.6}\t0",total.as_secs_f64());
+    writeln!(report,"{line}")?;
+    writeln!(history,"{run_id}\t{jobs}\t{reuse}\t{line}")?;
     report.flush()?;
+    history.flush()?;
+    let work:Duration=rows.iter().map(|row|row.elapsed).sum();
+    println!("Pipeline total: {:.3}s wall; {:.3}s summed stage time",total.as_secs_f64(),work.as_secs_f64());
+    let mut slowest:Vec<_>=stages.iter().zip(&rows).filter(|(_,row)|row.started.is_some()).collect();
+    slowest.sort_by_key(|(_,row)|std::cmp::Reverse(row.elapsed));
+    let summary:Vec<_>=slowest.iter().take(3).map(|(stage,row)|format!("{} {:.3}s",stage.name,row.elapsed.as_secs_f64())).collect();
+    println!("Slowest stages: {}",summary.join(", "));
     println!("Pipeline timings: {}",logging::path_text(directory.join("timings.tsv")));
+    println!("Timing history: {}",logging::path_text(&history_path));
     if rows.iter().any(|row| row.state != State::Passed) { return Err("pipeline failed; downstream stages were blocked".into()); }
     logging::pass("scheduled verification and production blocker discovery");
     Ok(())
@@ -246,6 +292,17 @@ mod tests{
         assert_eq!(validation.dependencies,["preflight"]);
         let rows=run(&stages,2,|_|Ok(()),|_,_|{}).unwrap();
         assert!(rows.iter().all(|row|row.state==State::Passed));
+    }
+
+    #[test]
+    fn estimates_use_only_valid_successful_history(){
+        let stages=plan(Path::new("fixture"),true,2);
+        let previous="stage\tstatus\twall_seconds\tstart_seconds\nbuild\tpassed\t1.5\t0\nvalidation\tfailed\t0.1\t1.5\nobjects\tpassed\tNaN\t0\n";
+        let costs=estimates(&stages,previous);
+        let cost=|name|costs[stages.iter().position(|stage|stage.name==name).unwrap()];
+        assert_eq!(cost("build"),Duration::from_millis(1500));
+        assert_eq!(cost("validation"),Duration::from_secs(30));
+        assert_eq!(cost("objects"),Duration::from_secs(5));
     }
 
     #[test]

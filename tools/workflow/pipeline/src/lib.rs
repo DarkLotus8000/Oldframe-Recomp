@@ -21,6 +21,7 @@ pub struct Stage<T> {
 pub struct Outcome {
     pub state: State,
     pub elapsed: Duration,
+    pub started: Option<Duration>,
     pub error: Option<String>,
 }
 
@@ -42,14 +43,48 @@ fn validate<T>(stages: &[Stage<T>]) -> Result<Vec<Vec<usize>>, String> {
     }
 }
 
+// Rank each stage by its estimated duration plus the longest downstream path.
+// The validated graph is acyclic; resolve consumers before their dependencies.
+fn critical_ranks(edges:&[Vec<usize>],costs:&[Duration])->Vec<Duration>{
+    let mut consumers=vec![Vec::new();edges.len()];
+    for (index,dependencies) in edges.iter().enumerate(){
+        for &dependency in dependencies{consumers[dependency].push(index);}
+    }
+    let mut ranks=vec![None;edges.len()];
+    let mut remaining=edges.len();
+    while remaining!=0{
+        for (index,children) in consumers.iter().enumerate(){
+            if ranks[index].is_some()||children.iter().any(|&child|ranks[child].is_none()){continue;}
+            let tail=children.iter().filter_map(|&child|ranks[child]).max().unwrap_or(Duration::ZERO);
+            ranks[index]=Some(costs[index].saturating_add(tail));
+            remaining-=1;
+        }
+    }
+    ranks.into_iter().map(Option::unwrap).collect()
+}
+
+pub fn run<T:Sync>(
+    stages:&[Stage<T>],jobs:usize,
+    execute:impl Fn(&Stage<T>)->Result<(),String>+Sync,
+    completed:impl FnMut(&Stage<T>,&Outcome),
+)->Result<Vec<Outcome>,String>{
+    run_estimated(stages,jobs,&vec![Duration::ZERO;stages.len()],execute,completed)
+}
+
 /// Stop admitting work on failure, but join every already-running worker.
-pub fn run<T: Sync>(
-    stages: &[Stage<T>], jobs: usize,
+/// Costs affect ordering only; they never bypass dependencies or verification.
+pub fn run_estimated<T: Sync>(
+    stages: &[Stage<T>], jobs: usize, costs:&[Duration],
     execute: impl Fn(&Stage<T>) -> Result<(), String> + Sync,
     mut completed: impl FnMut(&Stage<T>, &Outcome),
 ) -> Result<Vec<Outcome>, String> {
     if jobs == 0 { return Err("pipeline jobs must be positive".into()); }
     let edges = validate(stages)?;
+    if costs.len()!=stages.len(){return Err("pipeline cost inventory mismatch".into());}
+    let ranks=critical_ranks(&edges,costs);
+    let mut order:Vec<_>=(0..stages.len()).collect();
+    order.sort_by_key(|&index|(std::cmp::Reverse(ranks[index]),index));
+    let scheduler_start=Instant::now();
     let mut outcomes = vec![None; stages.len()];
     let mut active = BTreeSet::new();
     let mut failed = false;
@@ -57,8 +92,9 @@ pub fn run<T: Sync>(
     std::thread::scope(|scope| {
         loop {
             if !failed {
-                for (index, dependencies) in edges.iter().enumerate() {
+                for &index in &order {
                     if active.len() == jobs { break; }
+                    let dependencies=&edges[index];
                     if outcomes[index].is_some() || active.contains(&index) { continue; }
                     if !dependencies.iter().all(|&dep| outcomes[dep].as_ref()
                         .is_some_and(|row: &Outcome| row.state == State::Passed)) { continue; }
@@ -74,7 +110,7 @@ pub fn run<T: Sync>(
                             Ok(()) => (State::Passed, None),
                             Err(error) => (State::Failed, Some(error)),
                         };
-                        let _ = send.send((index, Outcome { state, elapsed: started.elapsed(), error }));
+                        let _ = send.send((index, Outcome { state, elapsed: started.elapsed(), started:Some(started.duration_since(scheduler_start)), error }));
                     });
                 }
             }
@@ -91,7 +127,7 @@ pub fn run<T: Sync>(
         }
     });
     Ok(outcomes.into_iter().map(|row| row.unwrap_or(Outcome {
-        state: State::Blocked, elapsed: Duration::ZERO, error: None,
+        state: State::Blocked, elapsed: Duration::ZERO, started:None, error: None,
     })).collect())
 }
 
@@ -123,6 +159,20 @@ mod tests {
             Ok(())
         }, |_, _| {}).unwrap();
         assert!(rows.iter().all(|row| row.state == State::Passed));
+    }
+
+    #[test]
+    fn longest_dependency_chain_is_scheduled_first(){
+        let stages=[stage("short",&[]),stage("long",&[]),stage("consumer",&["long"]),stage("join",&["short","consumer"])];
+        let costs=[2,1,10,1].map(Duration::from_secs);
+        let order=Mutex::new(Vec::new());
+        let rows=run_estimated(&stages,1,&costs,|stage|{
+            order.lock().unwrap().push(stage.name);
+            Ok(())
+        },|_,_|{}).unwrap();
+        assert_eq!(*order.lock().unwrap(),["long","consumer","short","join"]);
+        assert!(rows.iter().all(|row|row.started.is_some()));
+        assert!(run_estimated(&stages,1,&costs[..3],|_|Ok(()),|_,_|{}).is_err());
     }
 
     #[test]
