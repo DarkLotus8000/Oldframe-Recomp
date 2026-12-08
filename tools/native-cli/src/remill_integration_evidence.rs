@@ -184,13 +184,17 @@ fn dispatch_worklist(dependencies: &[Value],objects: &Value,ir: &Path) -> Result
         if metadata.is_null() {continue;}
         let data = fs::read(ir.join(&name))?;
         if metadata["sha256"] != digest(&data) {return Err(format!("IR shard content mismatch: {name}").into());}
-        let shard: Value = serde_json::from_slice(&data)?;
-        for function in shard.as_array().ok_or("invalid IR shard")? {
-            let root = function[0].as_u64().ok_or("invalid function root")?;
+        // Only entry addresses and block metadata are needed, not generated Rust bodies.
+        use serde::de::IgnoredAny;
+        type Instruction = (u64,IgnoredAny,IgnoredAny);
+        type Block = (u64,u64,String,IgnoredAny,Vec<Instruction>);
+        type Function = (u64,IgnoredAny,Vec<Block>);
+        let shard: Vec<Function> = serde_json::from_slice(&data)?;
+        for (root,_,blocks) in shard {
             if !addresses.contains(&root) {continue;}
-            for block in function[2].as_array().ok_or("invalid IR blocks")? {
-                if block[0].as_u64() == Some(root) && block[4][0][0].as_u64() == Some(root) {
-                    native.insert(root,json!({"shard":name,"start":block[0],"end":block[1],"block_status":block[2]}));
+            for (start,end,status,_,instructions) in blocks {
+                if start==root && instructions.first().is_some_and(|row|row.0==root) {
+                    native.insert(root,json!({"shard":name,"start":start,"end":end,"block_status":status}));
                     break;
                 }
             }
@@ -240,19 +244,24 @@ fn archive_symbols(path: &Path,wanted: &Names) -> Result<Names> {
     stream.read_exact(&mut body)?;
     let count = u32::from_be_bytes(body[..4].try_into().unwrap()) as usize;
     if count > (size-4)/4 {return Err("invalid archive linker symbol count".into());}
-    let names: Vec<_> = body[4+4*count..].splitn(count+1,|&b| b == 0).collect();
-    if names.len() <= count {return Err("truncated archive linker names".into());}
-    for (i,raw) in names[..count].iter().enumerate() {
-        let name: String = raw.iter().map(|&b| if b.is_ascii() {char::from(b)} else {'\u{fffd}'}).collect();
-        if !wanted.contains(&name) {continue;}
+    let mut names = body[4+4*count..].splitn(count+1,|&b| b == 0);
+    for i in 0..count {
+        let raw=names.next().ok_or("truncated archive linker names")?;
+        let name=if raw.is_ascii(){
+            std::borrow::Cow::Borrowed(std::str::from_utf8(raw)?)
+        }else{
+            std::borrow::Cow::Owned(raw.iter().map(|&b| if b.is_ascii() {char::from(b)} else {'\u{fffd}'}).collect::<String>())
+        };
+        if !wanted.contains(name.as_ref()) {continue;}
         let offset = u32::from_be_bytes(body[4+i*4..8+i*4].try_into().unwrap());
         stream.seek(SeekFrom::Start(u64::from(offset)))?;
         if stream.read_exact(&mut header).is_err() || &header[58..] != b"\x60\n" {continue;}
         let mut obj = [0;8];
         if stream.read_exact(&mut obj).is_err() {continue;}
         let offset = if obj.starts_with(b"\0\0\xff\xff") {6} else {0};
-        if u16::from_le_bytes(obj[offset..offset+2].try_into().unwrap()) == 0x14c {matches.insert(name);}
+        if u16::from_le_bytes(obj[offset..offset+2].try_into().unwrap()) == 0x14c {matches.insert(name.into_owned());}
     }
+    if names.next().is_none(){return Err("truncated archive linker names".into());}
     Ok(matches)
 }
 

@@ -172,7 +172,6 @@ fn lift_one(remill:&Path,output:&Path,tool_digest:&[u8],candidate:&Candidate<'_>
     let relative = Path::new(&key[..2]).join(format!("{key}.bc"));
     let destination = output.join(&relative);
     let receipt_path=destination.with_extension("receipt.json");
-    let receipt=read_receipt(&receipt_path,&key);
     let mut result = json!({"start":candidate.start,"end":candidate.end,"blockers":candidate.blockers});
     let successful = |mut result:Value,status:&str,digest:String| {
         result["status"] = json!(status);
@@ -181,9 +180,14 @@ fn lift_one(remill:&Path,output:&Path,tool_digest:&[u8],candidate:&Candidate<'_>
         result["artifact_sha256"] = json!(digest);
         Ok(result)
     };
-    if let Some(digest)=artifact_digest(&destination){
-        if known.get(&key).is_some_and(|expected|expected==&digest)||receipt.as_ref().is_some_and(|row|row["artifact_sha256"]==digest){
-            if receipt.as_ref().is_none_or(|row|row["artifact_sha256"]!=digest){write_receipt(&receipt_path,json!({"key":key,"artifact_sha256":digest}))?;}
+    let digest=artifact_digest(&destination);
+    // A validated inventory is sufficient; receipts recover interrupted runs.
+    if let Some(digest)=digest.as_ref(){
+        if known.get(&key)==Some(digest){return successful(result,"reused",digest.clone());}
+    }
+    let receipt=read_receipt(&receipt_path,&key);
+    if let Some(digest)=digest{
+        if receipt.as_ref().is_some_and(|row|row["artifact_sha256"]==digest){
             return successful(result,"reused",digest);
         }
     }
@@ -369,10 +373,14 @@ pub fn report(image:&[u8],index:&Index,cache:&Value,coverage:&Value,remill:&Path
         let names:BTreeSet<_> = row["owners"].as_array().unwrap().iter().filter_map(|row| row["reason"].as_str()).collect();
         for name in names {*reasons.entry(name).or_default()+=1;}
     }
-    let known:BTreeMap<String,String>=["blocks","outside_instructions"].iter()
-        .flat_map(|field|previous[*field].as_array().into_iter().flatten())
-        .filter_map(|row|Some((row["sha256"].as_str()?.to_owned(),row["artifact_sha256"].as_str()?.to_owned()))).collect();
-    let failures:BTreeMap<String,String>=if !retry_failed&&previous["selection_key"]==selection_key{
+    let valid_inventory=previous["inventory_sha256"]==inventory_digest(previous);
+    let known:BTreeMap<String,String>=if valid_inventory{
+        ["blocks","outside_instructions"].iter()
+            .flat_map(|field|previous[*field].as_array().into_iter().flatten())
+            .filter(|row|matches!(row["status"].as_str(),Some("generated"|"reused")))
+            .filter_map(|row|Some((row["sha256"].as_str()?.to_owned(),row["artifact_sha256"].as_str()?.to_owned()))).collect()
+    }else{BTreeMap::new()};
+    let failures:BTreeMap<String,String>=if !retry_failed&&valid_inventory&&previous["selection_key"]==selection_key{
         ["blocks","outside_instructions"].iter().flat_map(|field|previous[*field].as_array().into_iter().flatten())
             .filter(|row|row["status"]=="failed"&&row["failure_cacheable"]==true)
             .filter_map(|row|Some((row["failure_key"].as_str()?.to_owned(),row["error"].as_str()?.to_owned()))).collect()

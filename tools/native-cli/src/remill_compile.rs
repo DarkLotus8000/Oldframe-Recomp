@@ -114,7 +114,7 @@ fn compile_one(row: &Value, evidence: Option<&Value>, directory: &Path, output: 
     let receipt_path=destination.with_extension("receipt.json");
     let receipt=crate::remill_frontier::read_receipt(&receipt_path,&key);
     if let Some(previous)=receipt.as_ref().map(|row|&row["object"]).or_else(||cached.get(&key)){
-        if destination.is_file() && file_digest(&destination).ok().as_deref() == previous["object_sha256"].as_str() &&
+        if previous["object_sha256"].as_str().is_some_and(|expected| file_digest(&destination).is_ok_and(|actual|actual==expected)) &&
             previous["object"]==relative.to_string_lossy().as_ref() &&
             previous["cache_key"]==key && previous["object_format"]=="COFF-x86" &&
             previous["defined_symbols"].is_array() && previous["undefined_symbols"].is_array() {
