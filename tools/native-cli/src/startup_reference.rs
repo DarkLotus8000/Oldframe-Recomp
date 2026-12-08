@@ -188,11 +188,46 @@ impl ReferenceTrace{
     }
 }
 
+// Most executed addresses are not on a page containing any fixture import.
+struct FixtureImports{
+    slots:BTreeMap<u32,(String,u32,bool)>,
+    pages:[u64;128],
+}
+
+impl FixtureImports{
+    fn new(slots:BTreeMap<u32,(String,u32,bool)>)->Self{
+        let mut pages=[0;128];
+        for &slot in slots.keys(){
+            let page=(slot>>12) as usize;
+            if let Some(word)=pages.get_mut(page>>6){*word|=1u64<<(page&63);}
+        }
+        Self{slots,pages}
+    }
+
+    fn get(&self,pc:u32)->Option<&(String,u32,bool)>{
+        let page=(pc>>12) as usize;
+        if self.pages.get(page>>6).is_some_and(|word|word&(1u64<<(page&63))==0){return None;}
+        self.slots.get(&pc)
+    }
+}
+
+fn fixture_imports()->&'static FixtureImports{
+    static IMPORTS:std::sync::OnceLock<FixtureImports>=std::sync::OnceLock::new();
+    IMPORTS.get_or_init(||{
+        let contracts:Vec<(u32,String,u32,bool)>=serde_json::from_str(include_str!("../../fixture_imports.json"))
+            .expect("invalid embedded fixture imports");
+        let mut slots:BTreeMap<_,_>=contracts.into_iter().filter(|(slot,_,_,_)|*slot!=0x41d560)
+            .map(|(slot,name,argc,cdecl)|(slot,(name,argc,cdecl))).collect();
+        slots.insert(0xf25852,("initialize_ctype".into(),0,false));
+        FixtureImports::new(slots)
+    })
+}
+
 struct EarlyHook<'a,'b>{
     uc:&'a Engine<'b>,
     stop:u32,
     entropy:u32,
-    imports:BTreeMap<u32,(String,u32,bool)>,
+    imports:&'a FixtureImports,
     visited:ReferenceTrace,
     calls:Vec<u32>,
     failure:Option<String>,
@@ -218,7 +253,7 @@ impl EarlyHook<'_,'_>{
         if pc==0x401140&&self.stop!=pc&&self.dirty_before.is_some(){self.dirty_before=Some(read_bytes(uc,0,0x1400000)?);}
         if pc==self.stop{return uc.api.check(unsafe{(uc.api.stop)(uc.handle)});}
         if pc==0x41d560{self.calls.push(pc);return Ok(());}
-        let Some((name,argc,cdecl))=self.imports.get(&pc)else{return Ok(());};
+        let Some((name,argc,cdecl))=self.imports.get(pc)else{return Ok(());};
         self.calls.push(pc);
         let sp=uc.get32(ESP)?;
         let arg=|n:u32|read_word(uc,sp+4+n*4);
@@ -672,15 +707,11 @@ impl Unicorn{
             write_word(&uc,0x20000,0)?;
             write_word(&uc,0x20004,obj)?;
         }
-        let contracts:Vec<(u32,String,u32,bool)>=serde_json::from_str(include_str!("../../fixture_imports.json"))?;
-        let mut imports=BTreeMap::new();
-        for (slot,name,argc,cdecl) in contracts{
-            if slot!=0x41d560{
-                write_word(&uc,slot,slot)?;
-                imports.insert(slot,(name,argc,cdecl));
-            }
+        let imports=fixture_imports();
+        for &slot in imports.slots.keys(){
+            // The synthesized ctype hook is not an original import slot.
+            if slot!=0xf25852{write_word(&uc,slot,slot)?;}
         }
-        imports.insert(0xf25852,("initialize_ctype".into(),0,false));
         if let EarlyCase::Specialized{..}=case{
             let seed=arguments["constructor_twenty_two_seed"].as_u64().unwrap_or(0);
             if seed!=0{
@@ -833,7 +864,8 @@ mod early_tests{
             uc.write(0x1010,&[0xc3]).unwrap();
             uc.set(ESP,&0x1800u32).unwrap();
             let name=if fail{"unknown_fixture"}else{"GetCurrentProcessId"};
-            let mut state=EarlyHook{uc:&uc,stop:0x1006,entropy:0,imports:BTreeMap::from([(0x1010,(name.into(),0,false))]),
+            let imports=FixtureImports::new(BTreeMap::from([(0x1010,(name.into(),0,false))]));
+            let mut state=EarlyHook{uc:&uc,stop:0x1006,entropy:0,imports:&imports,
                 visited:ReferenceTrace::new(),calls:vec![],failure:None,heap_next:0x80000,attempts:0,allocation_failures:0,last_error:0,runtime_variant:None,environment_variant:None,tls:BTreeMap::new(),tls_allocations:vec![],locks:vec![],game_allocations:BTreeMap::new(),dirty_before:None,fail_game_allocate:false};
             let mut hook=0;
             api.check(unsafe{(api.hook)(uc.handle,&mut hook,4,early_callback as *const () as *mut c_void,
@@ -864,7 +896,8 @@ mod early_tests{
         uc.write(0x1000,&[0xb9,3,0,0,0,0xe8,6,0,0,0,0xe2,0xf9,0x90]).unwrap();
         uc.write(0x1010,&[0xc3]).unwrap();
         uc.set(ESP,&0x1800u32).unwrap();
-        let mut state=EarlyHook{uc:&uc,stop:0x100c,entropy:0,imports:BTreeMap::from([(0x1010,("GetCurrentProcessId".into(),0,false))]),
+        let imports=FixtureImports::new(BTreeMap::from([(0x1010,("GetCurrentProcessId".into(),0,false))]));
+        let mut state=EarlyHook{uc:&uc,stop:0x100c,entropy:0,imports:&imports,
             visited:ReferenceTrace::new(),calls:vec![],failure:None,heap_next:0x80000,attempts:0,allocation_failures:0,last_error:0,
             runtime_variant:None,environment_variant:None,tls:BTreeMap::new(),tls_allocations:vec![],locks:vec![],
             game_allocations:BTreeMap::new(),dirty_before:None,fail_game_allocate:false};
@@ -880,6 +913,16 @@ mod early_tests{
         assert_eq!(uc.get32(EAX).unwrap(),0x1234);
         assert_eq!(uc.get32(ESP).unwrap(),0x1800);
         assert_eq!(uc.get32(ECX).unwrap(),0);
+    }
+
+    #[test]
+    fn import_page_filter_preserves_exact_lookup(){
+        let imports=fixture_imports();
+        for (&slot,entry) in &imports.slots{assert_eq!(imports.get(slot),Some(entry));}
+        assert!(imports.get(0x41d560).is_none());
+        assert!(imports.get(0x1000).is_none());
+        assert!(imports.get(0xf25852).is_some());
+        assert!(imports.get(u32::MAX).is_none());
     }
 
     #[test]
