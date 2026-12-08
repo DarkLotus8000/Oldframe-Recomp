@@ -1,5 +1,6 @@
 //! Reuse startup generation only when every generated file and the report match.
 use serde_json::{json,Value};
+use sha2::{Digest,Sha256};
 use std::{collections::BTreeMap,fs,path::Path};
 
 type Result<T>=std::result::Result<T,Box<dyn std::error::Error>>;
@@ -31,8 +32,12 @@ fn inventory(output:&Path,report:&Path)->Result<BTreeMap<String,String>>{
 
 pub fn key(image:&[u8],policy:&impl serde::Serialize,index:Option<&Path>,expand:usize)->Result<String>{
     let options=serde_json::to_vec(&(policy,expand,index.is_some()))?;
-    let index=index.map(fs::read).transpose()?.unwrap_or_default();
-    crate::report_cache::key(&[image,&options,&index])
+    // A generation-cache hit should not require allocating the IDA index.
+    let index=match index{
+        Some(path)=>crate::report_cache::file_digest(path)?,
+        None=>Sha256::digest([]).into(),
+    };
+    crate::report_cache::key_from_digests([Sha256::digest(image).into(),Sha256::digest(&options).into(),index])
 }
 
 pub fn valid(output:&Path,report:&Path,key:&str)->bool{

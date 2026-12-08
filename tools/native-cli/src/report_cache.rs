@@ -20,10 +20,14 @@ pub(crate) fn file_digest(path:&Path)->Result<[u8;32]>{
 }
 
 pub fn key(inputs:&[&[u8]])->Result<String>{
+    key_from_digests(inputs.iter().map(|input|<[u8;32]>::from(Sha256::digest(input))))
+}
+
+pub(crate) fn key_from_digests(inputs:impl IntoIterator<Item=[u8;32]>)->Result<String>{
     let mut hash=Sha256::new();
     // Stream the executable hash rather than allocating its entire contents.
     hash.update(file_digest(&std::env::current_exe()?)?);
-    for input in inputs{hash.update(Sha256::digest(input));}
+    for input in inputs{hash.update(input);}
     Ok(format!("{:x}",hash.finalize()))
 }
 
@@ -51,6 +55,18 @@ pub fn save(output:&Path,key:&str,report:&Value)->Result<()>{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn streaming_and_in_memory_input_keys_are_identical(){
+        let directory=crate::test_scratch("streaming-report-key");
+        let path=directory.join("index.json");
+        let bytes=b"indexed functions";
+        fs::write(&path,bytes).unwrap();
+        let digest=file_digest(&path).unwrap();
+        assert_eq!(key(&[b"image",bytes]).unwrap(),
+            key_from_digests([Sha256::digest(b"image").into(),digest]).unwrap());
+        assert_ne!(key(&[bytes,b"image"]).unwrap(),key(&[b"image",bytes]).unwrap());
+    }
+
     #[test]
     fn report_cache_rejects_changed_inputs_or_output(){
         let directory=crate::test_scratch("oldframe-report-cache");

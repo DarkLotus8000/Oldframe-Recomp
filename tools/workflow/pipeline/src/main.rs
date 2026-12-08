@@ -95,6 +95,11 @@ fn configure_workers(command:&mut Command,name:&str,workers:usize){
     match name{
         "build"|"tooling-tests"|"validation"=>{
             command.env("CARGO_BUILD_JOBS",&value).env("RUST_TEST_THREADS",&value);
+            if name=="tooling-tests"{
+                // Cargo's test harness already runs independent IR regression
+                // groups concurrently. Avoid a full reference pool per test.
+                command.env("OLDFRAME_IR_JOBS","1");
+            }
             if name=="validation"{
                 command.env("OLDFRAME_VERIFY_JOBS",&value)
                     .env("OLDFRAME_VERIFY_NATIVE_JOBS",workers.min(32).to_string());
@@ -357,6 +362,9 @@ mod tests{
         configure_workers(&mut command,"validation",7);
         assert!(command.get_envs().any(|(key,value)|key=="CARGO_BUILD_JOBS"&&value==Some(std::ffi::OsStr::new("7"))));
         assert!(command.get_envs().any(|(key,value)|key=="OLDFRAME_WORKER_BUDGET"&&value==Some(std::ffi::OsStr::new("7"))));
+        let mut command=Command::new("fixture");
+        configure_workers(&mut command,"tooling-tests",4);
+        assert!(command.get_envs().any(|(key,value)|key=="OLDFRAME_IR_JOBS"&&value==Some(std::ffi::OsStr::new("1"))));
         assert_eq!(worker_limit("coverage",12),1);
         assert_eq!(worker_limit("objects",12),12);
     }
