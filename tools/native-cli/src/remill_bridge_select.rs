@@ -212,7 +212,7 @@ fn flag_mask(rows:&[Decoded])->u32{
     if rows.iter().any(|row|matches!(row.instruction.mnemonic.as_str(),"mul"|"imul")){0xc01}else{0xcd5}
 }
 
-fn leaves(mapped:&FileMappings<'_>,objects:&[Value],ir:&Path,decoder:&mut Decoder)->Result<Vec<Value>>{
+fn leaves(mapped:&FileMappings<'_>,objects:&[Value],ir:&Path,manifest:&Value,decoder:&mut Decoder)->Result<Vec<Value>>{
     let defined:BTreeSet<_>=objects.iter().filter(|row|compiled(row)).flat_map(|row|names(&row["defined_symbols"])).collect();
     let mut wanted=BTreeMap::<String,BTreeSet<u64>>::new();
     for row in objects.iter().filter(|row|compiled(row)){
@@ -223,22 +223,19 @@ fn leaves(mapped:&FileMappings<'_>,objects:&[Value],ir:&Path,decoder:&mut Decode
             }
         }
     }
-    let manifest:Value=serde_json::from_slice(&fs::read(ir.join("manifest.json"))?)?;
     let mut leaves=Vec::new();
     for (shard,addresses) in wanted{
         let Some(meta)=manifest["shard_inputs"].get(&shard) else{continue;};
         let data=fs::read(ir.join(&shard))?;
         if meta["sha256"]!=digest(&data){return Err(format!("IR shard content mismatch: {shard}").into());}
-        let functions:Vec<Value>=serde_json::from_slice(&data)?;
-        for function in functions{
-            let root=function[0].as_u64().ok_or("missing native function address")?;
-            let blocks=function[2].as_array().ok_or("missing native blocks")?;
-            if !addresses.contains(&root)||blocks.len()!=1||blocks[0][0]!=root{continue;}
+        let functions=crate::ir_shards::selected_functions::<Vec<Value>>(&data,&addresses)?;
+        for (root,blocks) in functions{
+            if blocks.len()!=1||blocks[0][0]!=root{continue;}
             let end=blocks[0][1].as_u64().ok_or("missing native block end")?;
             if end<=root||end-root>64{continue;}
             let Some(body)=mapped.exact_body(root,end) else{continue;};
             let Some(rows)=decode_all(decoder,body,root)? else{continue;};
-            if let Some(leaf)=native_leaf(root,blocks,body,&rows){leaves.push(leaf);}
+            if let Some(leaf)=native_leaf(root,&blocks,body,&rows){leaves.push(leaf);}
         }
     }
     leaves.sort_by_key(|row|(row["lines"].as_array().unwrap().is_empty(),number(row,"start")));
@@ -254,9 +251,8 @@ pub fn select_leaf(image:&[u8],ir:&Path,root:u64)->Result<Value>{
     let meta=manifest["shard_inputs"].get(&name).ok_or("no IR shard for requested leaf")?;
     let bytes=fs::read(ir.join(&name))?;
     if meta["sha256"]!=digest(&bytes){return Err("requested leaf IR shard changed".into());}
-    let functions:Vec<Value>=serde_json::from_slice(&bytes)?;
-    let function=functions.iter().find(|row|row[0]==root).ok_or("requested address is not a generated function entry")?;
-    let blocks=function[2].as_array().ok_or("missing native blocks")?;
+    let functions=crate::ir_shards::selected_functions::<Vec<Value>>(&bytes,&BTreeSet::from([root]))?;
+    let (_,blocks)=functions.first().ok_or("requested address is not a generated function entry")?;
     if blocks.len()!=1||blocks[0][0]!=root{return Err("requested function is not a single-entry leaf".into());}
     let end=blocks[0][1].as_u64().ok_or("missing native block end")?;
     if end<=root||end-root>64{return Err("requested function is outside the bounded leaf size".into());}
@@ -319,7 +315,7 @@ pub fn select(input:Inputs<'_>)->Result<Value>{
         bodies.insert(body);
         if limit!=0&&existing.len()==limit{break;}
     }
-    let eligible=if native_leaves!=0||original_callers!=0{leaves(&mapped,entries,ir,&mut decoder)?}else{vec![]};
+    let eligible=if native_leaves!=0||original_callers!=0{leaves(&mapped,entries,ir,&manifest,&mut decoder)?}else{vec![]};
     let by_address:BTreeMap<_,_>=eligible.iter().map(|leaf|(number(leaf,"start"),leaf)).collect();
     for &pc in by_address.keys(){
         definitions.insert(format!("_sub_{pc:x}"));

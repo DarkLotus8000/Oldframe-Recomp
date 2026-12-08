@@ -188,10 +188,8 @@ fn dispatch_worklist(dependencies: &[Value],objects: &Value,ir: &Path) -> Result
         use serde::de::IgnoredAny;
         type Instruction = (u64,IgnoredAny,IgnoredAny);
         type Block = (u64,u64,String,IgnoredAny,Vec<Instruction>);
-        type Function = (u64,IgnoredAny,Vec<Block>);
-        let shard: Vec<Function> = serde_json::from_slice(&data)?;
-        for (root,_,blocks) in shard {
-            if !addresses.contains(&root) {continue;}
+        let shard=crate::ir_shards::selected_functions::<Vec<Block>>(&data,&addresses)?;
+        for (root,blocks) in shard {
             for (start,end,status,_,instructions) in blocks {
                 if start==root && instructions.first().is_some_and(|row|row.0==root) {
                     native.insert(root,json!({"shard":name,"start":start,"end":end,"block_status":status}));
@@ -319,10 +317,24 @@ pub fn report(dependencies: &Value,objects: &Value,audit: &Value,bitcode: &Path,
     let dispatch = dispatch_worklist(dependencies["categories"]["guest_address"].as_array().map(Vec::as_slice).unwrap_or_default(),objects,ir)?;
     let mut providers = BTreeMap::<String,Vec<String>>::new();
     let mut library_errors = Vec::new();
-    for library in libraries {
-        match archive_symbols(library,&other) {
-            Ok(symbols) => for symbol in symbols {providers.entry(symbol).or_default().push(library_name(library));},
-            Err(error) => library_errors.push(json!({"library":library_name(library),"error":error.to_string()})),
+    // Each archive is independent; keep provider ordering identical to the input list.
+    if !libraries.is_empty(){
+        let rows=std::thread::scope(|scope|->Result<Vec<(&PathBuf,std::result::Result<Names,String>)>>{
+            let workers=workers.max(1).min(4);
+            let handles:Vec<_>=libraries.chunks(libraries.len().div_ceil(workers)).map(|batch|{
+                let other=&other;
+                scope.spawn(move||batch.iter().map(|library|
+                    (library,archive_symbols(library,other).map_err(|error|error.to_string()))).collect::<Vec<_>>())
+            }).collect();
+            let mut rows=Vec::with_capacity(libraries.len());
+            for handle in handles{rows.extend(handle.join().map_err(|_|"library scan worker panicked")?);}
+            Ok(rows)
+        })?;
+        for (library,result) in rows{
+            match result{
+                Ok(symbols) => for symbol in symbols {providers.entry(symbol).or_default().push(library_name(library));},
+                Err(error) => library_errors.push(json!({"library":library_name(library),"error":error})),
+            }
         }
     }
     let runtime: Vec<_> = helpers.union(&other).map(|symbol| json!({"symbol":symbol,

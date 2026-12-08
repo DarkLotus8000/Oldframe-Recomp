@@ -8,6 +8,7 @@ pub mod discovery_frontier;
 pub mod executable_gaps;
 pub mod formatting;
 pub mod ir_probe;
+mod ir_shards;
 pub mod ida_index_export;
 mod probe_vectors;
 mod unicorn_probe;
