@@ -79,10 +79,7 @@ fn run()->Result<bool,Box<dyn std::error::Error>>{
     let build=remill_bridge_build::build(BuildInputs{selection:&selection,remill_root:&root,output:&output,clang:&clang,llc:&llc,dis:&dis,nm:&nm})?;
     write_report(&output.join("build.json"),&build)?;
     if build_only{println!("Built {}",build["binary"]);return Ok(true);}
-    let mut unicorn=unicorn.ok_or("provide --unicorn PATH or UNICORN_DLL")?;
-    if unicorn.is_dir(){
-        unicorn=["unicorn.dll","unicorn2.dll"].iter().map(|name|unicorn.join(name)).find(|path|path.is_file()).ok_or("no Unicorn DLL in directory")?;
-    }
+    let unicorn=oldframe_tools::unicorn_location::resolve(unicorn.as_deref())?;
     let results=remill_bridge_run::execute(&build,&unicorn,count)?;
     let existing=selection["existing"].as_array().unwrap().len();
     let mut report=json!({"status":"bounded_x86_ffi_execution_probe","target":remill_bridge_build::TARGET,

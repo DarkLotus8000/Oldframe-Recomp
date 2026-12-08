@@ -12,14 +12,20 @@ pub fn resolve(explicit:Option<&Path>)->Result<PathBuf,Box<dyn std::error::Error
         crate::unicorn_probe::Unicorn::load(&dll)?;
         return Ok(dll.canonicalize()?);
     }
-    let mut candidates=vec![PathBuf::from("target/unicorn")];
+    let repository=Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let bundled=repository.join("tools/unicorn").join(match env::consts::ARCH{
+        "x86_64"=>"x64",
+        "x86"=>"x86",
+        other=>other,
+    });
+    let mut candidates=vec![bundled,repository.join("target/unicorn")];
     if let Some(path)=env::var_os("PATH"){candidates.extend(env::split_paths(&path));}
     for path in candidates{
         if let Some(dll)=dll_in(&path){
             if crate::unicorn_probe::Unicorn::load(&dll).is_ok(){return Ok(dll.canonicalize()?);}
         }
     }
-    Err("Unicorn 2.1 DLL not found; set UNICORN_DLL to the host-architecture unicorn.dll or its directory".into())
+    Err("Unicorn 2.1 DLL not found; run tools\\vendor-unicorn.cmd or set UNICORN_DLL to the host-architecture DLL".into())
 }
 
 #[cfg(test)]

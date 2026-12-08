@@ -32,11 +32,7 @@ fn run()->Result<(),Box<dyn std::error::Error>> {
             _=>return Err(format!("unknown option: {}",flag.to_string_lossy()).into()),
         }
     }
-    let mut unicorn=unicorn.ok_or("provide --unicorn PATH or UNICORN_DLL (Unicorn 2.1 DLL)")?;
-    if unicorn.is_dir(){
-        unicorn=["unicorn.dll","unicorn2.dll"].iter().map(|name|unicorn.join(name)).find(|path|path.is_file())
-            .ok_or("no Unicorn DLL in directory")?;
-    }
+    let unicorn=oldframe_tools::unicorn_location::resolve(unicorn.as_deref())?;
     if let Some(path)=replay{
         if reuse||compare.is_some(){return Err("regression replay requires fresh execution".into());}
         let previous:serde_json::Value=serde_json::from_slice(&fs::read(path)?)?;

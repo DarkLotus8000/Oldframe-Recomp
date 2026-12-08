@@ -69,3 +69,5 @@ User handles staging, commits and pushes. Leave changes unstaged at usage limits
 LLVM object compilation uses per-object receipts with checked artifact hashes and symbol metadata. Interrupted compilation can resume without a completed object manifest; complete Remill frontier reuse also checks the candidate inventory digest.
 
 Production guest heap allocations reuse and coalesce freed ranges without changing deterministic fixtures. Translated out-of-range scalar/vector memory accesses terminate production with the guest PC, address, width and access type; this is a diagnostic boundary, not guest SEH delivery. Automatic scope discovery reuses decoded instructions within each pass sequence, but still recomputes dependency boundaries as verified callees become available.
+
+The native Unicorn 2.1.4 verification dependency can be installed with `tools\vendor-unicorn.cmd` and is resolved automatically from `tools/unicorn/x64` on x64 hosts. No Python installation is needed. See `tools/unicorn/README.md` for upstream provenance and redistribution obligations; do not confuse this external open-source test dependency with proprietary game DLLs.
