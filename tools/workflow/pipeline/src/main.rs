@@ -58,6 +58,8 @@ fn plan(game: &Path, reuse: bool, _jobs: usize) -> Vec<Stage<Task>> {
     frontier.push("--limit".into());
     frontier.push(env::var_os("REMILL_LIMIT").unwrap_or_else(|| "0".into()));
     let compile = vec!["--limit".into(), env::var_os("REMILL_COMPILE_LIMIT").unwrap_or_else(|| "0".into())];
+    let mut ir_args=game_args();
+    if reuse{ir_args.push("--reuse-generation".into());}
     let mut ir_probe = game_args();
     ir_probe.extend(args(&["--group", "all"]));
     if reuse { ir_probe.push("--reuse-evidence".into()); }
@@ -72,7 +74,7 @@ fn plan(game: &Path, reuse: bool, _jobs: usize) -> Vec<Stage<Task>> {
         tool("semantic", &["preflight"], "bulk-translation", game_args()),
         tool("coverage", &["preflight"], "index-coverage", coverage),
         tool("remill", &["semantic"], "remill-frontier", frontier),
-        tool("ir", &["remill"], "translation-ir", game_args()),
+        tool("ir", &["remill"], "translation-ir", ir_args),
         tool("audit", &["remill"], "remill-audit", game_args()),
         tool("objects", &["audit"], "remill-compile", compile),
         tool("link", &["objects"], "remill-link-dependencies", vec![]),
@@ -432,6 +434,8 @@ mod tests{
         let stages=plan(Path::new("fixture"),false,1);
         let ir=stages.iter().find(|stage|stage.name=="ir-probe").unwrap();
         assert!(!ir.task.args.iter().any(|arg|arg=="--reuse-evidence"));
+        let generator=stages.iter().find(|stage|stage.name=="ir").unwrap();
+        assert!(!generator.task.args.iter().any(|arg|arg=="--reuse-generation"));
         let validation=stages.iter().find(|stage|stage.name=="validation").unwrap();
         assert!(validation.task.environment.iter().any(|(key,value)|key=="OLDFRAME_PIPELINE_REUSE"&&value=="0"));
     }

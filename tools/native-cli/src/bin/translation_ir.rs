@@ -21,7 +21,9 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
     let mut limit=None;
     let mut workers=std::thread::available_parallelism().map_or(1,usize::from).min(12);
     let mut compare=None;
+    let mut reuse_generation=false;
     while let Some(flag)=args.next() {
+        if flag=="--reuse-generation"{reuse_generation=true;continue;}
         let value=args.next().ok_or("missing option value")?;
         match flag.to_str() {
             Some("--analysis-index")=>index=value.into(),
@@ -49,23 +51,37 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
             return Err("use a separate output directory for parity verification".into());
         }
     }
+    let _writer=oldframe_tools::lock_output(&output)?;
     translation_ir::validate_output_scope(&output,&seeds,limit)?;
     let image=fs::read(installation.join("Warframe.exe"))?;
-    let index_bytes=fs::read(&index)?;
-    let index_sha256=format!("{:x}",Sha256::digest(&index_bytes));
-    let index:Value=serde_json::from_slice(&index_bytes)?;
-    let mut previous=read(&cache).unwrap_or_default();
-    if !bulk_translation::cache_current(&index,&previous) {
-        println!("Refreshing stale semantic cache before IR generation");
-        let (_,fresh)=bulk_translation::census(&image,&index,&previous,workers)?;
-        if let Some(parent)=cache.parent().filter(|p|!p.as_os_str().is_empty()) {fs::create_dir_all(parent)?;}
-        let mut bytes=serde_json::to_vec(&fresh)?;
-        bytes.push(b'\n');
-        fs::write(&cache,bytes)?;
-        previous=fresh;
-    }
-    let mut report=translation_ir::generate(Inputs{image:&image,index:&index,index_sha256:&index_sha256,cache:&previous,output:&output,
-        remill_manifest:&remill,donor_matches:&donor,winapi_manifest:&winapi,seeds:&seeds,limit,workers})?;
+    let reuse=reuse_generation&&compare.is_none();
+    let inputs=[index.as_path(),cache.as_path(),remill.as_path(),donor.as_path(),winapi.as_path()];
+    let key=||oldframe_tools::ir_generation_cache::key(&image,&inputs,&seeds,limit);
+    let cached=if reuse{
+        oldframe_tools::ir_generation_cache::load(&output,&key()?,&remill,workers)
+    }else{None};
+    let mut report=if let Some(report)=cached{
+        println!("Translation IR: reused complete content-checked generation");
+        report
+    }else{
+        let index_bytes=fs::read(&index)?;
+        let index_sha256=format!("{:x}",Sha256::digest(&index_bytes));
+        let index:Value=serde_json::from_slice(&index_bytes)?;
+        let mut previous=read(&cache).unwrap_or_default();
+        if !bulk_translation::cache_current(&index,&previous) {
+            println!("Refreshing stale semantic cache before IR generation");
+            let (_,fresh)=bulk_translation::census(&image,&index,&previous,workers)?;
+            if let Some(parent)=cache.parent().filter(|p|!p.as_os_str().is_empty()) {fs::create_dir_all(parent)?;}
+            let mut bytes=serde_json::to_vec(&fresh)?;
+            bytes.push(b'\n');
+            fs::write(&cache,bytes)?;
+            previous=fresh;
+        }
+        let report=translation_ir::generate(Inputs{image:&image,index:&index,index_sha256:&index_sha256,cache:&previous,output:&output,
+            remill_manifest:&remill,donor_matches:&donor,winapi_manifest:&winapi,seeds:&seeds,limit,workers})?;
+        if reuse{oldframe_tools::ir_generation_cache::save(&output,&key()?,workers)?;}
+        report
+    };
     if let Some(reference)=compare {
         translation_ir::compare(&reference,&output)?;
         println!("Rust/reference translation IR: MATCH");
