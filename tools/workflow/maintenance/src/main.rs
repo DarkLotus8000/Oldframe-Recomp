@@ -86,11 +86,11 @@ fn inventory(root:&Path)->Result<()>{
         rows.sort_by_key(|(_,row)|std::cmp::Reverse(row.bytes));
         let mut total=Usage::default();
         for (name,row) in rows{
-            println!("{:>10.2} MiB {:>8} files  {}/{}{}",mib(row.bytes),row.files,target,
-                name.to_string_lossy(),if row.linked{" (links skipped)"}else{""});
+            println!("{:>10.2} MiB {:>8} files  {}{}",mib(row.bytes),row.files,
+                Path::new(target).components().collect::<PathBuf>().join(name).display(),if row.linked{" (links skipped)"}else{""});
             total.add(row);
         }
-        println!("{:>10.2} MiB {:>8} files  {target} total\n",mib(total.bytes),total.files);
+        println!("{:>10.2} MiB {:>8} files  {} total\n",mib(total.bytes),total.files,Path::new(target).components().collect::<PathBuf>().display());
     }
     Ok(())
 }

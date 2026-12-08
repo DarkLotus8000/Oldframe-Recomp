@@ -79,18 +79,14 @@ pub fn run<T: Sync>(
                 }
             }
             if active.is_empty() { break; }
-            match receive.recv_timeout(Duration::from_secs(5)) {
+            match receive.recv() {
                 Ok((index, outcome)) => {
                     active.remove(&index);
                     failed |= outcome.state == State::Failed;
                     completed(&stages[index], &outcome);
                     outcomes[index] = Some(outcome);
                 }
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    let names: Vec<_> = active.iter().map(|&index| stages[index].name).collect();
-                    println!("Pipeline running: {}", names.join(", "));
-                }
-                Err(mpsc::RecvTimeoutError::Disconnected) => unreachable!("scheduler owns a sender"),
+                Err(_) => unreachable!("scheduler owns a sender"),
             }
         }
     });

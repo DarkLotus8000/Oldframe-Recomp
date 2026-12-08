@@ -15,13 +15,21 @@ fn task(name: &'static str, dependencies: &[&'static str], program: impl Into<Os
     Stage { name, dependencies: dependencies.to_vec(), task: Task { program: program.into(), args, environment: Vec::new() } }
 }
 
-fn args(values: &[&str]) -> Vec<OsString> { values.iter().map(|value| OsString::from(*value)).collect() }
-
-fn tool(name: &'static str, dependencies: &[&'static str], binary: &str, args: Vec<OsString>) -> Stage<Task> {
-    task(name, dependencies, format!("target/native-cli/release/oldframe-{binary}.exe"), args)
+fn native_path(value:&str)->PathBuf{
+    Path::new(value).components().collect()
 }
 
-fn plan(game: &Path, reuse: bool, jobs: usize) -> Vec<Stage<Task>> {
+fn args(values: &[&str]) -> Vec<OsString> {
+    values.iter().map(|&value|if value.starts_with("target/")||value.starts_with("tools/"){
+        native_path(value).into_os_string()
+    }else{OsString::from(value)}).collect()
+}
+
+fn tool(name: &'static str, dependencies: &[&'static str], binary: &str, args: Vec<OsString>) -> Stage<Task> {
+    task(name, dependencies, native_path("target/native-cli/release").join(format!("oldframe-{binary}.exe")).into_os_string(), args)
+}
+
+fn plan(game: &Path, reuse: bool, _jobs: usize) -> Vec<Stage<Task>> {
     let mut build = args(&["build", "--release", "--offline", "--locked", "--manifest-path", "tools/native-cli/Cargo.toml",
         "--target-dir", "target/native-cli"]);
     for name in ["format", "startup-verification", "startup-generate", "log", "bulk-translation",
@@ -62,15 +70,14 @@ fn plan(game: &Path, reuse: bool, jobs: usize) -> Vec<Stage<Task>> {
             args(&["target/startup-discovery.json", "target/ida-analysis.json", "--agent-limit", "12",
                 "--probe-production", "target/debug/oldframe-game.exe"])),
     ];
-    // Cap internally parallel tools on the concurrent branch to avoid multiplying
-    // their default worker pools by the number of simultaneous pipeline stages.
-    if jobs>1{
-        let share=(std::thread::available_parallelism().map_or(1,usize::from)/jobs).max(1);
+    // A long-running stage must be able to use the whole CPU even after its
+    // short concurrent neighbor finishes. The stage count limits concurrency,
+    // not the worker count inside a CPU-intensive tool.
+    {
+        let share=std::thread::available_parallelism().map_or(1,usize::from);
         for stage in &mut stages{
             let limit=match stage.name{
-                "ir"|"audit"=>Some(share.min(12)),
-                "objects"=>Some(share.min(4)),
-                "integration"=>Some(share.min(8)),
+                "semantic"|"remill"|"ir"|"audit"|"objects"|"integration"=>Some(share),
                 _=>None,
             };
             if let Some(limit)=limit{
@@ -82,7 +89,7 @@ fn plan(game: &Path, reuse: bool, jobs: usize) -> Vec<Stage<Task>> {
                 _=>None,
             };
             if let Some(variable)=variable.filter(|name|env::var_os(name).is_none()){
-                stage.task.environment.push((variable.into(),share.min(6).to_string().into()));
+                stage.task.environment.push((variable.into(),share.min(32).to_string().into()));
             }
         }
     }
@@ -96,7 +103,26 @@ fn execute(stage: &Stage<Task>, directory: &Path) -> Result<(), String> {
     let mut command = Command::new(&stage.task.program);
     command.args(&stage.task.args).envs(stage.task.environment.iter().map(|(key, value)| (key, value)))
         .env("OLDFRAME_COMPACT_LOG", "1").stdin(Stdio::null()).stdout(file).stderr(stderr);
-    let status = command.status().map_err(|error| format!("{}: {error}", stage.task.program.to_string_lossy()))?;
+    let mut child=command.spawn().map_err(|error|format!("{}: {error}",stage.task.program.to_string_lossy()))?;
+    // Only show actual new progress, never a repeated generic running message.
+    let status=if stage.name=="objects"{
+        let mut reader=BufReader::new(fs::File::open(&path).map_err(|error|error.to_string())?);
+        let mut last=String::new();
+        loop{
+            if let Some(status)=child.try_wait().map_err(|error|error.to_string())?{break status;}
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            let mut line=String::new();
+            let mut latest=None;
+            while reader.read_line(&mut line).map_err(|error|error.to_string())?!=0{
+                if line.starts_with("LLVM objects: "){latest=Some(line.trim_end().to_owned());}
+                line.clear();
+            }
+            if let Some(progress)=latest.filter(|value|value!=&last){
+                println!("{progress}");
+                last=progress;
+            }
+        }
+    }else{child.wait().map_err(|error|error.to_string())?};
     if status.success() { Ok(()) } else { Err(format!("{} exited with {status}", stage.name)) }
 }
 
@@ -141,7 +167,8 @@ fn main_result() -> Result<(), Box<dyn std::error::Error>> {
         Path::new("target/winapi-bindings.json"), &game.join("Warframe.exe")] {
         if !path.is_file() { return Err(format!("missing {}; run the initial automation first", path.display()).into()); }
     }
-    let directory = Path::new("target/pipeline");
+    let directory = native_path("target/pipeline");
+    let directory=directory.as_path();
     fs::create_dir_all(directory)?;
     let lock = fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(directory.join(".writer.lock"))?;
     lock.try_lock().map_err(|error| format!("pipeline already running: {error}"))?;
@@ -160,7 +187,7 @@ fn main_result() -> Result<(), Box<dyn std::error::Error>> {
     }
     writeln!(report, "total\t{}\t{:.6}", if rows.iter().all(|row| row.state == State::Passed) { "passed" } else { "failed" }, started.elapsed().as_secs_f64())?;
     report.flush()?;
-    println!("Pipeline timings: target/pipeline/timings.tsv");
+    println!("Pipeline timings: {}",directory.join("timings.tsv").display());
     if rows.iter().any(|row| row.state != State::Passed) { return Err("pipeline failed; downstream stages were blocked".into()); }
     logging::pass("scheduled verification and production blocker discovery");
     Ok(())
@@ -173,6 +200,16 @@ fn main() {
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn heavy_stages_use_all_available_workers(){
+        let stages=plan(Path::new("fixture"),true,2);
+        let objects=stages.iter().find(|stage|stage.name=="objects").unwrap();
+        let workers=std::thread::available_parallelism().map_or(1,usize::from).to_string();
+        assert!(objects.task.args.windows(2).any(|pair|pair[0]=="--workers"&&pair[1]==workers.as_str()));
+        #[cfg(windows)]
+        assert!(!objects.task.program.to_string_lossy().contains('/'));
+    }
+
     #[test]
     fn production_depends_on_every_verification_branch(){
         let stages=plan(Path::new("fixture"),true,2);

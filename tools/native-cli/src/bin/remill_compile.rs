@@ -5,14 +5,14 @@ use std::{env,fs,path::{Path,PathBuf},time::Instant};
 fn run() -> Result<(),Box<dyn std::error::Error>> {
     let started = Instant::now();
     let mut args = env::args_os().skip(1);
-    let mut manifest = PathBuf::from("target/remill-frontier/manifest.json");
-    let mut audit = PathBuf::from("target/remill-audit.json");
-    let mut output = PathBuf::from("target/remill-objects");
+    let mut manifest = Path::new("target").join("remill-frontier").join("manifest.json");
+    let mut audit = Path::new("target").join("remill-audit.json");
+    let mut output = Path::new("target").join("remill-objects");
     let mut llc = None;
     let mut nm = None;
     let mut compare = None;
     let mut limit = 64;
-    let mut workers = std::thread::available_parallelism().map_or(1,usize::from).min(4);
+    let mut workers = std::thread::available_parallelism().map_or(1,usize::from);
     while let Some(flag) = args.next() {
         let value = args.next().ok_or("missing option value")?;
         match flag.to_str() {
