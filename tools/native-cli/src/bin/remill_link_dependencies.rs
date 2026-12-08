@@ -1,4 +1,4 @@
-use oldframe_tools::{compare_report, coverage::Index, remill_link_dependencies, write_report};
+use oldframe_tools::{compare_report,coverage::Index,remill_link_dependencies,report_cache};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{env, fs, path::PathBuf, time::Instant};
@@ -25,6 +25,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let object_bytes = fs::read(objects)?;
     let index_bytes = fs::read(index_path)?;
     let binding_bytes = fs::read(bindings)?;
+    let key=report_cache::key(&[&object_bytes,&index_bytes,&binding_bytes])?;
+    let cached=if compare.is_none(){report_cache::load(&output,&key)}else{None};
+    let result=if let Some(result)=cached{
+        println!("Remill link dependencies: reused content-checked report");
+        result
+    }else{
     let report: Value = serde_json::from_slice(&object_bytes)?;
     let index: Index = serde_json::from_slice(&index_bytes)?;
     let bindings: Value = serde_json::from_slice(&binding_bytes)?;
@@ -45,7 +51,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         compare_report(&reference, &result)?;
         println!("Rust/reference Remill link dependencies: MATCH");
     }
-    write_report(&output, &result)?;
+    report_cache::save(&output,&key,&result)?;
+    result
+    };
     if env::var("OLDFRAME_COMPACT_LOG").ok().as_deref()==Some("1"){
         let mut summary=result["summary"].clone();
         if let Some(categories)=summary["categories"].as_object_mut(){

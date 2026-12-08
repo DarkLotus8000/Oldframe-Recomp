@@ -14,6 +14,7 @@ mod probe_vectors;
 mod unicorn_probe;
 pub mod unicorn_location;
 pub mod probe_run;
+pub mod report_cache;
 pub mod production_admission;
 pub mod lua_api_evidence;
 pub mod lua_xrefs;

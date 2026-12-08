@@ -1,5 +1,6 @@
-use oldframe_tools::{coverage, load_inputs, pe, write_report, compare_report};
-use std::{env, path::PathBuf, time::Instant};
+use oldframe_tools::{coverage, pe, report_cache, compare_report};
+use sha2::{Digest,Sha256};
+use std::{env,fs,path::PathBuf,time::Instant};
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let started = Instant::now();
@@ -16,13 +17,26 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             _ => return Err(format!("unknown option: {}", flag.to_string_lossy()).into()),
         }
     }
-    let (image, index) = load_inputs(&installation, &index_path)?;
-    let report = coverage::coverage(&index, &pe::import_slots(&image)?)?;
-    if let Some(reference) = compare {
-        compare_report(&reference, &report)?;
-        println!("Rust/reference index coverage: MATCH");
-    }
-    write_report(&output, &report)?;
+    let image=fs::read(installation.join("Warframe.exe"))?;
+    let index_bytes=fs::read(&index_path)?;
+    let key=report_cache::key(&[&image,&index_bytes])?;
+    let cached=if compare.is_none(){report_cache::load(&output,&key)}else{None};
+    let report=if let Some(report)=cached{
+        println!("Index coverage: reused content-checked report");
+        report
+    }else{
+        let index:coverage::Index=serde_json::from_slice(&index_bytes)?;
+        if index.executable_sha256!=format!("{:x}",Sha256::digest(&image)){
+            return Err("analysis index belongs to a different executable".into());
+        }
+        let report=coverage::coverage(&index,&pe::import_slots(&image)?)?;
+        if let Some(reference)=compare{
+            compare_report(&reference,&report)?;
+            println!("Rust/reference index coverage: MATCH");
+        }
+        report_cache::save(&output,&key,&report)?;
+        report
+    };
     let mut summary = report;
     let summary = summary.as_object_mut().unwrap();
     for key in ["call_targets", "indirect_target_evidence", "indirect_target_groups",
