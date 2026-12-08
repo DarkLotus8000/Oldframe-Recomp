@@ -6,3 +6,7 @@ edition = "2021"
 [[test]]
 name = "native_lower"
 path = "tools/native_lower.rs"
+
+# Preserve source locations in backtraces without emitting full variable debug information.
+[profile.dev]
+debug = "line-tables-only"

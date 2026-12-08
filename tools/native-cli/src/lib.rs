@@ -78,7 +78,8 @@ pub fn write_report(path: &Path, report: &Value) -> Result<(), Box<dyn std::erro
     if let Some(parent) = path.parent().filter(|path| !path.as_os_str().is_empty()) {
         fs::create_dir_all(parent)?;
     }
-    if fs::read(path).ok().as_deref() != Some(rendered.as_slice()) {
+    if !fs::metadata(path).is_ok_and(|metadata|metadata.len()==rendered.len() as u64)
+        || fs::read(path).ok().as_deref() != Some(rendered.as_slice()) {
         fs::write(path, rendered)?;
     }
     Ok(())

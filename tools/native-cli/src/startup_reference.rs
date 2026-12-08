@@ -80,6 +80,16 @@ fn read_bytes(uc:&Engine<'_>,address:u32,size:usize)->Result<Vec<u8>>{
     Ok(bytes)
 }
 
+fn read_args<const N:usize>(uc:&Engine<'_>,sp:u32)->Result<[u32;N]>{
+    // Fixture APIs use at most eight consecutive 32-bit stack arguments.
+    let mut bytes=[0;32];
+    let size=N.checked_mul(4).ok_or("argument count overflow")?;
+    let data=bytes.get_mut(..size).ok_or("too many fixture arguments")?;
+    let address=sp.checked_add(4).ok_or("argument address overflow")?;
+    uc.read(u64::from(address),data)?;
+    Ok(std::array::from_fn(|i|u32::from_le_bytes(data[i*4..i*4+4].try_into().unwrap())))
+}
+
 fn c_string(uc:&Engine<'_>,address:u32,size:u32)->Result<Vec<u8>>{
     let mut data=read_bytes(uc,address,size as usize)?;
     if let Some(end)=data.iter().position(|&b|b==0){data.truncate(end);}
@@ -87,6 +97,18 @@ fn c_string(uc:&Engine<'_>,address:u32,size:u32)->Result<Vec<u8>>{
 }
 
 fn read_wide_bytes(uc:&Engine<'_>,address:u32,count:u32)->Result<Vec<u8>>{
+    // Most callers read short strings inside the fully mapped fixture image.
+    // Fall back to the original terminated read if the full range is inaccessible.
+    let size=u64::from(count)*2;
+    if size!=0 && u64::from(address)+size<=0x2000000 && size<=4096{
+        let mut data=vec![0;size as usize];
+        if uc.read(u64::from(address),&mut data).is_ok(){
+            if let Some(end)=data.chunks_exact(2).position(|unit|unit==[0,0]){
+                data.truncate(end*2);
+            }
+            return Ok(data);
+        }
+    }
     let mut data=Vec::new();
     let mut unit=[0;2];
     for offset in 0..count{
@@ -219,14 +241,15 @@ impl EarlyHook<'_,'_>{
         self.visited.record(pc)?;
         let pc=u32::try_from(pc)?;
         let uc=self.uc;
-        if pc==0x401140&&self.stop!=pc&&self.dirty_before.is_some(){self.dirty_before=Some(read_bytes(uc,0,0x1400000)?);}
+        if pc==0x401140&&self.stop!=pc{
+            if let Some(before)=self.dirty_before.as_mut(){uc.read(0,before)?;}
+        }
         if pc==self.stop{return uc.api.check(unsafe{(uc.api.stop)(uc.handle)});}
         if pc==0x41d560{self.calls.push(pc);return Ok(());}
         let Some((name,argc,cdecl))=self.imports.get(pc)else{return Ok(());};
         self.calls.push(pc);
         let sp=uc.get32(ESP)?;
         let arg=|n:u32|read_word(uc,sp+4+n*4);
-        let args=|count:u32|->Result<Vec<u32>>{(0..count).map(arg).collect()};
         let require=|condition:bool|->Result<()>{
             if condition{Ok(())}else{Err(format!("unexpected original {name} arguments").into())}
         };
@@ -243,7 +266,7 @@ impl EarlyHook<'_,'_>{
             "GetVersion"=>0x00060001,
             "GetTickCount"=>self.entropy^0x11223344^0x55667788^0x1234^0x5678^0x01020304^0x05060708,
             "GetModuleFileNameW"=>{
-                let values=args(3)?;
+                let values=read_args::<3>(uc,sp)?;
                 require(values[0]==0x400000&&values[2]==260)?;
                 let path="D:\\Warframe 2012\\Warframe.exe";
                 let data:Vec<_>=path.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect();
@@ -260,21 +283,21 @@ impl EarlyHook<'_,'_>{
                 data.extend([0,0]);uc.write(u64::from(output),&data)?;length
             }
             "QueryActCtxW"=>{
-                let a=args(7)?;
+                let a=read_args::<7>(uc,sp)?;
                 require(a[..4]==[0x80000010,0x128b000,0,1]&&a[5..]==[8,0])?;
                 write_word(uc,a[4],0x70003)?;write_word(uc,a[4]+4,0)?;1
             }
             "ActivateActCtx"=>{require(arg(0)?==0x70003)?;write_word(uc,arg(1)?,0x70004)?;1}
-            "FindActCtxSectionStringW"=>{require(args(4)?==[0,0,2,0x10abcc4])?;0}
-            "DeactivateActCtx"=>{require(args(2)?==[0,0x70004])?;1}
+            "FindActCtxSectionStringW"=>{require(read_args::<4>(uc,sp)?==[0,0,2,0x10abcc4])?;0}
+            "DeactivateActCtx"=>{require(read_args::<2>(uc,sp)?==[0,0x70004])?;1}
             "InitCommonControlsEx"=>{
                 let ptr=arg(0)?;require(read_word(uc,ptr)?==8&&read_word(uc,ptr+4)?==0x6ff)?;1
             }
             "GetSystemInfo"=>{let ptr=arg(0)?;uc.write(u64::from(ptr),&[0;36])?;write_word(uc,ptr+20,4)?;0}
-            "CreateIoCompletionPort"=>{require(args(4)?==[u32::MAX,0,0,4])?;0x70001}
-            "CreateSemaphoreW"=>{require(args(4)?==[0,1,1,0x11d4180])?;0x70002}
+            "CreateIoCompletionPort"=>{require(read_args::<4>(uc,sp)?==[u32::MAX,0,0,4])?;0x70001}
+            "CreateSemaphoreW"=>{require(read_args::<4>(uc,sp)?==[0,1,1,0x11d4180])?;0x70002}
             "CreateMutexW"=>{
-                let a=args(3)?;require(a[0]==0&&a[1]==1&&a[2]!=0)?;
+                let a=read_args::<3>(uc,sp)?;require(a[0]==0&&a[1]==1&&a[2]!=0)?;
                 require(decode_wide(&read_wide_bytes(uc,a[2],0x105)?)?=="D:_Warframe 2012_")?;0x70005
             }
             "name_thread"=>{require(c_string(uc,arg(0)?,64)?==b"ServerFramework")?;0}
@@ -292,8 +315,8 @@ impl EarlyHook<'_,'_>{
                 uc.write(u64::from(ptr),&data)?;
                 0
             }
-            "HeapSetInformation"=>{require(args(4)?==[0,1,0,0])?;1}
-            "HeapCreate"=>{require(args(3)?==[0,0x1000,0])?;if runtime==Some(0){0}else{0x60000}}
+            "HeapSetInformation"=>{require(read_args::<4>(uc,sp)?==[0,1,0,0])?;1}
+            "HeapCreate"=>{require(read_args::<3>(uc,sp)?==[0,0x1000,0])?;if runtime==Some(0){0}else{0x60000}}
             "GetModuleHandleW"|"LoadLibraryW"=>{
                 let bytes=read_bytes(uc,arg(0)?,26)?;
                 let units:Vec<_>=bytes.chunks_exact(2).map(|p|u16::from_le_bytes([p[0],p[1]])).collect();
@@ -367,7 +390,7 @@ impl EarlyHook<'_,'_>{
             "GetCommandLineA"=>0x18000,
             "GetEnvironmentStringsW"=>if environment==Some(1){0}else{0x18100},
             "WideCharToMultiByte"=>{
-                let values=args(8)?;
+                let values=read_args::<8>(uc,sp)?;
                 require(values[..4]==[0,0,0x18100,13]&&values[6..]==[0,0])?;
                 let converted=b"A=B\0LANG=ru\0\0";
                 if environment==Some(2){0}else{
@@ -377,7 +400,7 @@ impl EarlyHook<'_,'_>{
             }
             "FreeEnvironmentStringsW"=>{require(arg(0)?==0x18100)?;1}
             "GetModuleFileNameA"=>{
-                require(args(3)?==[0,0x1358b60,0x104])?;
+                require(read_args::<3>(uc,sp)?==[0,0x1358b60,0x104])?;
                 uc.write(0x1358b60,b"Warframe.exe\0")?;12
             }
             "isleadbyte"=>0,
@@ -880,6 +903,22 @@ mod early_tests{
         assert_eq!(uc.get32(EAX).unwrap(),0x1234);
         assert_eq!(uc.get32(ESP).unwrap(),0x1800);
         assert_eq!(uc.get32(ECX).unwrap(),0);
+    }
+
+    #[test]
+    fn batched_arguments_and_terminated_wide_reads_match_guest_bytes(){
+        let Ok(path)=crate::unicorn_location::resolve(None)else{return;};
+        let api=Unicorn::load(&path).unwrap();
+        let uc=api.engine().unwrap();
+        uc.map(0x1000,0x1000).unwrap();
+        for (i,value) in [0x11223344,0,0x89abcdef,u32::MAX].into_iter().enumerate(){
+            write_word(&uc,0x1104+i as u32*4,value).unwrap();
+        }
+        assert_eq!(read_args::<4>(&uc,0x1100).unwrap(),[0x11223344,0,0x89abcdef,u32::MAX]);
+        uc.write(0x1200,&[65,0,66,0,0,0,67,0]).unwrap();
+        assert_eq!(read_wide_bytes(&uc,0x1200,4).unwrap(),[65,0,66,0]);
+        uc.write(0x1ffc,&[65,0,0,0]).unwrap();
+        assert_eq!(read_wide_bytes(&uc,0x1ffc,4).unwrap(),[65,0]);
     }
 
     #[test]
