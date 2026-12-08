@@ -1,14 +1,16 @@
 //! Startup-specific metadata derived once from the executable-wide index.
 use crate::{coverage::{decode,Index},executable_gaps::Decoder,pe::FileMappings};
 use serde_json::{json,Value};
-use std::collections::BTreeMap;
+use std::{collections::{BTreeMap,BTreeSet},sync::atomic::{AtomicUsize,Ordering}};
 
 type Result<T>=std::result::Result<T,String>;
 
 pub fn metadata(image:&[u8],index:&Index)->Result<Value>{
-    let mut decoder=Decoder::with_details()?;
+    metadata_with_workers(image,index,std::thread::available_parallelism().map_or(1,usize::from))
+}
+
+fn metadata_with_workers(image:&[u8],index:&Index,workers:usize)->Result<Value>{
     let mapped=FileMappings::new(image).ok();
-    let mut returning=Vec::new();
     let mut ends=Vec::with_capacity(index.functions.len());
     let mut indirect=Vec::new();
     for function in &index.functions{
@@ -16,18 +18,43 @@ pub fn metadata(image:&[u8],index:&Index)->Result<Value>{
         for site in &function.indirect_sites{
             if !site.resolved_targets.is_empty(){indirect.push(json!([site.address,site.resolved_targets]));}
         }
-        let addresses=decode(&function.instruction_deltas,function.start)?;
-        for &pc in addresses.iter().rev().take(16){
-            let Some(mapped)=&mapped else{continue;};
-            let body=mapped.address_bytes(pc);
-            let Some(instruction)=decoder.decode_detail(body,pc)?else{continue;};
-            if matches!(instruction.mnemonic.as_str(),"ret"|"retf"){
-                returning.push(function.start);
-                break;
-            }
-        }
     }
-    Ok(json!({"function_ends":ends,"indirect_sites":indirect,"returning_functions":returning}))
+    let next=AtomicUsize::new(0);
+    // Dynamic batches balance functions with different numbers of tail instructions.
+    // Each worker owns a decoder; the immutable image mapping is shared.
+    let mut returning=std::thread::scope(|scope|->Result<Vec<(usize,u64)>>{
+        let workers=workers.max(1).min(index.functions.len().div_ceil(128).max(1));
+        let handles:Vec<_>=(0..workers).map(|_|{
+            let (mapped,next)=(&mapped,&next);
+            scope.spawn(move||->Result<Vec<(usize,u64)>>{
+                let mut decoder=Decoder::with_details()?;
+                let mut result=Vec::new();
+                loop{
+                    let start=next.fetch_add(128,Ordering::Relaxed);
+                    if start>=index.functions.len(){break;}
+                    let end=(start+128).min(index.functions.len());
+                    for (offset,function) in index.functions[start..end].iter().enumerate(){
+                        let addresses=decode(&function.instruction_deltas,function.start)?;
+                        for &pc in addresses.iter().rev().take(16){
+                            let Some(mapped)=mapped else{continue;};
+                            let Some(instruction)=decoder.decode_detail(mapped.address_bytes(pc),pc)?else{continue;};
+                            if matches!(instruction.mnemonic.as_str(),"ret"|"retf"){
+                                result.push((start+offset,function.start));
+                                break;
+                            }
+                        }
+                    }
+                }
+                Ok(result)
+            })
+        }).collect();
+        let mut result=Vec::new();
+        for handle in handles{result.extend(handle.join().map_err(|_|"startup index worker panicked")??);}
+        Ok(result)
+    })?;
+    returning.sort_unstable_by_key(|row|row.0);
+    Ok(json!({"function_ends":ends,"indirect_sites":indirect,"returning_functions":
+        returning.into_iter().map(|(_,root)|root).collect::<Vec<_>>()}))
 }
 
 pub fn cached_metadata(image:&[u8],index:&Index,index_digest:&str,path:Option<&std::path::Path>)->std::result::Result<(Value,bool),Box<dyn std::error::Error>>{
@@ -55,17 +82,41 @@ pub fn cached_metadata(image:&[u8],index:&Index,index_digest:&str,path:Option<&s
 
 /// Report the actual indexed instructions of one function, without admitting any new code.
 pub fn function_evidence(image:&[u8],index:&Index,root:u64)->Result<Value>{
-    evidence(image,index,root,false)
+    Ok(function_batch(image,index,&[root],false)?.pop().unwrap())
 }
 
 pub fn function_packet(image:&[u8],index:&Index,root:u64)->Result<Value>{
-    evidence(image,index,root,true)
+    Ok(function_batch(image,index,&[root],true)?.pop().unwrap())
 }
 
-fn evidence(image:&[u8],index:&Index,root:u64,packet:bool)->Result<Value>{
-    let function=index.functions.iter().find(|f|f.start==root).ok_or_else(||format!("no indexed function at {root:#x}"))?;
+/// Read multiple functions with one mapping, decoder and reverse-caller pass.
+pub fn function_batch(image:&[u8],index:&Index,roots:&[u64],packet:bool)->Result<Vec<Value>>{
+    if roots.is_empty(){return Ok(Vec::new());}
+    let wanted:BTreeSet<_>=roots.iter().copied().collect();
+    let mut selected=BTreeMap::new();
+    let mut callers:BTreeMap<u64,Vec<u64>>=BTreeMap::new();
+    for function in &index.functions{
+        if wanted.contains(&function.start){selected.entry(function.start).or_insert(function);}
+        if packet{
+            for &target in &function.direct_callees{
+                if wanted.contains(&target){
+                    let entries=callers.entry(target).or_default();
+                    if entries.last()!=Some(&function.start){entries.push(function.start);}
+                }
+            }
+        }
+    }
     let mapped=FileMappings::new(image)?;
     let mut decoder=Decoder::with_details()?;
+    roots.iter().map(|&root|{
+        let function=selected.get(&root).ok_or_else(||format!("no indexed function at {root:#x}"))?;
+        evidence(&mapped,&mut decoder,index,function,packet,callers.get(&root).map_or(&[],Vec::as_slice))
+    }).collect()
+}
+
+fn evidence(mapped:&FileMappings<'_>,decoder:&mut Decoder,index:&Index,function:&crate::coverage::Function,
+    packet:bool,callers:&[u64])->Result<Value>{
+    let root=function.start;
     let mut instructions=Vec::with_capacity(function.instruction_count);
     let mut unsupported=BTreeMap::<String,usize>::new();
     let mut lowered=0usize;
@@ -73,7 +124,12 @@ fn evidence(image:&[u8],index:&Index,root:u64,packet:bool)->Result<Value>{
         let body=mapped.address_bytes(pc);
         let mut row=json!({"address":format!("{pc:#010x}")});
         if let Some(insn)=decoder.decode_detail(body,pc)?{
-            let bytes=body[..insn.size].iter().map(|b|format!("{b:02x}")).collect::<String>();
+            let mut bytes=String::with_capacity(insn.size*2);
+            const HEX:&[u8;16]=b"0123456789abcdef";
+            for &byte in &body[..insn.size]{
+                bytes.push(char::from(HEX[(byte>>4) as usize]));
+                bytes.push(char::from(HEX[(byte&15) as usize]));
+            }
             if packet{
                 if crate::semantic::control(&insn.mnemonic){row["translation_status"]=json!("control_requires_cfg");}
                 else if let Some(lines)=crate::semantic::translate(&insn,pc){
@@ -99,8 +155,7 @@ fn evidence(image:&[u8],index:&Index,root:u64,packet:bool)->Result<Value>{
         "indexed_instruction_count":function.instruction_count,"direct_callees":function.direct_callees.iter().map(|pc|format!("{pc:#010x}")).collect::<Vec<_>>(),
         "indirect_sites":indirect_sites,"instructions":instructions});
     if packet{
-        let callers:Vec<_>=index.functions.iter().filter(|f|f.direct_callees.contains(&root))
-            .map(|f|format!("{:#010x}",f.start)).collect();
+        let callers:Vec<_>=callers.iter().map(|pc|format!("{pc:#010x}")).collect();
         report["status"]=json!("function_evidence_not_execution_verified");
         report["executable_sha256"]=json!(index.executable_sha256);
         report["basic_blocks"]=json!(function.basic_blocks);
@@ -190,6 +245,24 @@ mod tests{
         assert!(packet["instructions"][0]["rust"].is_null());
         assert_eq!(packet["instructions"][0]["bytes"],"31c0");
         assert_eq!(packet["direct_caller_count"],0);
+    }
+
+    #[test]
+    fn parallel_metadata_and_batched_packets_preserve_order(){
+        let mut image=crate::pe::tests::fixture();
+        image[0x200..0x300].fill(0xc3);
+        let functions:Vec<_>=(0..256).map(|i|json!({
+            "start":0x401000+i,"end":0x401001+i,"instruction_count":1,
+            "instruction_deltas":"AA==","basic_blocks":[],
+            "direct_callees":[0x401000,0x401001,0x401000]
+        })).collect();
+        let index:Index=serde_json::from_value(json!({"executable_sha256":"x","functions":functions})).unwrap();
+        assert_eq!(metadata_with_workers(&image,&index,1).unwrap(),metadata_with_workers(&image,&index,4).unwrap());
+        let roots=[0x401001,0x401000,0x401001];
+        let batch=function_batch(&image,&index,&roots,true).unwrap();
+        assert_eq!(batch[0],function_packet(&image,&index,roots[0]).unwrap());
+        assert_eq!(batch[1]["direct_callers"].as_array().unwrap().len(),256);
+        assert_eq!(batch[0],batch[2]);
     }
 
     #[test]

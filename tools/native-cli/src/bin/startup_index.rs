@@ -17,11 +17,14 @@ fn run()->Result<(),Box<dyn std::error::Error>>{
         match flag.to_str(){
             Some("--analysis-index")=>index=value.into(),Some("--output")=>output=value.into(),
             Some("--rank-failures")=>failures=Some(PathBuf::from(value)),
-            Some("--function")=>{
+            Some("--function"|"--functions")=>{
                 let value=value.to_str().ok_or("invalid function address")?;
-                functions.push(if let Some(hex)=value.strip_prefix("0x").or_else(||value.strip_prefix("0X")){
-                    u64::from_str_radix(hex,16)?
-                }else{value.parse()?});
+                for address in value.split(','){
+                    let address=address.trim();
+                    functions.push(if let Some(hex)=address.strip_prefix("0x").or_else(||address.strip_prefix("0X")){
+                        u64::from_str_radix(hex,16)?
+                    }else{address.parse()?});
+                }
             }
             _=>return Err(format!("unknown option: {}",flag.to_string_lossy()).into()),
         }
@@ -31,15 +34,13 @@ fn run()->Result<(),Box<dyn std::error::Error>>{
     if compact&&!packet{return Err("--compact requires --packet".into());}
     let (image,index)=load_inputs(&installation,&index)?;
     if !functions.is_empty(){
-        let mut reports=Vec::with_capacity(functions.len());
-        for root in functions{
-            let mut report=if packet{startup_index::function_packet(&image,&index,root)?}else{startup_index::function_evidence(&image,&index,root)?};
+        let mut reports=startup_index::function_batch(&image,&index,&functions,packet)?;
+        for report in &mut reports{
             if packet{
                 println!("Function {}: {} indexed instructions, {} native lowered, {} caller functions",
                     report["start"],report["indexed_instruction_count"],report["native_lowered_instructions"],report["direct_callers"].as_array().unwrap().len());
-                if compact{startup_index::compact_packet(&mut report);}
+                if compact{startup_index::compact_packet(report);}
             }
-            reports.push(report);
         }
         let report=if reports.len()==1{reports.pop().unwrap()}else{serde_json::Value::Array(reports)};
         write_report(&output,&report)?;
