@@ -3,7 +3,9 @@ use crate::pe::FileMappings;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::{collections::{BTreeMap, BTreeSet}, fs, io::Read, path::{Path, PathBuf},
-    process::{Command, Stdio}, sync::atomic::{AtomicUsize, Ordering}, thread, time::{Duration, Instant}};
+    process::{Child,Command,Stdio}, sync::atomic::{AtomicUsize, Ordering}, thread};
+#[cfg(not(windows))]
+use std::time::{Duration,Instant};
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -81,6 +83,36 @@ pub(crate) fn execute(command: &mut Command) -> std::io::Result<(bool, Vec<u8>, 
     execute_input(command,None,120)
 }
 
+// Windows process handles become signaled on exit; avoid polling a coarse
+// sleep timer for every short-lived LLVM process.
+#[cfg(windows)]
+fn wait_process(child:&mut Child,timeout:u64)->std::io::Result<std::process::ExitStatus>{
+    use std::{ffi::c_void,os::windows::io::AsRawHandle};
+    #[link(name="kernel32")]
+    extern "system"{
+        fn WaitForSingleObject(handle:*mut c_void,milliseconds:u32)->u32;
+    }
+    let milliseconds=timeout.saturating_mul(1000).min(u64::from(u32::MAX-1)) as u32;
+    match unsafe{WaitForSingleObject(child.as_raw_handle(),milliseconds)}{
+        0=>child.wait(),
+        258=>Err(std::io::Error::new(std::io::ErrorKind::TimedOut,"LLVM tool timed out")),
+        u32::MAX=>Err(std::io::Error::last_os_error()),
+        value=>Err(std::io::Error::other(format!("unexpected process wait result {value}"))),
+    }
+}
+
+#[cfg(not(windows))]
+fn wait_process(child:&mut Child,timeout:u64)->std::io::Result<std::process::ExitStatus>{
+    let started=Instant::now();
+    loop{
+        match child.try_wait()?{
+            Some(status)=>return Ok(status),
+            None if started.elapsed()<Duration::from_secs(timeout)=>thread::sleep(Duration::from_millis(5)),
+            None=>return Err(std::io::Error::new(std::io::ErrorKind::TimedOut,"LLVM tool timed out")),
+        }
+    }
+}
+
 pub(crate) fn execute_input(command:&mut Command,input:Option<Vec<u8>>,timeout:u64) -> std::io::Result<(bool,Vec<u8>,Vec<u8>)> {
     use std::io::Write;
     if input.is_some(){command.stdin(Stdio::piped());}
@@ -90,32 +122,20 @@ pub(crate) fn execute_input(command:&mut Command,input:Option<Vec<u8>>,timeout:u
     let mut stderr = child.stderr.take().unwrap();
     let stdin=child.stdin.take();
     thread::scope(|scope| {
-        let writer=scope.spawn(move || -> std::io::Result<()> {
-            if let (Some(mut stdin),Some(input))=(stdin,input){stdin.write_all(&input)?;}
+        let writer=input.map(|input|scope.spawn(move || -> std::io::Result<()> {
+            if let Some(mut stdin)=stdin{stdin.write_all(&input)?;}
             Ok(())
-        });
+        }));
         let out = scope.spawn(move || { let mut bytes = Vec::new(); stdout.read_to_end(&mut bytes).map(|_| bytes) });
         let err = scope.spawn(move || { let mut bytes = Vec::new(); stderr.read_to_end(&mut bytes).map(|_| bytes) });
-        let started = Instant::now();
-        let status = loop {
-            match child.try_wait() {
-                Ok(Some(status)) => break Ok(status),
-                Ok(None) if started.elapsed() < Duration::from_secs(timeout) => thread::sleep(Duration::from_millis(5)),
-                Ok(None) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    break Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "LLVM tool timed out"));
-                }
-                Err(error) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    break Err(error);
-                }
-            }
-        };
+        let status=wait_process(&mut child,timeout);
+        if status.is_err(){
+            let _=child.kill();
+            let _=child.wait();
+        }
         let stdout = out.join().unwrap()?;
         let stderr = err.join().unwrap()?;
-        let written=writer.join().unwrap();
+        let written=writer.map_or(Ok(()),|handle|handle.join().unwrap());
         let status=status?;
         if status.success(){written?;}
         Ok((status.success(), stdout, stderr))
