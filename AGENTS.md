@@ -71,3 +71,7 @@ LLVM object compilation uses per-object receipts with checked artifact hashes an
 Production guest heap allocations reuse and coalesce freed ranges without changing deterministic fixtures. Translated out-of-range scalar/vector memory accesses terminate production with the guest PC, address, width and access type; this is a diagnostic boundary, not guest SEH delivery. Automatic scope discovery reuses decoded instructions within each pass sequence, but still recomputes dependency boundaries as verified callees become available.
 
 The native Unicorn 2.1.4 verification dependency can be installed with `tools\vendor-unicorn.cmd` and is resolved automatically from `tools/unicorn/x64` on x64 hosts. No Python installation is needed. See `tools/unicorn/README.md` for upstream provenance and redistribution obligations; do not confuse this external open-source test dependency with proprietary game DLLs.
+
+## Manual maintenance
+
+Never invoke `tools\cleanup.cmd` from an agent, test, or automated workflow. It is an optional user-only command. Preserve reusable generated artifacts, compiler caches and verification evidence across runs. Tests that require absent or pristine output must use isolated scratch fixtures; do not clear shared temporary directories or regenerate expensive evidence solely to tidy files.

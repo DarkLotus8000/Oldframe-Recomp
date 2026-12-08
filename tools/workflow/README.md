@@ -1,0 +1,16 @@
+# Workflow infrastructure
+
+Run `tools\iterate-parallel.cmd` to schedule independent stages concurrently. Use `--plan` for the graph, `--jobs 1` for serial scheduling or `--fresh` to disable checkpoint/IR evidence reuse. Existing iteration commands remain available.
+
+Per-stage logs and wall timings are stored in `target/pipeline/`. Do not run a separate build or generation process alongside the scheduler.
+
+## Manual disk maintenance
+
+Close agents, game processes and build tools first. No automated workflow or agent should invoke cleanup.
+
+- `tools\cleanup.cmd --inventory` lists logical sizes and file counts by artifact directory.
+- `tools\cleanup.cmd` previews disposable incremental compiler caches.
+- `tools\cleanup.cmd --build-cache` previews additional disposable Cargo artifacts.
+- Add `--apply` to either preview command and type DELETE at the confirmation prompt to remove only those listed directories.
+
+Original inputs, IR, Remill artifacts, regression evidence and vendored libraries are not cleanup candidates. Logical file sizes can overstate physical reclaimable disk space when files are hard-linked.

@@ -1,0 +1,5 @@
+@echo off
+setlocal
+cd /d "%~dp0.."
+cargo run --quiet --release --offline --locked --manifest-path tools\workflow\Cargo.toml --target-dir target\workflow --bin oldframe-cleanup -- %*
+exit /b %errorlevel%

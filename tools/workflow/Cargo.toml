@@ -1,5 +1,5 @@
 [workspace]
-members = ["pipeline"]
+members = ["pipeline", "maintenance"]
 resolver = "2"
 
 [profile.release]

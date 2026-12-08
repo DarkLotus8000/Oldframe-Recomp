@@ -14,3 +14,4 @@ __pycache__/
 *.py[cod]
 /tools/winmd-export/bin/
 /tools/winmd-export/obj/
+/tools/workflow/target/
