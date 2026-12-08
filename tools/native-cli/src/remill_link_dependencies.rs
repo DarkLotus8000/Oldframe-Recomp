@@ -8,12 +8,14 @@ type Result<T> = std::result::Result<T, String>;
 type SymbolMap<'a> = BTreeMap<&'a str, Vec<usize>>;
 
 #[derive(Deserialize)]
-struct Object {
+struct Object<'a> {
     start: u64,
     end: u64,
-    kind: String,
-    undefined_symbols: Vec<String>,
-    defined_symbols: Vec<String>,
+    kind: &'a str,
+    #[serde(borrow)]
+    undefined_symbols: Vec<&'a str>,
+    #[serde(borrow)]
+    defined_symbols: Vec<&'a str>,
 }
 
 pub(crate) fn guest_address(symbol: &str) -> Option<u64> {
@@ -71,37 +73,48 @@ fn ranked<'a>(symbols: &'a SymbolMap<'_>) -> Vec<(&'a str, &'a Vec<usize>)> {
     rows
 }
 
-fn samples(objects: &[Object], indices: &[usize]) -> Vec<Value> {
+fn samples(objects: &[Object<'_>], indices: &[usize]) -> Vec<Value> {
     indices.iter().take(8).map(|&i| {
         let row = &objects[i];
         json!({"start": row.start, "end": row.end, "kind": row.kind})
     }).collect()
 }
 
-#[derive(Default)]
 struct Category {
     rows: Vec<Value>,
-    affected: BTreeSet<usize>,
-    missing_affected: BTreeSet<usize>,
+    affected: Vec<bool>,
+    missing_affected: Vec<bool>,
     missing: usize,
     top_missing: Vec<Value>,
 }
 
+impl Category {
+    fn new(objects: usize) -> Self {
+        Self { rows: Vec::new(), affected: vec![false; objects], missing_affected: vec![false; objects],
+            missing: 0, top_missing: Vec::new() }
+    }
+}
+
+fn add_symbols<'a>(map: &mut SymbolMap<'a>, symbols: &[&'a str], number: usize) {
+    // Objects are visited in order. Even nonadjacent repeated symbols within
+    // one object can be deduplicated using the final index in their posting list.
+    for &symbol in symbols {
+        let objects = map.entry(symbol).or_default();
+        if objects.last() != Some(&number) { objects.push(number); }
+    }
+}
+
 pub fn worklist(report: &Value, index: &Index, bindings: &[Value]) -> Result<Value> {
     let entries = report["entries"].as_array().ok_or("missing object entries")?;
-    let objects: Vec<Object> = entries.iter()
+    let objects: Vec<Object<'_>> = entries.iter()
         .filter(|row| matches!(row["status"].as_str(), Some("compiled" | "reused")))
-        .map(|row| serde_json::from_value(row.clone()))
+        .map(Object::deserialize)
         .collect::<std::result::Result<_, _>>().map_err(|e| e.to_string())?;
     let mut references = SymbolMap::new();
     let mut definitions = SymbolMap::new();
     for (number, row) in objects.iter().enumerate() {
-        for symbol in row.undefined_symbols.iter().map(String::as_str).collect::<BTreeSet<_>>() {
-            references.entry(symbol).or_default().push(number);
-        }
-        for symbol in row.defined_symbols.iter().map(String::as_str).collect::<BTreeSet<_>>() {
-            definitions.entry(symbol).or_default().push(number);
-        }
+        add_symbols(&mut references, &row.undefined_symbols, number);
+        add_symbols(&mut definitions, &row.defined_symbols, number);
     }
     let wanted: BTreeSet<_> = references.keys().filter_map(|s| guest_address(s)).collect();
     let mut entries = BTreeSet::new();
@@ -150,11 +163,11 @@ pub fn worklist(report: &Value, index: &Index, bindings: &[Value]) -> Result<Val
             *target_kinds.entry(kind).or_default() += 1;
             if missing { *missing_target_kinds.entry(kind).or_default() += 1; }
         }
-        let group = categories.entry(category(symbol)).or_default();
-        group.affected.extend(callers.iter().copied());
+        let group = categories.entry(category(symbol)).or_insert_with(|| Category::new(objects.len()));
+        for &caller in callers { group.affected[caller] = true; }
         if missing {
             group.missing += 1;
-            group.missing_affected.extend(callers.iter().copied());
+            for &caller in callers { group.missing_affected[caller] = true; }
             if group.top_missing.len() < 5 { group.top_missing.push(json!([symbol, callers.len()])); }
         }
         group.rows.push(row);
@@ -164,7 +177,8 @@ pub fn worklist(report: &Value, index: &Index, bindings: &[Value]) -> Result<Val
     for (name, group) in categories {
         counts.insert(name, json!({
             "symbols": group.rows.len(), "not_defined_in_batch": group.missing,
-            "referencing_objects": group.affected.len(), "objects_with_missing_symbols": group.missing_affected.len(),
+            "referencing_objects": group.affected.iter().filter(|&&value| value).count(),
+            "objects_with_missing_symbols": group.missing_affected.iter().filter(|&&value| value).count(),
             "top_missing_symbols": group.top_missing
         }));
         grouped.insert(name, group.rows);
@@ -240,6 +254,16 @@ mod tests {
         assert_eq!(targets["_sub_14"]["indexed_owners"], json!([0x10]));
         assert_eq!(summary["categories"]["remill_control_flow"]["referencing_objects"], 2);
         assert_eq!(result["repeated_definitions"][0]["symbol"], "constant");
+    }
+
+    #[test]
+    fn postings_deduplicate_interleaved_symbols_without_changing_order() {
+        let mut map=SymbolMap::new();
+        add_symbols(&mut map,&["b","a","b","a"],0);
+        add_symbols(&mut map,&["a","a","c"],1);
+        assert_eq!(map["a"],[0,1]);
+        assert_eq!(map["b"],[0]);
+        assert_eq!(map["c"],[1]);
     }
 
     #[test]
