@@ -9,7 +9,11 @@ fn digest(bytes:&[u8])->String{format!("{:x}",Sha256::digest(bytes))}
 
 pub fn key(inputs:&[&[u8]])->Result<String>{
     let mut hash=Sha256::new();
-    hash.update(Sha256::digest(fs::read(std::env::current_exe()?)?));
+    // Stream the executable hash rather than allocating its entire contents.
+    let mut executable=fs::File::open(std::env::current_exe()?)?;
+    let mut binary=Sha256::new();
+    std::io::copy(&mut executable,&mut binary)?;
+    hash.update(binary.finalize());
     for input in inputs{hash.update(Sha256::digest(input));}
     Ok(format!("{:x}",hash.finalize()))
 }

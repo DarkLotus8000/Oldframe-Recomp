@@ -353,7 +353,8 @@ pub fn verify(options:Options)->Result<()>{
     println!("Original PE mapping: validated executable SHA-256 and section layout");
     if options.summary&&only.is_none(){
         let log=directory.join("checkpoint-results.txt");
-        fs::write(&log,result.messages.join("\n")+"\n")?;
+        let messages=result.messages.join("\n")+"\n";
+        if fs::read(&log).ok().as_deref()!=Some(messages.as_bytes()){fs::write(&log,messages)?;}
         println!("{} matched checkpoints; full results: {}",result.messages.len(),log.display());
     }else{
         for message in &result.messages{println!("{message}");}
@@ -367,9 +368,21 @@ pub fn verify(options:Options)->Result<()>{
     let coverage_start=Instant::now();
     let mut policy=Policy::builtin();
     policy.apply_environment()?;
-    let fixture=startup_generate::generate_from_image(Inputs{executable:&executable,policy:&policy,index_path:None,cache:None,expand:0,
-        output:&root.join("src"),fixture_only:true,admissions:None,compare:None,compare_stages:None},&image)?;
-    let code:BTreeSet<u64>=serde_json::from_value(fixture["addresses"].clone())?;
+    let fixture_path=directory.join("fixture-discovery.json");
+    // Fixture-only discovery is deterministic and independent of the runtime binary.
+    // The full generator executable and policy remain part of the receipt identity.
+    let fixture_key=crate::report_cache::key(&[&image,&serde_json::to_vec(&policy)?])?;
+    let cached_fixture=if options.reuse_evidence{crate::report_cache::load(&fixture_path,&fixture_key)}else{None};
+    let fixture=if let Some(fixture)=cached_fixture{
+        println!("Fixture discovery: reused content-checked report");
+        fixture
+    }else{
+        let fixture=startup_generate::generate_from_image(Inputs{executable:&executable,policy:&policy,index_path:None,cache:None,expand:0,
+            output:&root.join("src"),fixture_only:true,admissions:None,compare:None,compare_stages:None},&image)?;
+        crate::report_cache::save(&fixture_path,&fixture_key,&fixture)?;
+        fixture
+    };
+    let code=BTreeSet::<u64>::deserialize(&fixture["addresses"])?;
     let native_scope:BTreeSet<_>=code.intersection(&native_visited).copied().collect();
     let reference_scope:BTreeSet<_>=code.intersection(&result.visited).copied().collect();
     let common:BTreeSet<_>=native_scope.intersection(&reference_scope).copied().collect();
