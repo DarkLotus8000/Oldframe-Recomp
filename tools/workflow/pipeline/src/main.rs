@@ -214,6 +214,42 @@ fn comparable_history(history:&str,jobs:usize,reuse:bool,capacity:usize)->std::c
     previous
 }
 
+// Retain a small window of completed, comparable runs. Cold compilation and
+// evidence refreshes can be much slower than ordinary warm iterations. Use the
+// lower recent work estimate for focused scheduling, not as verification evidence.
+fn recent_work(history:&str,jobs:usize,reuse:bool,capacity:usize)->std::collections::BTreeMap<&str,Duration>{
+    use std::collections::{BTreeMap,VecDeque};
+    let mut runs=VecDeque::new();
+    let mut current=BTreeMap::new();
+    let mut run=None;
+    for line in history.lines().skip(1){
+        let mut fields=line.split('\t');
+        let (Some(id),Some(j),Some(r),Some(stage),Some(status),Some(seconds),Some(_start),Some(workers),Some(budget))=
+            (fields.next(),fields.next(),fields.next(),fields.next(),fields.next(),fields.next(),fields.next(),fields.next(),fields.next())
+            else{continue;};
+        if j.parse::<usize>().ok()!=Some(jobs)||r.parse::<bool>().ok()!=Some(reuse)
+            ||budget.parse::<usize>().ok()!=Some(capacity){continue;}
+        if run!=Some(id){current.clear();run=Some(id);}
+        let (Ok(seconds),Ok(workers))=(seconds.parse::<f64>(),workers.parse::<usize>())else{continue;};
+        if !seconds.is_finite()||!(0.0..=86400.0).contains(&seconds)||!(1..=capacity).contains(&workers){continue;}
+        if stage=="total"{
+            if status=="passed"{
+                runs.push_back(std::mem::take(&mut current));
+                if runs.len()>4{runs.pop_front();}
+            }else{current.clear();}
+        }else if status=="passed"{
+            current.insert(stage,Duration::from_secs_f64(seconds*workers.min(256) as f64));
+        }
+    }
+    let mut costs=BTreeMap::<&str,Duration>::new();
+    for run in runs{
+        for (stage,work) in run{
+            costs.entry(stage).and_modify(|previous|*previous=(*previous).min(work)).or_insert(work);
+        }
+    }
+    costs
+}
+
 // Historical timings are hints only. Ignore failed, malformed or missing rows.
 fn estimates(stages:&[Stage<Task>],previous:&str)->Vec<Duration>{
     let mut times=std::collections::BTreeMap::new();
@@ -295,10 +331,16 @@ fn main_result() -> Result<(), Box<dyn std::error::Error>> {
 fn run_once(stages:&[Stage<Task>],limits:&[usize],directory:&Path,jobs:usize,capacity:usize,reuse:bool)
     ->Result<Duration,Box<dyn std::error::Error>>{
     let previous=fs::read_to_string(directory.join("timings.tsv")).unwrap_or_default();
-    let costs=estimates(stages,&previous);
+    let mut costs=estimates(stages,&previous);
     let history_path=directory.join("timings-budgeted-history.tsv");
     let previous_history=fs::read_to_string(&history_path).unwrap_or_default();
     let baseline=comparable_history(&previous_history,jobs,reuse,capacity);
+    if reuse{
+        let history=recent_work(&previous_history,jobs,reuse,capacity);
+        for (stage,cost) in stages.iter().zip(&mut costs){
+            if let Some(&work)=history.get(stage.name){*cost=work;}
+        }
+    }
     let run_id=SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis();
     let started = Instant::now();
     println!("Pipeline capacity: {capacity} worker slots, up to {jobs} concurrent stages");
@@ -399,6 +441,25 @@ mod tests{
         assert!(validation.task.environment.iter().any(|(key,value)|key=="OLDFRAME_PIPELINE_TOOL_TESTS"&&value=="1"));
         let rows=run(&stages,2,|_|Ok(()),|_,_|{}).unwrap();
         assert!(rows.iter().all(|row|row.state==State::Passed));
+    }
+
+    #[test]
+    fn focused_estimates_keep_recent_warm_work_and_ignore_failed_runs(){
+        let history=concat!("run_id\tjobs\treuse\tstage\tstatus\twall_seconds\tstart_seconds\tworkers\tcpu_budget\n",
+            "1\t12\ttrue\ttooling-tests\tpassed\t0.5\t0\t4\t12\n",
+            "1\t12\ttrue\tvalidation\tpassed\t15\t0\t4\t12\n",
+            "1\t12\ttrue\ttotal\tpassed\t20\t0\t12\t12\n",
+            "2\t12\ttrue\ttooling-tests\tpassed\t30\t0\t4\t12\n",
+            "2\t12\ttrue\tvalidation\tpassed\t10\t0\t8\t12\n",
+            "2\t12\ttrue\ttotal\tpassed\t40\t0\t12\t12\n",
+            "3\t12\ttrue\tvalidation\tpassed\t0.1\t0\t1\t12\n",
+            "3\t12\ttrue\ttotal\tfailed\t1\t0\t12\t12\n",
+            "4\t12\tfalse\tvalidation\tpassed\t1\t0\t1\t12\n",
+            "4\t12\tfalse\ttotal\tpassed\t1\t0\t12\t12\n");
+        let costs=recent_work(history,12,true,12);
+        assert_eq!(costs["tooling-tests"],Duration::from_secs(2));
+        assert_eq!(costs["validation"],Duration::from_secs(60));
+        assert_eq!(recent_work(history,12,false,12)["validation"],Duration::from_secs(1));
     }
 
     #[test]
