@@ -32,12 +32,14 @@ fn file_name(name:&str)->bool{
 
 fn inventory(output:&Path,manifest:&Value,workers:usize)->Result<BTreeMap<String,Option<String>>>{
     let shards=manifest["shard_inputs"].as_object().ok_or("missing IR shard inventory")?;
-    let actual:BTreeSet<_>=fs::read_dir(output)?.filter_map(|entry|{
-        let entry=entry.ok()?;
-        let name=entry.file_name().into_string().ok()?;
-        (name.starts_with("shard_")&&name.ends_with(".json")).then_some(name)
-    }).collect();
-    if actual.iter().ne(shards.keys()){return Err("IR shard inventory changed".into());}
+    let mut actual=BTreeSet::new();
+    for entry in fs::read_dir(output)?{
+        let name=entry?.file_name().to_string_lossy().into_owned();
+        if name.starts_with("shard_")&&name.ends_with(".json"){actual.insert(name);}
+    }
+    if actual.len()!=shards.len()||actual.iter().any(|name|!shards.contains_key(name)){
+        return Err("IR shard inventory changed".into());
+    }
     let mut files=vec![("manifest.json".to_owned(),None)];
     for (name,row) in shards{
         if !file_name(name){return Err("invalid IR shard filename".into());}

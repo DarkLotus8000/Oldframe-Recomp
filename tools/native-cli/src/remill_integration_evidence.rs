@@ -2,7 +2,7 @@
 use crate::{remill_audit::{execute,function_name},winapi_abi::{sdk_lib_dirs,sdk_libraries,path_key,library_name}};
 use serde_json::{json,Value};
 use sha2::{Digest,Sha256};
-use std::{collections::{BTreeMap,BTreeSet},fs,io::{Read,Seek,SeekFrom},
+use std::{collections::{BTreeMap,BTreeSet,HashSet},fs,io::{Read,Seek,SeekFrom},
     path::{Path,PathBuf},process::Command,sync::atomic::{AtomicUsize,Ordering},thread};
 
 type Result<T> = std::result::Result<T,Box<dyn std::error::Error>>;
@@ -175,6 +175,7 @@ fn walk(path: &Path,files: &mut Vec<PathBuf>) {
 fn header_evidence(roots: &[PathBuf],names: &Names) -> Result<Evidence> {
     let mut results = Evidence::new();
     let mut visited = BTreeSet::new();
+    let wanted:HashSet<_>=names.iter().map(String::as_str).collect();
     for root in roots {
         let mut files = Vec::new();
         walk(root,&mut files);
@@ -188,7 +189,7 @@ fn header_evidence(roots: &[PathBuf],names: &Names) -> Result<Evidence> {
             let lines: Vec<_> = text.lines().collect();
             for (i,line) in lines.iter().enumerate() {
                 let words: BTreeSet<_> = line.split(|c: char| !c.is_alphanumeric() && c != '_')
-                    .filter(|word| names.contains(*word)).collect();
+                    .filter(|word| wanted.contains(*word)).collect();
                 for word in words {
                     let rows = results.entry(word.to_owned()).or_default();
                     if rows.len() < 8 {
@@ -289,15 +290,22 @@ fn archive_symbols(path: &Path,wanted: &Names) -> Result<Names> {
     let count = u32::from_be_bytes(body[..4].try_into().unwrap()) as usize;
     if count > (size-4)/4 {return Err("invalid archive linker symbol count".into());}
     let mut machines=BTreeMap::new();
+    let ascii=wanted.iter().all(|name|name.is_ascii());
+    let exact:HashSet<_>=wanted.iter().map(|name|name.as_bytes()).collect();
+    let min=wanted.iter().map(String::len).min().unwrap_or(0);
+    let max=wanted.iter().map(String::len).max().unwrap_or(0);
     let mut names = body[4+4*count..].splitn(count+1,|&b| b == 0);
     for i in 0..count {
         let raw=names.next().ok_or("truncated archive linker names")?;
+        // Imported SDK symbol names are normally ASCII. Most names cannot
+        // match even by length, so avoid decoding and tree lookups for them.
+        if ascii&&(raw.len()<min||raw.len()>max||!exact.contains(raw)){continue;}
         let name=if raw.is_ascii(){
             std::borrow::Cow::Borrowed(std::str::from_utf8(raw)?)
         }else{
             std::borrow::Cow::Owned(raw.iter().map(|&b| if b.is_ascii() {char::from(b)} else {'\u{fffd}'}).collect::<String>())
         };
-        if !wanted.contains(name.as_ref()) {continue;}
+        if !ascii&&!wanted.contains(name.as_ref()){continue;}
         let offset = u32::from_be_bytes(body[4+i*4..8+i*4].try_into().unwrap());
         let x86=if let Some(&known)=machines.get(&offset){known}else{
             stream.seek(SeekFrom::Start(u64::from(offset)))?;
@@ -371,18 +379,30 @@ pub fn report(dependencies: &Value,objects: &Value,audit: &Value,bitcode: &Path,
     let mut library_errors = Vec::new();
     // Each archive is independent; keep provider ordering identical to the input list.
     if !libraries.is_empty(){
-        let rows=std::thread::scope(|scope|->Result<Vec<(&PathBuf,std::result::Result<Names,String>)>>{
-            let workers=workers.max(1).min(4);
-            let handles:Vec<_>=libraries.chunks(libraries.len().div_ceil(workers)).map(|batch|{
-                let other=&other;
-                scope.spawn(move||batch.iter().map(|library|
-                    (library,archive_symbols(library,other).map_err(|error|error.to_string()))).collect::<Vec<_>>())
+        let cursor=AtomicUsize::new(0);
+        let rows=std::thread::scope(|scope|->Result<Vec<(usize,std::result::Result<Names,String>)>>{
+            let workers=workers.max(1).min(libraries.len());
+            let handles:Vec<_>=(0..workers).map(|_|{
+                let (cursor,other)=(&cursor,&other);
+                scope.spawn(move||{
+                    let mut rows=Vec::new();
+                    loop{
+                        let start=cursor.fetch_add(8,Ordering::Relaxed);
+                        if start>=libraries.len(){break;}
+                        for index in start..(start+8).min(libraries.len()){
+                            rows.push((index,archive_symbols(&libraries[index],other).map_err(|error|error.to_string())));
+                        }
+                    }
+                    rows
+                })
             }).collect();
             let mut rows=Vec::with_capacity(libraries.len());
             for handle in handles{rows.extend(handle.join().map_err(|_|"library scan worker panicked")?);}
+            rows.sort_unstable_by_key(|row|row.0);
             Ok(rows)
         })?;
-        for (library,result) in rows{
+        for (index,result) in rows{
+            let library=&libraries[index];
             match result{
                 Ok(symbols) => for symbol in symbols {providers.entry(symbol).or_default().push(library_name(library));},
                 Err(error) => library_errors.push(json!({"library":library_name(library),"error":error})),

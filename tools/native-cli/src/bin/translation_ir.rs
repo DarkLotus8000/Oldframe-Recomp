@@ -57,9 +57,8 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
     let reuse=reuse_generation&&compare.is_none();
     let inputs=[index.as_path(),cache.as_path(),remill.as_path(),donor.as_path(),winapi.as_path()];
     let key=||oldframe_tools::ir_generation_cache::key(&image,&inputs,&seeds,limit);
-    let cached=if reuse{
-        oldframe_tools::ir_generation_cache::load(&output,&key()?,&remill,workers)
-    }else{None};
+    let mut receipt_key=if reuse{Some(key()?)}else{None};
+    let cached=receipt_key.as_deref().and_then(|key|oldframe_tools::ir_generation_cache::load(&output,key,&remill,workers));
     let mut report=if let Some(report)=cached{
         println!("Translation IR: reused complete content-checked generation");
         report
@@ -76,10 +75,11 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
             bytes.push(b'\n');
             fs::write(&cache,bytes)?;
             previous=fresh;
+            if reuse{receipt_key=Some(key()?);}
         }
         let report=translation_ir::generate(Inputs{image:&image,index:&index,index_sha256:&index_sha256,cache:&previous,output:&output,
             remill_manifest:&remill,donor_matches:&donor,winapi_manifest:&winapi,seeds:&seeds,limit,workers})?;
-        if reuse{oldframe_tools::ir_generation_cache::save(&output,&key()?,workers)?;}
+        if let Some(key)=receipt_key.as_deref(){oldframe_tools::ir_generation_cache::save(&output,key,workers)?;}
         report
     };
     if let Some(reference)=compare {

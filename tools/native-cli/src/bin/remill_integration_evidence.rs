@@ -3,6 +3,12 @@ use serde_json::{json,Value};
 use sha2::{Digest,Sha256};
 use std::{env,fs,path::{Path,PathBuf},time::Instant};
 
+fn read_hashed(path:&Path)->Result<(Value,String),Box<dyn std::error::Error>>{
+    let bytes=fs::read(path)?;
+    let hash=format!("{:x}",Sha256::digest(&bytes));
+    Ok((serde_json::from_slice(&bytes)?,hash))
+}
+
 fn run() -> Result<(),Box<dyn std::error::Error>> {
     let started = Instant::now();
     let mut args = env::args_os().skip(1);
@@ -36,16 +42,13 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
             _ => return Err(format!("unknown option: {}",flag.to_string_lossy()).into()),
         }
     }
-    let dependencies_bytes=fs::read(&dependencies)?;
-    let dependencies: Value = serde_json::from_slice(&dependencies_bytes)?;
-    let objects_bytes = fs::read(objects)?;
-    let objects: Value = serde_json::from_slice(&objects_bytes)?;
-    let audit_bytes=fs::read(&audit)?;
-    let audit: Value = serde_json::from_slice(&audit_bytes)?;
+    let (dependencies,dependencies_sha)=read_hashed(&dependencies)?;
+    let (objects,objects_sha)=read_hashed(&objects)?;
+    let (audit,audit_sha)=read_hashed(&audit)?;
     if dependencies["executable_sha256"] != objects["executable_sha256"] || dependencies["executable_sha256"] != audit["executable_sha256"] {
         return Err("input reports belong to different executables".into());
     }
-    if dependencies["source_sha256"]["objects"] != format!("{:x}",Sha256::digest(&objects_bytes)) {
+    if dependencies["source_sha256"]["objects"] != objects_sha {
         return Err("refresh oldframe-remill-link-dependencies for the current object report".into());
     }
     let opt = audit["summary"]["llvm_opt"].as_str().map(Path::new);
@@ -57,9 +60,9 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
     report["source_sha256"]=json!({
         "analysis_index":dependencies["source_sha256"]["analysis_index"],
         "bindings":dependencies["source_sha256"]["bindings"],
-        "objects":format!("{:x}",Sha256::digest(&objects_bytes)),
-        "dependencies":format!("{:x}",Sha256::digest(&dependencies_bytes)),
-        "audit":format!("{:x}",Sha256::digest(&audit_bytes)),
+        "objects":objects_sha,
+        "dependencies":dependencies_sha,
+        "audit":audit_sha,
         "ir":format!("{:x}",Sha256::digest(fs::read(ir.join("manifest.json"))?))
     });
     if let Some(reference) = compare {
