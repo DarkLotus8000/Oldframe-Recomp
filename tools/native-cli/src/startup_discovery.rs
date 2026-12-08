@@ -137,6 +137,13 @@ pub(crate) fn signed_branches(decoded:&BTreeMap<u64,Instruction>)->Result<()>{
     Ok(())
 }
 
+fn overlap(decoded:&BTreeMap<u64,Instruction>,pc:u64,size:usize)->Option<u64>{
+    if let Some((&previous,insn))=decoded.range(..pc).next_back(){
+        if pc-previous<insn.size as u64{return Some(previous);}
+    }
+    decoded.range(pc..pc+size as u64).next().map(|(&start,_)|start)
+}
+
 pub fn discover(image:&[u8],config:&Config)->Result<Value>{
     if format!("{:x}",Sha256::digest(image))!=config.executable_sha256{return Err("discovery configuration belongs to a different executable".into());}
     let mapped=FileMappings::new(image)?;
@@ -180,8 +187,7 @@ pub fn discover(image:&[u8],config:&Config)->Result<Value>{
     boundaries.retain(|pc|!automatic.contains(pc)&&(failed.contains_key(pc)||!config.ranges.iter().any(|&[lo,hi]|lo<=*pc&&*pc<hi)));
     let stops:Addresses=config.stops.union(&boundaries).copied().collect();
     let mut pending=vec![config.entry];
-    let mut decoded=BTreeMap::new();
-    let mut occupied=BTreeMap::new();
+    let mut decoded=BTreeMap::<u64,Instruction>::new();
     while let Some(pc)=pending.pop(){
         if stops.contains(&pc)||decoded.contains_key(&pc){continue;}
         if decoded.len()>=config.limit{return Err(format!("discovery budget exceeded at {pc:#x}"));}
@@ -190,11 +196,13 @@ pub fn discover(image:&[u8],config:&Config)->Result<Value>{
             .ok_or_else(||format!("unresolved control-flow target {pc:#x} outside startup scope"))?;
         if mapped.address_bytes(pc).is_empty(){return Err(format!("unmapped instruction at {pc:#x}"));}
         let limit=(end-pc).min(15) as usize;
-        let insn=if let Some(cached)=decoded_cache.get(&pc).filter(|insn|insn.size<=limit){
-            cached.clone()
-        }else{decode(&mapped,&mut decoder,pc,limit,"")?};
-        for byte in pc..pc+insn.size as u64{
-            if let Some(previous)=occupied.insert(byte,pc){return Err(format!("overlapping instruction at {pc:#x} with {previous:#x}"));}
+        let cached=decoded_cache.remove(&pc).filter(|insn|insn.size<=limit);
+        let already_validated=cached.is_some();
+        let insn=if let Some(cached)=cached{cached}else{decode(&mapped,&mut decoder,pc,limit,"")?};
+        // Previously accepted instructions are disjoint. Only the adjacent
+        // intervals can overlap; no per-byte ownership map is necessary.
+        if let Some(previous)=overlap(&decoded,pc,insn.size){
+            return Err(format!("overlapping instruction at {pc:#x} with {previous:#x}"));
         }
         let op=insn.mnemonic.as_str();
         let following=pc+insn.size as u64;
@@ -211,7 +219,7 @@ pub fn discover(image:&[u8],config:&Config)->Result<Value>{
                 }else{return Err(format!("unresolved {op} at {pc:#x}: {}",insn.operands_text));}
                 if op!="jmp"&&!(op=="call"&&automatic.contains(&pc)&&!automatic.contains(&following)){pending.push(following);}
             }else{
-                validate(&insn,pc)?;
+                if !already_validated{validate(&insn,pc)?;}
                 pending.push(following);
             }
         }
@@ -260,6 +268,24 @@ mod tests{
         assert_eq!(second,Addresses::from([0x401000,0x401005]));
         assert!(blocked.is_empty());
         assert_eq!(cache.len(),2);
+    }
+
+    #[test]
+    fn interval_overlap_matches_byte_ownership(){
+        let mut decoder=Decoder::with_details().unwrap();
+        let mut decoded=BTreeMap::new();
+        for start in [0x401000,0x401007,0x401010]{
+            let insn=decoder.decode_detail(&[0xb8,1,0,0,0],start).unwrap().unwrap();
+            decoded.insert(start,insn);
+        }
+        let occupied:BTreeMap<_,_>=decoded.iter().flat_map(|(&pc,insn)|
+            (pc..pc+insn.size as u64).map(move|byte|(byte,pc))).collect();
+        for pc in 0x400ff0..0x401020{
+            for size in 1..=15{
+                let previous=(pc..pc+size as u64).find_map(|byte|occupied.get(&byte).copied());
+                assert_eq!(overlap(&decoded,pc,size),previous);
+            }
+        }
     }
 
     #[test]

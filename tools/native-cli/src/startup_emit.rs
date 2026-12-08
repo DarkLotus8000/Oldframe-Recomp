@@ -196,7 +196,7 @@ pub fn use_discovery(config:&mut Config,production:&serde_json::Value,fixture:&s
 }
 
 pub fn render(image:&[u8],config:&Config)->Result<Files>{
-    render_with_workers(image,config,std::thread::available_parallelism().map_or(1,usize::from).min(8))
+    render_with_workers(image,config,std::thread::available_parallelism().map_or(1,usize::from))
 }
 
 fn render_chunk(mapped:&FileMappings<'_>,config:&Config,decoder:&mut Decoder,addresses:&[u64])->Result<Vec<u8>>{
@@ -240,7 +240,9 @@ fn render_with_workers(image:&[u8],config:&Config,workers:usize)->Result<Files>{
         main.push(format!("{bucket:#x} => chunk_{bucket:06x}::execute(&mut r, m, &mut pc, stop),"));
     }
     // Chunks are independent; each worker owns its Capstone decoder.
-    let tasks:Vec<_>=buckets.into_iter().collect();
+    let mut tasks:Vec<_>=buckets.into_iter().collect();
+    // Start the largest chunks first so small chunks fill the remaining slots.
+    tasks.sort_by_key(|(_,addresses)|std::cmp::Reverse(addresses.len()));
     if !tasks.is_empty(){
         let workers=workers.max(1).min(tasks.len());
         let next=std::sync::atomic::AtomicUsize::new(0);
