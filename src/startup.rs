@@ -1700,8 +1700,7 @@ impl Memory {
                 Ok(result)
             }
             0xf18390 => self.guest_memset(stack),
-            0xf18440 => self.guest_copy(stack, true),
-            0xf17d50 => self.guest_copy(stack, false),
+            0xf18440 | 0xf17d50 => self.guest_copy(stack, true),
             0x10a7088 => {
                 let index = unsafe { TlsAlloc() };
                 if index != u32::MAX {
@@ -4443,6 +4442,29 @@ mod tests {
         }
         assert_eq!(m.guest_copy(stack, false).unwrap(), 0x310);
         assert_eq!(&m.bytes[0x310..0x318], b"ababcdef");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn production_copy_matches_fixture_overlap_behavior() {
+        let stack = INITIAL_STACK;
+        let mut m = Memory::new(true);
+        for slot in [0xf17d50, 0xf18440] {
+            for (destination, source, expected) in [
+                (0x302, 0x300, b"ababcdef"),
+                (0x300, 0x302, b"cdefghgh"),
+                (0x300, 0x300, b"abcdefgh"),
+            ] {
+                m.bytes[0x300..0x308].copy_from_slice(b"abcdefgh");
+                m.write32(stack, destination);
+                m.write32(stack + 4, source);
+                m.write32(stack + 8, 6);
+                assert_eq!(m.import(slot, stack, 0).unwrap(), destination);
+                assert_eq!(&m.bytes[0x300..0x308], expected);
+            }
+            m.write32(stack + 4, u32::MAX - 1);
+            assert!(m.import(slot, stack, 0).is_err());
+        }
     }
 
     #[cfg(windows)]
