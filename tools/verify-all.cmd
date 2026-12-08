@@ -71,4 +71,4 @@ if defined CHECK_REFERENCE if exist "%REFERENCE%\verification\dirty-reference.js
 echo === Final formatting and whitespace gate ===
 cargo run --release --offline --locked --manifest-path "%MANIFEST%" --target-dir "%NATIVE_TARGET%" --bin oldframe-format || exit /b 1
 git diff --check || exit /b 1
-echo PASS: full Rust validation
+cargo run --quiet --release --offline --locked --manifest-path "%MANIFEST%" --target-dir "%NATIVE_TARGET%" --bin oldframe-log -- "full Rust validation" || exit /b 1

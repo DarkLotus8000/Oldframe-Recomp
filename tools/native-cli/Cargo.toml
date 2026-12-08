@@ -145,3 +145,7 @@ path = "src/bin/cache_lift.rs"
 [[bin]]
 name = "oldframe-production-iterate"
 path = "src/bin/production_iterate.rs"
+
+[[bin]]
+name = "oldframe-log"
+path = "src/bin/log.rs"

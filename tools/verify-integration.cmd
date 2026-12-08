@@ -14,4 +14,4 @@ if /i "%~2"=="--reuse-evidence" set "REUSE_EVIDENCE=--reuse-evidence"
 cargo run --quiet --release --offline --locked --manifest-path "%MANIFEST%" --target-dir "%NATIVE_TARGET%" --bin oldframe-ir-probe -- "%GAME_ROOT%" --group all %REUSE_EVIDENCE% || exit /b 1
 echo === Independent Remill bridge probe ===
 cargo run --quiet --release --offline --locked --manifest-path "%MANIFEST%" --target-dir "%NATIVE_TARGET%" --bin oldframe-remill-bridge-probe -- "%GAME_ROOT%" || exit /b 1
-echo PASS: bounded native IR and Remill bridge execution probes
+cargo run --quiet --release --offline --locked --manifest-path "%MANIFEST%" --target-dir "%NATIVE_TARGET%" --bin oldframe-log -- "bounded native IR and Remill bridge execution probes" || exit /b 1

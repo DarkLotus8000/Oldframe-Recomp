@@ -125,7 +125,7 @@ fn compare_caches(folder: &Path) -> Result<(), Box<dyn Error>> {
     println!("Whole entries matched: {entries_checked}.");
     println!("Unframed entries matched: {raw_entries}.");
     println!("Stored frames matched: {stored}.");
-    println!("PASS: {blocks} compressed blocks matched across {archives} archives.");
+    warframe_u51_decoder_recomp::logging::pass(format_args!("{blocks} compressed blocks matched across {archives} archives."));
     Ok(())
 }
 

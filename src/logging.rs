@@ -1,8 +1,9 @@
 //! Console diagnostics shared by the runtime and native tools.
 use std::{fmt::Display, io::{self, IsTerminal}};
 
-fn color_enabled() -> bool {
-    if !io::stderr().is_terminal() || std::env::var_os("NO_COLOR").is_some() {
+fn color_enabled(stderr: bool) -> bool {
+    let terminal = if stderr { io::stderr().is_terminal() } else { io::stdout().is_terminal() };
+    if !terminal || std::env::var_os("NO_COLOR").is_some() {
         return false;
     }
     #[cfg(windows)]
@@ -15,7 +16,7 @@ fn color_enabled() -> bool {
         }
         let mut mode = 0;
         unsafe {
-            let handle = GetStdHandle(-12i32 as u32);
+            let handle = GetStdHandle(if stderr { -12i32 as u32 } else { -11i32 as u32 });
             return GetConsoleMode(handle, &mut mode) != 0
                 && (mode & 4 != 0 || SetConsoleMode(handle, mode | 4) != 0);
         }
@@ -29,11 +30,15 @@ fn prefix(label: &str, color: &str, enabled: bool) -> String {
 }
 
 pub fn error(message: impl Display) {
-    eprintln!("{} {message}", prefix("ERROR", "31", color_enabled()));
+    eprintln!("{} {message}", prefix("ERROR", "31", color_enabled(true)));
 }
 
 pub fn warning(message: impl Display) {
-    eprintln!("{} {message}", prefix("WARNING", "33", color_enabled()));
+    eprintln!("{} {message}", prefix("WARNING", "33", color_enabled(true)));
+}
+
+pub fn pass(message: impl Display) {
+    println!("{} {message}", prefix("PASS", "32", color_enabled(false)));
 }
 
 #[cfg(test)]
@@ -44,6 +49,8 @@ mod tests {
     fn standard_colors_only_wrap_prefixes() {
         assert_eq!(prefix("ERROR", "31", true), "\x1b[31mERROR:\x1b[0m");
         assert_eq!(prefix("WARNING", "33", true), "\x1b[33mWARNING:\x1b[0m");
+        assert_eq!(prefix("PASS", "32", true), "\x1b[32mPASS:\x1b[0m");
+        assert_eq!(prefix("PASS", "32", false), "PASS:");
         assert_eq!(prefix("ERROR", "31", false), "ERROR:");
         assert_eq!(prefix("WARNING", "33", false), "WARNING:");
     }

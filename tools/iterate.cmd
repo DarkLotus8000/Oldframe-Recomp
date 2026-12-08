@@ -26,4 +26,4 @@ cargo run --quiet --release --offline --locked --manifest-path "%MANIFEST%" --ta
 call tools\prepare-integration.cmd "%GAME_ROOT%" || exit /b 1
 call tools\verify-integration.cmd "%GAME_ROOT%" %REUSE% || exit /b 1
 call tools\probe-production.cmd || exit /b 1
-echo PASS: focused verification and production blocker discovery
+cargo run --quiet --release --offline --locked --manifest-path "%MANIFEST%" --target-dir "%NATIVE_TARGET%" --bin oldframe-log -- "focused verification and production blocker discovery" || exit /b 1

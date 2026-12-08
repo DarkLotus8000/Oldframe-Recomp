@@ -257,7 +257,7 @@ pub fn verify(options:Options)->Result<()>{
     println!("Timing: reference comparisons {:.3}s wall; {:.3}s summed worker time",reference_start.elapsed().as_secs_f64(),result.seconds);
     if let Some(label)=only{
         if result.messages.len()!=1{return Err("targeted checkpoint was not verified".into());}
-        println!("PASS: targeted original-x86 comparison for {label}");
+        crate::logging::pass(format_args!("targeted original-x86 comparison for {label}"));
         return Ok(());
     }
     let coverage_start=Instant::now();
@@ -286,8 +286,8 @@ pub fn verify(options:Options)->Result<()>{
     let coverage=startup_verification::report(&input)?;
     write_report(&directory.join("coverage.json"),&coverage)?;
     println!("INFO: {} translated instructions are explicitly not execution-verified",coverage["missing"].as_array().unwrap().len());
-    println!("PASS: {} original-x86 checkpoint comparisons; {} constructor comparisons; {} fixture-scope translated, {} execution-verified; production-only code not included.",
-        result.messages.len(),coverage["constructor_total"],coverage["fixture_scope_translated"],coverage["execution_verified"]);
+    crate::logging::pass(format_args!("{} original-x86 checkpoint comparisons; {} constructor comparisons; {} fixture-scope translated, {} execution-verified; production-only code not included.",
+        result.messages.len(),coverage["constructor_total"],coverage["fixture_scope_translated"],coverage["execution_verified"]));
     println!("Timing: coverage validation {:.3}s; total {:.3}s",coverage_start.elapsed().as_secs_f64(),started.elapsed().as_secs_f64());
     Ok(())
 }

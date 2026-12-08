@@ -11,4 +11,4 @@ cargo run --quiet --release --offline --locked --manifest-path "%MANIFEST%" --ta
 cargo run --quiet --release --offline --locked --manifest-path "%MANIFEST%" --target-dir "%NATIVE_TARGET%" --bin oldframe-remill-link-dependencies || exit /b 1
 cargo run --quiet --release --offline --locked --manifest-path "%MANIFEST%" --target-dir "%NATIVE_TARGET%" --bin oldframe-remill-integration-evidence || exit /b 1
 call tools\next-work.cmd || exit /b 1
-echo PASS: integration evidence prepared; ABI and execution verification remain required
+cargo run --quiet --release --offline --locked --manifest-path "%MANIFEST%" --target-dir "%NATIVE_TARGET%" --bin oldframe-log -- "integration evidence prepared; ABI and execution verification remain required" || exit /b 1
