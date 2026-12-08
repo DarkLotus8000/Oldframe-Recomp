@@ -109,7 +109,7 @@ fn extract_sources(installation: &Path, output: &Path) -> io::Result<()> {
         let relative = unique_path(&original, index, &reserved, &mut paths);
         if relative != original {
             duplicates += 1;
-            println!("Duplicate Lua path: {} -> {}", entry.path, relative.display());
+            println!("Duplicate Lua path: {} -> {}", entry.path, relative.components().collect::<std::path::PathBuf>().display());
         }
         let mut asset = Vec::new();
         cache::extract(&mut archive, entry, &mut asset)?;

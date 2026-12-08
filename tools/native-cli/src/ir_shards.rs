@@ -127,7 +127,7 @@ fn selected_indexed<T:DeserializeOwned>(data:&[u8],index:&[u8],count:usize,wante
 pub(crate) fn read_selected<T:DeserializeOwned>(path:&Path,metadata:&Value,wanted:&BTreeSet<u64>)->ReadResult<Vec<(u64,T)>>{
     let data=fs::read(path)?;
     if metadata["sha256"]!=format!("{:x}",Sha256::digest(&data)){
-        return Err(format!("IR shard content mismatch: {}",path.display()).into());
+        return Err(format!("IR shard content mismatch: {}",crate::logging::path_text(&path)).into());
     }
     // Historical shards and synthetic fixtures do not have offset indexes.
     let Some(expected)=metadata["offset_index_sha256"].as_str()else{

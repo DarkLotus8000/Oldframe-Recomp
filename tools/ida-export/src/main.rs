@@ -28,7 +28,7 @@ fn run()->Result<()>{
     let mut args=env::args_os().skip(1);
     let database_path=std::path::absolute(PathBuf::from(args.next().ok_or("missing saved IDA database")?))?;
     let database=database_path.canonicalize()?;
-    if !database.is_file(){return Err(format!("not an IDA database file: {}",database_path.display()).into());}
+    if !database.is_file(){return Err(format!("not an IDA database file: {}",database_path.components().collect::<std::path::PathBuf>().display()).into());}
     let executable=PathBuf::from(args.next().ok_or("missing original executable")?).canonicalize()?;
     let output=PathBuf::from(args.next().ok_or("missing index output")?);
     let reference=match args.next(){
@@ -45,9 +45,9 @@ fn run()->Result<()>{
     let digest=file_hash(&executable)?;
     let identity=hex(&file_hash(&database)?);
     // IDA expects a regular filesystem path, not Rust's Windows verbatim canonical path.
-    println!("Opening IDA database: {}",database_path.display());
+    println!("Opening IDA database: {}",database_path.components().collect::<std::path::PathBuf>().display());
     let db=IDB::open_with(&database_path,false,false).map_err(|error|
-        format!("cannot open IDA database {}: {error}; close IDA and release MCP database leases",database_path.display()))?;
+        format!("cannot open IDA database {}: {error}; close IDA and release MCP database leases",database_path.components().collect::<std::path::PathBuf>().display()))?;
     if db.meta().input_file_sha256()!=digest{return Err("database belongs to a different executable".into());}
     // Match the canonical processor feature used by the index format, not the indirect-jump callback.
     let processor=unsafe{idalib::ffi::processor::get_ph().as_ref()}.ok_or("missing IDA processor")?;

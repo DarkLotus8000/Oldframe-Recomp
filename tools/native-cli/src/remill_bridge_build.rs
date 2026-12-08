@@ -75,7 +75,7 @@ fn fresh_output(path:&Path)->Result<()>{
 fn validate_bitcode(path:&Path)->Result<()>{
     let data=fs::read(path)?;
     if !data.starts_with(b"BC\xc0\xde"){
-        return Err(format!("invalid bitcode: {} ({} bytes)",path.display(),data.len()).into());
+        return Err(format!("invalid bitcode: {} ({} bytes)",crate::logging::path_text(&path),data.len()).into());
     }
     Ok(())
 }
@@ -100,7 +100,7 @@ fn lift_synthetic(block:&Value,lifter:&Path,llc:&Path,dis:&Path,directory:&Path,
         let absolute=env::current_dir()?.join(&temporary);
         run(Command::new(lifter).args(["--arch=x86","--os=windows"])
             .arg(format!("--address={pc}")).arg(format!("--entry_address={pc}"))
-            .arg(format!("--bytes={body}")).arg(format!("--bc_out={}",absolute.display())).arg("--logtostderr"))?;
+            .arg(format!("--bytes={body}")).arg(format!("--bc_out={}",crate::logging::path_text(&absolute))).arg("--logtostderr"))?;
         validate_bitcode(&temporary)?;
         remill_bridge_abi::check_module(dis,&temporary,name)?;
         fs::rename(&temporary,&bitcode)?;
@@ -285,9 +285,9 @@ pub fn build(input:Inputs<'_>)->Result<Value>{
         fresh_output(&binary)?;
         let mut command=Command::new("rustc");
         command.args(["--edition=2021","--target",TARGET,"-O"]).arg(&rust)
-            .arg("-C").arg(format!("link-arg={}",absolute(&shim)?.display()));
+            .arg("-C").arg(format!("link-arg={}",crate::logging::path_text(absolute(&shim)?)));
         for block in &blocks{
-            command.arg(format!("-Clink-arg={}",absolute(Path::new(block["object"].as_str().ok_or("missing object")?))?.display()));
+            command.arg(format!("-Clink-arg={}",crate::logging::path_text(absolute(Path::new(block["object"].as_str().ok_or("missing object")?))?)));
         }
         run(command.arg("-o").arg(&binary).env("OLDFRAME_NATIVE_PROBE",absolute(&native)?))?;
         if !x86_executable(&fs::read(&binary)?){return Err("linked executable is not x86 PE".into());}

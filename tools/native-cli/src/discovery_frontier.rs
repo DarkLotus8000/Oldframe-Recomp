@@ -171,7 +171,7 @@ pub fn probe_production(binary:&std::path::Path,log:&std::path::Path)->std::resu
         ProductionOutcome::Blocked{..}=>Ok(()),
         ProductionOutcome::ExitedSuccessfully=>Err("production exited successfully; no unresolved startup blocker established".into()),
         ProductionOutcome::TimedOut=>Err("production probe timed out; no blocker established".into()),
-        ProductionOutcome::UnrecognizedFailure=>Err(format!("unrecognized production failure; see {}",log.display()).into()),
+        ProductionOutcome::UnrecognizedFailure=>Err(format!("unrecognized production failure; see {}",crate::logging::path_text(&log)).into()),
     }
 }
 

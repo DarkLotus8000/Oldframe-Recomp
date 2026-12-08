@@ -8,7 +8,7 @@ fn dll_in(path:&Path)->Option<PathBuf>{
 
 pub fn resolve(explicit:Option<&Path>)->Result<PathBuf,Box<dyn std::error::Error>>{
     if let Some(path)=explicit.map(Path::to_owned).or_else(||env::var_os("UNICORN_DLL").map(PathBuf::from)){
-        let dll=dll_in(&path).ok_or_else(||format!("no Unicorn DLL at {}",path.display()))?;
+        let dll=dll_in(&path).ok_or_else(||format!("no Unicorn DLL at {}",crate::logging::path_text(&path)))?;
         crate::unicorn_probe::Unicorn::load(&dll)?;
         return Ok(dll.canonicalize()?);
     }

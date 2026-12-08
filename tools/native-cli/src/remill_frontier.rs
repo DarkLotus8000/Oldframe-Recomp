@@ -209,7 +209,7 @@ fn lift_one(remill:&Path,output:&Path,tool_digest:&[u8],candidate:&Candidate<'_>
     let start = candidate.start;
     let run = execute(Command::new(remill).args(["--arch=x86","--os=windows"])
         .arg(format!("--address={start}")).arg(format!("--entry_address={start}"))
-        .arg(format!("--bytes={}",hex(candidate.body))).arg(format!("--bc_out={}",temporary.display()))
+        .arg(format!("--bytes={}",hex(candidate.body))).arg(format!("--bc_out={}",crate::logging::path_text(&temporary)))
         .arg("--logtostderr"));
     if matches!(&run,Ok((true,_,_))){
         if let Some(digest)=artifact_digest(&temporary){

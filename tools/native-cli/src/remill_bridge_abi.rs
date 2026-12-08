@@ -42,7 +42,7 @@ fn signature<'a>(ir:&'a str,name:&str,kind:&str,result:&str,types:&[&str])->Resu
 fn check_bitcode(path:&Path)->Result<Vec<u8>>{
     let body=fs::read(path)?;
     if body.len()<16||!(body.starts_with(b"BC\xc0\xde")||body.starts_with(b"\xde\xc0\x17\x0b")){
-        return Err(format!("invalid bitcode: {} ({} bytes)",path.display(),body.len()).into());
+        return Err(format!("invalid bitcode: {} ({} bytes)",crate::logging::path_text(&path),body.len()).into());
     }
     Ok(body)
 }

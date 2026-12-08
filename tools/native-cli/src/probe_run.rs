@@ -181,7 +181,7 @@ pub fn run_with_evidence(options:Options<'_>,reuse:bool,identity:&EvidenceIdenti
         let fingerprint=format!("{:x}",Sha256::digest(serde_json::to_vec(&report)?));
         let regression=options.output.join("regressions").join(format!("{fingerprint}.json"));
         write_report(&regression,&report)?;
-        println!("Saved reproducible divergence: {}",regression.display());
+        println!("Saved reproducible divergence: {}",crate::logging::path_text(&regression));
     }
     if reused!=0&& !missing.is_empty(){println!("IR differential evidence: reused {reused} instruction cases, freshly executed {}",missing.len());}
     Ok((report,missing.is_empty()))
