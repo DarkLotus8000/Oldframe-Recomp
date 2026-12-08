@@ -17,7 +17,7 @@ for %%F in ("target\ida-analysis.json" "target\winapi-bindings.json") do (
         exit /b 1
     )
 )
-call tools\verify-all.cmd "%GAME_ROOT%" || exit /b 1
+call tools\verify-all.cmd "%GAME_ROOT%" %REUSE% || exit /b 1
 if not defined REMILL_LIMIT set "REMILL_LIMIT=0"
 cargo run --quiet --release --offline --locked --manifest-path "%MANIFEST%" --target-dir "%NATIVE_TARGET%" --bin oldframe-bulk-translation -- "%GAME_ROOT%" || exit /b 1
 cargo run --quiet --release --offline --locked --manifest-path "%MANIFEST%" --target-dir "%NATIVE_TARGET%" --bin oldframe-index-coverage -- "%GAME_ROOT%" --output target\index-coverage.json || exit /b 1

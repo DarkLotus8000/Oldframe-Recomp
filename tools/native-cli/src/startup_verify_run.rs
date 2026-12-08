@@ -1,6 +1,7 @@
 //! Native orchestration of independent original-x86 checkpoint workers.
 use crate::{startup_checkpoints::{Contracts,Plan},startup_generate::{self,Inputs,Policy},
     startup_verification,pe::FileMappings,write_report};
+use serde::{Deserialize,Serialize};
 use serde_json::{json,Value};
 use sha2::{Digest,Sha256};
 use std::{collections::{BTreeMap,BTreeSet},fs,path::PathBuf,
@@ -16,6 +17,7 @@ pub struct Options{
     pub jobs:usize,
     pub native_jobs:usize,
     pub summary:bool,
+    pub reuse_evidence:bool,
 }
 
 struct Row{
@@ -147,6 +149,36 @@ fn aggregate(rows:Vec<Row>,lines:&[String],plans:&[Option<Plan>])->Result<Aggreg
     Ok(result)
 }
 
+// Store only the union of visited addresses: normal verification compares that union.
+#[derive(Serialize,Deserialize)]
+struct ReferenceEvidence{
+    expected:Vec<Option<Value>>,
+    visited:BTreeSet<u64>,
+}
+
+fn evidence_digest(bytes:&[u8])->String{format!("{:x}",Sha256::digest(bytes))}
+
+fn reference_key(plans:&[Option<Plan>],budget:usize,verifier:&str,unicorn:&str,dirty_page:Option<&str>)->Result<String>{
+    // Include the complete original-reference executable, not the translated runtime.
+    let inputs:Vec<_>=plans.iter().map(|plan|plan.as_ref().map(|p|(&p.label,&p.arguments))).collect();
+    Ok(evidence_digest(&serde_json::to_vec(&json!([DIGEST,verifier,unicorn,budget,dirty_page,inputs]))?))
+}
+
+fn read_reference_evidence(path:&std::path::Path,key:&str,plans:&[Option<Plan>])->Option<ReferenceEvidence>{
+    let receipt:Value=serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+    if receipt["key"]!=key || receipt["payload_sha256"]!=evidence_digest(&serde_json::to_vec(&receipt["payload"]).ok()?){return None;}
+    let payload:ReferenceEvidence=serde_json::from_value(receipt["payload"].clone()).ok()?;
+    if payload.visited.is_empty() || payload.expected.len()!=plans.len() ||
+        !payload.expected.iter().zip(plans).all(|(expected,plan)|expected.is_some()==plan.is_some() &&
+            expected.as_ref().is_none_or(Value::is_array)){return None;}
+    Some(payload)
+}
+
+fn write_reference_evidence(path:&std::path::Path,key:&str,payload:ReferenceEvidence)->Result<()>{
+    let payload=serde_json::to_value(payload)?;
+    write_report(path,&json!({"key":key,"payload_sha256":evidence_digest(&serde_json::to_vec(&payload)?),"payload":payload}))
+}
+
 fn reference_budget()->Result<usize>{
     let input=std::env::var("OLDFRAME_ORIGINAL_X86_BUDGET").unwrap_or_else(|_|"1048576".into());
     let budget=if let Some(value)=input.strip_prefix("0x").or_else(||input.strip_prefix("0X")){
@@ -194,8 +226,27 @@ pub fn verify(options:Options)->Result<()>{
     fs::create_dir_all(&directory)?;
     let budget=reference_budget()?;
     let dll=options.unicorn;
+    let detailed=std::env::var("OLDFRAME_VERIFY_TRACE_DETAIL").ok().as_deref()==Some("1");
+    let evidence_path=directory.join("reference-evidence.json");
+    // Targeted/detailed verification always executes fresh, since the compact receipt
+    // deliberately stores no per-checkpoint traces.
+    let evidence_key=if only.is_none()&&!detailed{
+        let verifier=evidence_digest(&fs::read(std::env::current_exe()?)?);
+        let unicorn=evidence_digest(&fs::read(&dll)?);
+        Some(reference_key(&plans,budget,&verifier,&unicorn,std::env::var("OLDFRAME_VERIFY_DIRTY_PAGE").ok().as_deref())?)
+    }else{None};
+    let cached=if options.reuse_evidence{
+        evidence_key.as_deref().and_then(|key|read_reference_evidence(&evidence_path,key,&plans))
+    }else{None};
+    let mut cached_visited=BTreeSet::new();
+    let reused=cached.is_some();
     let cursor=std::sync::atomic::AtomicUsize::new(0);
-    let rows=std::thread::scope(|scope|->Result<Vec<Row>>{
+    let rows=if let Some(evidence)=cached{
+        cached_visited=evidence.visited;
+        evidence.expected.into_iter().enumerate().map(|(index,expected)|Row{
+            index,expected,visited:BTreeSet::new(),seconds:0.0
+        }).collect()
+    }else{std::thread::scope(|scope|->Result<Vec<Row>>{
         let handles:Vec<_>=(0..jobs).map(|_|{
             let (dll,image,layout,plans,cursor)=(&dll,&image,&layout,&plans,&cursor);
             scope.spawn(move||->std::result::Result<Vec<Row>,String>{
@@ -224,11 +275,12 @@ pub fn verify(options:Options)->Result<()>{
         let mut rows=Vec::with_capacity(lines.len());
         for handle in handles{rows.extend(handle.join().map_err(|_|"native reference worker panicked")??);}
         Ok(rows)
-    })?;
+    })?};
     let count=rows.iter().filter(|row|row.expected.is_some()).count();
     if count!=planned{return Err(format!("native reference inventory mismatch: expected {planned}, got {count}").into());}
-    println!("Rust original-x86 execution: {count} checkpoints");
-    if std::env::var("OLDFRAME_VERIFY_TRACE_DETAIL").ok().as_deref()==Some("1"){
+    if reused{println!("Rust original-x86 evidence: {count} reused, 0 freshly executed");}
+    else{println!("Rust original-x86 execution: {count} checkpoints");}
+    if detailed{
         if native_traces.len()!=planned{return Err(format!("expected {planned} detailed traces, got {}",native_traces.len()).into());}
         let mut details=Vec::with_capacity(planned);
         for row in &rows{
@@ -245,7 +297,13 @@ pub fn verify(options:Options)->Result<()>{
             "checkpoints":details.into_iter().map(|(_,row)|row).collect::<Vec<_>>()}))?;
         println!("Detailed checkpoint observations: {}",directory.join("dispatch-checkpoints.json").display());
     }
-    let result=aggregate(rows,&lines,&plans)?;
+    let cache_expected=if evidence_key.is_some()&&!reused{
+        let mut expected=vec![None;plans.len()];
+        for row in &rows{expected[row.index]=row.expected.clone();}
+        Some(expected)
+    }else{None};
+    let mut result=aggregate(rows,&lines,&plans)?;
+    result.visited.extend(cached_visited);
     println!("Original PE mapping: validated executable SHA-256 and section layout");
     if options.summary&&only.is_none(){
         let log=directory.join("checkpoint-results.txt");
@@ -288,6 +346,9 @@ pub fn verify(options:Options)->Result<()>{
     println!("INFO: {} translated instructions are explicitly not execution-verified",coverage["missing"].as_array().unwrap().len());
     crate::logging::pass(format_args!("{} original-x86 checkpoint comparisons; {} constructor comparisons; {} fixture-scope translated, {} execution-verified; production-only code not included.",
         result.messages.len(),coverage["constructor_total"],coverage["fixture_scope_translated"],coverage["execution_verified"]));
+    if let (Some(key),Some(expected))=(evidence_key,cache_expected){
+        write_reference_evidence(&evidence_path,&key,ReferenceEvidence{expected,visited:result.visited})?;
+    }
     println!("Timing: coverage validation {:.3}s; total {:.3}s",coverage_start.elapsed().as_secs_f64(),started.elapsed().as_secs_f64());
     Ok(())
 }
@@ -322,6 +383,30 @@ mod tests{
         assert_eq!(result.seconds,0.5);
         assert!(aggregate(vec![row(0)],&lines,&plans).is_err());
         assert!(aggregate(vec![row(0),row(0)],&lines,&plans).is_err());
+    }
+
+    #[test]
+    fn reference_evidence_requires_exact_identity_and_payload(){
+        let line="STARTUP_COOKIE_READY initial=bb40e64e entropy=12345678 cookie=12345678 complement=edcba987 stack=00020000 calls=";
+        let contracts=Contracts::load();
+        let plans=vec![contracts.plan(line,"0").unwrap()];
+        let key=reference_key(&plans,524288,"verifier","dll",None).unwrap();
+        assert_ne!(key,reference_key(&plans,1048576,"verifier","dll",None).unwrap());
+        assert_ne!(key,reference_key(&plans,524288,"verifier","changed",None).unwrap());
+        assert_ne!(key,reference_key(&plans,524288,"changed","dll",None).unwrap());
+        assert_ne!(key,reference_key(&plans,524288,"verifier","dll",Some("1000")).unwrap());
+        let path=std::env::temp_dir().join(format!("oldframe-startup-reference-{}.json",std::process::id()));
+        write_reference_evidence(&path,&key,ReferenceEvidence{
+            expected:vec![row(0).expected],visited:BTreeSet::from([1,2])
+        }).unwrap();
+        assert_eq!(read_reference_evidence(&path,&key,&plans).unwrap().visited,BTreeSet::from([1,2]));
+        assert!(read_reference_evidence(&path,"changed",&plans).is_none());
+        assert!(read_reference_evidence(&path,&key,&[]).is_none());
+        let mut damaged:Value=serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        damaged["payload"]["visited"]=json!([3]);
+        write_report(&path,&damaged).unwrap();
+        assert!(read_reference_evidence(&path,&key,&plans).is_none());
+        fs::remove_file(path).unwrap();
     }
 
     #[test]

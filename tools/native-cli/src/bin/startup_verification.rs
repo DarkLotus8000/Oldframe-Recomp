@@ -14,8 +14,10 @@ fn run()->Result<(),Box<dyn std::error::Error>>{
         let mut native_jobs=std::env::var("OLDFRAME_VERIFY_NATIVE_JOBS").map_or_else(
             |_|Ok::<usize,std::num::ParseIntError>(std::thread::available_parallelism().map_or(1,usize::from).min(6)),|s|s.parse())?;
         let mut summary=false;
+        let mut reuse_evidence=false;
         while let Some(flag)=args.next(){
             if flag=="--summary"{summary=true;continue;}
+            if flag=="--reuse-evidence"{reuse_evidence=true;continue;}
             let value=args.next().ok_or("missing option value")?;
             match flag.to_str(){
                 Some("--native")=>native=value.into(),
@@ -26,7 +28,7 @@ fn run()->Result<(),Box<dyn std::error::Error>>{
             }
         }
         let unicorn=oldframe_tools::unicorn_location::resolve(unicorn.as_deref())?;
-        return startup_verify_run::verify(startup_verify_run::Options{executable,native,unicorn,jobs,native_jobs,summary});
+        return startup_verify_run::verify(startup_verify_run::Options{executable,native,unicorn,jobs,native_jobs,summary,reuse_evidence});
     }
     if first=="--find-unicorn"{
         if args.next().is_some(){return Err("unexpected argument".into());}
