@@ -45,6 +45,7 @@ pub mod startup_checkpoints;
 pub mod startup_discovery;
 pub mod startup_emit;
 pub mod startup_generate;
+pub mod generation_cache;
 pub mod startup_verification;
 pub mod startup_verify_run;
 mod startup_trace;

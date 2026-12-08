@@ -36,10 +36,11 @@ fn plan(game: &Path, reuse: bool, _jobs: usize) -> Vec<Stage<Task>> {
         build.extend(args(&["--bin", &format!("oldframe-{name}")]));
     }
     let game_args = || vec![game.as_os_str().to_owned()];
-    let mut validation = task("validation", &["build"], "cmd.exe", args(&["/D", "/C", "tools\\verify-all.cmd"]));
+    let mut validation = task("validation", &["preflight"], "cmd.exe", args(&["/D", "/C", "tools\\verify-all.cmd"]));
     validation.task.environment = vec![
         ("OLDFRAME_PIPELINE_GAME_ROOT".into(), game.as_os_str().to_owned()),
         ("OLDFRAME_PIPELINE_PREBUILT".into(), "1".into()),
+        ("OLDFRAME_PIPELINE_PREFLIGHT".into(), "1".into()),
         ("OLDFRAME_PIPELINE_REUSE".into(), if reuse { "1" } else { "0" }.into()),
     ];
     let mut coverage = game_args();
@@ -53,9 +54,12 @@ fn plan(game: &Path, reuse: bool, _jobs: usize) -> Vec<Stage<Task>> {
     if reuse { ir_probe.push("--reuse-evidence".into()); }
     let mut stages=vec![
         task("build", &[], "cargo", build),
+        tool("preflight", &["build"], "format", vec![]),
         validation,
-        tool("semantic", &["validation"], "bulk-translation", game_args()),
-        tool("coverage", &["validation"], "index-coverage", coverage),
+        // Analysis reads the original executable and index, not generated runtime code.
+        // Overlap it with runtime validation; production still requires both branches.
+        tool("semantic", &["preflight"], "bulk-translation", game_args()),
+        tool("coverage", &["preflight"], "index-coverage", coverage),
         tool("remill", &["semantic"], "remill-frontier", frontier),
         tool("ir", &["remill"], "translation-ir", game_args()),
         tool("audit", &["remill"], "remill-audit", game_args()),
@@ -64,7 +68,7 @@ fn plan(game: &Path, reuse: bool, _jobs: usize) -> Vec<Stage<Task>> {
         tool("integration", &["link", "ir"], "remill-integration-evidence", vec![]),
         tool("ir-probe", &["ir"], "ir-probe", ir_probe),
         tool("bridge", &["objects", "ir"], "remill-bridge-probe", game_args()),
-        tool("production", &["coverage", "integration", "ir-probe", "bridge"], "discovery-frontier",
+        tool("production", &["validation", "coverage", "integration", "ir-probe", "bridge"], "discovery-frontier",
             args(&["target/startup-discovery.json", "target/ida-analysis.json", "--agent-limit", "12",
                 "--probe-production", "target/debug/oldframe-game.exe"])),
     ];
@@ -235,7 +239,11 @@ mod tests{
     fn production_depends_on_every_verification_branch(){
         let stages=plan(Path::new("fixture"),true,2);
         let production=stages.iter().find(|stage|stage.name=="production").unwrap();
-        assert_eq!(production.dependencies,["coverage","integration","ir-probe","bridge"]);
+        assert_eq!(production.dependencies,["validation","coverage","integration","ir-probe","bridge"]);
+        let semantic=stages.iter().find(|stage|stage.name=="semantic").unwrap();
+        let validation=stages.iter().find(|stage|stage.name=="validation").unwrap();
+        assert_eq!(semantic.dependencies,["preflight"]);
+        assert_eq!(validation.dependencies,["preflight"]);
         let rows=run(&stages,2,|_|Ok(()),|_,_|{}).unwrap();
         assert!(rows.iter().all(|row|row.state==State::Passed));
     }

@@ -2,7 +2,7 @@
 
 Run `tools\iterate-parallel.cmd` to schedule independent stages concurrently. Use `--plan` for the graph, `--jobs 1` for serial scheduling or `--fresh` to disable checkpoint/IR evidence reuse. Existing iteration commands remain available.
 
-Per-stage logs and wall timings are stored in `target/pipeline/`. CPU-intensive stages receive all available logical processors. Independent branches may overlap; use `--jobs 1` if memory pressure or disk contention outweighs the overlap. Long object compilation reports actual changing progress rather than generic repeated status lines. The command runs scheduler unit tests before starting the pipeline. Do not run a separate build or generation process alongside the scheduler.
+Per-stage logs and wall timings are stored in `target/pipeline/`. After the initial formatting gate, original-executable analysis and runtime validation may overlap; the production probe requires both branches to pass. Focused runs also reuse startup generation only if the generator executable, applied policy, analysis index and every generated source/data file and discovery report match their receipt. Fresh and historical comparison runs still regenerate. CPU-intensive stages receive all available logical processors. Independent branches may overlap; use `--jobs 1` if memory pressure or disk contention outweighs the overlap. Long object compilation reports actual changing progress rather than generic repeated status lines. The command runs scheduler unit tests before starting the pipeline. Do not run a separate build or generation process alongside the scheduler.
 
 ## Manual disk maintenance
 

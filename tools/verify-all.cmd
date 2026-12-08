@@ -24,6 +24,8 @@ if defined CHECK_REFERENCE (
         )
     )
 )
+set "GENERATION_REUSE="
+if defined REUSE set "GENERATION_REUSE=--reuse-generation"
 set "OLDFRAME_COMPARE_STARTUP="
 set "OLDFRAME_COMPARE_STARTUP_STAGES="
 set "OLDFRAME_COMPARE_STARTUP_POLICY="
@@ -33,8 +35,10 @@ echo === Build native validation tools ===
 if not "%OLDFRAME_PIPELINE_PREBUILT%"=="1" (
     cargo build --release --offline --locked --manifest-path "%MANIFEST%" --target-dir "%NATIVE_TARGET%" --bin oldframe-format --bin oldframe-startup-verification --bin oldframe-startup-generate --bin oldframe-log || exit /b 1
 )
-echo === Native formatting ===
-"%NATIVE_TARGET%\release\oldframe-format.exe" || exit /b 1
+if not "%OLDFRAME_PIPELINE_PREFLIGHT%"=="1" (
+    echo === Native formatting ===
+    "%NATIVE_TARGET%\release\oldframe-format.exe" || exit /b 1
+)
 
 echo === Rust tooling tests with actual Unicorn execution ===
 set "UNICORN_PATH="
@@ -52,7 +56,7 @@ if defined CHECK_REFERENCE if exist "%REFERENCE%\lifted-rust.rs" set "CACHE_REFE
 if defined CACHE_REFERENCE (
     "%NATIVE_TARGET%\release\oldframe-startup-generate.exe" "%GAME_ROOT%\Warframe.exe" --analysis-index target\ida-analysis.json --analysis-cache target\analysis-worklist-cache.json --analysis-expand 256 --compare-cache "%CACHE_REFERENCE%" || exit /b 1
 ) else (
-    "%NATIVE_TARGET%\release\oldframe-startup-generate.exe" "%GAME_ROOT%\Warframe.exe" --analysis-index target\ida-analysis.json --analysis-cache target\analysis-worklist-cache.json --analysis-expand 256 || exit /b 1
+    "%NATIVE_TARGET%\release\oldframe-startup-generate.exe" "%GAME_ROOT%\Warframe.exe" --analysis-index target\ida-analysis.json --analysis-cache target\analysis-worklist-cache.json --analysis-expand 256 %GENERATION_REUSE% || exit /b 1
 )
 set "OLDFRAME_COMPARE_STARTUP="
 set "OLDFRAME_COMPARE_STARTUP_STAGES="
