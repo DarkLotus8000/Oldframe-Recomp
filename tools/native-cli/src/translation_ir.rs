@@ -270,9 +270,9 @@ pub struct Inputs<'a> {
 }
 
 pub fn default_output(seeds:&[u64],limit:Option<usize>)->std::path::PathBuf{
-    if seeds.is_empty()&&limit.is_none(){return "target/translation-ir".into();}
+    if seeds.is_empty()&&limit.is_none(){return crate::logging::native_path("target/translation-ir");}
     let key=content(&json!([seeds,limit]));
-    std::path::PathBuf::from("target/translation-ir-focused").join(&key[..16])
+    crate::logging::native_path("target/translation-ir-focused").join(&key[..16])
 }
 
 pub fn validate_output_scope(output:&Path,seeds:&[u64],limit:Option<usize>)->Result<()>{

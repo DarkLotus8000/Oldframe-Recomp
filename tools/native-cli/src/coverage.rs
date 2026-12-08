@@ -41,25 +41,24 @@ pub fn decode(encoded: &str, base: u64) -> Result<Vec<u64>> {
     let raw = STANDARD.decode(encoded).map_err(|e| e.to_string())?;
     let mut result = Vec::with_capacity(raw.len());
     let mut pc = base;
-    let (mut value, mut shift) = (0u64, 0);
-    for byte in raw {
-        let digit = u64::from(byte & 0x7f);
-        if shift >= 64 || (shift == 63 && digit > 1) {
-            return Err("instruction-address varint overflow".into());
+    let mut bytes=raw.into_iter();
+    while let Some(first)=bytes.next(){
+        // Most consecutive x86 instruction deltas fit in one byte.
+        let mut value=u64::from(first&0x7f);
+        if first&0x80!=0{
+            let mut shift=7;
+            loop{
+                let byte=bytes.next().ok_or("truncated instruction-address varint")?;
+                let digit=u64::from(byte&0x7f);
+                if shift>=64||(shift==63&&digit>1){return Err("instruction-address varint overflow".into());}
+                value|=digit<<shift;
+                if byte&0x80==0{break;}
+                shift+=7;
+            }
         }
-        value |= digit << shift;
-        if byte & 0x80 != 0 {
-            shift += 7;
-            continue;
-        }
-        let delta = ((value >> 1) as i64) ^ -((value & 1) as i64);
-        pc = address(pc, delta)?;
+        let delta=((value>>1) as i64)^-((value&1) as i64);
+        pc=address(pc,delta)?;
         result.push(pc);
-        value = 0;
-        shift = 0;
-    }
-    if shift != 0 {
-        return Err("truncated instruction-address varint".into());
     }
     Ok(result)
 }

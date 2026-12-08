@@ -98,8 +98,15 @@ pub(crate) struct FileSection<'a> {
     pub(crate) executable: bool,
 }
 
+struct InstructionRange<'a>{
+    start:u64,
+    declared_size:u64,
+    body:&'a [u8],
+}
+
 pub(crate) struct FileMappings<'a> {
     pe: Pe<'a>,
+    instruction_ranges:Vec<InstructionRange<'a>>,
 }
 
 impl<'a> FileMappings<'a> {
@@ -108,7 +115,17 @@ impl<'a> FileMappings<'a> {
         if word(data, pe.optional - 20)? != 0x14c {
             return Err("expected a 32-bit x86 executable".into());
         }
-        Ok(Self { pe })
+        Ok(Self::from_pe(pe))
+    }
+
+    fn from_pe(pe:Pe<'a>)->Self{
+        // Compute file-backed section slices once rather than for every instruction.
+        // Preserve section order and declared ranges, including truncated sections.
+        let instruction_ranges=pe.sections.iter().map(|&(rva,size,raw)|{
+            let end=raw.saturating_add(size as usize).min(pe.data.len());
+            InstructionRange{start:pe.base+rva,declared_size:size,body:pe.data.get(raw..end).unwrap_or(&[])}
+        }).collect();
+        Self{pe,instruction_ranges}
     }
 
     pub(crate) fn base(&self)->u64{self.pe.base}
@@ -157,14 +174,13 @@ impl<'a> FileMappings<'a> {
         None
     }
 
-    pub(crate) fn address_bytes(&self, address: u64) -> &'a [u8] {
-        let Some(rva) = address.checked_sub(self.pe.base) else { return &[]; };
-        for &(start, size, offset) in &self.pe.sections {
-            if rva >= start && rva - start < size {
-                let delta = (rva - start) as usize;
-                let first = offset.saturating_add(delta);
-                let last = first.saturating_add((size as usize - delta).min(15)).min(self.pe.data.len());
-                return self.pe.data.get(first..last).unwrap_or(&[]);
+    #[inline]
+    pub(crate) fn address_bytes(&self,address:u64)->&'a [u8]{
+        for range in &self.instruction_ranges{
+            let delta=address.wrapping_sub(range.start);
+            if delta<range.declared_size{
+                let first=delta as usize;
+                return range.body.get(first..first.saturating_add(15).min(range.body.len())).unwrap_or(&[]);
             }
         }
         &[]
@@ -298,7 +314,7 @@ pub fn exports(data: &[u8]) -> Result<BTreeMap<u64, Value>> {
 pub(crate) fn x86_code_ranges(data: &[u8]) -> Result<Vec<(u64,u64)>> {
     let pe = Pe::new(data)?;
     if word(data,pe.optional - 20)? != 0x14c {return Ok(Vec::new());}
-    let mappings = FileMappings {pe};
+    let mappings = FileMappings::from_pe(pe);
     let base = mappings.pe.base;
     Ok(mappings.sections()?.into_iter().filter(|s| s.executable && s.raw < data.len())
         .map(|s| (s.start-base,s.start-base+s.body.len() as u64)).collect())
@@ -328,6 +344,32 @@ pub(crate) mod tests {
         put(&mut data, 0x188, 0x200);
         put(&mut data, 0x18c, 0x200);
         data
+    }
+
+    #[test]
+    fn prepared_instruction_ranges_match_original_mapping(){
+        fn previous<'a>(pe:&Pe<'a>,address:u64)->&'a [u8]{
+            let Some(rva)=address.checked_sub(pe.base)else{return &[];};
+            for &(start,size,offset) in &pe.sections{
+                if rva>=start&&rva-start<size{
+                    let delta=(rva-start) as usize;
+                    let first=offset.saturating_add(delta);
+                    let last=first.saturating_add((size as usize-delta).min(15)).min(pe.data.len());
+                    return pe.data.get(first..last).unwrap_or(&[]);
+                }
+            }
+            &[]
+        }
+        for (size,raw) in [(0x200,0x200),(0x300,0x200),(0x200,0x500),(0,0x200)]{
+            let mut data=fixture();
+            put(&mut data,0x188,size);
+            put(&mut data,0x18c,raw);
+            for (i,byte) in data[0x200..].iter_mut().enumerate(){*byte=(i%251) as u8;}
+            let mapped=FileMappings::new(&data).unwrap();
+            for pc in (0x400ff0..0x401310).chain([0,0x3fffff,u64::MAX]){
+                assert_eq!(mapped.address_bytes(pc),previous(&mapped.pe,pc),"{pc:#x}");
+            }
+        }
     }
 
     #[test]

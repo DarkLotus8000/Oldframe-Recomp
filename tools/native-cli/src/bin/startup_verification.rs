@@ -10,9 +10,9 @@ fn run()->Result<(),Box<dyn std::error::Error>>{
         let mut native=oldframe_tools::logging::native_path("target/release/warframe-u51-decoder-recomp.exe");
         let mut unicorn=None;
         let mut jobs=std::env::var("OLDFRAME_VERIFY_JOBS").map_or_else(
-            |_|Ok::<usize,std::num::ParseIntError>(std::thread::available_parallelism().map_or(1,usize::from).min(12)),|s|s.parse())?;
+            |_|Ok::<usize,std::num::ParseIntError>(std::thread::available_parallelism().map_or(1,usize::from).min(32)),|s|s.parse())?;
         let mut native_jobs=std::env::var("OLDFRAME_VERIFY_NATIVE_JOBS").map_or_else(
-            |_|Ok::<usize,std::num::ParseIntError>(std::thread::available_parallelism().map_or(1,usize::from).min(6)),|s|s.parse())?;
+            |_|Ok::<usize,std::num::ParseIntError>(std::thread::available_parallelism().map_or(1,usize::from).min(32)),|s|s.parse())?;
         let mut summary=false;
         let mut reuse_evidence=false;
         while let Some(flag)=args.next(){
