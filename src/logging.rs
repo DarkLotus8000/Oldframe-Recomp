@@ -1,6 +1,17 @@
 //! Console diagnostics shared by the runtime and native tools.
 use std::{fmt::Display, io::{self, IsTerminal}};
 
+/// Construct filesystem paths using the host's separator, including relative paths.
+pub fn native_path(path: impl AsRef<std::path::Path>) -> std::path::PathBuf {
+    path.as_ref().components().collect()
+}
+
+/// Only normalize filesystem diagnostics, not URLs or cache-key strings.
+pub fn path_text(path: impl AsRef<std::path::Path>) -> String {
+    let path=path.as_ref().to_string_lossy();
+    if cfg!(windows) { path.replace('/', "\\") } else { path.into_owned() }
+}
+
 fn color_enabled(stderr: bool) -> bool {
     let terminal = if stderr { io::stderr().is_terminal() } else { io::stdout().is_terminal() };
     if !terminal || std::env::var_os("NO_COLOR").is_some() {
@@ -44,6 +55,13 @@ pub fn pass(message: impl Display) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn filesystem_paths_use_host_separators() {
+        let expected=std::path::Path::new("target").join("pipeline").join("build.log");
+        assert_eq!(native_path("target/pipeline/build.log"),expected);
+        assert_eq!(path_text("target/pipeline/build.log"),expected.to_string_lossy());
+    }
 
     #[test]
     fn standard_colors_only_wrap_prefixes() {

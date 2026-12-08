@@ -60,7 +60,7 @@ pub fn lock_output(directory:&Path)->Result<fs::File,Box<dyn std::error::Error>>
     fs::create_dir_all(directory)?;
     let path=directory.join(".writer.lock");
     let file=fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&path)?;
-    file.try_lock().map_err(|error|format!("cannot lock {}: {error}",path.display()))?;
+    file.try_lock().map_err(|error|format!("cannot lock {}: {error}",logging::path_text(&path)))?;
     Ok(file)
 }
 

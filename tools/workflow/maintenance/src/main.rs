@@ -56,14 +56,14 @@ fn candidates(build_cache:bool,test_fixtures:bool)->Vec<PathBuf>{
     for target in ["target","target/native-cli","target/workflow","tools/native-cli/target",
         "tools/ida-export/target","tools/workflow/target"]{
         for profile in ["debug","release"]{
-            let path=Path::new(target).join(profile);
+            let path=Path::new(target).components().collect::<PathBuf>().join(profile);
             rows.push(path.join("incremental"));
             if build_cache{
                 for name in ["deps","build",".fingerprint"]{rows.push(path.join(name));}
             }
         }
     }
-    if test_fixtures{rows.push(PathBuf::from("target/test-fixtures"));}
+    if test_fixtures{rows.push(Path::new("target").join("test-fixtures"));}
     rows
 }
 

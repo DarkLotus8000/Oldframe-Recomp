@@ -26,7 +26,7 @@ impl LaunchContext {
             .ok_or_else(|| {
                 format!(
                     "executable has no parent directory: {}",
-                    executable.display()
+                    crate::logging::path_text(&executable)
                 )
             })?
             .to_path_buf();
@@ -66,8 +66,8 @@ pub fn run() -> Result<(), String> {
     let context = LaunchContext::from_current_process()?;
     eprintln!(
         "Oldframe production startup: {} (installation root {})",
-        context.executable().display(),
-        context.installation_root().display()
+        crate::logging::path_text(context.executable()),
+        crate::logging::path_text(context.installation_root())
     );
     crate::startup::run_production()
 }

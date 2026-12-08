@@ -261,7 +261,7 @@ pub fn verify(options:Options)->Result<()>{
     if only.is_none(){contracts.validate_inventory(&plans)?;}
     let planned=plans.iter().filter(|p|p.is_some()).count();
     println!("Native checkpoint plans: {planned}");
-    let directory=root.join("target/startup-verification");
+    let directory=root.join("target").join("startup-verification");
     fs::create_dir_all(&directory)?;
     let budget=reference_budget()?;
     let dll=options.unicorn;
@@ -345,7 +345,7 @@ pub fn verify(options:Options)->Result<()>{
         details.sort_by_key(|(index,_)|*index);
         write_report(&directory.join("dispatch-checkpoints.json"),&json!({"status":"dispatch_observations_not_instruction_path_equivalence",
             "checkpoints":details.into_iter().map(|(_,row)|row).collect::<Vec<_>>()}))?;
-        println!("Detailed checkpoint observations: {}",directory.join("dispatch-checkpoints.json").display());
+        println!("Detailed checkpoint observations: {}",crate::logging::path_text(directory.join("dispatch-checkpoints.json")));
     }
     let save_expected=evidence_key.is_some()&&!reused;
     let mut result=aggregate(rows,&lines,&plans,save_expected)?;
@@ -355,7 +355,7 @@ pub fn verify(options:Options)->Result<()>{
         let log=directory.join("checkpoint-results.txt");
         let messages=result.messages.join("\n")+"\n";
         if fs::read(&log).ok().as_deref()!=Some(messages.as_bytes()){fs::write(&log,messages)?;}
-        println!("{} matched checkpoints; full results: {}",result.messages.len(),log.display());
+        println!("{} matched checkpoints; full results: {}",result.messages.len(),crate::logging::path_text(&log));
     }else{
         for message in &result.messages{println!("{message}");}
     }

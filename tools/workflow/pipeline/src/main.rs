@@ -15,9 +15,7 @@ fn task(name: &'static str, dependencies: &[&'static str], program: impl Into<Os
     Stage { name, dependencies: dependencies.to_vec(), task: Task { program: program.into(), args, environment: Vec::new() } }
 }
 
-fn native_path(value:&str)->PathBuf{
-    Path::new(value).components().collect()
-}
+use logging::native_path;
 
 fn args(values: &[&str]) -> Vec<OsString> {
     values.iter().map(|&value|if value.starts_with("target/")||value.starts_with("tools/"){
@@ -165,7 +163,7 @@ fn main_result() -> Result<(), Box<dyn std::error::Error>> {
     if !cfg!(windows) { return Err("the current recompilation pipeline requires Windows".into()); }
     for path in [Path::new("tools/native-cli/Cargo.toml"), Path::new("target/ida-analysis.json"),
         Path::new("target/winapi-bindings.json"), &game.join("Warframe.exe")] {
-        if !path.is_file() { return Err(format!("missing {}; run the initial automation first", path.display()).into()); }
+        if !path.is_file() { return Err(format!("missing {}; run the initial automation first", logging::path_text(path)).into()); }
     }
     let directory = native_path("target/pipeline");
     let directory=directory.as_path();
@@ -178,7 +176,7 @@ fn main_result() -> Result<(), Box<dyn std::error::Error>> {
         println!("--- {}: {} ({:.3}s) ---", stage.name, row.state.label(), row.elapsed.as_secs_f64());
         if let Err(error) = replay(&log, row.state == State::Passed) { logging::warning(error); }
         if let Some(error) = &row.error { logging::error(error); }
-        println!("Stage log: {}", log.display());
+        println!("Stage log: {}", logging::path_text(&log));
     })?;
     let mut report = fs::File::create(directory.join("timings.tsv"))?;
     writeln!(report, "stage\tstatus\twall_seconds")?;
@@ -187,7 +185,7 @@ fn main_result() -> Result<(), Box<dyn std::error::Error>> {
     }
     writeln!(report, "total\t{}\t{:.6}", if rows.iter().all(|row| row.state == State::Passed) { "passed" } else { "failed" }, started.elapsed().as_secs_f64())?;
     report.flush()?;
-    println!("Pipeline timings: {}",directory.join("timings.tsv").display());
+    println!("Pipeline timings: {}",logging::path_text(directory.join("timings.tsv")));
     if rows.iter().any(|row| row.state != State::Passed) { return Err("pipeline failed; downstream stages were blocked".into()); }
     logging::pass("scheduled verification and production blocker discovery");
     Ok(())
