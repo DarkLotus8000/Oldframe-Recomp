@@ -2,6 +2,7 @@
 setlocal
 cd /d "%~dp0.."
 set "GAME_ROOT=%~1"
+if not defined GAME_ROOT if defined OLDFRAME_PIPELINE_GAME_ROOT set "GAME_ROOT=%OLDFRAME_PIPELINE_GAME_ROOT%"
 if not defined GAME_ROOT set "GAME_ROOT=D:\Warframe 2012"
 set "MANIFEST=tools\native-cli\Cargo.toml"
 set "NATIVE_TARGET=target\native-cli"
@@ -10,6 +11,7 @@ set "CHECK_REFERENCE="
 set "REUSE="
 if /i "%~2"=="--reference" set "CHECK_REFERENCE=1"
 if /i "%~2"=="--reuse-evidence" set "REUSE=--reuse-evidence"
+if "%~2"=="" if "%OLDFRAME_PIPELINE_REUSE%"=="1" set "REUSE=--reuse-evidence"
 if not "%~2"=="" if not defined CHECK_REFERENCE if not defined REUSE (
     echo Usage: tools\verify-all.cmd [game-root] [--reference or --reuse-evidence]
     exit /b 2
@@ -28,7 +30,9 @@ set "OLDFRAME_COMPARE_STARTUP_POLICY="
 set "OLDFRAME_VERIFY_ONLY_CHECKPOINT="
 
 echo === Build native validation tools ===
-cargo build --release --offline --locked --manifest-path "%MANIFEST%" --target-dir "%NATIVE_TARGET%" --bin oldframe-format --bin oldframe-startup-verification --bin oldframe-startup-generate --bin oldframe-log || exit /b 1
+if not "%OLDFRAME_PIPELINE_PREBUILT%"=="1" (
+    cargo build --release --offline --locked --manifest-path "%MANIFEST%" --target-dir "%NATIVE_TARGET%" --bin oldframe-format --bin oldframe-startup-verification --bin oldframe-startup-generate --bin oldframe-log || exit /b 1
+)
 echo === Native formatting ===
 "%NATIVE_TARGET%\release\oldframe-format.exe" || exit /b 1
 
