@@ -22,6 +22,7 @@ pub struct Outcome {
     pub state: State,
     pub elapsed: Duration,
     pub started: Option<Duration>,
+    pub workers: usize,
     pub error: Option<String>,
 }
 
@@ -76,10 +77,22 @@ pub fn run<T:Sync>(
 pub fn run_estimated<T: Sync>(
     stages: &[Stage<T>], jobs: usize, costs:&[Duration],
     execute: impl Fn(&Stage<T>) -> Result<(), String> + Sync,
-    mut completed: impl FnMut(&Stage<T>, &Outcome),
+    completed: impl FnMut(&Stage<T>, &Outcome),
 ) -> Result<Vec<Outcome>, String> {
-    if jobs == 0 { return Err("pipeline jobs must be positive".into()); }
-    let edges = validate(stages)?;
+    run_budgeted(stages,jobs,jobs,&vec![1;stages.len()],costs,|stage,_|execute(stage),completed)
+}
+
+/// Share a finite worker budget between ready stages. A lone parallel stage
+/// receives the full budget; independent lightweight stages reserve one slot.
+/// Budgets are advisory limits for external tools, not OS CPU affinities.
+pub fn run_budgeted<T:Sync>(
+    stages:&[Stage<T>],jobs:usize,capacity:usize,limits:&[usize],costs:&[Duration],
+    execute:impl Fn(&Stage<T>,usize)->Result<(),String>+Sync,
+    mut completed:impl FnMut(&Stage<T>,&Outcome),
+)->Result<Vec<Outcome>,String>{
+    if jobs==0||capacity==0{return Err("pipeline jobs and worker budget must be positive".into());}
+    if limits.len()!=stages.len()||limits.contains(&0){return Err("invalid stage worker limits".into());}
+    let edges=validate(stages)?;
     if costs.len()!=stages.len(){return Err("pipeline cost inventory mismatch".into());}
     let ranks=critical_ranks(&edges,costs);
     let mut order:Vec<_>=(0..stages.len()).collect();
@@ -87,30 +100,35 @@ pub fn run_estimated<T: Sync>(
     let scheduler_start=Instant::now();
     let mut outcomes = vec![None; stages.len()];
     let mut active = BTreeSet::new();
+    let mut free=capacity;
     let mut failed = false;
     let (send, receive) = mpsc::channel();
     std::thread::scope(|scope| {
         loop {
             if !failed {
-                for &index in &order {
-                    if active.len() == jobs { break; }
-                    let dependencies=&edges[index];
-                    if outcomes[index].is_some() || active.contains(&index) { continue; }
-                    if !dependencies.iter().all(|&dep| outcomes[dep].as_ref()
-                        .is_some_and(|row: &Outcome| row.state == State::Passed)) { continue; }
+                let ready:Vec<_>=order.iter().copied().filter(|&index|
+                    outcomes[index].is_none()&&!active.contains(&index)&&edges[index].iter().all(|&dep|
+                        outcomes[dep].as_ref().is_some_and(|row:&Outcome|row.state==State::Passed)))
+                    .take((jobs-active.len()).min(free)).collect();
+                for (position,&index) in ready.iter().enumerate(){
+                    let remaining=&ready[position..];
+                    let light=remaining.iter().filter(|&&i|limits[i]==1).count();
+                    let parallel=remaining.len()-light;
+                    let workers=if limits[index]==1{1}else{(free-light).div_ceil(parallel).min(limits[index])};
+                    free-=workers;
                     active.insert(index);
-                    let stage = &stages[index];
-                    println!("=== Pipeline: {} ===", stage.name);
+                    let stage=&stages[index];
+                    println!("=== Pipeline: {} ({workers} worker slots) ===",stage.name);
                     let (send, execute) = (send.clone(), &execute);
                     scope.spawn(move || {
                         let started = Instant::now();
-                        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| execute(stage)))
+                        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| execute(stage,workers)))
                             .unwrap_or_else(|_| Err("stage worker panicked".into()));
                         let (state, error) = match result {
                             Ok(()) => (State::Passed, None),
                             Err(error) => (State::Failed, Some(error)),
                         };
-                        let _ = send.send((index, Outcome { state, elapsed: started.elapsed(), started:Some(started.duration_since(scheduler_start)), error }));
+                        let _ = send.send((index, Outcome { state, elapsed: started.elapsed(), started:Some(started.duration_since(scheduler_start)), workers,error }));
                     });
                 }
             }
@@ -118,6 +136,7 @@ pub fn run_estimated<T: Sync>(
             match receive.recv() {
                 Ok((index, outcome)) => {
                     active.remove(&index);
+                    free+=outcome.workers;
                     failed |= outcome.state == State::Failed;
                     completed(&stages[index], &outcome);
                     outcomes[index] = Some(outcome);
@@ -127,7 +146,7 @@ pub fn run_estimated<T: Sync>(
         }
     });
     Ok(outcomes.into_iter().map(|row| row.unwrap_or(Outcome {
-        state: State::Blocked, elapsed: Duration::ZERO, started:None, error: None,
+        state: State::Blocked, elapsed: Duration::ZERO, started:None, workers:0,error: None,
     })).collect())
 }
 
@@ -173,6 +192,18 @@ mod tests {
         assert_eq!(*order.lock().unwrap(),["long","consumer","short","join"]);
         assert!(rows.iter().all(|row|row.started.is_some()));
         assert!(run_estimated(&stages,1,&costs[..3],|_|Ok(()),|_,_|{}).is_err());
+    }
+
+    #[test]
+    fn worker_budget_is_shared_and_reclaimed(){
+        let stages=[stage("a",&[]),stage("b",&[]),stage("light",&[]),stage("join",&["a","b","light"])];
+        let rows=run_budgeted(&stages,12,12,&[12,12,1,12],&[Duration::ZERO;4],
+            |_,_|Ok(()),|_,_|{}).unwrap();
+        assert_eq!(rows.iter().map(|row|row.workers).collect::<Vec<_>>(),[6,5,1,12]);
+        assert!(rows.iter().all(|row|row.state==State::Passed));
+        let serial=run_budgeted(&stages,1,12,&[12,12,1,12],&[Duration::ZERO;4],
+            |_,_|Ok(()),|_,_|{}).unwrap();
+        assert_eq!(serial.iter().map(|row|row.workers).collect::<Vec<_>>(),[12,12,1,12]);
     }
 
     #[test]

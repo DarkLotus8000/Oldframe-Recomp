@@ -2431,7 +2431,7 @@ fn run_checkpoint_groups() -> Result<(), String> {
     checkpoint_group!(run_batch_state_checkpoint("STARTUP_WINMAIN_COMMAND_PATH_PROBE_RETURNED", "winmain-command-path-probe-returned", 0x41ae5f));
     checkpoint_group!(run_allocator_checkpoints());
     checkpoint_group!(run_locale_checkpoints());
-    if assigned==0{return Err("native checkpoint shard has no groups".into());}
+    if assigned==0{return Err(format!("native checkpoint shard has no groups (total groups: {next})"));}
     Ok(())
 }
 

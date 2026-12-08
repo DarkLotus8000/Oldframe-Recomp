@@ -1,4 +1,4 @@
-use oldframe_pipeline::{run_estimated, Stage, State};
+use oldframe_pipeline::{run_budgeted, Stage, State};
 #[cfg(test)]
 use oldframe_pipeline::run;
 use std::{env, ffi::OsString, fs, io::{BufRead, BufReader, Write}, path::{Path, PathBuf},
@@ -57,7 +57,7 @@ fn plan(game: &Path, reuse: bool, _jobs: usize) -> Vec<Stage<Task>> {
     let mut ir_probe = game_args();
     ir_probe.extend(args(&["--group", "all"]));
     if reuse { ir_probe.push("--reuse-evidence".into()); }
-    let mut stages=vec![
+    let stages=vec![
         task("build", &[], "cargo", build),
         tool("preflight", &["build"], "format", vec![]),
         validation,
@@ -78,39 +78,43 @@ fn plan(game: &Path, reuse: bool, _jobs: usize) -> Vec<Stage<Task>> {
             args(&["target/startup-discovery.json", "target/ida-analysis.json", "--agent-limit", "12", "--agent-text",
                 "--probe-production", "target/debug/oldframe-game.exe"])),
     ];
-    // A long-running stage must be able to use the whole CPU even after its
-    // short concurrent neighbor finishes. The stage count limits concurrency,
-    // not the worker count inside a CPU-intensive tool.
-    {
-        let share=std::thread::available_parallelism().map_or(1,usize::from);
-        for stage in &mut stages{
-            let limit=match stage.name{
-                "semantic"|"remill"|"ir"|"audit"|"objects"|"integration"=>Some(share),
-                _=>None,
-            };
-            if let Some(limit)=limit{
-                stage.task.args.extend(args(&["--workers",&limit.to_string()]));
-            }
-            let variable=match stage.name{
-                "ir-probe"=>Some("OLDFRAME_IR_JOBS"),
-                "bridge"=>Some("OLDFRAME_BRIDGE_JOBS"),
-                _=>None,
-            };
-            if let Some(variable)=variable.filter(|name|env::var_os(name).is_none()){
-                stage.task.environment.push((variable.into(),share.min(32).to_string().into()));
-            }
-        }
-    }
     stages
 }
 
-fn execute(stage: &Stage<Task>, directory: &Path) -> Result<(), String> {
+fn worker_limit(name:&str,capacity:usize)->usize{
+    match name{
+        "preflight"|"coverage"|"link"|"production"=>1,
+        _=>capacity,
+    }
+}
+
+fn configure_workers(command:&mut Command,name:&str,workers:usize){
+    let value=workers.to_string();
+    match name{
+        "build"|"tooling-tests"|"validation"=>{
+            command.env("CARGO_BUILD_JOBS",&value).env("RUST_TEST_THREADS",&value);
+            if name=="validation"{
+                command.env("OLDFRAME_VERIFY_JOBS",&value)
+                    .env("OLDFRAME_VERIFY_NATIVE_JOBS",workers.min(32).to_string());
+            }
+        }
+        "semantic"|"remill"|"ir"|"audit"|"objects"|"integration"=>{
+            command.args(["--workers",&value]);
+        }
+        "ir-probe"=>{command.env("OLDFRAME_IR_JOBS",workers.min(32).to_string());}
+        "bridge"=>{command.env("OLDFRAME_BRIDGE_JOBS",workers.min(32).to_string());}
+        _=>{}
+    }
+}
+
+fn execute(stage: &Stage<Task>, directory: &Path,workers:usize) -> Result<(), String> {
     let path = directory.join(format!("{}.log", stage.name));
     let file = fs::File::create(&path).map_err(|error| error.to_string())?;
     let stderr = file.try_clone().map_err(|error| error.to_string())?;
     let mut command = Command::new(&stage.task.program);
     command.args(&stage.task.args).envs(stage.task.environment.iter().map(|(key, value)| (key, value)))
         .env("OLDFRAME_COMPACT_LOG", "1").stdin(Stdio::null()).stdout(file).stderr(stderr);
+    configure_workers(&mut command,stage.name,workers);
     let mut child=command.spawn().map_err(|error|format!("{}: {error}",stage.task.program.to_string_lossy()))?;
     let status=if stage.name=="objects"{wait_with_progress(&mut child,&path)}else{child.wait()}
         .map_err(|error|error.to_string())?;
@@ -177,7 +181,7 @@ fn replay(path: &Path, compact: bool) -> std::io::Result<()> {
 
 // Extract the latest passed run with the same scheduler mode. History is
 // informational: changing source and cache state can affect comparability.
-fn comparable_history(history:&str,jobs:usize,reuse:bool)->std::collections::BTreeMap<&str,f64>{
+fn comparable_history(history:&str,jobs:usize,reuse:bool,capacity:usize)->std::collections::BTreeMap<&str,f64>{
     let mut previous=std::collections::BTreeMap::new();
     let mut current=std::collections::BTreeMap::new();
     let mut run=None;
@@ -185,7 +189,8 @@ fn comparable_history(history:&str,jobs:usize,reuse:bool)->std::collections::BTr
         let mut fields=line.split('\t');
         let (Some(id),Some(j),Some(r),Some(stage),Some(status),Some(seconds))=
             (fields.next(),fields.next(),fields.next(),fields.next(),fields.next(),fields.next())else{continue;};
-        if j.parse::<usize>().ok()!=Some(jobs)||r.parse::<bool>().ok()!=Some(reuse){continue;}
+        if j.parse::<usize>().ok()!=Some(jobs)||r.parse::<bool>().ok()!=Some(reuse)
+            ||fields.nth(2).and_then(|value|value.parse::<usize>().ok())!=Some(capacity){continue;}
         if run!=Some(id){current.clear();run=Some(id);}
         let Ok(seconds)=seconds.parse::<f64>()else{continue;};
         if !seconds.is_finite()||seconds<0.0{continue;}
@@ -220,24 +225,27 @@ fn main_result() -> Result<(), Box<dyn std::error::Error>> {
     let mut input = env::args_os().skip(1);
     let mut game = PathBuf::from(r"D:\Warframe 2012");
     let mut explicit_game = false;
-    // Three independent branches can overlap on larger CPUs; keep the
-    // existing two-stage limit on smaller machines.
-    let mut jobs = if std::thread::available_parallelism().map_or(1,usize::from)>=8{3}else{2};
+    let cpus=std::thread::available_parallelism().map_or(1,usize::from);
+    let mut jobs=cpus;
+    let mut capacity=cpus;
     let mut reuse = true;
     let mut show_plan = false;
     while let Some(arg) = input.next() {
         match arg.to_str() {
             Some("--jobs") => jobs = input.next().ok_or("missing job count")?.to_str().ok_or("invalid job count")?.parse()?,
+            Some("--cpu-budget")=>capacity=input.next().ok_or("missing CPU budget")?.to_str().ok_or("invalid CPU budget")?.parse()?,
             Some("--fresh") => reuse = false,
             Some("--plan") => show_plan = true,
             Some(value) if !value.starts_with("--") && !explicit_game => { game = arg.into(); explicit_game = true; }
             _ => return Err(format!("unknown option: {}", arg.to_string_lossy()).into()),
         }
     }
-    if !(1..=4).contains(&jobs) { return Err("--jobs must be 1..4 (individual tools also use workers)".into()); }
+    if jobs==0||capacity==0||capacity>cpus{return Err("--jobs must be positive and --cpu-budget must be within available logical CPUs".into());}
     let stages = plan(&game, reuse, jobs);
+    let limits:Vec<_>=stages.iter().map(|stage|worker_limit(stage.name,capacity)).collect();
     if show_plan {
-        for stage in &stages { println!("{}: {}", stage.name, stage.dependencies.join(", ")); }
+        println!("Pipeline capacity: {capacity} worker slots, up to {jobs} concurrent stages");
+        for (stage,limit) in stages.iter().zip(&limits){println!("{} (up to {limit} workers): {}",stage.name,stage.dependencies.join(", "));}
         return Ok(());
     }
     if !cfg!(windows) { return Err("the current recompilation pipeline requires Windows".into()); }
@@ -252,12 +260,13 @@ fn main_result() -> Result<(), Box<dyn std::error::Error>> {
     lock.try_lock().map_err(|error| format!("pipeline already running: {error}"))?;
     let previous=fs::read_to_string(directory.join("timings.tsv")).unwrap_or_default();
     let costs=estimates(&stages,&previous);
-    let history_path=directory.join("timings-history.tsv");
+    let history_path=directory.join("timings-budgeted-history.tsv");
     let previous_history=fs::read_to_string(&history_path).unwrap_or_default();
-    let baseline=comparable_history(&previous_history,jobs,reuse);
+    let baseline=comparable_history(&previous_history,jobs,reuse,capacity);
     let run_id=SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis();
     let started = Instant::now();
-    let rows = run_estimated(&stages, jobs, &costs, |stage| execute(stage, directory), |stage, row| {
+    println!("Pipeline capacity: {capacity} worker slots, up to {jobs} concurrent stages");
+    let rows=run_budgeted(&stages,jobs,capacity,&limits,&costs,|stage,workers|execute(stage,directory,workers),|stage,row|{
         let log = directory.join(format!("{}.log", stage.name));
         println!("--- {}: {} ({:.3}s) ---", stage.name, row.state.label(), row.elapsed.as_secs_f64());
         if let Err(error) = replay(&log, row.state == State::Passed) { logging::warning(error); }
@@ -267,21 +276,21 @@ fn main_result() -> Result<(), Box<dyn std::error::Error>> {
     let total=started.elapsed();
     let passed=rows.iter().all(|row|row.state==State::Passed);
     let mut report=fs::File::create(directory.join("timings.tsv"))?;
-    writeln!(report,"stage\tstatus\twall_seconds\tstart_seconds")?;
+    writeln!(report,"stage\tstatus\twall_seconds\tstart_seconds\tworkers")?;
     let mut history=fs::OpenOptions::new().create(true).append(true).open(&history_path)?;
     if history.metadata()?.len()==0{
-        writeln!(history,"run_id\tjobs\treuse\tstage\tstatus\twall_seconds\tstart_seconds")?;
+        writeln!(history,"run_id\tjobs\treuse\tstage\tstatus\twall_seconds\tstart_seconds\tworkers\tcpu_budget")?;
     }
     for (stage,row) in stages.iter().zip(&rows){
         let offset=row.started.map_or_else(String::new,|value|format!("{:.6}",value.as_secs_f64()));
-        let line=format!("{}\t{}\t{:.6}\t{offset}",stage.name,row.state.label(),row.elapsed.as_secs_f64());
+        let line=format!("{}\t{}\t{:.6}\t{offset}\t{}",stage.name,row.state.label(),row.elapsed.as_secs_f64(),row.workers);
         writeln!(report,"{line}")?;
-        writeln!(history,"{run_id}\t{jobs}\t{reuse}\t{line}")?;
+        writeln!(history,"{run_id}\t{jobs}\t{reuse}\t{line}\t{capacity}")?;
     }
     let status=if passed{"passed"}else{"failed"};
-    let line=format!("total\t{status}\t{:.6}\t0",total.as_secs_f64());
+    let line=format!("total\t{status}\t{:.6}\t0\t{capacity}",total.as_secs_f64());
     writeln!(report,"{line}")?;
-    writeln!(history,"{run_id}\t{jobs}\t{reuse}\t{line}")?;
+    writeln!(history,"{run_id}\t{jobs}\t{reuse}\t{line}\t{capacity}")?;
     report.flush()?;
     history.flush()?;
     let work:Duration=rows.iter().map(|row|row.elapsed).sum();
@@ -321,13 +330,16 @@ fn main() {
 mod tests{
     use super::*;
     #[test]
-    fn heavy_stages_use_all_available_workers(){
-        let stages=plan(Path::new("fixture"),true,2);
-        let objects=stages.iter().find(|stage|stage.name=="objects").unwrap();
-        let workers=std::thread::available_parallelism().map_or(1,usize::from).to_string();
-        assert!(objects.task.args.windows(2).any(|pair|pair[0]=="--workers"&&pair[1]==workers.as_str()));
-        #[cfg(windows)]
-        assert!(!objects.task.program.to_string_lossy().contains('/'));
+    fn worker_budget_is_forwarded_to_tools(){
+        let mut command=Command::new("fixture");
+        configure_workers(&mut command,"objects",12);
+        assert_eq!(command.get_args().collect::<Vec<_>>(),["--workers","12"]);
+        let mut command=Command::new("fixture");
+        configure_workers(&mut command,"validation",7);
+        let env:std::collections::BTreeMap<_,_>=command.get_envs().collect();
+        assert_eq!(env.get(std::ffi::OsStr::new("CARGO_BUILD_JOBS")).copied().flatten(),Some(std::ffi::OsStr::new("7")));
+        assert_eq!(worker_limit("coverage",12),1);
+        assert_eq!(worker_limit("objects",12),12);
     }
 
     #[test]
@@ -349,16 +361,16 @@ mod tests{
     #[test]
     fn timing_baseline_uses_last_complete_matching_run(){
         let history=concat!("run_id\tjobs\treuse\tstage\tstatus\twall_seconds\tstart_seconds\n",
-            "1\t2\ttrue\tbuild\tpassed\t4\t0\n",
-            "1\t2\ttrue\ttotal\tpassed\t10\t0\n",
-            "2\t1\ttrue\ttotal\tpassed\t20\t0\n",
-            "3\t2\ttrue\tbuild\tpassed\t9\t0\n",
-            "3\t2\ttrue\ttotal\tfailed\t9\t0\n",
-            "4\t2\tfalse\ttotal\tpassed\t25\t0\n");
-        let baseline=comparable_history(history,2,true);
+            "1\t2\ttrue\tbuild\tpassed\t4\t0\t12\t12\n",
+            "1\t2\ttrue\ttotal\tpassed\t10\t0\t12\t12\n",
+            "2\t1\ttrue\ttotal\tpassed\t20\t0\t12\t12\n",
+            "3\t2\ttrue\tbuild\tpassed\t9\t0\t12\t12\n",
+            "3\t2\ttrue\ttotal\tfailed\t9\t0\t12\t12\n",
+            "4\t2\tfalse\ttotal\tpassed\t25\t0\t12\t12\n");
+        let baseline=comparable_history(history,2,true,12);
         assert_eq!(baseline.get("total"),Some(&10.0));
         assert_eq!(baseline.get("build"),Some(&4.0));
-        assert_eq!(comparable_history(history,2,false).get("total"),Some(&25.0));
+        assert_eq!(comparable_history(history,2,false,12).get("total"),Some(&25.0));
     }
 
     #[test]
