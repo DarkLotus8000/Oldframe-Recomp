@@ -161,8 +161,32 @@ struct ReferenceEvidence{
 
 fn evidence_digest(bytes:&[u8])->String{format!("{:x}",Sha256::digest(bytes))}
 
+// Fingerprint the reference executor, checkpoint planning and their transitive
+// fixture/ABI inputs rather than unrelated code linked into the tooling crate.
+// The build identity includes the actual compiler, target, profile and flags.
+fn reference_implementation()->String{
+    let mut hash=Sha256::new();
+    for source in [
+        env!("OLDFRAME_REFERENCE_BUILD").as_bytes(),
+        include_bytes!("../build.rs").as_slice(),
+        include_bytes!("../Cargo.toml"),include_bytes!("../Cargo.lock"),
+        include_bytes!("startup_verify_run.rs"),include_bytes!("startup_reference.rs"),
+        include_bytes!("startup_constructor_evidence.rs"),include_bytes!("startup_trace.rs"),
+        include_bytes!("startup_checkpoints.rs"),include_bytes!("startup_verification.rs"),
+        include_bytes!("unicorn_probe.rs"),include_bytes!("pe.rs"),
+        include_bytes!("ir_probe.rs"),include_bytes!("probe_vectors.rs"),
+        include_bytes!("../../../src/dirty_pages.rs"),
+        include_bytes!("../../fixture_imports.json"),include_bytes!("../../startup_checkpoints.json"),
+        include_bytes!("../../startup_specialized.json"),include_bytes!("../../startup_fixture_inputs.json"),
+    ]{
+        hash.update(Sha256::digest(source));
+    }
+    format!("{:x}",hash.finalize())
+}
+
 fn reference_key(plans:&[Option<Plan>],budget:usize,verifier:&str,unicorn:&str,dirty_page:Option<&str>)->Result<String>{
-    // Include the complete original-reference executable, not the translated runtime.
+    // Exact fixture inputs and reference implementation identity; native checkpoints
+    // are always independently compared against the cached original results.
     let inputs:Vec<_>=plans.iter().map(|plan|plan.as_ref().map(|p|(&p.label,&p.arguments))).collect();
     Ok(evidence_digest(&serde_json::to_vec(&json!([DIGEST,verifier,unicorn,budget,dirty_page,inputs]))?))
 }
@@ -246,7 +270,7 @@ pub fn verify(options:Options)->Result<()>{
     // Targeted/detailed verification always executes fresh, since the compact receipt
     // deliberately stores no per-checkpoint traces.
     let evidence_key=if only.is_none()&&!detailed{
-        let verifier=evidence_digest(&fs::read(std::env::current_exe()?)?);
+        let verifier=reference_implementation();
         let unicorn=evidence_digest(&fs::read(&dll)?);
         Some(reference_key(&plans,budget,&verifier,&unicorn,std::env::var("OLDFRAME_VERIFY_DIRTY_PAGE").ok().as_deref())?)
     }else{None};
