@@ -235,6 +235,26 @@ impl Memory {
         Ok(pointer)
     }
 
+    fn production_reallocate(&mut self, pointer: u32, size: u32) -> Result<u32, String> {
+        if pointer == 0 {
+            return Ok(self.production_allocate(size, false).unwrap_or(0));
+        }
+        let old_size = self.production_allocations.get(&pointer).copied()
+            .filter(|_| self.production_command_line != Some(pointer))
+            .ok_or_else(|| format!("realloc of unknown or permanent guest allocation {pointer:#x}"))?;
+        if size == 0 {
+            self.production_release(pointer);
+            return Ok(0);
+        }
+        if size <= old_size {
+            return Ok(pointer);
+        }
+        let Ok(destination) = self.production_allocate(size, false) else { return Ok(0); };
+        self.bytes.copy_within(pointer as usize..(pointer + old_size) as usize, destination as usize);
+        self.production_release(pointer);
+        Ok(destination)
+    }
+
     fn production_release(&mut self, pointer: u32) -> bool {
         if self.production_command_line == Some(pointer) { return false; }
         let Some(length) = self.production_allocations.remove(&pointer) else { return false; };
@@ -1701,6 +1721,10 @@ impl Memory {
             }
             0xf18390 => self.guest_memset(stack),
             0xf18440 | 0xf17d50 => self.guest_copy(stack, true),
+            0xf2209f => {
+                let (pointer, size) = (self.read32(stack), self.read32(stack + 4));
+                self.production_reallocate(pointer, size)
+            }
             0x10a7088 => {
                 let index = unsafe { TlsAlloc() };
                 if index != u32::MAX {
@@ -4578,6 +4602,31 @@ mod tests {
         assert_eq!(m.production_import(0x10a7278, INITIAL_STACK, 0).unwrap(), first);
         assert_eq!(m.production_allocations.len(), 1);
         assert!(!m.production_release(first));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn production_reallocation_preserves_data_and_failed_allocation() {
+        let mut m = Memory::new(true);
+        let stack = INITIAL_STACK;
+        let invoke = |m: &mut Memory, pointer, size| {
+            m.write32(stack, pointer);
+            m.write32(stack + 4, size);
+            m.import(0xf2209f, stack, 0)
+        };
+        let old = invoke(&mut m, 0, 128).unwrap();
+        m.bytes[old as usize..old as usize + 128].fill(0x55);
+        let grown = invoke(&mut m, old, 256).unwrap();
+        assert_ne!(grown, 0);
+        assert!(m.bytes[grown as usize..grown as usize + 128].iter().all(|&b| b == 0x55));
+        assert!(!m.production_allocations.contains_key(&old));
+        assert_eq!(invoke(&mut m, grown, 64).unwrap(), grown);
+        m.production_virtual_top = m.heap_next;
+        assert_eq!(invoke(&mut m, grown, 512).unwrap(), 0);
+        assert!(m.production_allocations.contains_key(&grown));
+        assert!(m.bytes[grown as usize..grown as usize + 128].iter().all(|&b| b == 0x55));
+        assert_eq!(invoke(&mut m, grown, 0).unwrap(), 0);
+        assert!(invoke(&mut m, grown, 32).is_err());
     }
 
     #[cfg(windows)]
