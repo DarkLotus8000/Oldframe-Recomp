@@ -21,7 +21,7 @@ thread_local! {
 fn emit_checkpoint_trace(){
     DISPATCH_TRACE.with(|trace|{
         if let Some(words)=trace.borrow_mut().as_mut().and_then(|trace|trace.checkpoint.as_mut()){
-            let line=trace_addresses(words).iter().map(|pc|format!("{pc:x}")).collect::<Vec<_>>().join(",");
+            let line=trace_text(words);
             println!("OLDFRAME_CHECKPOINT_TRACE {line}");
             words.fill(0);
         }
@@ -32,6 +32,22 @@ macro_rules! checkpoint_println{
     ($($arg:tt)*)=>{{println!($($arg)*);emit_checkpoint_trace();}};
 }
 
+fn trace_text(words:&[u64])->String{
+    use std::fmt::Write;
+    let mut text=String::new();
+    for (index,&word) in words.iter().enumerate(){
+        let mut bits=word;
+        while bits!=0{
+            let bit=bits.trailing_zeros();
+            if !text.is_empty(){text.push(',');}
+            write!(text,"{:x}",index as u32*64+bit).unwrap();
+            bits&=bits-1;
+        }
+    }
+    text
+}
+
+#[cfg(test)]
 fn trace_addresses(words:&[u64])->Vec<u32>{
     let mut result=Vec::new();
     for (index,&word) in words.iter().enumerate(){
@@ -2038,8 +2054,7 @@ pub fn run_checkpoints() -> Result<(), String> {
     if tracing{
         let words=DISPATCH_TRACE.with(|trace|trace.borrow_mut().take()).ok_or("missing dispatch observations")?;
         if result.is_ok(){
-            let addresses=trace_addresses(&words.all);
-            let line=addresses.iter().map(|pc|format!("{pc:x}")).collect::<Vec<_>>().join(",");
+            let line=trace_text(&words.all);
             println!("OLDFRAME_DISPATCH_TRACE {line}");
         }
     }
@@ -2058,15 +2073,26 @@ fn run_checkpoint_groups() -> Result<(), String> {
     let shards=setting("OLDFRAME_VERIFY_NATIVE_SHARDS",1)?;
     let shard=setting("OLDFRAME_VERIFY_NATIVE_SHARD",0)?;
     if shards==0||shard>=shards{return Err("invalid native checkpoint shard".into());}
+    let assignment=std::env::var("OLDFRAME_VERIFY_NATIVE_ASSIGNMENT").ok().filter(|v|!v.is_empty())
+        .map(|value|value.split(',').map(str::parse::<usize>).collect::<Result<Vec<_>,_>>())
+        .transpose().map_err(|_|"invalid native checkpoint assignment")?.unwrap_or_default();
+    if assignment.iter().any(|&worker|worker>=shards){return Err("native checkpoint assignment out of range".into());}
+    let timing=std::env::var_os("OLDFRAME_VERIFY_NATIVE_TIMING").is_some();
+    let mut assigned=0usize;
     let mut next=0usize;
     macro_rules! checkpoint_group{
         ($body:expr)=>{
             {
                 let index=next;
                 next+=1;
-                if index%shards==shard{
+                if assignment.get(index).copied().unwrap_or(index%shards)==shard{
+                    assigned+=1;
                     if shards>1{println!("OLDFRAME_CHECKPOINT_GROUP {index}");}
+                    let started=timing.then(std::time::Instant::now);
                     $body?;
+                    if let Some(started)=started{
+                        println!("OLDFRAME_CHECKPOINT_TIMING {index} {}",started.elapsed().as_micros());
+                    }
                 }
             }
         };
@@ -2405,7 +2431,7 @@ fn run_checkpoint_groups() -> Result<(), String> {
     checkpoint_group!(run_batch_state_checkpoint("STARTUP_WINMAIN_COMMAND_PATH_PROBE_RETURNED", "winmain-command-path-probe-returned", 0x41ae5f));
     checkpoint_group!(run_allocator_checkpoints());
     checkpoint_group!(run_locale_checkpoints());
-    if shard>=next{return Err("native checkpoint shard has no groups".into());}
+    if assigned==0{return Err("native checkpoint shard has no groups".into());}
     Ok(())
 }
 
@@ -3860,9 +3886,8 @@ fn run_constructor_four_hundred_sixteen_checkpoint() -> Result<(), String> {
     m.write32(0x1317f10, 1);
     m.write32(0x1317f18, 42);
     m.run(0x106cf50)?;
-    let state = m.bytes[0x128d970..0x128da00].iter()
-        .chain(m.bytes[0x1327000..0x1328000].iter())
-        .map(|byte| format!("{byte:02x}")).collect::<String>();
+    let mut state=checkpoint_hex(&m.bytes[0x128d970..0x128da00]);
+    state.push_str(&checkpoint_hex(&m.bytes[0x1327000..0x1328000]));
     let heap = checkpoint_hex(&m.bytes[0x80000..m.heap_next as usize]);
     let begin = m.read32(0x1359da8) ^ STARTUP_FIXTURE_POINTER_XOR;
     let end = m.read32(0x1359da4) ^ STARTUP_FIXTURE_POINTER_XOR;
@@ -4423,6 +4448,7 @@ mod tests {
             let mut trace=trace.borrow_mut();
             let trace=trace.as_mut().unwrap();
             assert_eq!(trace_addresses(&trace.all),[1,65]);
+            assert_eq!(trace_text(&trace.all),"1,41");
             assert_eq!(trace_addresses(trace.checkpoint.as_ref().unwrap()),[1,65]);
             trace.checkpoint.as_mut().unwrap().fill(0);
         });

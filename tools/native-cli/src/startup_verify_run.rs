@@ -100,20 +100,81 @@ fn extract_checkpoint_traces(output:&str)->Result<(String,CheckpointTraces)>{
     Ok((lines.join("\n")+"\n",traces))
 }
 
-fn native_output(native:&std::path::Path,root:&std::path::Path,jobs:usize)->Result<(String,BTreeSet<u64>,CheckpointTraces)>{
+// Greedy longest-first assignment balances expensive checkpoint groups without
+// sharing guest state or changing the serial order of the merged evidence.
+fn balanced_assignment(times:&[u64],jobs:usize)->Vec<usize>{
+    if times.len()<jobs||jobs==0{return Vec::new();}
+    let mut order:Vec<_>=(0..times.len()).collect();
+    order.sort_unstable_by_key(|&index|(std::cmp::Reverse(times[index]),index));
+    let mut loads=vec![0u64;jobs];
+    let mut assignment=vec![0;times.len()];
+    for index in order{
+        let worker=(0..jobs).min_by_key(|&worker|(loads[worker],worker)).unwrap();
+        assignment[index]=worker;
+        loads[worker]=loads[worker].saturating_add(times[index].max(1));
+    }
+    assignment
+}
+
+fn separate_group_timings(outputs:Vec<String>)->Result<(Vec<String>,Vec<u64>)>{
+    let mut times=BTreeMap::new();
+    let mut groups=BTreeSet::new();
+    let mut clean=Vec::with_capacity(outputs.len());
+    for output in outputs{
+        let mut text=String::with_capacity(output.len());
+        let mut active=None;
+        for line in output.lines(){
+            if let Some(index)=line.strip_prefix("OLDFRAME_CHECKPOINT_GROUP "){
+                let index=index.parse::<usize>()?;
+                if !groups.insert(index){return Err("duplicate native checkpoint group".into());}
+                active=Some(index);
+            }
+            if let Some(timing)=line.strip_prefix("OLDFRAME_CHECKPOINT_TIMING "){
+                let (index,micros)=timing.split_once(' ').ok_or("invalid checkpoint timing")?;
+                let index=index.parse::<usize>()?;
+                if active!=Some(index)||times.insert(index,micros.parse::<u64>()?).is_some(){
+                    return Err("unexpected or duplicate checkpoint timing".into());
+                }
+            }else{
+                text.push_str(line);
+                text.push('\n');
+            }
+        }
+        clean.push(text);
+    }
+    if times.keys().copied().ne(groups.iter().copied())||groups.iter().copied().ne(0..groups.len()){
+        return Err("incomplete native checkpoint timing inventory".into());
+    }
+    Ok((clean,times.into_values().collect()))
+}
+
+fn native_output(native:&std::path::Path,root:&std::path::Path,jobs:usize)->Result<(String,BTreeSet<u64>,CheckpointTraces,Vec<u64>)>{
+    let timing_path=root.join("target").join("startup-verification").join("native-group-timings.json");
+    let previous:Vec<u64>=fs::read(timing_path).ok().and_then(|bytes|serde_json::from_slice(&bytes).ok()).unwrap_or_default();
+    let assignment=balanced_assignment(&previous,jobs);
+    let assignment=assignment.iter().map(usize::to_string).collect::<Vec<_>>().join(",");
+    if jobs>1&&!assignment.is_empty(){println!("Native checkpoint scheduling: using measured group costs");}
     let outputs=std::thread::scope(|scope|->Result<Vec<String>>{
-        let handles:Vec<_>=(0..jobs).map(|shard|scope.spawn(move||->std::result::Result<String,String>{
-            let output=Command::new(native).args([".","--startup"]).current_dir(root)
-                .env("OLDFRAME_VERIFY_NATIVE_SHARDS",jobs.to_string())
-                .env("OLDFRAME_VERIFY_NATIVE_SHARD",shard.to_string())
-                .env("OLDFRAME_VERIFY_NATIVE_TRACE","1").output().map_err(|e|e.to_string())?;
-            if !output.status.success(){return Err(format!("native startup shard {shard} failed: {}\n{}",output.status,String::from_utf8_lossy(&output.stderr)));}
-            String::from_utf8(output.stdout).map_err(|e|e.to_string())
-        })).collect();
+        let handles:Vec<_>=(0..jobs).map(|shard|{
+            let assignment=&assignment;
+            scope.spawn(move||->std::result::Result<String,String>{
+                let mut command=Command::new(native);
+                command.args([".","--startup"]).current_dir(root)
+                    .env("OLDFRAME_VERIFY_NATIVE_SHARDS",jobs.to_string())
+                    .env("OLDFRAME_VERIFY_NATIVE_SHARD",shard.to_string())
+                    .env("OLDFRAME_VERIFY_NATIVE_TRACE","1")
+                    .env_remove("OLDFRAME_VERIFY_NATIVE_ASSIGNMENT").env_remove("OLDFRAME_VERIFY_NATIVE_TIMING");
+                if jobs>1{command.env("OLDFRAME_VERIFY_NATIVE_ASSIGNMENT",assignment).env("OLDFRAME_VERIFY_NATIVE_TIMING","1");}
+                let output=command.output().map_err(|e|e.to_string())?;
+                if !output.status.success(){return Err(format!("native startup shard {shard} failed: {}\n{}",output.status,String::from_utf8_lossy(&output.stderr)));}
+                String::from_utf8(output.stdout).map_err(|e|e.to_string())
+            })
+        }).collect();
         let mut outputs=Vec::with_capacity(jobs);
         for handle in handles{outputs.push(handle.join().map_err(|_|"native checkpoint worker panicked")??);}
         Ok(outputs)
     })?;
+    let (outputs,timings)=if jobs>1{separate_group_timings(outputs)?}else{(outputs,Vec::new())};
     let mut visited=BTreeSet::new();
     let mut clean=Vec::with_capacity(outputs.len());
     for output in outputs{
@@ -123,7 +184,7 @@ fn native_output(native:&std::path::Path,root:&std::path::Path,jobs:usize)->Resu
     }
     let merged=if jobs==1{clean.into_iter().next().unwrap()}else{merge_shards(&clean)?};
     let (merged,traces)=extract_checkpoint_traces(&merged)?;
-    Ok((merged,visited,traces))
+    Ok((merged,visited,traces,timings))
 }
 
 fn aggregate(rows:Vec<Row>,lines:&[String],plans:&[Option<Plan>],save_expected:bool)->Result<Aggregate>{
@@ -244,7 +305,7 @@ pub fn verify(options:Options)->Result<()>{
     let only=std::env::var("OLDFRAME_VERIFY_ONLY_CHECKPOINT").ok().filter(|v|!v.is_empty());
     let native_start=Instant::now();
     let native_jobs=if only.is_some(){1}else{options.native_jobs};
-    let (output,native_visited,native_traces)=native_output(&native,&root,native_jobs)?;
+    let (output,native_visited,native_traces,group_timings)=native_output(&native,&root,native_jobs)?;
     println!("Timing: native startup checkpoints {:.3}s ({native_jobs} worker(s))",native_start.elapsed().as_secs_f64());
     let lines=select_lines(&output,only.as_deref())?;
     if lines.is_empty(){return Err("native startup returned no checkpoints".into());}
@@ -406,6 +467,9 @@ pub fn verify(options:Options)->Result<()>{
     if let Some(key)=evidence_key.filter(|_|save_expected){
         write_reference_evidence(&evidence_path,&key,ReferenceEvidence{expected:result.expected,visited:result.visited})?;
     }
+    if !group_timings.is_empty(){
+        write_report(&directory.join("native-group-timings.json"),&json!(group_timings))?;
+    }
     crate::logging::pass(format_args!("{} original-x86 checkpoint comparisons; {} constructor comparisons; {} fixture-scope translated, {} execution-verified; production-only code not included.",
         result.messages.len(),coverage["constructor_total"],coverage["fixture_scope_translated"],coverage["execution_verified"]));
     println!("Timing: coverage validation {:.3}s; total {:.3}s",coverage_start.elapsed().as_secs_f64(),started.elapsed().as_secs_f64());
@@ -467,6 +531,27 @@ mod tests{
         write_report(&path,&damaged).unwrap();
         assert!(read_reference_evidence(&path,&key,&plans).is_none());
 
+    }
+
+    #[test]
+    fn measured_assignment_balances_heavy_groups(){
+        let times=[9,1,9,1,9,1,9,1];
+        let assignment=balanced_assignment(&times,2);
+        let mut loads=[0;2];
+        for (index,worker) in assignment.into_iter().enumerate(){loads[worker]+=times[index];}
+        assert_eq!(loads,[20,20]);
+        assert!(balanced_assignment(&times,9).is_empty());
+    }
+
+    #[test]
+    fn timing_markers_do_not_change_checkpoint_evidence(){
+        let input=vec!["OLDFRAME_CHECKPOINT_GROUP 1\nB\nOLDFRAME_CHECKPOINT_TIMING 1 4\n".into(),
+            "OLDFRAME_CHECKPOINT_GROUP 0\nA\nOLDFRAME_CHECKPOINT_TIMING 0 2\n".into()];
+        let (clean,times)=separate_group_timings(input.clone()).unwrap();
+        assert_eq!(times,[2,4]);
+        assert_eq!(merge_shards(&clean).unwrap(),"A\nB\n");
+        assert!(separate_group_timings(vec![input[0].clone()]).is_err());
+        assert!(separate_group_timings(vec![input[1].replace("TIMING 0 2","TIMING 1 2")]).is_err());
     }
 
     #[test]
