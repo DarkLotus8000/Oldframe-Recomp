@@ -71,8 +71,15 @@ fn run()->Result<(),Box<dyn std::error::Error>> {
         }
         let mut summary=report["summary"].clone();
         summary["elapsed_seconds"]=serde_json::json!(probe_started.elapsed().as_secs_f64());
-        println!("{}",serde_json::to_string_pretty(&summary)?);
-        if summary["failed_cases"].as_u64().ok_or("missing failed case count")?!=0{
+        let failed=summary["failed_cases"].as_u64().ok_or("missing failed case count")?;
+        if failed==0&&env::var("OLDFRAME_COMPACT_LOG").ok().as_deref()==Some("1"){
+            println!("{group}: {} passed, {} failed, {} forms, {} addresses ({:.3}s)",
+                summary["passed_cases"],failed,summary["instruction_forms"],summary["selected_instruction_addresses"],
+                probe_started.elapsed().as_secs_f64());
+        }else{
+            println!("{}",serde_json::to_string_pretty(&summary)?);
+        }
+        if failed!=0{
             eprintln!("{group}: differential cases failed; details: {}",output.join("report.json").display());
             failed_groups+=1;
         }

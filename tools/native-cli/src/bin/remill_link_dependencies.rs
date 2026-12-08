@@ -46,7 +46,18 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         println!("Rust/reference Remill link dependencies: MATCH");
     }
     write_report(&output, &result)?;
-    println!("{}", serde_json::to_string_pretty(&result["summary"])?);
+    if env::var("OLDFRAME_COMPACT_LOG").ok().as_deref()==Some("1"){
+        let mut summary=result["summary"].clone();
+        if let Some(categories)=summary["categories"].as_object_mut(){
+            for row in categories.values_mut(){
+                if let Some(fields)=row.as_object_mut(){fields.remove("top_missing_symbols");}
+            }
+        }
+        println!("{}",serde_json::to_string(&summary)?);
+        println!("Full link dependency report: {}",output.display());
+    }else{
+        println!("{}",serde_json::to_string_pretty(&result["summary"])?);
+    }
     println!("Elapsed: {:.3}s", started.elapsed().as_secs_f64());
     Ok(())
 }

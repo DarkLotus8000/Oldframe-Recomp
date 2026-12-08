@@ -343,8 +343,8 @@ pub fn verify(options:Options)->Result<()>{
     let coverage_start=Instant::now();
     let mut policy=Policy::builtin();
     policy.apply_environment()?;
-    let fixture=startup_generate::generate(Inputs{executable:&executable,policy:&policy,index_path:None,cache:None,expand:0,
-        output:&root.join("src"),fixture_only:true,admissions:None,compare:None,compare_stages:None})?;
+    let fixture=startup_generate::generate_from_image(Inputs{executable:&executable,policy:&policy,index_path:None,cache:None,expand:0,
+        output:&root.join("src"),fixture_only:true,admissions:None,compare:None,compare_stages:None},&image)?;
     let code:BTreeSet<u64>=serde_json::from_value(fixture["addresses"].clone())?;
     let native_scope:BTreeSet<_>=code.intersection(&native_visited).copied().collect();
     let reference_scope:BTreeSet<_>=code.intersection(&result.visited).copied().collect();

@@ -53,7 +53,17 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
         println!("Rust/reference Remill compile: MATCH");
     }
     write_report(&path,&report)?;
-    println!("{}",serde_json::to_string_pretty(&report["summary"])?);
+    if env::var("OLDFRAME_COMPACT_LOG").ok().as_deref()==Some("1"){
+        let mut summary=report["summary"].clone();
+        if let Some(fields)=summary.as_object_mut(){
+            fields.remove("top_repeated_definitions");
+            fields.remove("top_undefined_symbols");
+        }
+        println!("{}",serde_json::to_string(&summary)?);
+        println!("Full LLVM object report: {}",path.display());
+    }else{
+        println!("{}",serde_json::to_string_pretty(&report["summary"])?);
+    }
     println!("Elapsed: {:.3}s",started.elapsed().as_secs_f64());
     Ok(())
 }
