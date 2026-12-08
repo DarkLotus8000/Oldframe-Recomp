@@ -493,7 +493,9 @@ mod tests {
             "symbol":format!("_sub_{address:x}"),"referencing_objects":1,"target_kind":"function_entry",
             "availability":"not_defined_in_batch"})).collect();
         let objects = json!({"entries":[{"start":32,"end":33,"status":"compiled","object":"a.obj","defined_symbols":["_other"]}]});
-        let rows = dispatch_worklist(&dependencies,&objects,&directory).unwrap();
+        let manifest=read_json(&directory.join("manifest.json")).unwrap();
+        let rows=dispatch_worklist(&dependencies,&objects,&directory,&manifest,1).unwrap();
+        assert_eq!(rows,dispatch_worklist(&dependencies,&objects,&directory,&manifest,4).unwrap());
         assert_eq!(rows.iter().map(|r| r["status"].as_str().unwrap()).collect::<Vec<_>>(),
             vec!["native_ir_entry","remill_range_at_entry","entry_artifact_not_found"]);
         fs::remove_dir_all(directory).unwrap();
