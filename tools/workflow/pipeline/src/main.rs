@@ -38,14 +38,18 @@ fn plan(game: &Path, reuse: bool, _jobs: usize) -> Vec<Stage<Task>> {
         build.extend(args(&["--bin", &format!("oldframe-{name}")]));
     }
     let game_args = || vec![game.as_os_str().to_owned()];
-    let mut validation = task("validation", &["preflight"], "cmd.exe", args(&["/D", "/C", "tools\\verify-all.cmd"]));
-    validation.task.environment = vec![
+    let mut runtime_build=task("runtime-build",&["preflight"],"cmd.exe",args(&["/D","/C","tools\\verify-all.cmd"]));
+    runtime_build.task.environment=vec![
         ("OLDFRAME_PIPELINE_GAME_ROOT".into(), game.as_os_str().to_owned()),
         ("OLDFRAME_PIPELINE_PREBUILT".into(), "1".into()),
         ("OLDFRAME_PIPELINE_PREFLIGHT".into(), "1".into()),
         ("OLDFRAME_PIPELINE_TOOL_TESTS".into(), "1".into()),
         ("OLDFRAME_PIPELINE_REUSE".into(), if reuse { "1" } else { "0" }.into()),
     ];
+    let mut validation=task("validation",&["runtime-build"],"cmd.exe",args(&["/D","/C","tools\\verify-all.cmd"]));
+    validation.task.environment=runtime_build.task.environment.clone();
+    runtime_build.task.environment.push(("OLDFRAME_PIPELINE_PHASE".into(),"build".into()));
+    validation.task.environment.push(("OLDFRAME_PIPELINE_PHASE".into(),"checkpoints".into()));
     let mut tooling_tests=task("tooling-tests",&["preflight"],"cmd.exe",args(&["/D","/C","tools\\verify-tooling.cmd"]));
     tooling_tests.task.environment.push(("OLDFRAME_PIPELINE_PREBUILT".into(),"1".into()));
     let mut coverage = game_args();
@@ -60,6 +64,7 @@ fn plan(game: &Path, reuse: bool, _jobs: usize) -> Vec<Stage<Task>> {
     let stages=vec![
         task("build", &[], "cargo", build),
         tool("preflight", &["build"], "format", vec![]),
+        runtime_build,
         validation,
         tooling_tests,
         // Analysis reads the original executable and index, not generated runtime code.
@@ -93,7 +98,7 @@ fn configure_workers(command:&mut Command,name:&str,workers:usize){
     // The generation and metadata helpers also respect the same budget.
     command.env("OLDFRAME_WORKER_BUDGET",&value);
     match name{
-        "build"|"tooling-tests"|"validation"=>{
+        "build"|"tooling-tests"|"runtime-build"|"validation"=>{
             command.env("CARGO_BUILD_JOBS",&value).env("RUST_TEST_THREADS",&value);
             if name=="tooling-tests"{
                 // Cargo's test harness already runs independent IR regression
@@ -225,6 +230,7 @@ fn estimates(stages:&[Stage<Task>],previous:&str)->Vec<Duration>{
     stages.iter().map(|stage|times.get(stage.name).copied().unwrap_or_else(||
         Duration::from_secs(match stage.name{
             "build"|"validation"=>30,
+            "runtime-build"=>10,
             "tooling-tests"=>20,
             "audit"|"objects"=>5,
             "bridge"=>4,
@@ -381,7 +387,11 @@ mod tests{
         let semantic=stages.iter().find(|stage|stage.name=="semantic").unwrap();
         let validation=stages.iter().find(|stage|stage.name=="validation").unwrap();
         assert_eq!(semantic.dependencies,["preflight"]);
-        assert_eq!(validation.dependencies,["preflight"]);
+        assert_eq!(validation.dependencies,["runtime-build"]);
+        let runtime=stages.iter().find(|stage|stage.name=="runtime-build").unwrap();
+        assert_eq!(runtime.dependencies,["preflight"]);
+        assert!(runtime.task.environment.iter().any(|(key,value)|key=="OLDFRAME_PIPELINE_PHASE"&&value=="build"));
+        assert!(validation.task.environment.iter().any(|(key,value)|key=="OLDFRAME_PIPELINE_PHASE"&&value=="checkpoints"));
         let tests=stages.iter().find(|stage|stage.name=="tooling-tests").unwrap();
         assert_eq!(tests.dependencies,["preflight"]);
         assert!(validation.task.environment.iter().any(|(key,value)|key=="OLDFRAME_PIPELINE_TOOL_TESTS"&&value=="1"));

@@ -33,3 +33,5 @@ Use `tools\iterate-parallel.cmd "D:\Warframe 2012" --repeat 2` to measure a firs
 Tooling regression tests run concurrently through the test harness; their nested IR reference pools use one worker per test to avoid multiplying worker counts. Startup generation cache lookups stream the analysis-index digest without loading the complete index, while retaining the same content-key format.
 
 Worker allocation now favors expensive stages based on previous elapsed time multiplied by their allocated workers. Each ready admitted stage receives at least one slot; extra slots go to the largest estimated marginal time saving. This is a scheduling heuristic, not a claim of linear speedup. A single parallel stage may still use all available slots.
+
+Runtime generation, runtime tests and binary compilation form the `runtime-build` stage. Independent checkpoint comparison and the final formatting gate form the dependent `validation` stage. This permits a fresh CPU allocation at the checkpoint boundary. Standalone `verify-all.cmd` still runs the entire sequence without splitting it.

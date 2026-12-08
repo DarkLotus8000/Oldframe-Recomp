@@ -47,6 +47,9 @@ set "UNICORN_DLL=%UNICORN_PATH%"
 if not "%OLDFRAME_PIPELINE_TOOL_TESTS%"=="1" (
     call tools\verify-tooling.cmd || exit /b 1
 )
+set "RUNTIME_PROFILE=debug"
+if /i "%OLDFRAME_VERIFY_PROFILE%"=="release" set "RUNTIME_PROFILE=release"
+if "%OLDFRAME_PIPELINE_PHASE%"=="checkpoints" goto checkpoints
 
 echo === Integrated native startup generation ===
 if defined CHECK_REFERENCE if exist target\startup-policy.json set "OLDFRAME_COMPARE_STARTUP_POLICY=target\startup-policy.json"
@@ -63,16 +66,18 @@ set "OLDFRAME_COMPARE_STARTUP="
 set "OLDFRAME_COMPARE_STARTUP_STAGES="
 set "OLDFRAME_COMPARE_STARTUP_POLICY="
 
-echo === Runtime tests and independent x86 checkpoint verification ===
+echo === Runtime tests and build ===
 cargo test --offline --locked --lib -- --quiet || exit /b 1
-set "RUNTIME_PROFILE=debug"
-if /i "%OLDFRAME_VERIFY_PROFILE%"=="release" (
+if "%RUNTIME_PROFILE%"=="release" (
     cargo build --release --offline --locked --bin warframe-u51-decoder-recomp || exit /b 1
     cargo build --offline --locked --bin oldframe-game || exit /b 1
-    set "RUNTIME_PROFILE=release"
 ) else (
     cargo build --offline --locked --bin warframe-u51-decoder-recomp --bin oldframe-game || exit /b 1
 )
+if "%OLDFRAME_PIPELINE_PHASE%"=="build" exit /b 0
+
+:checkpoints
+echo === Independent x86 checkpoint verification ===
 "%NATIVE_TARGET%\release\oldframe-startup-verification.exe" --verify "%GAME_ROOT%\Warframe.exe" --native target\%RUNTIME_PROFILE%\warframe-u51-decoder-recomp.exe --summary %REUSE% || exit /b 1
 if defined CHECK_REFERENCE echo === Saved independent dirty-memory and coverage oracle ===
 if defined CHECK_REFERENCE if exist "%REFERENCE%\verification\coverage-reference.json" (

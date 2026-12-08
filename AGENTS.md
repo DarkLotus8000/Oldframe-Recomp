@@ -89,3 +89,5 @@ The parallel workflow has separate tooling-tests and runtime validation stages. 
 The parallel production stage prints a concise address/action/error worklist rather than repeating JSON field names and provenance hashes. The full machine-readable candidate inventory and provenance remain in `target/agent-worklist.json`. Standalone discovery retains its JSON output unless `--agent-text` is requested.
 
 The parallel scheduler allocates a shared logical-CPU budget to ready stages, rather than multiplying full CPU worker pools. The defaults use all detected logical processors; `--jobs` caps concurrent stages independently of `--cpu-budget`. Compare warm runs with matching budgets, not the initial rebuild or evidence-refresh run.
+
+The scheduled runtime-build stage must pass before validation starts; validation then runs independent checkpoint comparison and the final formatting gate. These are separate scheduling units, not optional verification steps.
