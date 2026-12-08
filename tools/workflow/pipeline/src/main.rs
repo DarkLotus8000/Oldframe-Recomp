@@ -57,7 +57,8 @@ fn plan(game: &Path, reuse: bool, _jobs: usize) -> Vec<Stage<Task>> {
     let mut frontier = game_args();
     frontier.push("--limit".into());
     frontier.push(env::var_os("REMILL_LIMIT").unwrap_or_else(|| "0".into()));
-    let compile = vec!["--limit".into(), env::var_os("REMILL_COMPILE_LIMIT").unwrap_or_else(|| "0".into())];
+    let mut compile = vec!["--limit".into(), env::var_os("REMILL_COMPILE_LIMIT").unwrap_or_else(|| "0".into())];
+    if reuse{compile.push("--reuse-report".into());}
     let mut ir_args=game_args();
     if reuse{ir_args.push("--reuse-generation".into());}
     let mut ir_probe = game_args();
@@ -368,8 +369,10 @@ fn run_once(stages:&[Stage<Task>],limits:&[usize],directory:&Path,jobs:usize,cap
         let log = directory.join(format!("{}.log", stage.name));
         println!("--- {}: {} ({:.3}s) ---", stage.name, row.state.label(), row.elapsed.as_secs_f64());
         if let Err(error) = replay(&log, row.state == State::Passed) { logging::warning(error); }
-        if let Some(error) = &row.error { logging::error(error); }
-        println!("Stage log: {}", logging::path_text(&log));
+        if let Some(error) = &row.error {
+            logging::error(error);
+            println!("Stage log: {}",logging::path_text(&log));
+        }
     })?;
     let total=started.elapsed();
     let passed=rows.iter().all(|row|row.state==State::Passed);
@@ -420,6 +423,7 @@ fn run_once(stages:&[Stage<Task>],limits:&[usize],directory:&Path,jobs:usize,cap
             println!("Timing change: {stage} {before:.3}s -> {after:.3}s ({delta:+.3}s)");
         }
     }
+    println!("Stage logs: {}",logging::path_text(directory));
     println!("Pipeline timings: {}",logging::path_text(directory.join("timings.tsv")));
     println!("Timing history: {}",logging::path_text(&history_path));
     if rows.iter().any(|row| row.state != State::Passed) { return Err("pipeline failed; downstream stages were blocked".into()); }
@@ -544,6 +548,10 @@ mod tests{
         assert!(!ir.task.args.iter().any(|arg|arg=="--reuse-evidence"));
         let generator=stages.iter().find(|stage|stage.name=="ir").unwrap();
         assert!(!generator.task.args.iter().any(|arg|arg=="--reuse-generation"));
+        let objects=stages.iter().find(|stage|stage.name=="objects").unwrap();
+        assert!(!objects.task.args.iter().any(|arg|arg=="--reuse-report"));
+        let focused=plan(Path::new("fixture"),true,1);
+        assert!(focused.iter().find(|stage|stage.name=="objects").unwrap().task.args.iter().any(|arg|arg=="--reuse-report"));
         let validation=stages.iter().find(|stage|stage.name=="validation").unwrap();
         assert!(validation.task.environment.iter().any(|(key,value)|key=="OLDFRAME_PIPELINE_REUSE"&&value=="0"));
     }
