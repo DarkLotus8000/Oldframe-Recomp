@@ -19,11 +19,12 @@ for %%F in ("target\ida-analysis.json" "target\winapi-bindings.json") do (
 )
 call tools\verify-all.cmd "%GAME_ROOT%" %REUSE% || exit /b 1
 if not defined REMILL_LIMIT set "REMILL_LIMIT=0"
-cargo run --quiet --release --offline --locked --manifest-path "%MANIFEST%" --target-dir "%NATIVE_TARGET%" --bin oldframe-bulk-translation -- "%GAME_ROOT%" || exit /b 1
-cargo run --quiet --release --offline --locked --manifest-path "%MANIFEST%" --target-dir "%NATIVE_TARGET%" --bin oldframe-index-coverage -- "%GAME_ROOT%" --output target\index-coverage.json || exit /b 1
-cargo run --quiet --release --offline --locked --manifest-path "%MANIFEST%" --target-dir "%NATIVE_TARGET%" --bin oldframe-remill-frontier -- "%GAME_ROOT%" --limit "%REMILL_LIMIT%" || exit /b 1
-cargo run --quiet --release --offline --locked --manifest-path "%MANIFEST%" --target-dir "%NATIVE_TARGET%" --bin oldframe-translation-ir -- "%GAME_ROOT%" || exit /b 1
+cargo build --quiet --release --offline --locked --manifest-path "%MANIFEST%" --target-dir "%NATIVE_TARGET%" --bin oldframe-bulk-translation --bin oldframe-index-coverage --bin oldframe-remill-frontier --bin oldframe-translation-ir --bin oldframe-log || exit /b 1
+"%NATIVE_TARGET%\release\oldframe-bulk-translation.exe" "%GAME_ROOT%" || exit /b 1
+"%NATIVE_TARGET%\release\oldframe-index-coverage.exe" "%GAME_ROOT%" --output target\index-coverage.json || exit /b 1
+"%NATIVE_TARGET%\release\oldframe-remill-frontier.exe" "%GAME_ROOT%" --limit "%REMILL_LIMIT%" || exit /b 1
+"%NATIVE_TARGET%\release\oldframe-translation-ir.exe" "%GAME_ROOT%" || exit /b 1
 call tools\prepare-integration.cmd "%GAME_ROOT%" --defer-worklist || exit /b 1
 call tools\verify-integration.cmd "%GAME_ROOT%" %REUSE% || exit /b 1
 call tools\probe-production.cmd --already-built || exit /b 1
-cargo run --quiet --release --offline --locked --manifest-path "%MANIFEST%" --target-dir "%NATIVE_TARGET%" --bin oldframe-log -- "focused verification and production blocker discovery" || exit /b 1
+"%NATIVE_TARGET%\release\oldframe-log.exe" "focused verification and production blocker discovery" || exit /b 1

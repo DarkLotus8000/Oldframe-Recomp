@@ -29,8 +29,9 @@ pub fn load(output:&Path,key:&str)->Option<Value>{
 }
 
 pub fn save(output:&Path,key:&str,report:&Value)->Result<()>{
-    crate::write_report(output,report)?;
-    let hash=digest(&fs::read(output)?);
+    let bytes=crate::report_bytes(report)?;
+    crate::write_report_bytes(output,&bytes)?;
+    let hash=digest(&bytes);
     crate::write_report(&receipt_path(output),&json!({"key":key,"report_sha256":hash}))
 }
 

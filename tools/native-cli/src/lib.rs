@@ -74,13 +74,21 @@ pub fn load_inputs(installation: &Path, index_path: &Path) -> Result<(Vec<u8>, c
 }
 
 pub fn write_report(path: &Path, report: &Value) -> Result<(), Box<dyn std::error::Error>> {
-    let mut rendered = serde_json::to_vec_pretty(report)?;
+    write_report_bytes(path,&report_bytes(report)?)
+}
+
+fn report_bytes(report:&Value)->Result<Vec<u8>,serde_json::Error>{
+    let mut rendered=serde_json::to_vec_pretty(report)?;
     rendered.push(b'\n');
+    Ok(rendered)
+}
+
+fn write_report_bytes(path:&Path,rendered:&[u8])->Result<(),Box<dyn std::error::Error>>{
     if let Some(parent) = path.parent().filter(|path| !path.as_os_str().is_empty()) {
         fs::create_dir_all(parent)?;
     }
     if !fs::metadata(path).is_ok_and(|metadata|metadata.len()==rendered.len() as u64)
-        || fs::read(path).ok().as_deref() != Some(rendered.as_slice()) {
+        || fs::read(path).ok().as_deref() != Some(rendered) {
         fs::write(path, rendered)?;
     }
     Ok(())
