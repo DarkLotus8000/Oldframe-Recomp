@@ -373,6 +373,9 @@ fn run_once(stages:&[Stage<Task>],limits:&[usize],directory:&Path,jobs:usize,cap
     history.flush()?;
     let work:Duration=rows.iter().map(|row|row.elapsed).sum();
     println!("Pipeline total: {:.3}s wall; {:.3}s summed stage time",total.as_secs_f64(),work.as_secs_f64());
+    let slot_seconds:f64=rows.iter().map(|row|row.elapsed.as_secs_f64()*row.workers as f64).sum();
+    let occupancy=slot_seconds/(total.as_secs_f64().max(f64::EPSILON)*capacity as f64);
+    println!("Worker-slot occupancy: {:.1}% (allocated capacity, not measured CPU utilization)",100.0*occupancy);
     let mut slowest:Vec<_>=stages.iter().zip(&rows).filter(|(_,row)|row.started.is_some()).collect();
     slowest.sort_by_key(|(_,row)|std::cmp::Reverse(row.elapsed));
     let summary:Vec<_>=slowest.iter().take(3).map(|(stage,row)|format!("{} {:.3}s",stage.name,row.elapsed.as_secs_f64())).collect();

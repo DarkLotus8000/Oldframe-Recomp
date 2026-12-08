@@ -31,8 +31,8 @@ set "OLDFRAME_COMPARE_STARTUP_STAGES="
 set "OLDFRAME_COMPARE_STARTUP_POLICY="
 set "OLDFRAME_VERIFY_ONLY_CHECKPOINT="
 
-echo === Build native validation tools ===
 if not "%OLDFRAME_PIPELINE_PREBUILT%"=="1" (
+    echo === Build native validation tools ===
     cargo build --release --offline --locked --manifest-path "%MANIFEST%" --target-dir "%NATIVE_TARGET%" --bin oldframe-format --bin oldframe-startup-verification --bin oldframe-startup-generate --bin oldframe-log || exit /b 1
 )
 if not "%OLDFRAME_PIPELINE_PREFLIGHT%"=="1" (

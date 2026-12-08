@@ -1,19 +1,48 @@
 //! Complete IR generation receipts for exact-input focused iterations.
 use serde_json::{json,Value};
 use sha2::{Digest,Sha256};
-use std::{collections::{BTreeMap,BTreeSet},fs,path::Path};
+use std::{collections::{BTreeMap,BTreeSet},fs,path::Path,sync::atomic::{AtomicUsize,Ordering}};
 
 type Result<T>=std::result::Result<T,Box<dyn std::error::Error>>;
 const SIDECARS:[&str;5]=["remill_blocks.json","cross_version_contracts.json","winapi_bindings.json",
     "blocked_blocks.json","outside_flowchart.json"];
 
-pub fn key(image:&[u8],inputs:&[&Path],seeds:&[u64],limit:Option<usize>)->Result<String>{
+// File sizes and access costs differ substantially. Pull the next item rather
+// than partitioning a sorted inventory into fixed, potentially uneven chunks.
+fn parallel_map<T:Sync,R:Send>(items:&[T],workers:usize,
+    work:impl Fn(&T)->std::result::Result<R,String>+Sync)->std::result::Result<Vec<R>,String>{
+    let workers=workers.max(1).min(items.len());
+    if workers<=1{return items.iter().map(work).collect();}
+    let cursor=AtomicUsize::new(0);
+    let mut rows=std::thread::scope(|scope|{
+        let handles:Vec<_>=(0..workers).map(|_|{
+            let (cursor,work)=(&cursor,&work);
+            scope.spawn(move||{
+                let mut rows=Vec::new();
+                loop{
+                    let index=cursor.fetch_add(1,Ordering::Relaxed);
+                    let Some(item)=items.get(index)else{break;};
+                    rows.push((index,work(item)?));
+                }
+                Ok::<_,String>(rows)
+            })
+        }).collect();
+        let mut rows=Vec::with_capacity(items.len());
+        for handle in handles{rows.extend(handle.join().map_err(|_|"IR receipt worker panicked")??);}
+        Ok::<_,String>(rows)
+    })?;
+    rows.sort_unstable_by_key(|(index,_)|*index);
+    Ok(rows.into_iter().map(|(_,value)|value).collect())
+}
+
+pub fn key(image:&[u8],inputs:&[&Path],seeds:&[u64],limit:Option<usize>,workers:usize)->Result<String>{
     // Paths matter because the manifest contains the resolved Remill artifact paths.
-    let mut keys=Vec::with_capacity(inputs.len());
-    for path in inputs{
-        let hash=if path.is_file(){Some(crate::report_cache::file_digest(path)?)}else{None};
-        keys.push((path,hash));
-    }
+    // Preserve input ordering and the existing content-key serialization.
+    let hashes=parallel_map(inputs,workers,|path|{
+        if path.is_file(){crate::report_cache::file_digest(path).map(Some).map_err(|error|error.to_string())}
+        else{Ok(None)}
+    })?;
+    let keys:Vec<_>=inputs.iter().zip(hashes).collect();
     let options=serde_json::to_vec(&(keys,seeds,limit))?;
     crate::report_cache::key_from_digests([Sha256::digest(image).into(),Sha256::digest(options).into()])
 }
@@ -53,20 +82,12 @@ fn inventory(output:&Path,manifest:&Value,workers:usize)->Result<BTreeMap<String
         else if matches!(name,"blocked_blocks.json"|"outside_flowchart.json"){return Err("missing required IR sidecar".into());}
         else{result.insert(name.to_owned(),None);}
     }
-    std::thread::scope(|scope|->Result<()>{
-        let size=files.len().div_ceil(workers.max(1));
-        let handles:Vec<_>=files.chunks(size).map(|batch|scope.spawn(move||->std::result::Result<Vec<(String,Option<String>)>,String>{
-            let mut rows=Vec::with_capacity(batch.len());
-            for (name,expected) in batch{
-                let hash=digest(&output.join(name)).map_err(|error|error.to_string())?;
-                if expected.is_some_and(|expected|expected!=hash){return Err(format!("IR artifact changed: {name}"));}
-                rows.push((name.clone(),Some(hash)));
-            }
-            Ok(rows)
-        })).collect();
-        for handle in handles{result.extend(handle.join().map_err(|_|"IR receipt worker panicked")??);}
-        Ok(())
+    let rows=parallel_map(&files,workers,|(name,expected)|{
+        let hash=digest(&output.join(name)).map_err(|error|error.to_string())?;
+        if expected.is_some_and(|expected|expected!=hash){return Err(format!("IR artifact changed: {name}"));}
+        Ok((name.clone(),Some(hash)))
     })?;
+    result.extend(rows);
     Ok(result)
 }
 
@@ -76,19 +97,12 @@ fn check_bitcode(path:&Path,workers:usize)->Result<()>{
     let directory=path.parent().unwrap_or(Path::new("."));
     let selected:Vec<_>=["blocks","outside_instructions"].into_iter().flat_map(|field|
         manifest[field].as_array().into_iter().flatten()).filter(|row|row["status"]!="failed").collect();
-    if selected.is_empty(){return Ok(());}
-    std::thread::scope(|scope|->Result<()>{
-        let handles:Vec<_>=selected.chunks(selected.len().div_ceil(workers.max(1))).map(|batch|
-            scope.spawn(move||->std::result::Result<(),String>{
-                for row in batch{
-                    let artifact=directory.join(row["bitcode"].as_str().ok_or("missing bitcode path")?);
-                    if !crate::remill_frontier::artifact_matches(&artifact,row){return Err("Remill bitcode changed".into());}
-                }
-                Ok(())
-            })).collect();
-        for handle in handles{handle.join().map_err(|_|"IR bitcode worker panicked")??;}
+    parallel_map(&selected,workers,|row|{
+        let artifact=directory.join(row["bitcode"].as_str().ok_or("missing bitcode path")?);
+        if !crate::remill_frontier::artifact_matches(&artifact,row){return Err("Remill bitcode changed".into());}
         Ok(())
-    })
+    })?;
+    Ok(())
 }
 
 pub fn load(output:&Path,key:&str,remill:&Path,workers:usize)->Option<Value>{
@@ -110,6 +124,48 @@ pub fn save(output:&Path,key:&str,workers:usize)->Result<()>{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn parallel_receipt_work_preserves_order_and_errors(){
+        let items:Vec<_>=(0..19).collect();
+        for workers in [0,1,2,12,128]{
+            let mapped=parallel_map(&items,workers,|item|Ok(item*2)).unwrap();
+            assert_eq!(mapped,items.iter().map(|item|item*2).collect::<Vec<_>>());
+            assert!(parallel_map(&items,workers,|item|if *item==10{Err("fixture".into())}else{Ok(())}).is_err());
+        }
+        assert!(parallel_map(&[] as &[u8],4,|_|Ok(())).unwrap().is_empty());
+    }
+
+    #[test]
+    fn parallel_input_keys_match_serial_keys(){
+        let output=crate::test_scratch("ir-generation-key");
+        let first=output.join("first");
+        let second=output.join("second");
+        let missing=output.join("missing");
+        fs::write(&first,b"first").unwrap();
+        fs::write(&second,b"second").unwrap();
+        let inputs=[first.as_path(),missing.as_path(),second.as_path()];
+        let serial=key(b"image",&inputs,&[1,2],Some(3),1).unwrap();
+        assert_eq!(serial,key(b"image",&inputs,&[1,2],Some(3),12).unwrap());
+        assert_ne!(serial,key(b"image",&[second.as_path(),missing.as_path(),first.as_path()],&[1,2],Some(3),12).unwrap());
+        fs::write(&missing,b"present").unwrap();
+        assert_ne!(serial,key(b"image",&inputs,&[1,2],Some(3),12).unwrap());
+    }
+
+    #[test]
+    fn bitcode_validation_detects_missing_or_changed_artifacts(){
+        let output=crate::test_scratch("ir-generation-bitcode");
+        let bitcode=output.join("one.bc");
+        fs::write(&bitcode,b"BC\xc0\xdeexample").unwrap();
+        let manifest=output.join("manifest.json");
+        crate::write_report(&manifest,&json!({"blocks":[{"status":"generated","bitcode":"one.bc",
+            "artifact_sha256":digest(&bitcode).unwrap()}],"outside_instructions":[]})).unwrap();
+        for workers in [1,2]{assert!(check_bitcode(&manifest,workers).is_ok());}
+        fs::write(&bitcode,b"BC\xc0\xdechanged").unwrap();
+        assert!(check_bitcode(&manifest,2).is_err());
+        fs::remove_file(&bitcode).unwrap();
+        assert!(check_bitcode(&manifest,2).is_err());
+    }
+
     #[test]
     fn exact_generation_requires_complete_unmodified_artifacts(){
         let output=crate::test_scratch("ir-generation-receipt");

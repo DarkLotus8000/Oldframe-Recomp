@@ -56,7 +56,7 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
     let image=fs::read(installation.join("Warframe.exe"))?;
     let reuse=reuse_generation&&compare.is_none();
     let inputs=[index.as_path(),cache.as_path(),remill.as_path(),donor.as_path(),winapi.as_path()];
-    let key=||oldframe_tools::ir_generation_cache::key(&image,&inputs,&seeds,limit);
+    let key=||oldframe_tools::ir_generation_cache::key(&image,&inputs,&seeds,limit,workers);
     let mut receipt_key=if reuse{Some(key()?)}else{None};
     let cached=receipt_key.as_deref().and_then(|key|oldframe_tools::ir_generation_cache::load(&output,key,&remill,workers));
     let mut report=if let Some(report)=cached{

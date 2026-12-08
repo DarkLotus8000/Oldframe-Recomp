@@ -99,8 +99,21 @@ fn allocate(ready:&[usize],free:usize,limits:&[usize],costs:&[Duration])->Vec<us
     slots
 }
 
+// A newly admitted long-running stage cannot relinquish its worker pool. Leave
+// room for an independent parallel branch whose prerequisites are already running.
+fn admission_budget(ready:&[usize],active:&BTreeSet<usize>,edges:&[Vec<usize>],
+    outcomes:&[Option<Outcome>],limits:&[usize],free:usize,capacity:usize,jobs:usize)->usize{
+    if ready.is_empty()||active.is_empty()||active.len()+ready.len()>=jobs{return free;}
+    let upcoming=(0..edges.len()).any(|index|outcomes[index].is_none()&&!active.contains(&index)&&
+        !ready.contains(&index)&&limits[index]>1&&edges[index].iter().any(|dep|active.contains(dep))&&
+        edges[index].iter().all(|&dep|active.contains(&dep)||
+            outcomes[dep].as_ref().is_some_and(|row|row.state==State::Passed)));
+    if upcoming{free-free.saturating_sub(ready.len()).min(capacity/3)}else{free}
+}
+
 /// Share a finite worker budget between ready stages. A lone parallel stage
 /// receives the full budget; independent lightweight stages reserve one slot.
+/// Briefly reserve capacity for an independent branch that is about to become ready.
 /// Budgets are advisory limits for external tools, not OS CPU affinities.
 pub fn run_budgeted<T:Sync>(
     stages:&[Stage<T>],jobs:usize,capacity:usize,limits:&[usize],costs:&[Duration],
@@ -127,7 +140,8 @@ pub fn run_budgeted<T:Sync>(
                     outcomes[index].is_none()&&!active.contains(&index)&&edges[index].iter().all(|&dep|
                         outcomes[dep].as_ref().is_some_and(|row:&Outcome|row.state==State::Passed)))
                     .take((jobs-active.len()).min(free)).collect();
-                let allocation=allocate(&ready,free,limits,costs);
+                let budget=admission_budget(&ready,&active,&edges,&outcomes,limits,free,capacity,jobs);
+                let allocation=allocate(&ready,budget,limits,costs);
                 for (index,workers) in ready.into_iter().zip(allocation){
                     free-=workers;
                     active.insert(index);
@@ -147,15 +161,15 @@ pub fn run_budgeted<T:Sync>(
                 }
             }
             if active.is_empty() { break; }
-            match receive.recv() {
-                Ok((index, outcome)) => {
-                    active.remove(&index);
-                    free+=outcome.workers;
-                    failed |= outcome.state == State::Failed;
-                    completed(&stages[index], &outcome);
-                    outcomes[index] = Some(outcome);
-                }
-                Err(_) => unreachable!("scheduler owns a sender"),
+            let first=receive.recv().expect("scheduler owns a sender");
+            // Reclaim all completed pools before allocating again. In particular,
+            // do not admit work when a failure is already queued for processing.
+            for (index,outcome) in std::iter::once(first).chain(receive.try_iter()){
+                active.remove(&index);
+                free+=outcome.workers;
+                failed|=outcome.state==State::Failed;
+                completed(&stages[index],&outcome);
+                outcomes[index]=Some(outcome);
             }
         }
     });
@@ -219,6 +233,20 @@ mod tests {
         assert!(slots[1]>0&&slots[2]>0);
         assert_eq!(allocate(&[0],12,&limits,&costs),[12]);
         assert_eq!(allocate(&[3],12,&limits,&costs),[1]);
+    }
+
+    #[test]
+    fn independent_upcoming_branch_preserves_worker_capacity(){
+        let active=BTreeSet::from([0]);
+        let outcomes=vec![None;3];
+        let edges=vec![vec![],vec![],vec![0]];
+        let limits=[12;3];
+        assert_eq!(admission_budget(&[1],&active,&edges,&outcomes,&limits,10,12,12),6);
+        assert_eq!(admission_budget(&[1],&active,&edges,&outcomes,&limits,10,12,2),10);
+        assert_eq!(admission_budget(&[1],&active,&edges,&outcomes,&[12,12,1],10,12,12),10);
+        assert_eq!(admission_budget(&[1],&active,&edges,&outcomes,&limits,1,12,12),1);
+        let joined=vec![vec![],vec![],vec![0,1]];
+        assert_eq!(admission_budget(&[1],&active,&joined,&outcomes,&limits,10,12,12),10);
     }
 
     #[test]
