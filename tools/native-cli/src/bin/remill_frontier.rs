@@ -4,6 +4,19 @@ use serde_json::{json,Value};
 use sha2::{Digest,Sha256};
 use std::{env,fs,path::PathBuf,time::Instant};
 
+// Deserialize only the identity on the complete frontier hit path. Its
+// selection key already fingerprints the full previously validated index/cache.
+#[derive(Deserialize)]
+struct CacheIdentity{
+    executable_sha256:String,
+    translator_sha256:String,
+}
+
+fn cache_identity_matches(bytes:&[u8],image_sha:&str,translator:&str)->bool{
+    serde_json::from_slice::<CacheIdentity>(bytes).is_ok_and(|cache|
+        cache.executable_sha256==image_sha&&cache.translator_sha256==translator)
+}
+
 fn run() -> Result<(),Box<dyn std::error::Error>> {
     let started=Instant::now();
     let mut args=env::args_os().skip(1);
@@ -37,18 +50,13 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
     let image=fs::read(installation.join("Warframe.exe"))?;
     let index_bytes=fs::read(index)?;
     let cache_bytes=fs::read(cache)?;
-    let full_index:Value=serde_json::from_slice(&index_bytes)?;
     let image_sha=format!("{:x}",Sha256::digest(&image));
     let index_sha=format!("{:x}",Sha256::digest(&index_bytes));
-    if full_index["executable_sha256"]!=image_sha {return Err("analysis index belongs to a different executable".into());}
-    let cache:Value=serde_json::from_slice(&cache_bytes)?;
+    let translator=oldframe_tools::bulk_translation::translator_digest();
     let coverage:Value=serde_json::from_slice(&fs::read(coverage)?)?;
-    if coverage["analysis_index_sha256"]!=index_sha||
-        coverage["translator_sha256"]!=cache["translator_sha256"]{
+    if coverage["executable_sha256"]!=image_sha||coverage["analysis_index_sha256"]!=index_sha||
+        coverage["translator_sha256"]!=translator{
         return Err("stale semantic coverage report; run oldframe-bulk-translation before frontier selection".into());
-    }
-    if !oldframe_tools::bulk_translation::cache_current(&full_index,&cache){
-        return Err("stale semantic cache; run oldframe-bulk-translation before frontier selection".into());
     }
     eprintln!("Remill: checking installed toolchain and semantic cache");
     let tool=remill_frontier::toolchain_digest(&remill)?;
@@ -56,10 +64,17 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
     let _writer=oldframe_tools::lock_output(&output)?;
     let manifest=manifest.unwrap_or_else(|| output.join("manifest.json"));
     let previous:Value=fs::read(&manifest).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-    let reused=!retry_failed&&remill_frontier::reusable(&previous,&key,&output,workers);
+    let reused=!retry_failed&&previous["executable_sha256"]==image_sha&&previous["selection_key"]==key&&
+        cache_identity_matches(&cache_bytes,&image_sha,&translator)&&remill_frontier::reusable(&previous,&key,&output,workers);
     if reused{eprintln!("Remill: reused complete content-checked frontier");}else{eprintln!("Remill: selecting candidate ranges");}
     let mut report=if reused {previous} else {
-        // Only construct the typed function index when candidate selection is necessary.
+        // A changed input or damaged artifact requires full semantic validation.
+        let full_index:Value=serde_json::from_slice(&index_bytes)?;
+        if full_index["executable_sha256"]!=image_sha{return Err("analysis index belongs to a different executable".into());}
+        let cache:Value=serde_json::from_slice(&cache_bytes)?;
+        if !oldframe_tools::bulk_translation::cache_current(&full_index,&cache){
+            return Err("stale semantic cache; run oldframe-bulk-translation before frontier selection".into());
+        }
         let index=Index::deserialize(&full_index)?;
         remill_frontier::report(&image,&index,&cache,&coverage,&remill,&output,&tool,&key,limit,workers,&previous,retry_failed)?
     };
@@ -106,5 +121,20 @@ fn main() {
     if let Err(error)=run() {
         eprintln!("{error}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]
+    fn frontier_cache_identity_checks_current_inputs(){
+        let bytes=serde_json::to_vec(&json!({"executable_sha256":"image","translator_sha256":"translator",
+            "functions":{"fixture":{"result":[1,2,3]}}})).unwrap();
+        assert!(cache_identity_matches(&bytes,"image","translator"));
+        assert!(!cache_identity_matches(&bytes,"other","translator"));
+        assert!(!cache_identity_matches(&bytes,"image","changed"));
+        assert!(!cache_identity_matches(b"{}","image","translator"));
+        assert!(!cache_identity_matches(&bytes[..bytes.len()-1],"image","translator"));
     }
 }

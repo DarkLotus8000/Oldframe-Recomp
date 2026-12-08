@@ -193,6 +193,19 @@ fn replay(path: &Path, compact: bool) -> std::io::Result<()> {
     Ok(())
 }
 
+// A paused console or suspended scheduler can inflate wall time far beyond
+// the sum of all stage durations. Preserve raw timings but exclude such runs
+// from adaptive estimates and the ordinary comparison baseline.
+fn interrupted_timing(total:f64,summed:f64)->bool{
+    summed>0.0&&total>2.0*summed+5.0
+}
+
+fn capacity_text(jobs:usize,capacity:usize)->String{
+    let mut text=format!("Pipeline: {capacity} workers");
+    if jobs<capacity{text.push_str(&format!(", at most {jobs} concurrent stages"));}
+    text
+}
+
 // Extract the latest passed run with the same scheduler mode. History is
 // informational: changing source and cache state can affect comparability.
 fn comparable_history(history:&str,jobs:usize,reuse:bool,capacity:usize)->std::collections::BTreeMap<&str,f64>{
@@ -208,8 +221,12 @@ fn comparable_history(history:&str,jobs:usize,reuse:bool,capacity:usize)->std::c
         if run!=Some(id){current.clear();run=Some(id);}
         let Ok(seconds)=seconds.parse::<f64>()else{continue;};
         if !seconds.is_finite()||seconds<0.0{continue;}
-        if status=="passed"{current.insert(stage,seconds);}
-        if stage=="total"&&status=="passed"{previous=std::mem::take(&mut current);}
+        if stage=="total"{
+            if status=="passed"&&!interrupted_timing(seconds,current.values().copied().sum()){
+                current.insert(stage,seconds);
+                previous=std::mem::take(&mut current);
+            }else{current.clear();}
+        }else if status=="passed"{current.insert(stage,seconds);}
     }
     previous
 }
@@ -221,6 +238,7 @@ fn recent_work(history:&str,jobs:usize,reuse:bool,capacity:usize)->std::collecti
     use std::collections::{BTreeMap,VecDeque};
     let mut runs=VecDeque::new();
     let mut current=BTreeMap::new();
+    let mut summed=0.0;
     let mut run=None;
     for line in history.lines().skip(1){
         let mut fields=line.split('\t');
@@ -229,15 +247,17 @@ fn recent_work(history:&str,jobs:usize,reuse:bool,capacity:usize)->std::collecti
             else{continue;};
         if j.parse::<usize>().ok()!=Some(jobs)||r.parse::<bool>().ok()!=Some(reuse)
             ||budget.parse::<usize>().ok()!=Some(capacity){continue;}
-        if run!=Some(id){current.clear();run=Some(id);}
+        if run!=Some(id){current.clear();summed=0.0;run=Some(id);}
         let (Ok(seconds),Ok(workers))=(seconds.parse::<f64>(),workers.parse::<usize>())else{continue;};
         if !seconds.is_finite()||!(0.0..=86400.0).contains(&seconds)||!(1..=capacity).contains(&workers){continue;}
         if stage=="total"{
-            if status=="passed"{
+            if status=="passed"&&!interrupted_timing(seconds,summed){
                 runs.push_back(std::mem::take(&mut current));
                 if runs.len()>4{runs.pop_front();}
             }else{current.clear();}
+            summed=0.0;
         }else if status=="passed"{
+            summed+=seconds;
             current.insert(stage,Duration::from_secs_f64(seconds*workers.min(256) as f64));
         }
     }
@@ -302,7 +322,7 @@ fn main_result() -> Result<(), Box<dyn std::error::Error>> {
     let stages = plan(&game, reuse, jobs);
     let limits:Vec<_>=stages.iter().map(|stage|worker_limit(stage.name,capacity)).collect();
     if show_plan {
-        println!("Pipeline capacity: {capacity} worker slots, up to {jobs} concurrent stages");
+        println!("{}",capacity_text(jobs,capacity));
         for (stage,limit) in stages.iter().zip(&limits){println!("{} (up to {limit} workers): {}",stage.name,stage.dependencies.join(", "));}
         return Ok(());
     }
@@ -316,6 +336,7 @@ fn main_result() -> Result<(), Box<dyn std::error::Error>> {
     fs::create_dir_all(directory)?;
     let lock = fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(directory.join(".writer.lock"))?;
     lock.try_lock().map_err(|error| format!("pipeline already running: {error}"))?;
+    println!("{}",capacity_text(jobs,capacity));
     let mut elapsed=Vec::with_capacity(repeat);
     for pass in 1..=repeat{
         if repeat>1{println!("=== Pipeline run {pass}/{repeat} ===");}
@@ -343,7 +364,6 @@ fn run_once(stages:&[Stage<Task>],limits:&[usize],directory:&Path,jobs:usize,cap
     }
     let run_id=SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis();
     let started = Instant::now();
-    println!("Pipeline capacity: {capacity} worker slots, up to {jobs} concurrent stages");
     let rows=run_budgeted(stages,jobs,capacity,limits,&costs,|stage,workers|execute(stage,directory,workers),|stage,row|{
         let log = directory.join(format!("{}.log", stage.name));
         println!("--- {}: {} ({:.3}s) ---", stage.name, row.state.label(), row.elapsed.as_secs_f64());
@@ -375,12 +395,16 @@ fn run_once(stages:&[Stage<Task>],limits:&[usize],directory:&Path,jobs:usize,cap
     println!("Pipeline total: {:.3}s wall; {:.3}s summed stage time",total.as_secs_f64(),work.as_secs_f64());
     let slot_seconds:f64=rows.iter().map(|row|row.elapsed.as_secs_f64()*row.workers as f64).sum();
     let occupancy=slot_seconds/(total.as_secs_f64().max(f64::EPSILON)*capacity as f64);
-    println!("Worker-slot occupancy: {:.1}% (allocated capacity, not measured CPU utilization)",100.0*occupancy);
+    if interrupted_timing(total.as_secs_f64(),work.as_secs_f64()){
+        logging::warning("Wall timing suggests a pause outside stage execution; excluded from timing estimates.");
+    }else{
+        println!("Worker-slot occupancy: {:.1}% (allocated, not CPU utilization)",100.0*occupancy);
+    }
     let mut slowest:Vec<_>=stages.iter().zip(&rows).filter(|(_,row)|row.started.is_some()).collect();
     slowest.sort_by_key(|(_,row)|std::cmp::Reverse(row.elapsed));
     let summary:Vec<_>=slowest.iter().take(3).map(|(stage,row)|format!("{} {:.3}s",stage.name,row.elapsed.as_secs_f64())).collect();
     println!("Slowest stages: {}",summary.join(", "));
-    if passed{
+    if passed&&!interrupted_timing(total.as_secs_f64(),work.as_secs_f64()){
         if let Some(&before)=baseline.get("total"){
             println!("Previous successful run (same mode; cache state may differ): {:.3}s; change {:+.3}s",
                 before,total.as_secs_f64()-before);
@@ -463,6 +487,26 @@ mod tests{
         assert_eq!(costs["tooling-tests"],Duration::from_secs(2));
         assert_eq!(costs["validation"],Duration::from_secs(60));
         assert_eq!(recent_work(history,12,false,12)["validation"],Duration::from_secs(1));
+    }
+
+    #[test]
+    fn capacity_summary_omits_redundant_stage_limit(){
+        assert_eq!(capacity_text(12,12),"Pipeline: 12 workers");
+        assert_eq!(capacity_text(24,12),"Pipeline: 12 workers");
+        assert_eq!(capacity_text(3,12),"Pipeline: 12 workers, at most 3 concurrent stages");
+    }
+
+    #[test]
+    fn interrupted_runs_do_not_replace_normal_timing_history(){
+        let history=concat!("run_id\tjobs\treuse\tstage\tstatus\twall_seconds\tstart_seconds\tworkers\tcpu_budget\n",
+            "1\t12\ttrue\tvalidation\tpassed\t10\t0\t8\t12\n",
+            "1\t12\ttrue\ttotal\tpassed\t12\t0\t12\t12\n",
+            "2\t12\ttrue\tvalidation\tpassed\t1\t0\t1\t12\n",
+            "2\t12\ttrue\ttotal\tpassed\t500\t0\t12\t12\n");
+        assert_eq!(comparable_history(history,12,true,12).get("total"),Some(&12.0));
+        assert_eq!(recent_work(history,12,true,12)["validation"],Duration::from_secs(80));
+        assert!(interrupted_timing(528.906,141.990));
+        assert!(!interrupted_timing(18.703,44.178));
     }
 
     #[test]

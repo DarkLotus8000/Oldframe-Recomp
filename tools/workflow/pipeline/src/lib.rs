@@ -1,5 +1,5 @@
 //! Bounded dependency scheduling independent of the translation toolchain.
-use std::{collections::BTreeSet, sync::mpsc, time::{Duration, Instant}};
+use std::{collections::{BTreeMap,BTreeSet}, sync::mpsc, time::{Duration, Instant}};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum State { Passed, Failed, Blocked }
@@ -101,14 +101,20 @@ fn allocate(ready:&[usize],free:usize,limits:&[usize],costs:&[Duration])->Vec<us
 
 // A newly admitted long-running stage cannot relinquish its worker pool. Leave
 // room for an independent parallel branch whose prerequisites are already running.
-fn admission_budget(ready:&[usize],active:&BTreeSet<usize>,edges:&[Vec<usize>],
+fn admission_budget(ready:&[usize],active:&BTreeMap<usize,usize>,edges:&[Vec<usize>],
     outcomes:&[Option<Outcome>],limits:&[usize],free:usize,capacity:usize,jobs:usize)->usize{
     if ready.is_empty()||active.is_empty()||active.len()+ready.len()>=jobs{return free;}
-    let upcoming=(0..edges.len()).any(|index|outcomes[index].is_none()&&!active.contains(&index)&&
-        !ready.contains(&index)&&limits[index]>1&&edges[index].iter().any(|dep|active.contains(dep))&&
-        edges[index].iter().all(|&dep|active.contains(&dep)||
-            outcomes[dep].as_ref().is_some_and(|row|row.state==State::Passed)));
-    if upcoming{free-free.saturating_sub(ready.len()).min(capacity/3)}else{free}
+    let reserve=(0..edges.len()).filter(|&index|outcomes[index].is_none()&&!active.contains_key(&index)&&
+        !ready.contains(&index)&&limits[index]>1&&edges[index].iter().any(|dep|active.contains_key(dep))&&
+        edges[index].iter().all(|&dep|active.contains_key(&dep)||
+            outcomes[dep].as_ref().is_some_and(|row|row.state==State::Passed)))
+        .map(|index|{
+            // These prerequisite pools must already be released before the next
+            // stage can start. Reserve only the shortfall, not a second pool.
+            let released:usize=edges[index].iter().filter_map(|dep|active.get(dep)).sum();
+            (capacity/3).min(limits[index]).saturating_sub(released)
+        }).max().unwrap_or(0);
+    free-free.saturating_sub(ready.len()).min(reserve)
 }
 
 /// Share a finite worker budget between ready stages. A lone parallel stage
@@ -129,7 +135,7 @@ pub fn run_budgeted<T:Sync>(
     order.sort_by_key(|&index|(std::cmp::Reverse(ranks[index]),index));
     let scheduler_start=Instant::now();
     let mut outcomes = vec![None; stages.len()];
-    let mut active = BTreeSet::new();
+    let mut active = BTreeMap::new();
     let mut free=capacity;
     let mut failed = false;
     let (send, receive) = mpsc::channel();
@@ -137,16 +143,16 @@ pub fn run_budgeted<T:Sync>(
         loop {
             if !failed {
                 let ready:Vec<_>=order.iter().copied().filter(|&index|
-                    outcomes[index].is_none()&&!active.contains(&index)&&edges[index].iter().all(|&dep|
+                    outcomes[index].is_none()&&!active.contains_key(&index)&&edges[index].iter().all(|&dep|
                         outcomes[dep].as_ref().is_some_and(|row:&Outcome|row.state==State::Passed)))
                     .take((jobs-active.len()).min(free)).collect();
                 let budget=admission_budget(&ready,&active,&edges,&outcomes,limits,free,capacity,jobs);
                 let allocation=allocate(&ready,budget,limits,costs);
                 for (index,workers) in ready.into_iter().zip(allocation){
                     free-=workers;
-                    active.insert(index);
+                    active.insert(index,workers);
                     let stage=&stages[index];
-                    println!("=== Pipeline: {} ({workers} worker slots) ===",stage.name);
+                    println!("=== Pipeline: {} ===",stage.name);
                     let (send, execute) = (send.clone(), &execute);
                     scope.spawn(move || {
                         let started = Instant::now();
@@ -237,11 +243,13 @@ mod tests {
 
     #[test]
     fn independent_upcoming_branch_preserves_worker_capacity(){
-        let active=BTreeSet::from([0]);
+        let active=BTreeMap::from([(0,2)]);
         let outcomes=vec![None;3];
         let edges=vec![vec![],vec![],vec![0]];
         let limits=[12;3];
-        assert_eq!(admission_budget(&[1],&active,&edges,&outcomes,&limits,10,12,12),6);
+        assert_eq!(admission_budget(&[1],&active,&edges,&outcomes,&limits,10,12,12),8);
+        let larger_pool=BTreeMap::from([(0,4)]);
+        assert_eq!(admission_budget(&[1],&larger_pool,&edges,&outcomes,&limits,8,12,12),8);
         assert_eq!(admission_budget(&[1],&active,&edges,&outcomes,&limits,10,12,2),10);
         assert_eq!(admission_budget(&[1],&active,&edges,&outcomes,&[12,12,1],10,12,12),10);
         assert_eq!(admission_budget(&[1],&active,&edges,&outcomes,&limits,1,12,12),1);
