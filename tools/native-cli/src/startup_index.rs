@@ -55,15 +55,36 @@ pub fn cached_metadata(image:&[u8],index:&Index,index_digest:&str,path:Option<&s
 
 /// Report the actual indexed instructions of one function, without admitting any new code.
 pub fn function_evidence(image:&[u8],index:&Index,root:u64)->Result<Value>{
+    evidence(image,index,root,false)
+}
+
+pub fn function_packet(image:&[u8],index:&Index,root:u64)->Result<Value>{
+    evidence(image,index,root,true)
+}
+
+fn evidence(image:&[u8],index:&Index,root:u64,packet:bool)->Result<Value>{
     let function=index.functions.iter().find(|f|f.start==root).ok_or_else(||format!("no indexed function at {root:#x}"))?;
     let mapped=FileMappings::new(image)?;
     let mut decoder=Decoder::with_details()?;
-    let mut instructions=Vec::new();
+    let mut instructions=Vec::with_capacity(function.instruction_count);
+    let mut unsupported=BTreeMap::<String,usize>::new();
+    let mut lowered=0usize;
     for pc in decode(&function.instruction_deltas,root)?{
         let body=mapped.address_bytes(pc);
         let mut row=json!({"address":format!("{pc:#010x}")});
         if let Some(insn)=decoder.decode_detail(body,pc)?{
             let bytes=body[..insn.size].iter().map(|b|format!("{b:02x}")).collect::<String>();
+            if packet{
+                if crate::semantic::control(&insn.mnemonic){row["translation_status"]=json!("control_requires_cfg");}
+                else if let Some(lines)=crate::semantic::translate(&insn,pc){
+                    row["translation_status"]=json!("rendered_unverified");
+                    row["rust"]=json!(lines);
+                    lowered+=1;
+                }else{
+                    row["translation_status"]=json!("unsupported");
+                    *unsupported.entry(insn.form()).or_default()+=1;
+                }
+            }
             row["bytes"]=json!(bytes);
             row["mnemonic"]=json!(insn.mnemonic);
             row["operands"]=json!(insn.operands_text);
@@ -74,42 +95,34 @@ pub fn function_evidence(image:&[u8],index:&Index,root:u64)->Result<Value>{
     }
     let indirect_sites:Vec<_>=function.indirect_sites.iter().map(|site|
         json!({"address":format!("{:#010x}",site.address),"resolved_targets":site.resolved_targets.iter().map(|pc|format!("{pc:#010x}")).collect::<Vec<_>>()})).collect();
-    Ok(json!({"start":format!("{root:#010x}"),"end":format!("{:#010x}",function.end),
+    let mut report=json!({"start":format!("{root:#010x}"),"end":format!("{:#010x}",function.end),
         "indexed_instruction_count":function.instruction_count,"direct_callees":function.direct_callees.iter().map(|pc|format!("{pc:#010x}")).collect::<Vec<_>>(),
-        "indirect_sites":indirect_sites,"instructions":instructions}))
+        "indirect_sites":indirect_sites,"instructions":instructions});
+    if packet{
+        let callers:Vec<_>=index.functions.iter().filter(|f|f.direct_callees.contains(&root))
+            .map(|f|format!("{:#010x}",f.start)).collect();
+        report["status"]=json!("function_evidence_not_execution_verified");
+        report["executable_sha256"]=json!(index.executable_sha256);
+        report["basic_blocks"]=json!(function.basic_blocks);
+        report["direct_callers"]=json!(callers);
+        report["native_lowered_instructions"]=json!(lowered);
+        report["unsupported_forms"]=json!(unsupported);
+    }
+    Ok(report)
 }
 
-pub fn function_packet(image:&[u8],index:&Index,root:u64)->Result<Value>{
-    let mut report=function_evidence(image,index,root)?;
-    let function=index.functions.iter().find(|f|f.start==root).ok_or("missing indexed function")?;
-    let mapped=FileMappings::new(image)?;
-    let mut decoder=Decoder::with_details()?;
-    let callers:Vec<_>=index.functions.iter().filter(|f|f.direct_callees.contains(&root))
-        .map(|f|format!("{:#010x}",f.start)).collect();
-    let mut unsupported=BTreeMap::<String,usize>::new();
-    let mut lowered=0usize;
-    let instructions=report["instructions"].as_array_mut().ok_or("missing instructions")?;
-    for row in instructions{
-        let pc=address(&row["address"])?;
-        if let Some(insn)=decoder.decode_detail(mapped.address_bytes(pc),pc)?{
-            if crate::semantic::control(&insn.mnemonic){row["translation_status"]=json!("control_requires_cfg");}
-            else if let Some(lines)=crate::semantic::translate(&insn,pc){
-                row["translation_status"]=json!("rendered_unverified");
-                row["rust"]=json!(lines);
-                lowered+=1;
-            }else{
-                row["translation_status"]=json!("unsupported");
-                *unsupported.entry(insn.form()).or_default()+=1;
-            }
+/// Retain disassembly and unresolved evidence while dropping repetitive generated source.
+pub fn compact_packet(report:&mut Value){
+    if let Some(callers)=report["direct_callers"].as_array_mut(){
+        let count=callers.len();
+        callers.truncate(16);
+        report["direct_caller_count"]=json!(count);
+    }
+    if let Some(rows)=report["instructions"].as_array_mut(){
+        for row in rows{
+            if let Some(fields)=row.as_object_mut(){fields.remove("rust");}
         }
     }
-    report["status"]=json!("function_evidence_not_execution_verified");
-    report["executable_sha256"]=json!(index.executable_sha256);
-    report["basic_blocks"]=json!(function.basic_blocks);
-    report["direct_callers"]=json!(callers);
-    report["native_lowered_instructions"]=json!(lowered);
-    report["unsupported_forms"]=json!(unsupported);
-    Ok(report)
 }
 
 pub(crate) fn normalized_form(text:&str)->String{
@@ -170,6 +183,13 @@ mod tests{
         assert_eq!(report["indirect_sites"][0]["resolved_targets"][0],"0x00403000");
         assert_eq!(metadata(&image,&index).unwrap()["returning_functions"],json!([0x401000]));
         assert!(function_evidence(&image,&index,0x401001).is_err());
+        let mut packet=function_packet(&image,&index,0x401000).unwrap();
+        assert_eq!(packet["native_lowered_instructions"],1);
+        assert!(packet["instructions"][0]["rust"].is_array());
+        compact_packet(&mut packet);
+        assert!(packet["instructions"][0]["rust"].is_null());
+        assert_eq!(packet["instructions"][0]["bytes"],"31c0");
+        assert_eq!(packet["direct_caller_count"],0);
     }
 
     #[test]
