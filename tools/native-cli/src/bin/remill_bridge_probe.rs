@@ -22,13 +22,13 @@ fn run()->Result<bool,Box<dyn std::error::Error>>{
     let started=Instant::now();
     let mut args=env::args_os().skip(1);
     let installation=PathBuf::from(args.next().ok_or("missing installation directory")?);
-    let mut objects=PathBuf::from("target/remill-objects/manifest.json");
-    let mut audit=PathBuf::from("target/remill-audit.json");
-    let mut bitcode=PathBuf::from("target/remill-frontier");
-    let mut ir=PathBuf::from("target/translation-ir");
-    let mut index=PathBuf::from("target/ida-analysis.json");
+    let mut objects=oldframe_tools::logging::native_path("target/remill-objects/manifest.json");
+    let mut audit=oldframe_tools::logging::native_path("target/remill-audit.json");
+    let mut bitcode=oldframe_tools::logging::native_path("target/remill-frontier");
+    let mut ir=oldframe_tools::logging::native_path("target/translation-ir");
+    let mut index=oldframe_tools::logging::native_path("target/ida-analysis.json");
     let mut root=PathBuf::from(r"C:\Tools\remill");
-    let mut output=PathBuf::from("target/remill-bridge-probe");
+    let mut output=oldframe_tools::logging::native_path("target/remill-bridge-probe");
     let mut unicorn=env::var_os("UNICORN_DLL").map(PathBuf::from);
     let (mut clang,mut reference)=(None,None);
     let(mut count,mut limit,mut leaves,mut callers)=(64,32,8,16);
@@ -75,7 +75,7 @@ fn run()->Result<bool,Box<dyn std::error::Error>>{
     if !version.status.success(){return Err("clang version check failed".into());}
     let version=String::from_utf8_lossy(&version.stdout);
     let version=version.lines().next().ok_or("empty clang version")?;
-    println!("Bridge compiler: {} ({version})",clang.display());
+    println!("Bridge compiler: {} ({version})",oldframe_tools::logging::path_text(&clang));
     let build=remill_bridge_build::build(BuildInputs{selection:&selection,remill_root:&root,output:&output,clang:&clang,llc:&llc,dis:&dis,nm:&nm})?;
     write_report(&output.join("build.json"),&build)?;
     if build_only{println!("Built {}",build["binary"]);return Ok(true);}

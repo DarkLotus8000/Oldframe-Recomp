@@ -5,10 +5,10 @@ use std::{env,fs,path::{Path,PathBuf},time::Instant};
 fn run()->Result<(),Box<dyn std::error::Error>>{
     let started=Instant::now();
     let mut args=env::args_os().skip(1);
-    let mut selection=PathBuf::from("target/remill-bridge-selection-rust.json");
-    let mut objects=PathBuf::from("target/remill-objects/manifest.json");
-    let mut audit=PathBuf::from("target/remill-audit.json");
-    let mut output=PathBuf::from("target/remill-bridge-abi-rust.json");
+    let mut selection=oldframe_tools::logging::native_path("target/remill-bridge-selection-rust.json");
+    let mut objects=oldframe_tools::logging::native_path("target/remill-objects/manifest.json");
+    let mut audit=oldframe_tools::logging::native_path("target/remill-audit.json");
+    let mut output=oldframe_tools::logging::native_path("target/remill-bridge-abi-rust.json");
     let (mut dis,mut nm,mut compare)=(None,None,None);
     while let Some(flag)=args.next(){
         let value=args.next().ok_or("missing option value")?;

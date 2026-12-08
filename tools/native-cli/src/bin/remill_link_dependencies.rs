@@ -6,10 +6,10 @@ use std::{env, fs, path::PathBuf, time::Instant};
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let started = Instant::now();
     let mut args = env::args_os().skip(1);
-    let mut objects = PathBuf::from("target/remill-objects/manifest.json");
-    let mut index_path = PathBuf::from("target/ida-analysis.json");
-    let mut bindings = PathBuf::from("target/winapi-bindings.json");
-    let mut output = PathBuf::from("target/remill-link-dependencies.json");
+    let mut objects = oldframe_tools::logging::native_path("target/remill-objects/manifest.json");
+    let mut index_path = oldframe_tools::logging::native_path("target/ida-analysis.json");
+    let mut bindings = oldframe_tools::logging::native_path("target/winapi-bindings.json");
+    let mut output = oldframe_tools::logging::native_path("target/remill-link-dependencies.json");
     let mut compare = None;
     while let Some(flag) = args.next() {
         let value = args.next().ok_or("missing option value")?;
@@ -62,7 +62,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         println!("{}",serde_json::to_string(&summary)?);
-        println!("Full link dependency report: {}",output.display());
+        println!("Full link dependency report: {}",oldframe_tools::logging::path_text(&output));
     }else{
         println!("{}",serde_json::to_string_pretty(&result["summary"])?);
     }

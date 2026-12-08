@@ -4,8 +4,8 @@ use std::{env,fs,path::PathBuf};
 
 fn run()->Result<(),Box<dyn std::error::Error>>{
     let mut args=env::args_os().skip(1);
-    let mut selection=PathBuf::from("target/remill-bridge-selection-rust.json");
-    let mut output=PathBuf::from("target/remill-bridge-sources-rust.json");
+    let mut selection=oldframe_tools::logging::native_path("target/remill-bridge-selection-rust.json");
+    let mut output=oldframe_tools::logging::native_path("target/remill-bridge-sources-rust.json");
     let mut compare=None;
     while let Some(flag)=args.next(){
         let value=args.next().ok_or("missing option value")?;

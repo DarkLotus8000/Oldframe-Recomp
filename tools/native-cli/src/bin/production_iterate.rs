@@ -40,7 +40,7 @@ fn checkpoints(executable:&Path)->Result<()>{
 fn blocker(path:&Path)->Result<(u64,String)>{
     match discovery_frontier::production_outcome(Path::new("target/debug/oldframe-game.exe"),path)?{
         discovery_frontier::ProductionOutcome::Blocked{address,kind}=>Ok((address,kind)),
-        other=>Err(format!("production outcome {other:?}; no new recognized blocker (see {})",path.display()).into()),
+        other=>Err(format!("production outcome {other:?}; no new recognized blocker (see {})",oldframe_tools::logging::path_text(&path)).into()),
     }
 }
 
@@ -82,7 +82,7 @@ fn run()->Result<()>{
     let index=admission::digest(&fs::read("target/ida-analysis.json")?);
     let ir=Path::new("target/translation-ir");
     oldframe_tools::ir_probe::checked_manifest(&image,ir,Path::new("target/ida-analysis.json"))?;
-    let directory=PathBuf::from("target/production-iteration");
+    let directory=oldframe_tools::logging::native_path("target/production-iteration");
     let _writer=oldframe_tools::lock_output(&directory)?;
     let accepted_path=directory.join("accepted.json");
     let trial_path=directory.join("trial.json");
@@ -170,7 +170,7 @@ fn run()->Result<()>{
             }
         }
     }
-    println!("Experimental iteration stopped at {pc:#x} ({kind}); accepted manifest: {}",accepted_path.display());
+    println!("Experimental iteration stopped at {pc:#x} ({kind}); accepted manifest: {}",oldframe_tools::logging::path_text(&accepted_path));
     checked(tool("oldframe-discovery-frontier").args(["target/startup-discovery.json","target/ida-analysis.json","--agent-limit","12","--blocker",&format!("{pc:#x}")]))?;
     Ok(())
 }

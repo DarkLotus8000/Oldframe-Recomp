@@ -60,7 +60,7 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
             fields.remove("top_undefined_symbols");
         }
         println!("{}",serde_json::to_string(&summary)?);
-        println!("Full LLVM object report: {}",path.display());
+        println!("Full LLVM object report: {}",oldframe_tools::logging::path_text(&path));
     }else{
         println!("{}",serde_json::to_string_pretty(&report["summary"])?);
     }

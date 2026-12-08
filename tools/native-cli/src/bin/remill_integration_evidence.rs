@@ -6,12 +6,12 @@ use std::{env,fs,path::{Path,PathBuf},time::Instant};
 fn run() -> Result<(),Box<dyn std::error::Error>> {
     let started = Instant::now();
     let mut args = env::args_os().skip(1);
-    let mut dependencies = PathBuf::from("target/remill-link-dependencies.json");
-    let mut objects = PathBuf::from("target/remill-objects/manifest.json");
-    let mut audit = PathBuf::from("target/remill-audit.json");
-    let mut bitcode = PathBuf::from("target/remill-frontier");
-    let mut ir = PathBuf::from("target/translation-ir");
-    let mut output = PathBuf::from("target/remill-integration-evidence.json");
+    let mut dependencies = oldframe_tools::logging::native_path("target/remill-link-dependencies.json");
+    let mut objects = oldframe_tools::logging::native_path("target/remill-objects/manifest.json");
+    let mut audit = oldframe_tools::logging::native_path("target/remill-audit.json");
+    let mut bitcode = oldframe_tools::logging::native_path("target/remill-frontier");
+    let mut ir = oldframe_tools::logging::native_path("target/translation-ir");
+    let mut output = oldframe_tools::logging::native_path("target/remill-integration-evidence.json");
     let mut dis = None;
     let mut remill_root = PathBuf::from(r"C:\Tools\remill");
     let mut dirs = Vec::new();
