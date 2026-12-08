@@ -40,12 +40,13 @@ if not "%OLDFRAME_PIPELINE_PREFLIGHT%"=="1" (
     "%NATIVE_TARGET%\release\oldframe-format.exe" || exit /b 1
 )
 
-echo === Rust tooling tests with actual Unicorn execution ===
 set "UNICORN_PATH="
 for /f "delims=" %%I in ('%NATIVE_TARGET%\release\oldframe-startup-verification.exe --find-unicorn') do set "UNICORN_PATH=%%I"
 if not defined UNICORN_PATH exit /b 1
 set "UNICORN_DLL=%UNICORN_PATH%"
-cargo test --release --offline --locked --manifest-path "%MANIFEST%" --target-dir "%NATIVE_TARGET%" --lib --bin oldframe-native-lower --bin oldframe-worklist -- --quiet || exit /b 1
+if not "%OLDFRAME_PIPELINE_TOOL_TESTS%"=="1" (
+    call tools\verify-tooling.cmd || exit /b 1
+)
 
 echo === Integrated native startup generation ===
 if defined CHECK_REFERENCE if exist target\startup-policy.json set "OLDFRAME_COMPARE_STARTUP_POLICY=target\startup-policy.json"
@@ -84,4 +85,8 @@ if defined CHECK_REFERENCE if exist "%REFERENCE%\verification\dirty-reference.js
 echo === Final formatting and whitespace gate ===
 "%NATIVE_TARGET%\release\oldframe-format.exe" || exit /b 1
 git diff --check || exit /b 1
-"%NATIVE_TARGET%\release\oldframe-log.exe" "full Rust validation" || exit /b 1
+if "%OLDFRAME_PIPELINE_TOOL_TESTS%"=="1" (
+    "%NATIVE_TARGET%\release\oldframe-log.exe" "runtime validation" || exit /b 1
+) else (
+    "%NATIVE_TARGET%\release\oldframe-log.exe" "full Rust validation" || exit /b 1
+)

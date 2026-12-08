@@ -43,8 +43,11 @@ fn plan(game: &Path, reuse: bool, _jobs: usize) -> Vec<Stage<Task>> {
         ("OLDFRAME_PIPELINE_GAME_ROOT".into(), game.as_os_str().to_owned()),
         ("OLDFRAME_PIPELINE_PREBUILT".into(), "1".into()),
         ("OLDFRAME_PIPELINE_PREFLIGHT".into(), "1".into()),
+        ("OLDFRAME_PIPELINE_TOOL_TESTS".into(), "1".into()),
         ("OLDFRAME_PIPELINE_REUSE".into(), if reuse { "1" } else { "0" }.into()),
     ];
+    let mut tooling_tests=task("tooling-tests",&["preflight"],"cmd.exe",args(&["/D","/C","tools\\verify-tooling.cmd"]));
+    tooling_tests.task.environment.push(("OLDFRAME_PIPELINE_PREBUILT".into(),"1".into()));
     let mut coverage = game_args();
     coverage.extend(args(&["--output", "target/index-coverage.json"]));
     let mut frontier = game_args();
@@ -58,6 +61,7 @@ fn plan(game: &Path, reuse: bool, _jobs: usize) -> Vec<Stage<Task>> {
         task("build", &[], "cargo", build),
         tool("preflight", &["build"], "format", vec![]),
         validation,
+        tooling_tests,
         // Analysis reads the original executable and index, not generated runtime code.
         // Overlap it with runtime validation; production still requires both branches.
         tool("semantic", &["preflight"], "bulk-translation", game_args()),
@@ -70,7 +74,7 @@ fn plan(game: &Path, reuse: bool, _jobs: usize) -> Vec<Stage<Task>> {
         tool("integration", &["link", "ir"], "remill-integration-evidence", vec![]),
         tool("ir-probe", &["ir"], "ir-probe", ir_probe),
         tool("bridge", &["objects", "ir"], "remill-bridge-probe", game_args()),
-        tool("production", &["validation", "coverage", "integration", "ir-probe", "bridge"], "discovery-frontier",
+        tool("production", &["validation", "tooling-tests", "coverage", "integration", "ir-probe", "bridge"], "discovery-frontier",
             args(&["target/startup-discovery.json", "target/ida-analysis.json", "--agent-limit", "12",
                 "--probe-production", "target/debug/oldframe-game.exe"])),
     ];
@@ -201,6 +205,7 @@ fn estimates(stages:&[Stage<Task>],previous:&str)->Vec<Duration>{
     stages.iter().map(|stage|times.get(stage.name).copied().unwrap_or_else(||
         Duration::from_secs(match stage.name{
             "build"|"validation"=>30,
+            "tooling-tests"=>20,
             "audit"|"objects"=>5,
             "bridge"=>4,
             _=>1,
@@ -211,7 +216,9 @@ fn main_result() -> Result<(), Box<dyn std::error::Error>> {
     let mut input = env::args_os().skip(1);
     let mut game = PathBuf::from(r"D:\Warframe 2012");
     let mut explicit_game = false;
-    let mut jobs = 2;
+    // Three independent branches can overlap on larger CPUs; keep the
+    // existing two-stage limit on smaller machines.
+    let mut jobs = if std::thread::available_parallelism().map_or(1,usize::from)>=8{3}else{2};
     let mut reuse = true;
     let mut show_plan = false;
     while let Some(arg) = input.next() {
@@ -323,11 +330,14 @@ mod tests{
     fn production_depends_on_every_verification_branch(){
         let stages=plan(Path::new("fixture"),true,2);
         let production=stages.iter().find(|stage|stage.name=="production").unwrap();
-        assert_eq!(production.dependencies,["validation","coverage","integration","ir-probe","bridge"]);
+        assert_eq!(production.dependencies,["validation","tooling-tests","coverage","integration","ir-probe","bridge"]);
         let semantic=stages.iter().find(|stage|stage.name=="semantic").unwrap();
         let validation=stages.iter().find(|stage|stage.name=="validation").unwrap();
         assert_eq!(semantic.dependencies,["preflight"]);
         assert_eq!(validation.dependencies,["preflight"]);
+        let tests=stages.iter().find(|stage|stage.name=="tooling-tests").unwrap();
+        assert_eq!(tests.dependencies,["preflight"]);
+        assert!(validation.task.environment.iter().any(|(key,value)|key=="OLDFRAME_PIPELINE_TOOL_TESTS"&&value=="1"));
         let rows=run(&stages,2,|_|Ok(()),|_,_|{}).unwrap();
         assert!(rows.iter().all(|row|row.state==State::Passed));
     }
