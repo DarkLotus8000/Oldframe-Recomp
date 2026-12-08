@@ -2,6 +2,7 @@
 use crate::{bulk_translation,coverage::{address,decode,Index},executable_gaps::Decoder,native_lower,
     pe::{self,FileMappings},remill_frontier::outside_addresses,semantic::{self,Instruction,OperandKind},
     winapi_abi::library_name,worklist,write_report};
+use serde::{Deserialize,Serialize};
 use serde_json::{json,Map,Value};
 use sha2::{Digest,Sha256};
 use std::{collections::{BTreeMap,BTreeSet},fs,path::Path,sync::atomic::{AtomicUsize,Ordering},thread,
@@ -14,7 +15,7 @@ type Tasks<'a> = BTreeMap<u64,Vec<Task<'a>>>;
 type Counts = BTreeMap<String,usize>;
 
 fn digest(data:&[u8]) -> String {format!("{:x}",Sha256::digest(data))}
-fn content(value:&Value) -> String {digest(value.to_string().as_bytes())}
+fn content(value:&impl Serialize) -> String {digest(&serde_json::to_vec(value).unwrap())}
 fn number(row:&Value,key:&str) -> u64 {row[key].as_u64().unwrap_or_default()}
 fn inc(counts:&mut Counts,key:&str,value:usize) {*counts.entry(key.to_owned()).or_default()+=value;}
 
@@ -133,21 +134,28 @@ fn emit_shard(batch:&[Task<'_>],mapped:&FileMappings<'_>,imports:&[u32],path:&Pa
         "instructions":counts[1],"unresolved":counts[2],"traps":counts[3],"native_functions":counts[4]}),changed))
 }
 
-fn remill(path:&Path,sha:&str,field:&str) -> Result<Vec<Value>> {
-    if !path.is_file() {return Ok(vec![]);}
-    let manifest=read(path)?;
-    if manifest["executable_sha256"]!=sha {return Err("Remill manifest belongs to a different executable".into());}
-    let mut rows=Vec::new();
-    for row in manifest[field].as_array().into_iter().flatten() {
-        if row["status"]=="failed" {continue;}
-        let bitcode=path.parent().unwrap_or(Path::new(".")).join(row["bitcode"].as_str().ok_or("missing bitcode path")?);
-        if !crate::remill_frontier::artifact_matches(&bitcode,row) {
-            return Err(format!("missing Remill bitcode for {:#x}",number(row,"start")).into());
-        }
-        rows.push(json!({"start":row["start"],"end":row["end"],"blockers":row["blockers"],
-            "status":"remill_generated_unverified","bitcode":library_name(&bitcode),"cache_key":row["sha256"]}));
-    }
-    Ok(rows)
+fn remill(path:&Path,manifest:&Value,field:&str,workers:usize) -> Result<Vec<Value>> {
+    let selected:Vec<_>=manifest[field].as_array().into_iter().flatten().filter(|row|row["status"]!="failed").collect();
+    if selected.is_empty(){return Ok(vec![]);}
+    let directory=path.parent().unwrap_or(Path::new("."));
+    thread::scope(|scope|->Result<Vec<Value>>{
+        let handles:Vec<_>=selected.chunks(selected.len().div_ceil(workers.max(1).min(12))).map(|batch|
+            scope.spawn(move||->WorkerResult<Vec<Value>>{
+                let mut rows=Vec::with_capacity(batch.len());
+                for row in batch{
+                    let bitcode=directory.join(row["bitcode"].as_str().ok_or("missing bitcode path")?);
+                    if !crate::remill_frontier::artifact_matches(&bitcode,row){
+                        return Err(format!("missing Remill bitcode for {:#x}",number(row,"start")));
+                    }
+                    rows.push(json!({"start":row["start"],"end":row["end"],"blockers":row["blockers"],
+                        "status":"remill_generated_unverified","bitcode":library_name(&bitcode),"cache_key":row["sha256"]}));
+                }
+                Ok(rows)
+            })).collect();
+        let mut rows=Vec::with_capacity(selected.len());
+        for handle in handles{rows.extend(handle.join().map_err(|_|"Remill IR validation worker panicked")??);}
+        Ok(rows)
+    })
 }
 
 fn contracts(path:&Path,sha:&str) -> Result<Vec<Value>> {
@@ -289,7 +297,7 @@ pub fn generate(input:Inputs<'_>) -> Result<Value> {
     if cache["executable_sha256"]!=sha || cache["translator_sha256"]!=translator {
         return Err("regenerate semantic cache with oldframe-bulk-translation".into());
     }
-    let typed:Index=serde_json::from_value(index.clone())?;
+    let typed=Index::deserialize(index)?;
     let functions:BTreeMap<_,_>=index["functions"].as_array().ok_or("missing functions")?.iter().map(|row|(number(row,"start"),row)).collect();
     let defaults:Vec<_>=functions.keys().copied().collect();
     let plan=worklist::plan(&typed,if seeds.is_empty(){&defaults}else{seeds},&BTreeSet::new(),limit);
@@ -306,8 +314,13 @@ pub fn generate(input:Inputs<'_>) -> Result<Value> {
         }
         tasks.entry(root>>16).or_default().push((function,statuses));
     }
-    let remill_blocks=remill(remill_manifest,&sha,"blocks")?;
-    let remill_instructions=remill(remill_manifest,&sha,"outside_instructions")?;
+    let remill_inventory=if remill_manifest.is_file(){
+        let manifest=read(remill_manifest)?;
+        if manifest["executable_sha256"]!=sha{return Err("Remill manifest belongs to a different executable".into());}
+        manifest
+    }else{Value::Null};
+    let remill_blocks=remill(remill_manifest,&remill_inventory,"blocks",workers)?;
+    let remill_instructions=remill(remill_manifest,&remill_inventory,"outside_instructions",workers)?;
     let contracts=contracts(donor_matches,&sha)?;
     let bindings=bindings(winapi_manifest,&sha)?;
     let (blocked,blocked_summary)=blocked_worklist(&tasks,&remill_blocks)?;
@@ -321,7 +334,7 @@ pub fn generate(input:Inputs<'_>) -> Result<Value> {
     for (shard,batch) in &tasks {
         let name=format!("shard_{shard:04x}.json");
         expected.insert(name.clone());
-        let key=content(&json!([identity,batch]));
+        let key=content(&(&identity,batch));
         let old=&previous["shard_inputs"][&name];
         if old["key"]==key && fs::read(output.join(&name)).is_ok_and(|bytes|old["sha256"]==digest(&bytes)) {
             shard_inputs.insert(name,old.clone());

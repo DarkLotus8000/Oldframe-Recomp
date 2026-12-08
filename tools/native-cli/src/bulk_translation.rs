@@ -218,9 +218,10 @@ fn summarize(index:&Value,functions:&[Value],results:&[&Value],imports:BTreeMap<
 }
 
 pub fn translator_digest() -> String {
-    content(&json!([include_str!("bulk_translation.rs"),include_str!("semantic.rs"),include_str!("fallback_lower.rs"),include_str!("executable_gaps.rs"),
+    static DIGEST:std::sync::OnceLock<String>=std::sync::OnceLock::new();
+    DIGEST.get_or_init(||content(&json!([include_str!("bulk_translation.rs"),include_str!("semantic.rs"),include_str!("fallback_lower.rs"),include_str!("executable_gaps.rs"),
         include_str!("coverage.rs"),include_str!("pe.rs"),include_str!("../../native_lower.rs"),
-        include_str!("../../fixture_imports.json"),include_str!("../Cargo.toml"),include_str!("../Cargo.lock")]))
+        include_str!("../../fixture_imports.json"),include_str!("../Cargo.toml"),include_str!("../Cargo.lock")]))).clone()
 }
 
 pub(crate) fn current_entry(row:&Value,function:&Value,hash:&str)->bool{
@@ -234,9 +235,17 @@ pub fn cache_current(index:&Value,cache:&Value)->bool{
         cache["translator_sha256"]!=translator_digest(){return false;}
     let Some(functions)=index["functions"].as_array()else{return false;};
     let Some(rows)=cache["functions"].as_object()else{return false;};
-    rows.len()==functions.len()&&functions.iter().all(|function|
-        function["start"].as_u64().and_then(|root|rows.get(&root.to_string()))
-            .is_some_and(|row|current_entry(row,function,&content(function))))
+    if rows.len()!=functions.len(){return false;}
+    if functions.is_empty(){return true;}
+    let workers=std::thread::available_parallelism().map_or(1,usize::from).min(12);
+    thread::scope(|scope|{
+        let handles:Vec<_>=functions.chunks(functions.len().div_ceil(workers)).map(|batch|scope.spawn(move||
+            batch.iter().all(|function|function["start"].as_u64().and_then(|root|rows.get(&root.to_string()))
+                .is_some_and(|row|current_entry(row,function,&content(function)))))).collect();
+        let mut valid=true;
+        for handle in handles{valid &= handle.join().unwrap_or(false);}
+        valid
+    })
 }
 
 pub fn census(image:&[u8],index:&Value,previous:&Value,workers:usize) -> Result<(Value,Value)> {

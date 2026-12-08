@@ -23,7 +23,7 @@ cargo run --quiet --release --offline --locked --manifest-path "%MANIFEST%" --ta
 cargo run --quiet --release --offline --locked --manifest-path "%MANIFEST%" --target-dir "%NATIVE_TARGET%" --bin oldframe-index-coverage -- "%GAME_ROOT%" --output target\index-coverage.json || exit /b 1
 cargo run --quiet --release --offline --locked --manifest-path "%MANIFEST%" --target-dir "%NATIVE_TARGET%" --bin oldframe-remill-frontier -- "%GAME_ROOT%" --limit "%REMILL_LIMIT%" || exit /b 1
 cargo run --quiet --release --offline --locked --manifest-path "%MANIFEST%" --target-dir "%NATIVE_TARGET%" --bin oldframe-translation-ir -- "%GAME_ROOT%" || exit /b 1
-call tools\prepare-integration.cmd "%GAME_ROOT%" || exit /b 1
+call tools\prepare-integration.cmd "%GAME_ROOT%" --defer-worklist || exit /b 1
 call tools\verify-integration.cmd "%GAME_ROOT%" %REUSE% || exit /b 1
 call tools\probe-production.cmd || exit /b 1
 cargo run --quiet --release --offline --locked --manifest-path "%MANIFEST%" --target-dir "%NATIVE_TARGET%" --bin oldframe-log -- "focused verification and production blocker discovery" || exit /b 1

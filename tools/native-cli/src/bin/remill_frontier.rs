@@ -54,7 +54,7 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
     let _writer=oldframe_tools::lock_output(&output)?;
     let manifest=manifest.unwrap_or_else(|| output.join("manifest.json"));
     let previous:Value=fs::read(&manifest).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-    let reused=!retry_failed&&remill_frontier::reusable(&previous,&key,&output);
+    let reused=!retry_failed&&remill_frontier::reusable(&previous,&key,&output,workers);
     if reused{eprintln!("Remill: reused complete content-checked frontier");}else{eprintln!("Remill: selecting candidate ranges");}
     let mut report=if reused {previous} else {
         remill_frontier::report(&image,&index,&cache,&coverage,&remill,&output,&tool,&key,limit,workers,&previous,retry_failed)?

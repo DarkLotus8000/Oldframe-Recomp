@@ -10,6 +10,11 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 
+# Keep the optimized tooling profile while reusing code generation between edits.
+[profile.release]
+incremental = true
+codegen-units = 16
+
 [[bin]]
 name = "oldframe-index-coverage"
 path = "src/main.rs"

@@ -350,17 +350,33 @@ pub fn selection_key(index:&[u8],cache:&[u8],report:&Value,image:&[u8],tool:&[u8
 }
 
 pub fn inventory_digest(report:&Value)->String{
-    hex(&Sha256::digest(serde_json::to_vec(&json!([report["selection_key"],report["eligible_block_ranges"],
-        report["selected_blocks"],report["selected_outside_instructions"],report["excluded_block_ranges"],
-        report["blocks"],report["outside_instructions"],report["excluded_ranges"]])).unwrap()))
+    hex(&Sha256::digest(serde_json::to_vec(&(&report["selection_key"],&report["eligible_block_ranges"],
+        &report["selected_blocks"],&report["selected_outside_instructions"],&report["excluded_block_ranges"],
+        &report["blocks"],&report["outside_instructions"],&report["excluded_ranges"])).unwrap()))
 }
 
-pub fn reusable(previous:&Value,key:&str,output:&Path) -> bool {
-    previous["selection_key"] == key && previous["inventory_sha256"]==inventory_digest(previous) &&
-        previous["excluded_ranges"].as_array().is_some_and(|rows|previous["excluded_block_ranges"]==rows.len()) &&
-        [("blocks","selected_blocks"),("outside_instructions","selected_outside_instructions")].iter().all(|(field,count)|
-        previous[*field].as_array().is_some_and(|rows| previous[*count]==rows.len() && rows.iter().all(|row|
-            matches!(row["status"].as_str(),Some("generated"|"reused")) && row["artifact_sha256"].is_string() && row["bitcode"].as_str().is_some_and(|p| artifact_matches(&output.join(p),row)))))
+pub fn reusable(previous:&Value,key:&str,output:&Path,workers:usize) -> bool {
+    if previous["selection_key"]!=key || previous["inventory_sha256"]!=inventory_digest(previous) ||
+        !previous["excluded_ranges"].as_array().is_some_and(|rows|previous["excluded_block_ranges"]==rows.len()){
+        return false;
+    }
+    let mut artifacts=Vec::new();
+    for (field,count) in [("blocks","selected_blocks"),("outside_instructions","selected_outside_instructions")]{
+        let Some(rows)=previous[field].as_array().filter(|rows|previous[count]==rows.len())else{return false;};
+        for row in rows{
+            if !matches!(row["status"].as_str(),Some("generated"|"reused"))||!row["artifact_sha256"].is_string(){return false;}
+            let Some(path)=row["bitcode"].as_str()else{return false;};
+            artifacts.push((path,row));
+        }
+    }
+    if artifacts.is_empty(){return true;}
+    thread::scope(|scope|{
+        let handles:Vec<_>=artifacts.chunks(artifacts.len().div_ceil(workers.max(1).min(12))).map(|batch|
+            scope.spawn(move||batch.iter().all(|(path,row)|artifact_matches(&output.join(path),row)))).collect();
+        let mut valid=true;
+        for handle in handles{valid &= handle.join().unwrap_or(false);}
+        valid
+    })
 }
 
 pub fn report(image:&[u8],index:&Index,cache:&Value,coverage:&Value,remill:&Path,output:&Path,tool:&[u8],
@@ -431,6 +447,17 @@ mod tests {
         fs::write(&path,serde_json::to_vec(&row).unwrap()).unwrap();
         assert!(read_receipt(&path,"abc").is_none());
         fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn inventory_digest_preserves_array_serialization(){
+        let report=json!({"selection_key":"key","eligible_block_ranges":2,"selected_blocks":1,
+            "selected_outside_instructions":0,"excluded_block_ranges":1,"blocks":[{"start":1}],
+            "outside_instructions":[],"excluded_ranges":[{"start":2}]});
+        let old=json!([report["selection_key"],report["eligible_block_ranges"],report["selected_blocks"],
+            report["selected_outside_instructions"],report["excluded_block_ranges"],report["blocks"],
+            report["outside_instructions"],report["excluded_ranges"]]);
+        assert_eq!(inventory_digest(&report),hex(&Sha256::digest(serde_json::to_vec(&old).unwrap())));
     }
 
     #[test]
