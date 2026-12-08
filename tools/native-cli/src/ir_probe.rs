@@ -62,7 +62,7 @@ fn hex(body:&[u8])->String {
     result
 }
 
-pub(crate) fn candidate(insn:&Instruction,address:u64,body:&[u8],lines:&[Value],group:&str)->Option<Value> {
+fn candidate_metadata(insn:&Instruction,body:&[u8],group:&str)->Option<Value> {
     let op=insn.mnemonic.as_str();
     if group=="strings"{
         let canonical=match op{
@@ -73,8 +73,7 @@ pub(crate) fn candidate(insn:&Instruction,address:u64,body:&[u8],lines:&[Value],
             _=>false,
         };
         if !canonical||insn.address_size!=4{return None;}
-        return Some(json!({"address":address,"bytes":hex(body),"mnemonic":op,"operands":insn.operands_text,
-            "lines":lines,"memory":{},"form":op,"bounded_string":true}));
+        return Some(json!({"memory":{},"form":op,"bounded_string":true}));
     }
     let simd=is_simd(group);
     let memory=has_memory(group);
@@ -101,7 +100,7 @@ pub(crate) fn candidate(insn:&Instruction,address:u64,body:&[u8],lines:&[Value],
     }
     if simd && !registers.iter().any(|name|XMM_REGISTERS.contains(name)) {return None;}
     let mut form=format!("{op} {}",forms.join(","));
-    let mut row=json!({"address":address,"bytes":hex(body),"mnemonic":op,"operands":insn.operands_text,"lines":lines});
+    let mut row=json!({});
     if memory {
         let spec=memory_operand(insn,simd)?;
         let base=spec["base"].as_str();
@@ -125,6 +124,19 @@ pub(crate) fn candidate(insn:&Instruction,address:u64,body:&[u8],lines:&[Value],
     }
     row["form"]=json!(form);
     Some(row)
+}
+
+fn complete_candidate(mut row:Value,insn:&Instruction,address:u64,body:&[u8],lines:&[Value])->Value{
+    row["address"]=json!(address);
+    row["bytes"]=json!(hex(body));
+    row["mnemonic"]=json!(insn.mnemonic);
+    row["operands"]=json!(insn.operands_text);
+    row["lines"]=json!(lines);
+    row
+}
+
+pub(crate) fn candidate(insn:&Instruction,address:u64,body:&[u8],lines:&[Value],group:&str)->Option<Value>{
+    Some(complete_candidate(candidate_metadata(insn,body,group)?,insn,address,body,lines))
 }
 
 pub const GROUPS:[&str;7]=["integer","shifts","memory","stack","sse","sse-float","strings"];
@@ -162,11 +174,15 @@ fn select_groups(image:&[u8],ir:&Path,manifest:&Value,limit:usize,per_form:usize
     for (name,metadata) in shards{
         let data=shard_bytes(ir,name,metadata)?;
         if states.values().all(|state|state.cases.len()>=limit){continue;}
-        let functions:Value=serde_json::from_slice(&data)?;
-        for function in functions.as_array().ok_or("invalid IR shard")?{
-            for block in function[2].as_array().ok_or("invalid IR function")?{
-                for instruction in block[4].as_array().ok_or("invalid IR block")?{
-                    let operation=instruction[2].as_array().ok_or("invalid IR instruction")?;
+        // The probe needs instruction rows, not function/CFG metadata.
+        use serde::de::IgnoredAny;
+        type InstructionRow=(u64,u64,Vec<Value>);
+        type BlockRow=(IgnoredAny,IgnoredAny,IgnoredAny,IgnoredAny,Vec<InstructionRow>);
+        type FunctionRow=(IgnoredAny,IgnoredAny,Vec<BlockRow>);
+        let functions:Vec<FunctionRow>=serde_json::from_slice(&data)?;
+        for (_,_,blocks) in functions{
+            for (_,_,_,_,instructions) in blocks{
+                for (address,size,operation) in instructions{
                     if operation.first().and_then(Value::as_str)!=Some("rust"){continue;}
                     let lines=&operation[1..];
                     let (mut xmm,mut x87,mut memory)=(false,false,false);
@@ -176,8 +192,6 @@ fn select_groups(image:&[u8],ir:&Path,manifest:&Value,limit:usize,per_form:usize
                     }
                     if x87||!states.iter().any(|(&group,state)|state.cases.len()<limit&&
                         (!xmm||is_simd(group))&&(!memory||has_memory(group))){continue;}
-                    let address=instruction[0].as_u64().ok_or("missing instruction address")?;
-                    let size=instruction[1].as_u64().ok_or("missing instruction size")?;
                     if size==0||size>15{continue;}
                     let Some(end)=address.checked_add(size)else{continue;};
                     let Some(body)=mapped.exact_body(address,end)else{continue;};
@@ -186,11 +200,11 @@ fn select_groups(image:&[u8],ir:&Path,manifest:&Value,limit:usize,per_form:usize
                     if insn.size as u64!=size{continue;}
                     for (&group,state) in &mut states{
                         if state.cases.len()>=limit||(xmm&&!is_simd(group))||(memory&&!has_memory(group)){continue;}
-                        let Some(row)=candidate(&insn,address,body,lines,group)else{continue;};
+                        let Some(row)=candidate_metadata(&insn,body,group)else{continue;};
                         let count=state.forms.entry(row["form"].as_str().ok_or("missing form")?.to_owned()).or_default();
                         if *count>=per_form{continue;}
                         *count+=1;
-                        state.cases.push(row);
+                        state.cases.push(complete_candidate(row,&insn,address,body,lines));
                     }
                 }
             }
@@ -205,13 +219,31 @@ pub fn select_cases(image:&[u8],ir:&Path,limit:usize,per_form:usize,group:&str)-
     select_groups(image,ir,&manifest,limit,per_form,&[group])?.remove(group).ok_or("missing probe selection".into())
 }
 
+// Selection depends on ordered shard contents, not on generator bookkeeping keys.
+fn selection_inventory(shards:&serde_json::Map<String,Value>)->Vec<(&str,&Value)>{
+    shards.iter().map(|(name,row)|(name.as_str(),&row["sha256"])).collect()
+}
+
+fn validate_shards(ir:&Path,shards:&serde_json::Map<String,Value>)->Result<()>{
+    let rows:Vec<_>=shards.iter().collect();
+    if rows.is_empty(){return Ok(());}
+    let workers=std::thread::available_parallelism().map_or(1,usize::from).min(4);
+    std::thread::scope(|scope|->Result<()>{
+        let handles:Vec<_>=rows.chunks(rows.len().div_ceil(workers)).map(|batch|scope.spawn(move||->std::result::Result<(),String>{
+            for (name,metadata) in batch{shard_bytes(ir,name,metadata).map_err(|e|e.to_string())?;}
+            Ok(())
+        })).collect();
+        for handle in handles{handle.join().map_err(|_|"IR shard validation worker panicked")??;}
+        Ok(())
+    })
+}
+
 pub fn cached_groups(image:&[u8],ir:&Path,index:&Path,limit:usize,per_form:usize,groups:&[&str],cache:&Path,reuse:bool)->Result<(BTreeMap<String,Vec<Value>>,bool)>{
     if groups.is_empty()||groups.iter().any(|group|!valid_group(group))||limit==0||per_form==0{return Err("invalid probe selection options".into());}
     let manifest=checked_manifest(image,ir,index)?;
     let shards=manifest["shard_inputs"].as_object().ok_or("missing IR shard inventory")?;
     let key=format!("{:x}",Sha256::digest(serde_json::to_vec(&json!([
-        manifest["executable_sha256"],manifest["analysis_index_sha256"],manifest["translator_sha256"],
-        manifest["ir_generator_sha256"],shards,limit,per_form,groups,
+        manifest["executable_sha256"],manifest["analysis_index_sha256"],selection_inventory(shards),limit,per_form,groups,
         format!("{:x}",Sha256::digest(include_bytes!("ir_probe.rs"))),
         format!("{:x}",Sha256::digest(include_bytes!("../Cargo.lock")))
     ]))?));
@@ -221,7 +253,7 @@ pub fn cached_groups(image:&[u8],ir:&Path,index:&Path,limit:usize,per_form:usize
                 if previous["key"]==key && previous["cases_sha256"]==format!("{:x}",Sha256::digest(serde_json::to_vec(&previous["cases"])?)){
                     if let Ok(cases)=serde_json::from_value::<BTreeMap<String,Vec<Value>>>(previous["cases"].clone()){
                         if cases.len()==groups.len()&&groups.iter().all(|group|cases.get(*group).is_some_and(|rows|!rows.is_empty()&&rows.len()<=limit)){
-                            for (name,metadata) in shards{shard_bytes(ir,name,metadata)?;}
+                            validate_shards(ir,shards)?;
                             return Ok((cases,true));
                         }
                     }
@@ -241,6 +273,15 @@ mod tests {
         let mut decoder=Decoder::with_details().unwrap();
         let instruction=decoder.decode_detail(body,0x401000).unwrap()?;
         candidate(&instruction,0x401000,body,&[],group)
+    }
+
+    #[test]
+    fn selection_inventory_tracks_shard_contents_not_regeneration_keys(){
+        let a=json!({"shard_0040.json":{"key":"before","sha256":"same"}});
+        let b=json!({"shard_0040.json":{"key":"after","sha256":"same"}});
+        let c=json!({"shard_0040.json":{"key":"after","sha256":"different"}});
+        assert_eq!(selection_inventory(a.as_object().unwrap()),selection_inventory(b.as_object().unwrap()));
+        assert_ne!(selection_inventory(a.as_object().unwrap()),selection_inventory(c.as_object().unwrap()));
     }
 
     #[test]

@@ -82,19 +82,28 @@ pub struct Options<'a> {
     pub unicorn:&'a Path,
 }
 
-fn evidence_key(options:&Options<'_>)->Result<String>{
-    let compiler=Command::new("rustc").args(["--version","--verbose"]).output()?;
-    if !compiler.status.success(){return Err("rustc version check failed".into());}
-    let mut hash=Sha256::new();
-    for input in [options.image,fs::read(options.unicorn)?.as_slice(),compiler.stdout.as_slice(),
-        include_bytes!("probe_run.rs"),include_bytes!("probe_vectors.rs"),include_bytes!("unicorn_probe.rs"),include_bytes!("ir_probe.rs"),
-        include_bytes!("../Cargo.lock")]{
-        hash.update(Sha256::digest(input));
+// Hash common probe inputs once for all requested groups.
+pub struct EvidenceIdentity(Sha256);
+
+impl EvidenceIdentity{
+    pub fn new(image:&[u8],unicorn:&Path)->Result<Self>{
+        let compiler=Command::new("rustc").args(["--version","--verbose"]).output()?;
+        if !compiler.status.success(){return Err("rustc version check failed".into());}
+        let mut hash=Sha256::new();
+        for input in [image,fs::read(unicorn)?.as_slice(),compiler.stdout.as_slice(),
+            include_bytes!("probe_run.rs"),include_bytes!("probe_vectors.rs"),include_bytes!("unicorn_probe.rs"),include_bytes!("ir_probe.rs"),
+            include_bytes!("../Cargo.lock")]{
+            hash.update(Sha256::digest(input));
+        }
+        Ok(Self(hash))
     }
-    // The selected case itself includes original bytes, operands, address and the actual emitted Rust.
-    // Unrelated translator edits need not invalidate an identical case.
-    hash.update(Sha256::digest(serde_json::to_vec(&(options.group,options.count,options.seed))?));
-    Ok(format!("{:x}",hash.finalize()))
+
+    fn key(&self,options:&Options<'_>)->Result<String>{
+        // The case key separately includes original bytes, operands, address and emitted Rust.
+        let mut hash=self.0.clone();
+        hash.update(Sha256::digest(serde_json::to_vec(&(options.group,options.count,options.seed))?));
+        Ok(format!("{:x}",hash.finalize()))
+    }
 }
 
 fn case_key(case:&Value)->Result<String>{Ok(format!("{:x}",Sha256::digest(serde_json::to_vec(case)?)))}
@@ -125,9 +134,9 @@ fn summarize_cases(report:&mut Value,cases:&[Value],count:usize)->Result<()>{
     Ok(())
 }
 
-pub fn run_with_evidence(options:Options<'_>,reuse:bool)->Result<(Value,bool)>{
+pub fn run_with_evidence(options:Options<'_>,reuse:bool,identity:&EvidenceIdentity)->Result<(Value,bool)>{
     if options.count==0||options.cases.is_empty(){return Err("invalid probe inputs".into());}
-    let key=evidence_key(&options)?;
+    let key=identity.key(&options)?;
     let keys=options.cases.iter().map(case_key).collect::<Result<Vec<_>>>()?;
     let report_path=options.output.join("report.json");
     let stamp_path=options.output.join("evidence.json");

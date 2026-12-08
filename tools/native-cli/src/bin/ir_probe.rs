@@ -51,6 +51,7 @@ fn run()->Result<(),Box<dyn std::error::Error>> {
     let selection=ir.join(format!("probe-selection-{group}-{limit}-{per_form}.json"));
     let (mut cases,hit)=ir_probe::cached_groups(&image,&ir,&index,limit,per_form,&groups,&selection,reuse)?;
     println!("IR case selection: {} ({:.3}s)",if hit{"reused verified shard inventory"}else{"scanned current IR shards"},started.elapsed().as_secs_f64());
+    let identity=probe_run::EvidenceIdentity::new(&image,&unicorn)?;
     let mut failed_groups=0;
     for group in groups{
         println!("=== Independent IR probe: {group} ===");
@@ -62,7 +63,7 @@ fn run()->Result<(),Box<dyn std::error::Error>> {
                 return Err("use a separate probe output for parity verification".into());
             }
         }
-        let (report,reused)=probe_run::run_with_evidence(Options{image:&image,cases:&cases,group,count,seed,output:&output,unicorn:&unicorn},reuse)?;
+        let (report,reused)=probe_run::run_with_evidence(Options{image:&image,cases:&cases,group,count,seed,output:&output,unicorn:&unicorn},reuse,&identity)?;
         println!("IR differential evidence: {}",if reused{"reused exact prior successful evidence"}else{"fresh execution"});
         if let Some(reference)=&compare{
             compare_report(reference,&report)?;
