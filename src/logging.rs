@@ -16,12 +16,12 @@ fn color_enabled() -> bool {
         let mut mode = 0;
         unsafe {
             let handle = GetStdHandle(-12i32 as u32);
-            GetConsoleMode(handle, &mut mode) != 0
-                && (mode & 4 != 0 || SetConsoleMode(handle, mode | 4) != 0)
+            return GetConsoleMode(handle, &mut mode) != 0
+                && (mode & 4 != 0 || SetConsoleMode(handle, mode | 4) != 0);
         }
     }
     #[cfg(not(windows))]
-    true
+    { true }
 }
 
 fn prefix(label: &str, color: &str, enabled: bool) -> String {
