@@ -177,7 +177,7 @@ pub fn audit(image: &[u8], manifest: &Value, directory: &Path, opt: Option<&Path
     let tool = unhex(manifest["remill_sha256"].as_str().ok_or("missing Remill digest")?)?;
     let verifier = if let Some(opt) = opt {
         let tool = fs::read(opt).map_err(|e| e.to_string())?;
-        let source = digest(include_bytes!("remill_audit.rs"));
+        let source = crate::llvm_cache_identity::audit_source();
         key(&digest(&tool),&source)
     } else { String::new() };
     let mapped = FileMappings::new(image)?;

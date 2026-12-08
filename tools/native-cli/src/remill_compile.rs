@@ -201,8 +201,8 @@ fn evidence_key(row: &Value) -> String { json!([row["start"],row["end"],row["bit
 pub fn compile(manifest: &Value, audit: &Value, directory: &Path, output: &Path, llc: &Path, nm: &Path,
                mut objects: Map<String,Value>, limit: usize, workers: usize) -> Result<Value> {
     if manifest["executable_sha256"] != audit["executable_sha256"] { return Err("manifest and audit belong to different executables".into()); }
-    let tool_key = key(json!([file_digest(llc)?,file_digest(nm)?,digest(include_bytes!("remill_compile.rs")),
-        digest(include_bytes!("remill_audit.rs"))]));
+    let tool_key = key(json!([file_digest(llc)?,file_digest(nm)?,crate::llvm_cache_identity::compile_source(),
+        crate::llvm_cache_identity::audit_source()]));
     let evidence: BTreeMap<_,_> = audit["entries"].as_array().ok_or("missing audit entries")?.iter()
         .map(|r| (evidence_key(r),r)).collect();
     let entries = select_entries(manifest)?;
