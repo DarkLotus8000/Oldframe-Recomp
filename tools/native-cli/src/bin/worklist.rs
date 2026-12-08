@@ -14,8 +14,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let started = Instant::now();
     let mut args = env::args_os().skip(1);
     let installation = PathBuf::from(args.next().ok_or("usage: oldframe-worklist INSTALLATION --seed ADDRESS [--exclude ADDRESS] [--limit N] [--analysis-index PATH] [--output PATH] [--compare PATH]")?);
-    let mut index_path = PathBuf::from("target/ida-analysis.json");
-    let mut output = PathBuf::from("target/worklist-rust.json");
+    let mut index_path = oldframe_tools::logging::native_path("target/ida-analysis.json");
+    let mut output = oldframe_tools::logging::native_path("target/worklist-rust.json");
     let mut cache = None;
     let mut seeds = Vec::new();
     let mut excluded = BTreeSet::new();

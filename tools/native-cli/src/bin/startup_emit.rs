@@ -5,7 +5,7 @@ fn run()->Result<(),Box<dyn std::error::Error>>{
     let mut args=env::args_os().skip(1);
     let executable=PathBuf::from(args.next().ok_or("missing executable")?);
     let config=PathBuf::from(args.next().ok_or("missing emission configuration")?);
-    let mut output=PathBuf::from("target/startup-emission-rust");
+    let mut output=oldframe_tools::logging::native_path("target/startup-emission-rust");
     let mut compare=None;
     let mut discovery=None;
     while let Some(flag)=args.next(){
@@ -32,7 +32,7 @@ fn run()->Result<(),Box<dyn std::error::Error>>{
                 let destination=fs::canonicalize(&output)?;
                 if !destination.starts_with(&reference)&&!reference.starts_with(&destination){
                     startup_emit::write_files(&destination,&files)?;
-                    eprintln!("Mismatching Rust output saved to {}",output.display());
+                    eprintln!("Mismatching Rust output saved to {}",oldframe_tools::logging::path_text(&output));
                 }
             }
             return Err(error.into());

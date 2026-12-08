@@ -4,8 +4,8 @@ use std::{env,fs,path::PathBuf};
 fn run()->Result<(),Box<dyn std::error::Error>>{
     let mut args=env::args_os().skip(1);
     let installation=PathBuf::from(args.next().ok_or("usage: oldframe-startup-index INSTALLATION [--analysis-index PATH] [--output PATH] [--function ADDRESS]")?);
-    let mut index=PathBuf::from("target/ida-analysis.json");
-    let mut output=PathBuf::from("target/startup-index.json");
+    let mut index=oldframe_tools::logging::native_path("target/ida-analysis.json");
+    let mut output=oldframe_tools::logging::native_path("target/startup-index.json");
     let mut failures=None;
     let mut functions=Vec::new();
     let mut packet=false;
@@ -43,7 +43,7 @@ fn run()->Result<(),Box<dyn std::error::Error>>{
         }
         let report=if reports.len()==1{reports.pop().unwrap()}else{serde_json::Value::Array(reports)};
         write_report(&output,&report)?;
-        println!("Function evidence: {}",output.display());
+        println!("Function evidence: {}",oldframe_tools::logging::path_text(&output));
         return Ok(());
     }
     let report=if let Some(path)=failures{

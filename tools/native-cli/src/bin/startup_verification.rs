@@ -7,7 +7,7 @@ fn run()->Result<(),Box<dyn std::error::Error>>{
     let first=args.next().ok_or("missing verification reference directory or --coverage")?;
     if first=="--verify"{
         let executable=PathBuf::from(args.next().ok_or("missing original executable")?);
-        let mut native=PathBuf::from("target/release/warframe-u51-decoder-recomp.exe");
+        let mut native=oldframe_tools::logging::native_path("target/release/warframe-u51-decoder-recomp.exe");
         let mut unicorn=None;
         let mut jobs=std::env::var("OLDFRAME_VERIFY_JOBS").map_or_else(
             |_|Ok::<usize,std::num::ParseIntError>(std::thread::available_parallelism().map_or(1,usize::from).min(12)),|s|s.parse())?;
@@ -32,7 +32,7 @@ fn run()->Result<(),Box<dyn std::error::Error>>{
     }
     if first=="--find-unicorn"{
         if args.next().is_some(){return Err("unexpected argument".into());}
-        println!("{}",oldframe_tools::unicorn_location::resolve(None)?.display());
+        println!("{}",oldframe_tools::logging::path_text(oldframe_tools::unicorn_location::resolve(None)?));
         return Ok(());
     }
     if first=="--compare-current"{

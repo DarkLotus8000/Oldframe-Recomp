@@ -5,9 +5,9 @@ use std::{env,fs,path::PathBuf,time::Instant};
 fn run() -> Result<(),Box<dyn std::error::Error>> {
     let started = Instant::now();
     let mut args = env::args_os().skip(1);
-    let mut abi = PathBuf::from("target/winapi-abi.json");
-    let mut metadata = PathBuf::from("target/win32metadata/win32-api.json");
-    let mut output = PathBuf::from("target/winapi-bindings.json");
+    let mut abi = oldframe_tools::logging::native_path("target/winapi-abi.json");
+    let mut metadata = oldframe_tools::logging::native_path("target/win32metadata/win32-api.json");
+    let mut output = oldframe_tools::logging::native_path("target/winapi-bindings.json");
     let mut installation = None;
     let mut compare = None;
     while let Some(flag) = args.next() {

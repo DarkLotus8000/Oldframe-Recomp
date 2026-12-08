@@ -5,8 +5,8 @@ use std::{env, fs, path::PathBuf, time::Instant};
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let started = Instant::now();
     let mut args = env::args_os().skip(1);
-    let mut input = PathBuf::from("target/bulk-translation-report.json");
-    let mut output = PathBuf::from("target/winapi-abi.json");
+    let mut input = oldframe_tools::logging::native_path("target/bulk-translation-report.json");
+    let mut output = oldframe_tools::logging::native_path("target/winapi-abi.json");
     let mut dirs = Vec::new();
     let mut extra = Vec::new();
     let mut compare = None;

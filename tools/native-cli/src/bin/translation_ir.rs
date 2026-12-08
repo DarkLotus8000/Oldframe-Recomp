@@ -11,12 +11,12 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
     let started=Instant::now();
     let mut args=env::args_os().skip(1);
     let installation=PathBuf::from(args.next().ok_or("missing installation directory")?);
-    let mut index=PathBuf::from("target/ida-analysis.json");
-    let mut cache=PathBuf::from("target/bulk-translation-cache.json");
+    let mut index=oldframe_tools::logging::native_path("target/ida-analysis.json");
+    let mut cache=oldframe_tools::logging::native_path("target/bulk-translation-cache.json");
     let mut output=None;
-    let mut remill=PathBuf::from("target/remill-frontier/manifest.json");
-    let mut donor=PathBuf::from("target/cross-version-matches.json");
-    let mut winapi=PathBuf::from("target/winapi-bindings.json");
+    let mut remill=oldframe_tools::logging::native_path("target/remill-frontier/manifest.json");
+    let mut donor=oldframe_tools::logging::native_path("target/cross-version-matches.json");
+    let mut winapi=oldframe_tools::logging::native_path("target/winapi-bindings.json");
     let mut seeds=Vec::new();
     let mut limit=None;
     let mut workers=std::thread::available_parallelism().map_or(1,usize::from).min(12);

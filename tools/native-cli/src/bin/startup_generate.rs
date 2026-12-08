@@ -6,7 +6,7 @@ fn run()->Result<(),Box<dyn std::error::Error>>{
     let executable=PathBuf::from(args.next().ok_or("missing executable")?);
     let mut policy=Policy::builtin();
     let mut output=PathBuf::from("src");
-    let mut report=PathBuf::from("target/startup-discovery.json");
+    let mut report=oldframe_tools::logging::native_path("target/startup-discovery.json");
     let(mut index,mut cache,mut compare,mut compare_stages)=(None,None,None,None);
     let(mut expand,mut fixture_only)=(0,false);
     let mut compare_cache=None;
