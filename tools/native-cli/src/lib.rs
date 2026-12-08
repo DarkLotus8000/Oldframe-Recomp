@@ -1,3 +1,5 @@
+#[path = "../../../src/logging.rs"]
+pub mod logging;
 pub mod bulk_translation;
 pub mod cache_lift;
 pub mod coverage;

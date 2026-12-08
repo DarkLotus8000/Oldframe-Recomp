@@ -153,9 +153,7 @@ fn main() -> ExitCode {
             .map_err(Into::into),
         #[cfg(not(windows))]
         Some("--window") => {
-            eprintln!(
-                "[Error] --window requires Windows. Use --asset-info to check the texture here."
-            );
+            warframe_u51_decoder_recomp::logging::error("--window requires Windows. Use --asset-info to check the texture here.");
             return ExitCode::FAILURE;
         }
         _ => return usage(),
@@ -163,7 +161,7 @@ fn main() -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("[Error] {error}");
+            warframe_u51_decoder_recomp::logging::error(error);
             ExitCode::FAILURE
         }
     }

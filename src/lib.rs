@@ -3,6 +3,7 @@
 pub mod archive;
 pub mod guest;
 mod dirty_pages;
+pub mod logging;
 pub mod runtime;
 pub mod startup;
 mod lifted;

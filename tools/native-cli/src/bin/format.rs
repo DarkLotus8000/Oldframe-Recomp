@@ -38,7 +38,7 @@ fn repository_paths(root: &Path) -> Result<BTreeSet<PathBuf>, Box<dyn std::error
     Ok(paths)
 }
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+fn run() -> Result<(), Box<dyn std::error::Error>> {
     let arguments: Vec<_> = env::args().skip(1).collect();
     if let Some(argument) = arguments.iter().find(|argument| argument.as_str() != "--fix") {
         return Err(format!("unknown argument {argument}").into());
@@ -66,4 +66,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("formatted {} files", failures.len());
     }
     Ok(())
+}
+
+fn main() {
+    if let Err(error) = run() {
+        oldframe_tools::logging::error(error);
+        std::process::exit(1);
+    }
 }

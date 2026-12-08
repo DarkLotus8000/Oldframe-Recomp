@@ -177,7 +177,7 @@ pub fn probe_production(binary:&std::path::Path,log:&std::path::Path)->std::resu
 
 pub fn production_blocker(log:&str)->Option<(u64,&str)>{
     for line in log.lines().rev(){
-        let Some(error)=line.strip_prefix("[Error] ")else{continue;};
+        let Some(error)=line.strip_prefix("ERROR: ").or_else(||line.strip_prefix("[Error] "))else{continue;};
         for (prefix,kind) in [("unresolved startup address ","untranslated_address"),("unimplemented production import slot ","host_import"),
             ("unresolved indirect call at ","indirect_call"),("unresolved indirect jump at ","indirect_jump")]{
             if let Some(rest)=error.strip_prefix(prefix){
@@ -207,7 +207,7 @@ mod tests {
 
     #[test]
     fn distinguishes_process_exit_from_recognized_blocker(){
-        let log="[Error] unresolved startup address 0x401000";
+        let log="ERROR: unresolved startup address 0x401000";
         assert_eq!(classify_production(true,log),ProductionOutcome::ExitedSuccessfully);
         assert_eq!(classify_production(false,log),ProductionOutcome::Blocked{address:0x401000,kind:"untranslated_address".into()});
         assert_eq!(classify_production(false,"unexpected crash"),ProductionOutcome::UnrecognizedFailure);
@@ -234,6 +234,8 @@ mod tests {
         assert_eq!(production_blocker("Oldframe production startup\n[Error] unresolved startup address 0xf2ab5d\n"),Some((0xf2ab5d,"untranslated_address")));
         assert_eq!(production_blocker("[Error] unresolved indirect call at 0x401000: target 0x1234"),Some((0x401000,"indirect_call")));
         assert_eq!(production_blocker("[Error] unimplemented production import slot 0x10a7000"),Some((0x10a7000,"host_import")));
+        assert_eq!(production_blocker("ERROR: unimplemented production import slot 0xf2209f"),Some((0xf2209f,"host_import")));
+        assert_eq!(production_blocker("WARNING: unresolved startup address 0x1000"),None);
         assert_eq!(production_blocker("unresolved startup address 0x1000"),None);
         assert_eq!(production_blocker("[Error] startup execution budget exceeded at 0x1000"),None);
     }
