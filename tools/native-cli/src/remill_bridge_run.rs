@@ -92,7 +92,7 @@ pub(crate) fn inputs(block:&Value,count:usize)->Result<Vec<Vec<u32>>>{
             let value=(i64::from(MEMORY_BASE)+128+offset as i64-memory["disp"].as_i64().ok_or("missing memory displacement")?) as u32;
             values[register(base)?]=value^if base=="ebx"{u32::MAX}else{0};
         }
-        let mut initial=std::array::from_fn(|offset|offset.wrapping_mul(37).wrapping_add(i.wrapping_mul(53)) as u8);
+        let mut initial:[u8;MEMORY_SIZE]=std::array::from_fn(|offset|offset.wrapping_mul(37).wrapping_add(i.wrapping_mul(53)) as u8);
         if let Some(original)=&original{
             values=original.registers;
             for (position,bytes) in &original.writes{initial[*position..*position+4].copy_from_slice(bytes);}
