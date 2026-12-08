@@ -33,13 +33,14 @@ fn run()->Result<(),Box<dyn std::error::Error>>{
     }
     let compare=compare.or_else(||env::var_os("OLDFRAME_COMPARE_STARTUP").filter(|v|!v.is_empty()).map(PathBuf::from));
     let compare_stages=compare_stages.or_else(||env::var_os("OLDFRAME_COMPARE_STARTUP_STAGES").filter(|v|!v.is_empty()).map(PathBuf::from));
-    let cache_source=if fixture_only{None}else{Some(cache_lift::render(&fs::read(&executable)?)?)};
+    let image=fs::read(&executable)?;
+    let cache_source=if fixture_only{None}else{Some(cache_lift::render(&image)?)};
     if let (Some(reference),Some(source))=(&compare_cache,&cache_source){
         if !oldframe_tools::generated_source_matches(&fs::read(reference)?,source.as_bytes()){return Err("cache lift differs from saved reference".into());}
         println!("Rust/reference cache lift: MATCH (generator comment excluded)");
     }
-    let result=startup_generate::generate(Inputs{executable:&executable,policy:&policy,index_path:index.as_deref(),
-        cache:cache.as_deref(),expand,output:&output,fixture_only,admissions:admissions.as_deref(),compare:compare.as_deref(),compare_stages:compare_stages.as_deref()})?;
+    let result=startup_generate::generate_from_image(Inputs{executable:&executable,policy:&policy,index_path:index.as_deref(),
+        cache:cache.as_deref(),expand,output:&output,fixture_only,admissions:admissions.as_deref(),compare:compare.as_deref(),compare_stages:compare_stages.as_deref()},&image)?;
     if let Some(source)=cache_source{
         let target=output.join("lifted.rs");
         if fs::read(&target).ok().as_deref()!=Some(source.as_bytes()){fs::write(target,source)?;}

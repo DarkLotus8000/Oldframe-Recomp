@@ -105,16 +105,20 @@ pub struct Inputs<'a>{
 }
 
 pub fn generate(input:Inputs<'_>)->Result<Value>{
-    let Inputs{executable,policy,index_path,cache,expand,output,fixture_only,admissions,compare,compare_stages}=input;
+    let image=fs::read(input.executable)?;
+    generate_from_image(input,&image)
+}
+
+pub fn generate_from_image(input:Inputs<'_>,image:&[u8])->Result<Value>{
+    let Inputs{policy,index_path,cache,expand,output,fixture_only,admissions,compare,compare_stages,..}=input;
     if admissions.is_some()&&(fixture_only||compare.is_some()||compare_stages.is_some()){return Err("experimental admission requires indexed production generation without historical comparison".into());}
-    let image=fs::read(executable)?;
-    let digest=format!("{:x}",Sha256::digest(&image));
+    let digest=format!("{:x}",Sha256::digest(image));
     if digest!=policy.executable_sha256{return Err("startup requires the verified U5.1 executable SHA-256".into());}
-    if FileMappings::new(&image)?.entry_point()?!=policy.entry{return Err("unexpected PE entry point".into());}
+    if FileMappings::new(image)?.entry_point()?!=policy.entry{return Err("unexpected PE entry point".into());}
     let scan_config:startup_scan::Config=parse(&json!({"executable_sha256":digest,"byte_limit":policy.byte_limit,
         "constructor_table":policy.constructor_table,"ranges":policy.ranges,"assertion_roots":policy.assertion_roots,
         "factory_batches":policy.factory_batches}))?;
-    let scan=startup_scan::scan(&image,&scan_config)?;
+    let scan=startup_scan::scan(image,&scan_config)?;
     if let Some(directory)=compare_stages{
         compare_report(&directory.join("scan/reference.json"),&scan)?;
         println!("Integrated startup scan: MATCH");
@@ -137,7 +141,7 @@ pub fn generate(input:Inputs<'_>)->Result<Value>{
         index_digest=Some(format!("{:x}",Sha256::digest(&index_bytes)));
         if loaded.executable_sha256!=digest{return Err("analysis index belongs to a different executable".into());}
         let metadata_path=cache.map(|p|p.with_extension("metadata.json"));
-        let (metadata,metadata_hit)=startup_index::cached_metadata(&image,&loaded,index_digest.as_deref().unwrap(),metadata_path.as_deref())?;
+        let (metadata,metadata_hit)=startup_index::cached_metadata(image,&loaded,index_digest.as_deref().unwrap(),metadata_path.as_deref())?;
         println!("Startup index metadata: {}",if metadata_hit{"reused"}else{"generated"});
         returning=parse(&metadata["returning_functions"])?;
         returning.extend(policy.returning_targets.iter().copied());
@@ -148,8 +152,10 @@ pub fn generate(input:Inputs<'_>)->Result<Value>{
         let cached=cache.zip(key.as_deref()).and_then(|(path,key)|worklist::cached_plan(path,key));
         let cache_hit=cached.is_some();
         let plan=cached.unwrap_or_else(||worklist::plan(&loaded,&policy.production_roots,&excluded,limit));
-        if let (Some(path),Some(key))=(cache,key){
-            write_report(path,&serde_json::to_value(worklist::Cache::new(key,plan.clone()))?)?;
+        if !cache_hit{
+            if let (Some(path),Some(key))=(cache,key){
+                write_report(path,&serde_json::to_value(worklist::Cache::new(key,plan.clone()))?)?;
+            }
         }
         for (address,values) in parse::<Vec<(u64,Vec<u64>)>>(&metadata["indirect_sites"])?{
             targets.entry(address).or_insert(values);
@@ -164,7 +170,7 @@ pub fn generate(input:Inputs<'_>)->Result<Value>{
     }
     let fixture_roots:Vec<_>=roots.iter().copied().filter(|pc|!production_roots.contains(pc)).collect();
     let fixture_imports:Addresses=imports.iter().copied().chain(policy.fixture_imports.keys().copied()).collect();
-    let fixture=startup_discovery::discover(&image,&config(policy,&stops,&fixture_imports,&fixture_roots,&targets,&Addresses::new(),&BTreeMap::new())?)?;
+    let fixture=startup_discovery::discover(image,&config(policy,&stops,&fixture_imports,&fixture_roots,&targets,&Addresses::new(),&BTreeMap::new())?)?;
     if fixture_only{
         let mut fixture=fixture;
         fixture["allowed"]=json!(policy.translated_unverified);
@@ -182,7 +188,7 @@ pub fn generate(input:Inputs<'_>)->Result<Value>{
     let production_imports:Addresses=imports.difference(&production_roots).copied().collect();
     let admitted=if let Some(path)=admissions{
         let manifest:Value=serde_json::from_slice(&fs::read(path)?)?;
-        let additional=crate::production_admission::validated_addresses(&image,index_digest.as_deref().ok_or("admission requires an index")?,
+        let additional=crate::production_admission::validated_addresses(image,index_digest.as_deref().ok_or("admission requires an index")?,
             Path::new("target/translation-ir"),&manifest)?;
         if additional.iter().any(|pc|imports.contains(pc)||policy.fixture_imports.contains_key(pc)||policy.special_boundaries.contains(pc)||
             production_stops.contains(pc)){
@@ -197,7 +203,7 @@ pub fn generate(input:Inputs<'_>)->Result<Value>{
         roots=unique(roots.into_iter().chain(entries.iter().copied()));
         Some((additional,entries.len()))
     }else{None};
-    let production=startup_discovery::discover(&image,&config(policy,&production_stops,&production_imports,&roots,&targets,&returning,&ends)?)?;
+    let production=startup_discovery::discover(image,&config(policy,&production_stops,&production_imports,&roots,&targets,&returning,&ends)?)?;
     if let Some(directory)=compare_stages{
         compare_report(&directory.join("discovery/production-reference.json"),&production)?;
         println!("Integrated production discovery: MATCH");
@@ -206,7 +212,7 @@ pub fn generate(input:Inputs<'_>)->Result<Value>{
     addresses.extend(parse::<Addresses>(&fixture["addresses"])?);
     let mut report=production["report"].clone();
     if let Some((additional,count))=admitted{
-        crate::production_admission::check_overlap(&image,&addresses,&additional)?;
+        crate::production_admission::check_overlap(image,&addresses,&additional)?;
         report["experimental_admitted_instructions"]=json!(additional.len());
         report["experimental_leaf_count"]=json!(count);
         addresses.extend(additional);
@@ -227,7 +233,7 @@ pub fn generate(input:Inputs<'_>)->Result<Value>{
         "cdecl":policy.cdecl,"production_roots":production_roots,"indirect_targets":targets,
         "indirect_imports":policy.indirect_imports,"indirect_expected":policy.indirect_expected,
         "indirect_variants":policy.indirect_variants,"u64_div":policy.u64_div,"x87_i64":policy.x87_i64}))?;
-    let mut files=startup_emit::render(&image,&emission)?;
+    let mut files=startup_emit::render(image,&emission)?;
     if let Some(reference)=compare{
         startup_emit::compare_files(reference,&files)?;
         println!("Rust startup orchestration/reference emission: MATCH ({} files; generator comment excluded)",files.len());

@@ -22,7 +22,8 @@ fn inc(counts:&mut Counts,key:&str,value:usize) {*counts.entry(key.to_owned()).o
 fn read(path:&Path) -> Result<Value> {Ok(serde_json::from_slice(&fs::read(path)?)?)}
 
 fn write_bytes(path:&Path,bytes:&[u8]) -> std::io::Result<bool> {
-    if fs::read(path).ok().as_deref()==Some(bytes) {return Ok(false);}
+    if fs::metadata(path).is_ok_and(|metadata|metadata.len()==bytes.len() as u64)
+        && fs::read(path).ok().as_deref()==Some(bytes) {return Ok(false);}
     fs::write(path,bytes)?;
     Ok(true)
 }
@@ -305,14 +306,33 @@ pub fn generate(input:Inputs<'_>) -> Result<Value> {
     let imports:Vec<_>=import_slots.iter().map(|&pc|pc as u32).collect();
     let (import_dependencies,missing_dependencies):(Vec<_>,Vec<_>)=plan.missing.iter().copied().partition(|pc|import_slots.contains(pc));
     let mut tasks=Tasks::new();
-    for &root in &plan.work {
-        let function=functions[&root];
-        let cached=&cache["functions"][root.to_string().as_str()];
-        let statuses=cached["result"]["block_statuses"].as_array().ok_or("missing cached block statuses")?;
-        if !bulk_translation::current_entry(cached,function,&content(function)) {
-            return Err(format!("regenerate semantic cache for {root:#x}").into());
-        }
-        tasks.entry(root>>16).or_default().push((function,statuses));
+    // Validate independent function receipts in parallel, retaining plan order.
+    if !plan.work.is_empty(){
+        let size=plan.work.len().div_ceil(workers.max(1).min(12));
+        thread::scope(|scope|->Result<()>{
+            let handles:Vec<_>=plan.work.chunks(size).map(|roots|{
+                let functions=&functions;
+                scope.spawn(move||->WorkerResult<Vec<(u64,Task<'_>)>>{
+                    let mut batch=Vec::with_capacity(roots.len());
+                    for &root in roots{
+                        let function=functions[&root];
+                        let cached=&cache["functions"][root.to_string().as_str()];
+                        let statuses=cached["result"]["block_statuses"].as_array().ok_or("missing cached block statuses")?;
+                        if !bulk_translation::current_entry(cached,function,&content(function)){
+                            return Err(format!("regenerate semantic cache for {root:#x}"));
+                        }
+                        batch.push((root,(function,statuses.as_slice())));
+                    }
+                    Ok(batch)
+                })
+            }).collect();
+            for handle in handles{
+                for (root,task) in handle.join().map_err(|_|"IR function validation worker panicked")??{
+                    tasks.entry(root>>16).or_default().push(task);
+                }
+            }
+            Ok(())
+        })?;
     }
     let remill_inventory=if remill_manifest.is_file(){
         let manifest=read(remill_manifest)?;
@@ -331,14 +351,32 @@ pub fn generate(input:Inputs<'_>) -> Result<Value> {
     let mut shard_inputs=Map::new();
     let mut jobs=Vec::new();
     let mut expected=BTreeSet::new();
-    for (shard,batch) in &tasks {
-        let name=format!("shard_{shard:04x}.json");
-        expected.insert(name.clone());
-        let key=content(&(&identity,batch));
-        let old=&previous["shard_inputs"][&name];
-        if old["key"]==key && fs::read(output.join(&name)).is_ok_and(|bytes|old["sha256"]==digest(&bytes)) {
-            shard_inputs.insert(name,old.clone());
-        } else {jobs.push((name,key,batch));}
+    // Shard keys and artifact hashes are independent. Bound readers to limit disk contention.
+    let batches:Vec<_>=tasks.iter().collect();
+    if !batches.is_empty(){
+        let size=batches.len().div_ceil(workers.max(1).min(4));
+        thread::scope(|scope|->Result<()>{
+            let handles:Vec<_>=batches.chunks(size).map(|rows|{
+                let (identity,previous)=(&identity,&previous);
+                scope.spawn(move||{
+                    rows.iter().map(|&(shard,batch)|{
+                        let name=format!("shard_{shard:04x}.json");
+                        let key=content(&(identity,batch));
+                        let old=&previous["shard_inputs"][&name];
+                        let hit=old["key"]==key&&fs::read(output.join(&name)).is_ok_and(|bytes|old["sha256"]==digest(&bytes));
+                        (name,key,batch,hit)
+                    }).collect::<Vec<_>>()
+                })
+            }).collect();
+            for handle in handles{
+                for (name,key,batch,hit) in handle.join().map_err(|_|"IR shard validation worker panicked")?{
+                    expected.insert(name.clone());
+                    if hit{shard_inputs.insert(name.clone(),previous["shard_inputs"][&name].clone());}
+                    else{jobs.push((name,key,batch));}
+                }
+            }
+            Ok(())
+        })?;
     }
     jobs.sort_by_key(|(_,_,batch)|std::cmp::Reverse(batch.iter().map(|(function,_)|number(function,"instruction_count")).sum::<u64>()));
     let cursor=AtomicUsize::new(0);
