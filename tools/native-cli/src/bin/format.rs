@@ -10,6 +10,9 @@ fn repository_paths(root: &Path) -> Result<BTreeSet<PathBuf>, Box<dyn std::error
     let mut paths = BTreeSet::new();
     for raw in output.stdout.split(|byte| *byte == 0).filter(|raw| !raw.is_empty()) {
         let relative = PathBuf::from(String::from_utf8(raw.to_vec())?);
+        if relative.starts_with("tools/unicorn") {
+            continue;
+        }
         let path = root.join(&relative);
         let suffix = path.extension().and_then(|value| value.to_str()).unwrap_or("").to_ascii_lowercase();
         if path.is_file() && (["cmd", "md", "rs", "toml", "txt"].contains(&suffix.as_str())
