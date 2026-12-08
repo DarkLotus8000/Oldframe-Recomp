@@ -21,10 +21,9 @@ fn native_results(cases:&[Value],batches:&[Vec<Input>],output:&Path,memory:bool)
     let binary=output.join(if cfg!(windows){"probe.exe"}else{"probe"});
     let stamp=output.join("probe.sha256");
     let rendered=probe_vectors::rust_source(cases,memory);
-    let compiler=Command::new("rustc").args(["--version","--verbose"]).output()?;
-    if !compiler.status.success(){return Err("rustc version check failed".into());}
+    let compiler=compiler_version()?;
     let mut hash=Sha256::new();
-    hash.update(rendered.as_bytes());hash.update(&compiler.stdout);hash.update(b"-O");
+    hash.update(rendered.as_bytes());hash.update(compiler);hash.update(b"-O");
     let key=format!("{:x}",hash.finalize());
     let binary_digest=fs::read(&binary).ok().map(|bytes|format!("{:x}",Sha256::digest(bytes)));
     let valid_stamp=binary_digest.as_ref().is_some_and(|digest|
@@ -83,14 +82,23 @@ pub struct Options<'a> {
 }
 
 // Hash common probe inputs once for all requested groups.
+// All probe groups use the same Rust compiler in a single tool process.
+fn compiler_version()->Result<&'static [u8]>{
+    static VERSION:std::sync::OnceLock<std::result::Result<Vec<u8>,String>>=std::sync::OnceLock::new();
+    VERSION.get_or_init(||{
+        let compiler=Command::new("rustc").args(["--version","--verbose"]).output().map_err(|error|error.to_string())?;
+        if !compiler.status.success(){return Err("rustc version check failed".into());}
+        Ok(compiler.stdout)
+    }).as_ref().map(Vec::as_slice).map_err(|error|error.clone().into())
+}
+
 pub struct EvidenceIdentity(Sha256);
 
 impl EvidenceIdentity{
     pub fn new(image:&[u8],unicorn:&Path)->Result<Self>{
-        let compiler=Command::new("rustc").args(["--version","--verbose"]).output()?;
-        if !compiler.status.success(){return Err("rustc version check failed".into());}
+        let compiler=compiler_version()?;
         let mut hash=Sha256::new();
-        for input in [image,fs::read(unicorn)?.as_slice(),compiler.stdout.as_slice(),
+        for input in [image,fs::read(unicorn)?.as_slice(),compiler,
             include_bytes!("probe_run.rs"),include_bytes!("probe_vectors.rs"),include_bytes!("unicorn_probe.rs"),include_bytes!("ir_probe.rs"),
             include_bytes!("../Cargo.lock")]{
             hash.update(Sha256::digest(input));
@@ -257,8 +265,14 @@ pub fn run(options:Options<'_>)->Result<Value> {
         if memory{inputs.iter().enumerate().map(|(i,input)|probe_vectors::memory_input(case,input,i)).collect()}
         else{inputs.clone()}).collect();
     fs::create_dir_all(output)?;
-    let actual=native_results(cases,&batches,output,memory)?;
-    let reference=reference_results(cases,&batches,unicorn,memory)?;
+    // Reference execution needs neither the generated source nor its compiled
+    // executable. Let it run while the native probe compiles and executes.
+    let (actual,reference)=thread::scope(|scope|->Result<_>{
+        let worker=scope.spawn(||reference_results(cases,&batches,unicorn,memory).map_err(|error|error.to_string()));
+        let actual=native_results(cases,&batches,output,memory);
+        let reference=worker.join().map_err(|_|"IR reference worker panicked")?;
+        Ok((actual?,reference?))
+    })?;
     let mut forms=BTreeMap::<String,Value>::new();
     let mut failures=Vec::new();
     let mut total_failed=0;

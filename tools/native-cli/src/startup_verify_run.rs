@@ -104,10 +104,13 @@ fn extract_checkpoint_traces(output:&str)->Result<(String,CheckpointTraces)>{
 // sharing guest state or changing the serial order of the merged evidence.
 fn balanced_assignment(times:&[u64],jobs:usize)->Vec<usize>{
     if times.len()<jobs||jobs==0{return Vec::new();}
-    let mut order:Vec<_>=(0..times.len()).collect();
+    // Give each worker an early group, even if a future runtime removes
+    // trailing groups. Balance the remaining work longest-first.
+    let mut order:Vec<_>=(jobs..times.len()).collect();
     order.sort_unstable_by_key(|&index|(std::cmp::Reverse(times[index]),index));
-    let mut loads=vec![0u64;jobs];
+    let mut loads:Vec<_>=times[..jobs].iter().map(|&time|time.max(1)).collect();
     let mut assignment=vec![0;times.len()];
+    for (index,worker) in assignment[..jobs].iter_mut().enumerate(){*worker=index;}
     for index in order{
         let worker=(0..jobs).min_by_key(|&worker|(loads[worker],worker)).unwrap();
         assignment[index]=worker;

@@ -100,7 +100,7 @@ pub fn file_matches(path:&Path,bytes:&[u8])->bool{
     let mut buffer=[0;65536];
     for expected in bytes.chunks(buffer.len()){
         let part=&mut buffer[..expected.len()];
-        if file.read_exact(part).is_err()||part!=expected{return false;}
+        if file.read_exact(part).is_err()||&*part!=expected{return false;}
     }
     file.read(&mut buffer[..1]).is_ok_and(|count|count==0)
 }
