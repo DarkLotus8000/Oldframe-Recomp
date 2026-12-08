@@ -487,9 +487,12 @@ mod tests {
             [32,[],[[33,34,"supported",[],[[33,1,["ret",0]]]]]]]);
         let data = serde_json::to_vec(&rows).unwrap();
         fs::write(directory.join("shard_0000.json"),&data).unwrap();
-        fs::write(directory.join("manifest.json"),json!({"shard_inputs":{"shard_0000.json":{"sha256":digest(&data)}}}).to_string()).unwrap();
+        let second=serde_json::to_vec(&json!([[65536,[],[[65536,65537,"supported",[],[[65536,1,["ret",0]]]]]]])).unwrap();
+        fs::write(directory.join("shard_0001.json"),&second).unwrap();
+        fs::write(directory.join("manifest.json"),json!({"shard_inputs":{
+            "shard_0000.json":{"sha256":digest(&data)},"shard_0001.json":{"sha256":digest(&second)}}}).to_string()).unwrap();
         fs::write(directory.join("outside_flowchart.json"),"[]").unwrap();
-        let dependencies: Vec<_> = [16,32,48].into_iter().map(|address| json!({"guest_address":address,
+        let dependencies: Vec<_> = [16,32,48,65536].into_iter().map(|address| json!({"guest_address":address,
             "symbol":format!("_sub_{address:x}"),"referencing_objects":1,"target_kind":"function_entry",
             "availability":"not_defined_in_batch"})).collect();
         let objects = json!({"entries":[{"start":32,"end":33,"status":"compiled","object":"a.obj","defined_symbols":["_other"]}]});
@@ -497,7 +500,7 @@ mod tests {
         let rows=dispatch_worklist(&dependencies,&objects,&directory,&manifest,1).unwrap();
         assert_eq!(rows,dispatch_worklist(&dependencies,&objects,&directory,&manifest,4).unwrap());
         assert_eq!(rows.iter().map(|r| r["status"].as_str().unwrap()).collect::<Vec<_>>(),
-            vec!["native_ir_entry","remill_range_at_entry","entry_artifact_not_found"]);
+            vec!["native_ir_entry","remill_range_at_entry","entry_artifact_not_found","native_ir_entry"]);
         fs::remove_dir_all(directory).unwrap();
     }
 }

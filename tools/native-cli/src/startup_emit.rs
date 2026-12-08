@@ -397,6 +397,15 @@ mod tests{
         let chunk=std::str::from_utf8(&files["startup_lifted/chunk_000100.rs"]).unwrap();
         assert!(chunk.contains("r.eax = m.import(0x402000, r.esp + 4, r.ecx)?;\nr.esp += 4;"));
         assert!(files["startup_data.bin"].is_empty());
+        // Extend the executable section to cover a second dispatcher bucket.
+        image.resize(0x4200,0);
+        image[0x188..0x18c].copy_from_slice(&0x4000u32.to_le_bytes());
+        image[0x3200]=0xc3;
+        config.executable_sha256=format!("{:x}",Sha256::digest(&image));
+        config.addresses.insert(0x404000);
+        let serial=render_with_workers(&image,&config,1).unwrap();
+        assert!(serial.contains_key("startup_lifted/chunk_000101.rs"));
+        assert_eq!(serial,render_with_workers(&image,&config,4).unwrap());
         let mut decoder=Decoder::with_details().unwrap();
         for bytes in [&[0xf2,0xae][..],&[0xf3,0xab][..]]{
             let insn=decoder.decode_detail(bytes,0x401000).unwrap().unwrap();

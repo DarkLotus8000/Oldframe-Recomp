@@ -31,28 +31,28 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         println!("Remill link dependencies: reused content-checked report");
         result
     }else{
-    let report: Value = serde_json::from_slice(&object_bytes)?;
-    let index: Index = serde_json::from_slice(&index_bytes)?;
-    let bindings: Value = serde_json::from_slice(&binding_bytes)?;
-    let digest = report["executable_sha256"].as_str().ok_or("missing executable digest")?;
-    if digest != index.executable_sha256 || bindings["executable_sha256"].as_str() != Some(digest) {
-        return Err("input reports belong to different executables".into());
-    }
-    let mut result = remill_link_dependencies::worklist(&report, &index,
-        bindings["bindings"].as_array().ok_or("missing bindings")?)?;
-    result["executable_sha256"] = json!(digest);
-    result["status"] = json!("symbol_evidence_not_link_or_abi_verification");
-    result["source_sha256"] = json!({
-        "objects": format!("{:x}", Sha256::digest(&object_bytes)),
-        "analysis_index": format!("{:x}", Sha256::digest(&index_bytes)),
-        "bindings": format!("{:x}", Sha256::digest(&binding_bytes))
-    });
-    if let Some(reference) = compare {
-        compare_report(&reference, &result)?;
-        println!("Rust/reference Remill link dependencies: MATCH");
-    }
-    report_cache::save(&output,&key,&result)?;
-    result
+        let report: Value = serde_json::from_slice(&object_bytes)?;
+        let index: Index = serde_json::from_slice(&index_bytes)?;
+        let bindings: Value = serde_json::from_slice(&binding_bytes)?;
+        let digest = report["executable_sha256"].as_str().ok_or("missing executable digest")?;
+        if digest != index.executable_sha256 || bindings["executable_sha256"].as_str() != Some(digest) {
+            return Err("input reports belong to different executables".into());
+        }
+        let mut result = remill_link_dependencies::worklist(&report, &index,
+            bindings["bindings"].as_array().ok_or("missing bindings")?)?;
+        result["executable_sha256"] = json!(digest);
+        result["status"] = json!("symbol_evidence_not_link_or_abi_verification");
+        result["source_sha256"] = json!({
+            "objects": format!("{:x}", Sha256::digest(&object_bytes)),
+            "analysis_index": format!("{:x}", Sha256::digest(&index_bytes)),
+            "bindings": format!("{:x}", Sha256::digest(&binding_bytes))
+        });
+        if let Some(reference) = compare {
+            compare_report(&reference, &result)?;
+            println!("Rust/reference Remill link dependencies: MATCH");
+        }
+        report_cache::save(&output,&key,&result)?;
+        result
     };
     if env::var("OLDFRAME_COMPACT_LOG").ok().as_deref()==Some("1"){
         let mut summary=result["summary"].clone();
