@@ -1961,6 +1961,17 @@ impl Drop for Memory {
     }
 }
 
+// All checkpoint hex fields use the same lowercase, two-digit encoding.
+fn checkpoint_hex(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &byte in bytes {
+        out.push(char::from(HEX[(byte >> 4) as usize]));
+        out.push(char::from(HEX[(byte & 15) as usize]));
+    }
+    out
+}
+
 /// Run the actual PE entry through its first call and stop before CRT startup.
 /// Inputs are reproducible fixtures, not a production security-cookie source.
 pub fn checkpoint(initial: u32, entropy: u32) -> Result<(u32, u32, u32, Vec<u32>), String> {
@@ -2558,8 +2569,7 @@ fn run_environment_checkpoints() -> Result<(), String> {
         let data = if environment == 0 {
             String::new()
         } else {
-            m.bytes[environment as usize..environment as usize + 13]
-                .iter().map(|b| format!("{b:02x}")).collect::<String>()
+            checkpoint_hex(&m.bytes[environment as usize..environment as usize + 13])
         };
         checkpoint_println!("STARTUP_ENVIRONMENT_READY variant={variant:08x} stop=00f17c9d stack={:08x} frame={:08x} eax={:08x} command={:08x} environment={environment:08x} next={:08x} data={data} calls={}",
             m.stack, m.frame, m.eax, m.read32(0x1359db8), m.heap_next,
@@ -2578,8 +2588,7 @@ fn run_argv_checkpoints() -> Result<(), String> {
         .map(|index| m.read32(argv + index * 4))
         .map(|value| format!("{value:08x}"))
         .collect::<Vec<_>>().join(",");
-    let data = m.bytes[argv as usize..m.heap_next as usize]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let data = checkpoint_hex(&m.bytes[argv as usize..m.heap_next as usize]);
     checkpoint_println!("STARTUP_ARGV_READY stop=00f17cae stack={:08x} frame={:08x} eax={:08x} argc={argc:08x} argv={argv:08x} next={:08x} pointers={pointers} data={data} calls={}",
         m.stack, m.frame, m.eax, m.heap_next,
         m.calls.iter().map(|slot| format!("{slot:08x}")).collect::<Vec<_>>().join(","));
@@ -2594,8 +2603,7 @@ fn run_envp_checkpoints() -> Result<(), String> {
     let pointers = (0..3).map(|index| m.read32(envp + index * 4))
         .map(|value| format!("{value:08x}"))
         .collect::<Vec<_>>().join(",");
-    let data = m.bytes[envp as usize..m.heap_next as usize]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let data = checkpoint_hex(&m.bytes[envp as usize..m.heap_next as usize]);
     checkpoint_println!("STARTUP_ENVP_READY stop=00f17cbf stack={:08x} frame={:08x} eax={:08x} envp={envp:08x} initialized={:08x} next={:08x} pointers={pointers} data={data} calls={}",
         m.stack, m.frame, m.eax, m.read32(0x1359da0), m.heap_next,
         m.calls.iter().map(|slot| format!("{slot:08x}")).collect::<Vec<_>>().join(","));
@@ -2627,8 +2635,7 @@ fn run_preinitializer_checkpoints() -> Result<(), String> {
         .collect::<Vec<_>>().join(",");
     let table = m.read32(0x1359dc0);
     let count = m.read32(0x135ade0);
-    let data = m.bytes[table as usize..table as usize + count as usize * 4]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let data = checkpoint_hex(&m.bytes[table as usize..table as usize + count as usize * 4]);
     checkpoint_println!("STARTUP_PREINITIALIZERS_READY stop=00f207c4 stack={:08x} frame={:08x} eax={:08x} next={:08x} fields={fields} data={data} calls={}",
         m.stack, m.frame, m.eax, m.heap_next,
         m.calls.iter().map(|slot| format!("{slot:08x}")).collect::<Vec<_>>().join(","));
@@ -2641,8 +2648,7 @@ fn run_atexit_checkpoints() -> Result<(), String> {
     translated::run(&mut m, 0xf207d4)?;
     let begin = m.read32(0x1359da8) ^ STARTUP_FIXTURE_POINTER_XOR;
     let end = m.read32(0x1359da4) ^ STARTUP_FIXTURE_POINTER_XOR;
-    let data = m.bytes[begin as usize..end as usize]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let data = checkpoint_hex(&m.bytes[begin as usize..end as usize]);
     checkpoint_println!("STARTUP_ATEXIT_READY stop=00f207d4 stack={:08x} frame={:08x} eax={:08x} begin={begin:08x} end={end:08x} encoded_begin={:08x} encoded_end={:08x} data={data} calls={}",
         m.stack, m.frame, m.eax, m.read32(0x1359da8), m.read32(0x1359da4),
         m.calls.iter().map(|slot| format!("{slot:08x}")).collect::<Vec<_>>().join(","));
@@ -2664,12 +2670,10 @@ fn run_constructor_two_checkpoints() -> Result<(), String> {
     let mut m = seh_memory(0, 0xffffffff);
     m.heap_result = 0x60000;
     translated::run(&mut m, 0x1067120)?;
-    let object = m.bytes[0x1316334..0x1316341]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let object = checkpoint_hex(&m.bytes[0x1316334..0x1316341]);
     let begin = m.read32(0x1359da8) ^ STARTUP_FIXTURE_POINTER_XOR;
     let end = m.read32(0x1359da4) ^ STARTUP_FIXTURE_POINTER_XOR;
-    let callbacks = m.bytes[begin as usize..end as usize]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let callbacks = checkpoint_hex(&m.bytes[begin as usize..end as usize]);
     checkpoint_println!("STARTUP_CONSTRUCTOR_002_READY stop=01067120 stack={:08x} frame={:08x} eax={:08x} object={object} callbacks={callbacks} calls={}",
         m.stack, m.frame, m.eax,
         m.calls.iter().map(|slot| format!("{slot:08x}")).collect::<Vec<_>>().join(","));
@@ -2680,12 +2684,10 @@ fn run_constructor_three_checkpoints() -> Result<(), String> {
     let mut m = seh_memory(0, 0xffffffff);
     m.heap_result = 0x60000;
     translated::run(&mut m, 0x1067150)?;
-    let object = m.bytes[0x1316344..0x1316351]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let object = checkpoint_hex(&m.bytes[0x1316344..0x1316351]);
     let begin = m.read32(0x1359da8) ^ STARTUP_FIXTURE_POINTER_XOR;
     let end = m.read32(0x1359da4) ^ STARTUP_FIXTURE_POINTER_XOR;
-    let callbacks = m.bytes[begin as usize..end as usize]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let callbacks = checkpoint_hex(&m.bytes[begin as usize..end as usize]);
     checkpoint_println!("STARTUP_CONSTRUCTOR_003_READY stop=01067150 stack={:08x} frame={:08x} eax={:08x} object={object} callbacks={callbacks} calls={}",
         m.stack, m.frame, m.eax,
         m.calls.iter().map(|slot| format!("{slot:08x}")).collect::<Vec<_>>().join(","));
@@ -2696,12 +2698,10 @@ fn run_constructor_four_checkpoints() -> Result<(), String> {
     let mut m = seh_memory(0, 0xffffffff);
     m.heap_result = 0x60000;
     translated::run(&mut m, 0x1067180)?;
-    let object = m.bytes[0x1316358..0x13163dc]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let object = checkpoint_hex(&m.bytes[0x1316358..0x13163dc]);
     let begin = m.read32(0x1359da8) ^ STARTUP_FIXTURE_POINTER_XOR;
     let end = m.read32(0x1359da4) ^ STARTUP_FIXTURE_POINTER_XOR;
-    let callbacks = m.bytes[begin as usize..end as usize]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let callbacks = checkpoint_hex(&m.bytes[begin as usize..end as usize]);
     checkpoint_println!("STARTUP_CONSTRUCTOR_004_READY stop=01067180 stack={:08x} frame={:08x} eax={:08x} pool={:08x} object={object} callbacks={callbacks} calls={}",
         m.stack, m.frame, m.eax, m.read32(0x131a9e0),
         m.calls.iter().map(|slot| format!("{slot:08x}")).collect::<Vec<_>>().join(","));
@@ -2712,12 +2712,10 @@ fn run_constructor_eight_checkpoints() -> Result<(), String> {
     let mut m = seh_memory(0, 0xffffffff);
     m.heap_result = 0x60000;
     translated::run(&mut m, 0x1067260)?;
-    let objects = m.bytes[0x13163e0..0x13165d0]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let objects = checkpoint_hex(&m.bytes[0x13163e0..0x13165d0]);
     let begin = m.read32(0x1359da8) ^ STARTUP_FIXTURE_POINTER_XOR;
     let end = m.read32(0x1359da4) ^ STARTUP_FIXTURE_POINTER_XOR;
-    let callbacks = m.bytes[begin as usize..end as usize]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let callbacks = checkpoint_hex(&m.bytes[begin as usize..end as usize]);
     checkpoint_println!("STARTUP_CONSTRUCTOR_008_READY stop=01067260 stack={:08x} frame={:08x} eax={:08x} objects={objects} callbacks={callbacks} calls={}",
         m.stack, m.frame, m.eax,
         m.calls.iter().map(|slot| format!("{slot:08x}")).collect::<Vec<_>>().join(","));
@@ -2728,8 +2726,7 @@ fn run_constructor_nine_checkpoints() -> Result<(), String> {
     let mut m = seh_memory(0, 0xffffffff);
     m.heap_result = 0x60000;
     translated::run(&mut m, 0x1067270)?;
-    let object = m.bytes[0x13165d0..0x1316610]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let object = checkpoint_hex(&m.bytes[0x13165d0..0x1316610]);
     checkpoint_println!("STARTUP_CONSTRUCTOR_009_READY stop=01067270 stack={:08x} frame={:08x} eax={:08x} object={object} calls={}",
         m.stack, m.frame, m.eax,
         m.calls.iter().map(|slot| format!("{slot:08x}")).collect::<Vec<_>>().join(","));
@@ -2740,12 +2737,10 @@ fn run_constructor_twelve_checkpoints() -> Result<(), String> {
     let mut m = seh_memory(0, 0xffffffff);
     m.heap_result = 0x60000;
     translated::run(&mut m, 0x10672e0)?;
-    let objects = m.bytes[0x1316618..0x1316924]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let objects = checkpoint_hex(&m.bytes[0x1316618..0x1316924]);
     let begin = m.read32(0x1359da8) ^ STARTUP_FIXTURE_POINTER_XOR;
     let end = m.read32(0x1359da4) ^ STARTUP_FIXTURE_POINTER_XOR;
-    let callbacks = m.bytes[begin as usize..end as usize]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let callbacks = checkpoint_hex(&m.bytes[begin as usize..end as usize]);
     checkpoint_println!("STARTUP_CONSTRUCTOR_012_READY stop=010672e0 stack={:08x} frame={:08x} eax={:08x} objects={objects} callbacks={callbacks} calls={}",
         m.stack, m.frame, m.eax,
         m.calls.iter().map(|slot| format!("{slot:08x}")).collect::<Vec<_>>().join(","));
@@ -2765,12 +2760,10 @@ fn run_constructor_twenty_two_checkpoints() -> Result<(), String> {
             m.bytes[0x70100..0x70100 + name.len()].copy_from_slice(name);
         }
         translated::run(&mut m, 0x1067420)?;
-        let objects = m.bytes[0x1316924..0x1316b8c]
-            .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+        let objects = checkpoint_hex(&m.bytes[0x1316924..0x1316b8c]);
         let begin = m.read32(0x1359da8) ^ STARTUP_FIXTURE_POINTER_XOR;
         let end = m.read32(0x1359da4) ^ STARTUP_FIXTURE_POINTER_XOR;
-        let callbacks = m.bytes[begin as usize..end as usize]
-            .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+        let callbacks = checkpoint_hex(&m.bytes[begin as usize..end as usize]);
         checkpoint_println!("STARTUP_CONSTRUCTOR_022_READY variant={variant} stop=01067420 stack={:08x} frame={:08x} eax={:08x} head={:08x} objects={objects} callbacks={callbacks} calls={}",
             m.stack, m.frame, m.eax, m.read32(0x1316920),
             m.calls.iter().map(|slot| format!("{slot:08x}")).collect::<Vec<_>>().join(","));
@@ -2784,8 +2777,7 @@ fn run_constructor_twenty_four_checkpoints() -> Result<(), String> {
     translated::run(&mut m, 0x1067440)?;
     let begin = m.read32(0x1359da8) ^ STARTUP_FIXTURE_POINTER_XOR;
     let end = m.read32(0x1359da4) ^ STARTUP_FIXTURE_POINTER_XOR;
-    let callbacks = m.bytes[begin as usize..end as usize]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let callbacks = checkpoint_hex(&m.bytes[begin as usize..end as usize]);
     checkpoint_println!("STARTUP_CONSTRUCTOR_024_READY stop=01067440 stack={:08x} frame={:08x} eax={:08x} callbacks={callbacks} calls={}",
         m.stack, m.frame, m.eax,
         m.calls.iter().map(|slot| format!("{slot:08x}")).collect::<Vec<_>>().join(","));
@@ -2796,12 +2788,10 @@ fn run_constructor_twenty_five_checkpoints() -> Result<(), String> {
     let mut m = seh_memory(0, 0xffffffff);
     m.heap_result = 0x60000;
     translated::run(&mut m, 0x1067460)?;
-    let object = m.bytes[0x1316bc0..0x1316d65]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let object = checkpoint_hex(&m.bytes[0x1316bc0..0x1316d65]);
     let begin = m.read32(0x1359da8) ^ STARTUP_FIXTURE_POINTER_XOR;
     let end = m.read32(0x1359da4) ^ STARTUP_FIXTURE_POINTER_XOR;
-    let callbacks = m.bytes[begin as usize..end as usize]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let callbacks = checkpoint_hex(&m.bytes[begin as usize..end as usize]);
     checkpoint_println!("STARTUP_CONSTRUCTOR_025_READY stop=01067460 stack={:08x} frame={:08x} eax={:08x} object={object} callbacks={callbacks} calls={}",
         m.stack, m.frame, m.eax,
         m.calls.iter().map(|slot| format!("{slot:08x}")).collect::<Vec<_>>().join(","));
@@ -2812,12 +2802,10 @@ fn run_constructor_thirty_two_checkpoints() -> Result<(), String> {
     let mut m = seh_memory(0, 0xffffffff);
     m.heap_result = 0x60000;
     translated::run(&mut m, 0x10674d0)?;
-    let globals = m.bytes[0x1316d7c..0x1316d8c]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let globals = checkpoint_hex(&m.bytes[0x1316d7c..0x1316d8c]);
     let begin = m.read32(0x1359da8) ^ STARTUP_FIXTURE_POINTER_XOR;
     let end = m.read32(0x1359da4) ^ STARTUP_FIXTURE_POINTER_XOR;
-    let callbacks = m.bytes[begin as usize..end as usize]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let callbacks = checkpoint_hex(&m.bytes[begin as usize..end as usize]);
     checkpoint_println!("STARTUP_CONSTRUCTOR_032_READY stop=010674d0 stack={:08x} frame={:08x} eax={:08x} globals={globals} callbacks={callbacks} calls={}",
         m.stack, m.frame, m.eax,
         m.calls.iter().map(|slot| format!("{slot:08x}")).collect::<Vec<_>>().join(","));
@@ -2838,12 +2826,10 @@ fn run_constructor_thirty_seven_checkpoints() -> Result<(), String> {
     let mut m = seh_memory(0, 0xffffffff);
     m.heap_result = 0x60000;
     translated::run(&mut m, 0x1067560)?;
-    let digest = m.bytes[0x131a024..0x131a07c]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let digest = checkpoint_hex(&m.bytes[0x131a024..0x131a07c]);
     let begin = m.read32(0x1359da8) ^ STARTUP_FIXTURE_POINTER_XOR;
     let end = m.read32(0x1359da4) ^ STARTUP_FIXTURE_POINTER_XOR;
-    let callbacks = m.bytes[begin as usize..end as usize]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let callbacks = checkpoint_hex(&m.bytes[begin as usize..end as usize]);
     checkpoint_println!("STARTUP_CONSTRUCTOR_037_READY stop=01067560 stack={:08x} frame={:08x} eax={:08x} digest={digest} scalar={:08x} pool={:08x} interned={:08x} callbacks={callbacks} calls={}",
         m.stack, m.frame, m.eax, m.read32(0x131a950), m.read32(0x131a9e0),
         m.read32(0x131a954),
@@ -2855,14 +2841,11 @@ fn run_constructor_forty_one_checkpoints() -> Result<(), String> {
     let mut m = seh_memory(0, 0xffffffff);
     m.heap_result = 0x60000;
     translated::run(&mut m, 0x1067630)?;
-    let objects = m.bytes[0x131a958..0x131ab28]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
-    let scalars = m.bytes[0x128d594..0x128d59c]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let objects = checkpoint_hex(&m.bytes[0x131a958..0x131ab28]);
+    let scalars = checkpoint_hex(&m.bytes[0x128d594..0x128d59c]);
     let begin = m.read32(0x1359da8) ^ STARTUP_FIXTURE_POINTER_XOR;
     let end = m.read32(0x1359da4) ^ STARTUP_FIXTURE_POINTER_XOR;
-    let callbacks = m.bytes[begin as usize..end as usize]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let callbacks = checkpoint_hex(&m.bytes[begin as usize..end as usize]);
     checkpoint_println!("STARTUP_CONSTRUCTOR_041_READY stop=01067630 stack={:08x} frame={:08x} eax={:08x} objects={objects} scalars={scalars} callbacks={callbacks} calls={}",
         m.stack, m.frame, m.eax,
         m.calls.iter().map(|slot| format!("{slot:08x}")).collect::<Vec<_>>().join(","));
@@ -2875,8 +2858,7 @@ fn run_constructor_forty_three_checkpoints() -> Result<(), String> {
     translated::run(&mut m, 0x1067650)?;
     let begin = m.read32(0x1359da8) ^ STARTUP_FIXTURE_POINTER_XOR;
     let end = m.read32(0x1359da4) ^ STARTUP_FIXTURE_POINTER_XOR;
-    let callbacks = m.bytes[begin as usize..end as usize]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let callbacks = checkpoint_hex(&m.bytes[begin as usize..end as usize]);
     checkpoint_println!("STARTUP_CONSTRUCTOR_043_READY stop=01067650 stack={:08x} frame={:08x} eax={:08x} counter={:08x} callbacks={callbacks} calls={}",
         m.stack, m.frame, m.eax, m.read32(0x128d96c),
         m.calls.iter().map(|slot| format!("{slot:08x}")).collect::<Vec<_>>().join(","));
@@ -2887,12 +2869,10 @@ fn run_constructor_forty_four_checkpoints() -> Result<(), String> {
     let mut m = seh_memory(0, 0xffffffff);
     m.heap_result = 0x60000;
     translated::run(&mut m, 0x1067670)?;
-    let object = m.bytes[0x131ac80..0x131ac94]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let object = checkpoint_hex(&m.bytes[0x131ac80..0x131ac94]);
     let begin = m.read32(0x1359da8) ^ STARTUP_FIXTURE_POINTER_XOR;
     let end = m.read32(0x1359da4) ^ STARTUP_FIXTURE_POINTER_XOR;
-    let callbacks = m.bytes[begin as usize..end as usize]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let callbacks = checkpoint_hex(&m.bytes[begin as usize..end as usize]);
     checkpoint_println!("STARTUP_CONSTRUCTOR_044_READY stop=01067670 stack={:08x} frame={:08x} eax={:08x} object={object} callbacks={callbacks} calls={}",
         m.stack, m.frame, m.eax,
         m.calls.iter().map(|slot| format!("{slot:08x}")).collect::<Vec<_>>().join(","));
@@ -2908,8 +2888,7 @@ fn run_constructor_forty_five_checkpoints() -> Result<(), String> {
             m.write32(0x131c360, 0x10ba030);
         }
         translated::run(&mut m, 0x10676a0)?;
-        let object = m.bytes[0x131ac9c..0x131acb0]
-            .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+        let object = checkpoint_hex(&m.bytes[0x131ac9c..0x131acb0]);
         checkpoint_println!("STARTUP_CONSTRUCTOR_045_READY variant={variant} stop=010676a0 stack={:08x} frame={:08x} eax={:08x} source={:08x} object={object} calls={}",
             m.stack, m.frame, m.eax, m.read32(0x131c360),
             m.calls.iter().map(|slot| format!("{slot:08x}")).collect::<Vec<_>>().join(","));
@@ -2921,12 +2900,10 @@ fn run_constructor_forty_six_checkpoints() -> Result<(), String> {
     let mut m = seh_memory(0, 0xffffffff);
     m.heap_result = 0x60000;
     translated::run(&mut m, 0x1067710)?;
-    let object = m.bytes[0x80000..0x8001c]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let object = checkpoint_hex(&m.bytes[0x80000..0x8001c]);
     let begin = m.read32(0x1359da8) ^ STARTUP_FIXTURE_POINTER_XOR;
     let end = m.read32(0x1359da4) ^ STARTUP_FIXTURE_POINTER_XOR;
-    let callbacks = m.bytes[begin as usize..end as usize]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let callbacks = checkpoint_hex(&m.bytes[begin as usize..end as usize]);
     checkpoint_println!("STARTUP_CONSTRUCTOR_046_READY stop=01067710 stack={:08x} frame={:08x} eax={:08x} pointer={:08x} object={object} callbacks={callbacks} calls={}",
         m.stack, m.frame, m.eax, m.read32(0x131acb0),
         m.calls.iter().map(|slot| format!("{slot:08x}")).collect::<Vec<_>>().join(","));
@@ -2937,15 +2914,12 @@ fn run_constructor_forty_seven_checkpoints() -> Result<(), String> {
     let mut m = seh_memory(0, 0xffffffff);
     m.heap_result = 0x60000;
     translated::run(&mut m, 0x1067780)?;
-    let object = m.bytes[0x131ad98..0x131ae20]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let object = checkpoint_hex(&m.bytes[0x131ad98..0x131ae20]);
     let shared = m.read32(0x131ad88);
-    let manager = m.bytes[shared as usize..m.heap_next as usize]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let manager = checkpoint_hex(&m.bytes[shared as usize..m.heap_next as usize]);
     let begin = m.read32(0x1359da8) ^ STARTUP_FIXTURE_POINTER_XOR;
     let end = m.read32(0x1359da4) ^ STARTUP_FIXTURE_POINTER_XOR;
-    let callbacks = m.bytes[begin as usize..end as usize]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let callbacks = checkpoint_hex(&m.bytes[begin as usize..end as usize]);
     checkpoint_println!("STARTUP_CONSTRUCTOR_047_READY stop=01067780 stack={:08x} frame={:08x} eax={:08x} shared={:08x} next={:08x} object={object} manager={manager} callbacks={callbacks} calls={}",
         m.stack, m.frame, m.eax, shared, m.heap_next,
         m.calls.iter().map(|slot| format!("{slot:08x}")).collect::<Vec<_>>().join(","));
@@ -2956,15 +2930,12 @@ fn run_constructor_forty_eight_checkpoints() -> Result<(), String> {
     let mut m = seh_memory(0, 0xffffffff);
     m.heap_result = 0x60000;
     translated::run(&mut m, 0x1067810)?;
-    let object = m.bytes[0x131ae20..0x131aec0]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let object = checkpoint_hex(&m.bytes[0x131ae20..0x131aec0]);
     let shared = m.read32(0x131ad88);
-    let manager = m.bytes[shared as usize..m.heap_next as usize]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let manager = checkpoint_hex(&m.bytes[shared as usize..m.heap_next as usize]);
     let begin = m.read32(0x1359da8) ^ STARTUP_FIXTURE_POINTER_XOR;
     let end = m.read32(0x1359da4) ^ STARTUP_FIXTURE_POINTER_XOR;
-    let callbacks = m.bytes[begin as usize..end as usize]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let callbacks = checkpoint_hex(&m.bytes[begin as usize..end as usize]);
     checkpoint_println!("STARTUP_CONSTRUCTOR_048_READY stop=01067810 stack={:08x} frame={:08x} eax={:08x} shared={shared:08x} next={:08x} object={object} manager={manager} callbacks={callbacks} calls={}",
         m.stack, m.frame, m.eax, m.heap_next,
         m.calls.iter().map(|slot| format!("{slot:08x}")).collect::<Vec<_>>().join(","));
@@ -2975,15 +2946,12 @@ fn run_constructor_forty_nine_checkpoints() -> Result<(), String> {
     let mut m = seh_memory(0, 0xffffffff);
     m.heap_result = 0x60000;
     translated::run(&mut m, 0x1067880)?;
-    let object = m.bytes[0x131aec0..0x131af48]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let object = checkpoint_hex(&m.bytes[0x131aec0..0x131af48]);
     let shared = m.read32(0x131ad88);
-    let manager = m.bytes[shared as usize..m.heap_next as usize]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let manager = checkpoint_hex(&m.bytes[shared as usize..m.heap_next as usize]);
     let begin = m.read32(0x1359da8) ^ STARTUP_FIXTURE_POINTER_XOR;
     let end = m.read32(0x1359da4) ^ STARTUP_FIXTURE_POINTER_XOR;
-    let callbacks = m.bytes[begin as usize..end as usize]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let callbacks = checkpoint_hex(&m.bytes[begin as usize..end as usize]);
     checkpoint_println!("STARTUP_CONSTRUCTOR_049_READY stop=01067880 stack={:08x} frame={:08x} eax={:08x} shared={shared:08x} next={:08x} object={object} manager={manager} callbacks={callbacks} calls={}",
         m.stack, m.frame, m.eax, m.heap_next,
         m.calls.iter().map(|slot| format!("{slot:08x}")).collect::<Vec<_>>().join(","));
@@ -2994,15 +2962,12 @@ fn run_constructor_fifty_checkpoints() -> Result<(), String> {
     let mut m = seh_memory(0, 0xffffffff);
     m.heap_result = 0x60000;
     translated::run(&mut m, 0x1067910)?;
-    let object = m.bytes[0x131af48..0x131afe0]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let object = checkpoint_hex(&m.bytes[0x131af48..0x131afe0]);
     let shared = m.read32(0x131ad88);
-    let manager = m.bytes[shared as usize..m.heap_next as usize]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let manager = checkpoint_hex(&m.bytes[shared as usize..m.heap_next as usize]);
     let begin = m.read32(0x1359da8) ^ STARTUP_FIXTURE_POINTER_XOR;
     let end = m.read32(0x1359da4) ^ STARTUP_FIXTURE_POINTER_XOR;
-    let callbacks = m.bytes[begin as usize..end as usize]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let callbacks = checkpoint_hex(&m.bytes[begin as usize..end as usize]);
     checkpoint_println!("STARTUP_CONSTRUCTOR_050_READY stop=01067910 stack={:08x} frame={:08x} eax={:08x} shared={shared:08x} next={:08x} object={object} manager={manager} callbacks={callbacks} calls={}",
         m.stack, m.frame, m.eax, m.heap_next,
         m.calls.iter().map(|slot| format!("{slot:08x}")).collect::<Vec<_>>().join(","));
@@ -3013,12 +2978,10 @@ fn run_constructor_fifty_one_checkpoints() -> Result<(), String> {
     let mut m = seh_memory(0, 0xffffffff);
     m.heap_result = 0x60000;
     translated::run(&mut m, 0x1067930)?;
-    let vector = m.bytes[0x128eb94..0x128eba0]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let vector = checkpoint_hex(&m.bytes[0x128eb94..0x128eba0]);
     let begin = m.read32(0x1359da8) ^ STARTUP_FIXTURE_POINTER_XOR;
     let end = m.read32(0x1359da4) ^ STARTUP_FIXTURE_POINTER_XOR;
-    let callbacks = m.bytes[begin as usize..end as usize]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let callbacks = checkpoint_hex(&m.bytes[begin as usize..end as usize]);
     checkpoint_println!("STARTUP_CONSTRUCTOR_051_READY stop=01067930 stack={:08x} frame={:08x} eax={:08x} next={:08x} vector={vector} callbacks={callbacks} calls={}",
         m.stack, m.frame, m.eax, m.heap_next,
         m.calls.iter().map(|slot| format!("{slot:08x}")).collect::<Vec<_>>().join(","));
@@ -3029,12 +2992,10 @@ fn run_constructor_fifty_two_checkpoints() -> Result<(), String> {
     let mut m = seh_memory(0, 0xffffffff);
     m.heap_result = 0x60000;
     translated::run(&mut m, 0x1067950)?;
-    let object = m.bytes[0x131aff8..0x131b194]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let object = checkpoint_hex(&m.bytes[0x131aff8..0x131b194]);
     let begin = m.read32(0x1359da8) ^ STARTUP_FIXTURE_POINTER_XOR;
     let end = m.read32(0x1359da4) ^ STARTUP_FIXTURE_POINTER_XOR;
-    let callbacks = m.bytes[begin as usize..end as usize]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let callbacks = checkpoint_hex(&m.bytes[begin as usize..end as usize]);
     checkpoint_println!("STARTUP_CONSTRUCTOR_052_READY stop=01067950 stack={:08x} frame={:08x} eax={:08x} object={object} callbacks={callbacks} calls={}",
         m.stack, m.frame, m.eax,
         m.calls.iter().map(|slot| format!("{slot:08x}")).collect::<Vec<_>>().join(","));
@@ -3047,8 +3008,7 @@ fn run_constructor_fifty_three_checkpoints() -> Result<(), String> {
     translated::run(&mut m, 0x1067980)?;
     let begin = m.read32(0x1359da8) ^ STARTUP_FIXTURE_POINTER_XOR;
     let end = m.read32(0x1359da4) ^ STARTUP_FIXTURE_POINTER_XOR;
-    let callbacks = m.bytes[begin as usize..end as usize]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let callbacks = checkpoint_hex(&m.bytes[begin as usize..end as usize]);
     checkpoint_println!("STARTUP_CONSTRUCTOR_053_READY stop=01067980 stack={:08x} frame={:08x} eax={:08x} module={:08x} function={:08x} callbacks={callbacks} calls={}",
         m.stack, m.frame, m.eax, m.read32(0x131b1b8), m.read32(0x131b1bc),
         m.calls.iter().map(|slot| format!("{slot:08x}")).collect::<Vec<_>>().join(","));
@@ -3061,8 +3021,7 @@ fn run_constructor_fifty_five_checkpoints() -> Result<(), String> {
     translated::run(&mut m, 0x10679a0)?;
     let begin = m.read32(0x1359da8) ^ STARTUP_FIXTURE_POINTER_XOR;
     let end = m.read32(0x1359da4) ^ STARTUP_FIXTURE_POINTER_XOR;
-    let callbacks = m.bytes[begin as usize..end as usize]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let callbacks = checkpoint_hex(&m.bytes[begin as usize..end as usize]);
     checkpoint_println!("STARTUP_CONSTRUCTOR_055_READY stop=010679a0 stack={:08x} frame={:08x} eax={:08x} callbacks={callbacks} calls={}",
         m.stack, m.frame, m.eax,
         m.calls.iter().map(|slot| format!("{slot:08x}")).collect::<Vec<_>>().join(","));
@@ -3075,8 +3034,7 @@ fn run_constructor_fifty_six_checkpoints() -> Result<(), String> {
     translated::run(&mut m, 0x10679c0)?;
     let begin = m.read32(0x1359da8) ^ STARTUP_FIXTURE_POINTER_XOR;
     let end = m.read32(0x1359da4) ^ STARTUP_FIXTURE_POINTER_XOR;
-    let callbacks = m.bytes[begin as usize..end as usize]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let callbacks = checkpoint_hex(&m.bytes[begin as usize..end as usize]);
     checkpoint_println!("STARTUP_CONSTRUCTOR_056_READY stop=010679c0 stack={:08x} frame={:08x} eax={:08x} object={:08x} counter={:08x} callbacks={callbacks} calls={}",
         m.stack, m.frame, m.eax, m.read32(0x131b1c8), m.read32(0x128d970),
         m.calls.iter().map(|slot| format!("{slot:08x}")).collect::<Vec<_>>().join(","));
@@ -3094,12 +3052,10 @@ fn run_constructor_fifty_seven_checkpoints() -> Result<(), String> {
             m.write32(0x131b1f8, 0x80004);
         }
         translated::run(&mut m, 0x1067a10)?;
-        let singleton = m.bytes[0x131b1e0..0x131b230]
-            .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+        let singleton = checkpoint_hex(&m.bytes[0x131b1e0..0x131b230]);
         let begin = m.read32(0x1359da8) ^ STARTUP_FIXTURE_POINTER_XOR;
         let end = m.read32(0x1359da4) ^ STARTUP_FIXTURE_POINTER_XOR;
-        let callbacks = m.bytes[begin as usize..end as usize]
-            .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+        let callbacks = checkpoint_hex(&m.bytes[begin as usize..end as usize]);
         checkpoint_println!("STARTUP_CONSTRUCTOR_057_READY variant={variant} stop=01067a10 stack={:08x} frame={:08x} eax={:08x} next={:08x} item={:08x} singleton={singleton} callbacks={callbacks} calls={}",
             m.stack, m.frame, m.eax, m.heap_next, m.read32(0x80000),
             m.calls.iter().map(|slot| format!("{slot:08x}")).collect::<Vec<_>>().join(","));
@@ -3121,8 +3077,7 @@ fn run_constructor_fifty_nine_checkpoints() -> Result<(), String> {
     let mut m = seh_memory(0, 0xffffffff);
     m.heap_result = 0x60000;
     translated::run(&mut m, 0x1067a50)?;
-    let object = m.bytes[0x131b23c..0x131b24c]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let object = checkpoint_hex(&m.bytes[0x131b23c..0x131b24c]);
     checkpoint_println!("STARTUP_CONSTRUCTOR_059_READY stop=01067a50 stack={:08x} frame={:08x} eax={:08x} object={object} calls={}",
         m.stack, m.frame, m.eax,
         m.calls.iter().map(|slot| format!("{slot:08x}")).collect::<Vec<_>>().join(","));
@@ -3140,11 +3095,9 @@ fn run_constructor_sixty_checkpoints() -> Result<(), String> {
             m.write32(0x131b1f8, 0x80008);
         }
         translated::run(&mut m, 0x1067aa0)?;
-        let singleton = m.bytes[0x131b1e0..0x131b230]
-            .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+        let singleton = checkpoint_hex(&m.bytes[0x131b1e0..0x131b230]);
         let vector = m.read32(0x131b1f0);
-        let items = m.bytes[vector as usize..m.read32(0x131b1f4) as usize]
-            .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+        let items = checkpoint_hex(&m.bytes[vector as usize..m.read32(0x131b1f4) as usize]);
         checkpoint_println!("STARTUP_CONSTRUCTOR_060_READY variant={variant} stop=01067aa0 stack={:08x} frame={:08x} eax={:08x} next={:08x} object={:08x} singleton={singleton} items={items} calls={}",
             m.stack, m.frame, m.eax, m.heap_next, m.read32(0x128fbb0),
             m.calls.iter().map(|slot| format!("{slot:08x}")).collect::<Vec<_>>().join(","));
@@ -3156,12 +3109,10 @@ fn run_constructor_sixty_one_checkpoints() -> Result<(), String> {
     let mut m = seh_memory(0, 0xffffffff);
     m.heap_result = 0x60000;
     translated::run(&mut m, 0x1067ad0)?;
-    let object = m.bytes[0x131b24c..0x131b25c]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let object = checkpoint_hex(&m.bytes[0x131b24c..0x131b25c]);
     let begin = m.read32(0x1359da8) ^ STARTUP_FIXTURE_POINTER_XOR;
     let end = m.read32(0x1359da4) ^ STARTUP_FIXTURE_POINTER_XOR;
-    let callbacks = m.bytes[begin as usize..end as usize]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let callbacks = checkpoint_hex(&m.bytes[begin as usize..end as usize]);
     checkpoint_println!("STARTUP_CONSTRUCTOR_061_READY stop=01067ad0 stack={:08x} frame={:08x} eax={:08x} object={object} callbacks={callbacks} calls={}",
         m.stack, m.frame, m.eax,
         m.calls.iter().map(|slot| format!("{slot:08x}")).collect::<Vec<_>>().join(","));
@@ -3172,12 +3123,10 @@ fn run_constructor_sixty_two_checkpoints() -> Result<(), String> {
     let mut m = seh_memory(0, 0xffffffff);
     m.heap_result = 0x60000;
     translated::run(&mut m, 0x1067b00)?;
-    let object = m.bytes[0x131b25c..0x131b26c]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let object = checkpoint_hex(&m.bytes[0x131b25c..0x131b26c]);
     let begin = m.read32(0x1359da8) ^ STARTUP_FIXTURE_POINTER_XOR;
     let end = m.read32(0x1359da4) ^ STARTUP_FIXTURE_POINTER_XOR;
-    let callbacks = m.bytes[begin as usize..end as usize]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let callbacks = checkpoint_hex(&m.bytes[begin as usize..end as usize]);
     checkpoint_println!("STARTUP_CONSTRUCTOR_062_READY stop=01067b00 stack={:08x} frame={:08x} eax={:08x} object={object} callbacks={callbacks} calls={}",
         m.stack, m.frame, m.eax,
         m.calls.iter().map(|slot| format!("{slot:08x}")).collect::<Vec<_>>().join(","));
@@ -3188,12 +3137,10 @@ fn run_constructor_sixty_five_checkpoints() -> Result<(), String> {
     let mut m = seh_memory(0, 0xffffffff);
     m.heap_result = 0x60000;
     translated::run(&mut m, 0x1067ba0)?;
-    let objects = m.bytes[0x131b26c..0x131b350]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let objects = checkpoint_hex(&m.bytes[0x131b26c..0x131b350]);
     let begin = m.read32(0x1359da8) ^ STARTUP_FIXTURE_POINTER_XOR;
     let end = m.read32(0x1359da4) ^ STARTUP_FIXTURE_POINTER_XOR;
-    let callbacks = m.bytes[begin as usize..end as usize]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let callbacks = checkpoint_hex(&m.bytes[begin as usize..end as usize]);
     checkpoint_println!("STARTUP_CONSTRUCTOR_065_READY stop=01067ba0 stack={:08x} frame={:08x} eax={:08x} objects={objects} callbacks={callbacks} calls={}",
         m.stack, m.frame, m.eax,
         m.calls.iter().map(|slot| format!("{slot:08x}")).collect::<Vec<_>>().join(","));
@@ -3204,12 +3151,10 @@ fn run_constructor_seventy_three_checkpoints() -> Result<(), String> {
     let mut m = seh_memory(0, 0xffffffff);
     m.heap_result = 0x60000;
     translated::run(&mut m, 0x1067e00)?;
-    let objects = m.bytes[0x131b358..0x131b808]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let objects = checkpoint_hex(&m.bytes[0x131b358..0x131b808]);
     let begin = m.read32(0x1359da8) ^ STARTUP_FIXTURE_POINTER_XOR;
     let end = m.read32(0x1359da4) ^ STARTUP_FIXTURE_POINTER_XOR;
-    let callbacks = m.bytes[begin as usize..end as usize]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let callbacks = checkpoint_hex(&m.bytes[begin as usize..end as usize]);
     checkpoint_println!("STARTUP_CONSTRUCTOR_073_READY stop=01067e00 stack={:08x} frame={:08x} eax={:08x} objects={objects} callbacks={callbacks} calls={}",
         m.stack, m.frame, m.eax,
         m.calls.iter().map(|slot| format!("{slot:08x}")).collect::<Vec<_>>().join(","));
@@ -3220,12 +3165,10 @@ fn run_constructor_seventy_four_checkpoints() -> Result<(), String> {
     let mut m = seh_memory(0, 0xffffffff);
     m.heap_result = 0x60000;
     translated::run(&mut m, 0x1067e20)?;
-    let object = m.bytes[0x131b808..0x131b878]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let object = checkpoint_hex(&m.bytes[0x131b808..0x131b878]);
     let begin = m.read32(0x1359da8) ^ STARTUP_FIXTURE_POINTER_XOR;
     let end = m.read32(0x1359da4) ^ STARTUP_FIXTURE_POINTER_XOR;
-    let callbacks = m.bytes[begin as usize..end as usize]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let callbacks = checkpoint_hex(&m.bytes[begin as usize..end as usize]);
     checkpoint_println!("STARTUP_CONSTRUCTOR_074_READY stop=01067e20 stack={:08x} frame={:08x} eax={:08x} count_a={:08x} count_b={:08x} object={object} callbacks={callbacks} calls={}",
         m.stack, m.frame, m.eax, m.read32(0x128d96c), m.read32(0x128d970),
         m.calls.iter().map(|slot| format!("{slot:08x}")).collect::<Vec<_>>().join(","));
@@ -3236,15 +3179,12 @@ fn run_constructor_eighty_seven_checkpoints() -> Result<(), String> {
     let mut m = seh_memory(0, 0xffffffff);
     m.heap_result = 0x60000;
     translated::run(&mut m, 0x1068060)?;
-    let state = m.bytes[0x131b878..0x131be38]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let state = checkpoint_hex(&m.bytes[0x131b878..0x131be38]);
     let string_ptr = m.read32(0x131ba9c);
-    let string = m.bytes[string_ptr as usize..string_ptr as usize + 24]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let string = checkpoint_hex(&m.bytes[string_ptr as usize..string_ptr as usize + 24]);
     let begin = m.read32(0x1359da8) ^ STARTUP_FIXTURE_POINTER_XOR;
     let end = m.read32(0x1359da4) ^ STARTUP_FIXTURE_POINTER_XOR;
-    let callbacks = m.bytes[begin as usize..end as usize]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let callbacks = checkpoint_hex(&m.bytes[begin as usize..end as usize]);
     checkpoint_println!("STARTUP_CONSTRUCTOR_087_READY stop=01068060 stack={:08x} frame={:08x} eax={:08x} next={:08x} counter={:08x} state={state} string={string} callbacks={callbacks} calls={}",
         m.stack, m.frame, m.eax, m.heap_next, m.read32(0x128d970),
         m.calls.iter().map(|slot| format!("{slot:08x}")).collect::<Vec<_>>().join(","));
@@ -3255,12 +3195,10 @@ fn run_constructor_ninety_one_checkpoints() -> Result<(), String> {
     let mut m = seh_memory(0, 0xffffffff);
     m.heap_result = 0x60000;
     translated::run(&mut m, 0x10681a0)?;
-    let state = m.bytes[0x131be38..0x131c198]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let state = checkpoint_hex(&m.bytes[0x131be38..0x131c198]);
     let begin = m.read32(0x1359da8) ^ STARTUP_FIXTURE_POINTER_XOR;
     let end = m.read32(0x1359da4) ^ STARTUP_FIXTURE_POINTER_XOR;
-    let callbacks = m.bytes[begin as usize..end as usize]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let callbacks = checkpoint_hex(&m.bytes[begin as usize..end as usize]);
     checkpoint_println!("STARTUP_CONSTRUCTOR_091_READY stop=010681a0 stack={:08x} frame={:08x} eax={:08x} state={state} callbacks={callbacks} calls={}",
         m.stack, m.frame, m.eax,
         m.calls.iter().map(|slot| format!("{slot:08x}")).collect::<Vec<_>>().join(","));
@@ -3271,15 +3209,13 @@ fn run_constructor_ninety_two_checkpoints() -> Result<(), String> {
     let mut m = seh_memory(0, 0xffffffff);
     m.heap_result = 0x60000;
     translated::run(&mut m, 0x10681c0)?;
-    let object = m.bytes[0x131c198..0x131c2e4]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let object = checkpoint_hex(&m.bytes[0x131c198..0x131c2e4]);
     let first = m.read32(0x131c2ac);
     let second = m.read32(0x131c2c4);
     let items = format!("{:02x}{:02x}", m.read8(first), m.read8(second));
     let begin = m.read32(0x1359da8) ^ STARTUP_FIXTURE_POINTER_XOR;
     let end = m.read32(0x1359da4) ^ STARTUP_FIXTURE_POINTER_XOR;
-    let callbacks = m.bytes[begin as usize..end as usize]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let callbacks = checkpoint_hex(&m.bytes[begin as usize..end as usize]);
     checkpoint_println!("STARTUP_CONSTRUCTOR_092_READY stop=010681c0 stack={:08x} frame={:08x} eax={:08x} next={:08x} counter={:08x} object={object} items={items} callbacks={callbacks} calls={}",
         m.stack, m.frame, m.eax, m.heap_next, m.read32(0x128d970),
         m.calls.iter().map(|slot| format!("{slot:08x}")).collect::<Vec<_>>().join(","));
@@ -3290,16 +3226,13 @@ fn run_constructor_one_hundred_two_checkpoints() -> Result<(), String> {
     let mut m = seh_memory(0, 0xffffffff);
     m.heap_result = 0x60000;
     translated::run(&mut m, 0x10682c0)?;
-    let state = m.bytes[0x131c2e4..0x131c4d4]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let state = checkpoint_hex(&m.bytes[0x131c2e4..0x131c4d4]);
     let string_ptr = m.read32(0x131c4a8);
     let string_len = m.read32(0x131c4ac);
-    let string = m.bytes[string_ptr as usize..string_ptr as usize + string_len as usize + 1]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let string = checkpoint_hex(&m.bytes[string_ptr as usize..string_ptr as usize + string_len as usize + 1]);
     let begin = m.read32(0x1359da8) ^ STARTUP_FIXTURE_POINTER_XOR;
     let end = m.read32(0x1359da4) ^ STARTUP_FIXTURE_POINTER_XOR;
-    let callbacks = m.bytes[begin as usize..end as usize]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let callbacks = checkpoint_hex(&m.bytes[begin as usize..end as usize]);
     checkpoint_println!("STARTUP_CONSTRUCTOR_102_READY stop=010682c0 stack={:08x} frame={:08x} eax={:08x} next={:08x} state={state} string={string} callbacks={callbacks} calls={}",
         m.stack, m.frame, m.eax, m.heap_next,
         m.calls.iter().map(|slot| format!("{slot:08x}")).collect::<Vec<_>>().join(","));
@@ -3310,17 +3243,13 @@ fn run_constructor_one_hundred_ten_checkpoints() -> Result<(), String> {
     let mut m = seh_memory(0, 0xffffffff);
     m.heap_result = 0x60000;
     translated::run(&mut m, 0x1068420)?;
-    let state = m.bytes[0x131c4d4..0x131c560]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
-    let globals = m.bytes[0x1293e24..0x1293e34]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let state = checkpoint_hex(&m.bytes[0x131c4d4..0x131c560]);
+    let globals = checkpoint_hex(&m.bytes[0x1293e24..0x1293e34]);
     let object_ptr = m.read32(0x131c524);
-    let object = m.bytes[object_ptr as usize..object_ptr as usize + 24]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let object = checkpoint_hex(&m.bytes[object_ptr as usize..object_ptr as usize + 24]);
     let begin = m.read32(0x1359da8) ^ STARTUP_FIXTURE_POINTER_XOR;
     let end = m.read32(0x1359da4) ^ STARTUP_FIXTURE_POINTER_XOR;
-    let callbacks = m.bytes[begin as usize..end as usize]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let callbacks = checkpoint_hex(&m.bytes[begin as usize..end as usize]);
     checkpoint_println!("STARTUP_CONSTRUCTOR_110_READY stop=01068420 stack={:08x} frame={:08x} eax={:08x} next={:08x} state={state} globals={globals} object={object} callbacks={callbacks} calls={}",
         m.stack, m.frame, m.eax, m.heap_next,
         m.calls.iter().map(|slot| format!("{slot:08x}")).collect::<Vec<_>>().join(","));
@@ -3331,16 +3260,13 @@ fn run_constructor_one_hundred_eleven_checkpoints() -> Result<(), String> {
     let mut m = seh_memory(0, 0xffffffff);
     m.heap_result = 0x60000;
     translated::run(&mut m, 0x10684d0)?;
-    let state = m.bytes[0x131c55c..0x131c574]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let state = checkpoint_hex(&m.bytes[0x131c55c..0x131c574]);
     let string_ptr = m.read32(0x131c564);
     let string_len = m.read32(0x131c568);
-    let string = m.bytes[string_ptr as usize..string_ptr as usize + string_len as usize + 1]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let string = checkpoint_hex(&m.bytes[string_ptr as usize..string_ptr as usize + string_len as usize + 1]);
     let begin = m.read32(0x1359da8) ^ STARTUP_FIXTURE_POINTER_XOR;
     let end = m.read32(0x1359da4) ^ STARTUP_FIXTURE_POINTER_XOR;
-    let callbacks = m.bytes[begin as usize..end as usize]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let callbacks = checkpoint_hex(&m.bytes[begin as usize..end as usize]);
     checkpoint_println!("STARTUP_CONSTRUCTOR_111_READY stop=010684d0 stack={:08x} frame={:08x} eax={:08x} next={:08x} state={state} string={string} callbacks={callbacks} calls={}",
         m.stack, m.frame, m.eax, m.heap_next,
         m.calls.iter().map(|slot| format!("{slot:08x}")).collect::<Vec<_>>().join(","));
@@ -3351,12 +3277,10 @@ fn run_constructor_one_hundred_sixteen_checkpoints() -> Result<(), String> {
     let mut m = seh_memory(0, 0xffffffff);
     m.heap_result = 0x60000;
     translated::run(&mut m, 0x1068620)?;
-    let state = m.bytes[0x131c7c8..0x131ca94]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let state = checkpoint_hex(&m.bytes[0x131c7c8..0x131ca94]);
     let begin = m.read32(0x1359da8) ^ STARTUP_FIXTURE_POINTER_XOR;
     let end = m.read32(0x1359da4) ^ STARTUP_FIXTURE_POINTER_XOR;
-    let callbacks = m.bytes[begin as usize..end as usize]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let callbacks = checkpoint_hex(&m.bytes[begin as usize..end as usize]);
     checkpoint_println!("STARTUP_CONSTRUCTOR_116_READY stop=01068620 stack={:08x} frame={:08x} eax={:08x} state={state} callbacks={callbacks} calls={}",
         m.stack, m.frame, m.eax,
         m.calls.iter().map(|slot| format!("{slot:08x}")).collect::<Vec<_>>().join(","));
@@ -3367,11 +3291,9 @@ fn run_constructor_one_hundred_seventeen_checkpoints() -> Result<(), String> {
     let mut m = seh_memory(0, 0xffffffff);
     m.heap_result = 0x60000;
     translated::run(&mut m, 0x1068640)?;
-    let object = m.bytes[0x131ca94..0x131cad0]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let object = checkpoint_hex(&m.bytes[0x131ca94..0x131cad0]);
     let tail_start = m.heap_next.saturating_sub(128).max(0x80000);
-    let heap_tail = m.bytes[tail_start as usize..m.heap_next as usize]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let heap_tail = checkpoint_hex(&m.bytes[tail_start as usize..m.heap_next as usize]);
     checkpoint_println!("STARTUP_CONSTRUCTOR_117_READY stop=01068640 stack={:08x} frame={:08x} eax={:08x} next={:08x} tail_start={tail_start:08x} object={object} heap_tail={heap_tail} calls={}",
         m.stack, m.frame, m.eax, m.heap_next,
         m.calls.iter().map(|slot| format!("{slot:08x}")).collect::<Vec<_>>().join(","));
@@ -3382,12 +3304,10 @@ fn run_constructor_one_hundred_twenty_eight_checkpoints() -> Result<(), String> 
     let mut m = seh_memory(0, 0xffffffff);
     m.heap_result = 0x60000;
     translated::run(&mut m, 0x1068900)?;
-    let state = m.bytes[0x131cad0..0x131cfd8]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let state = checkpoint_hex(&m.bytes[0x131cad0..0x131cfd8]);
     let begin = m.read32(0x1359da8) ^ STARTUP_FIXTURE_POINTER_XOR;
     let end = m.read32(0x1359da4) ^ STARTUP_FIXTURE_POINTER_XOR;
-    let callbacks = m.bytes[begin as usize..end as usize]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let callbacks = checkpoint_hex(&m.bytes[begin as usize..end as usize]);
     checkpoint_println!("STARTUP_CONSTRUCTOR_128_READY stop=01068900 stack={:08x} frame={:08x} eax={:08x} state={state} callbacks={callbacks} calls={}",
         m.stack, m.frame, m.eax,
         m.calls.iter().map(|slot| format!("{slot:08x}")).collect::<Vec<_>>().join(","));
@@ -3398,16 +3318,13 @@ fn run_constructor_one_hundred_twenty_nine_checkpoints() -> Result<(), String> {
     let mut m = seh_memory(0, 0xffffffff);
     m.heap_result = 0x60000;
     translated::run(&mut m, 0x10689a0)?;
-    let object = m.bytes[0x131cfd8..0x131cff0]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let object = checkpoint_hex(&m.bytes[0x131cfd8..0x131cff0]);
     let string_ptr = m.read32(0x131cfe0);
     let string_len = m.read32(0x131cfe4);
-    let string = m.bytes[string_ptr as usize..string_ptr as usize + string_len as usize + 1]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let string = checkpoint_hex(&m.bytes[string_ptr as usize..string_ptr as usize + string_len as usize + 1]);
     let begin = m.read32(0x1359da8) ^ STARTUP_FIXTURE_POINTER_XOR;
     let end = m.read32(0x1359da4) ^ STARTUP_FIXTURE_POINTER_XOR;
-    let callbacks = m.bytes[begin as usize..end as usize]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let callbacks = checkpoint_hex(&m.bytes[begin as usize..end as usize]);
     checkpoint_println!("STARTUP_CONSTRUCTOR_129_READY stop=010689a0 stack={:08x} frame={:08x} eax={:08x} next={:08x} object={object} string={string} callbacks={callbacks} calls={}",
         m.stack, m.frame, m.eax, m.heap_next,
         m.calls.iter().map(|slot| format!("{slot:08x}")).collect::<Vec<_>>().join(","));
@@ -3418,16 +3335,13 @@ fn run_constructor_one_hundred_thirty_checkpoints() -> Result<(), String> {
     let mut m = seh_memory(0, 0xffffffff);
     m.heap_result = 0x60000;
     translated::run(&mut m, 0x1068a40)?;
-    let object = m.bytes[0x131cffc..0x131d014]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let object = checkpoint_hex(&m.bytes[0x131cffc..0x131d014]);
     let string_ptr = m.read32(0x131d004);
     let string_len = m.read32(0x131d008);
-    let string = m.bytes[string_ptr as usize..string_ptr as usize + string_len as usize + 1]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let string = checkpoint_hex(&m.bytes[string_ptr as usize..string_ptr as usize + string_len as usize + 1]);
     let begin = m.read32(0x1359da8) ^ STARTUP_FIXTURE_POINTER_XOR;
     let end = m.read32(0x1359da4) ^ STARTUP_FIXTURE_POINTER_XOR;
-    let callbacks = m.bytes[begin as usize..end as usize]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let callbacks = checkpoint_hex(&m.bytes[begin as usize..end as usize]);
     checkpoint_println!("STARTUP_CONSTRUCTOR_130_READY stop=01068a40 stack={:08x} frame={:08x} eax={:08x} next={:08x} object={object} string={string} callbacks={callbacks} calls={}",
         m.stack, m.frame, m.eax, m.heap_next,
         m.calls.iter().map(|slot| format!("{slot:08x}")).collect::<Vec<_>>().join(","));
@@ -3440,15 +3354,12 @@ fn run_constructor_one_hundred_thirty_one_checkpoints() -> Result<(), String> {
         m.heap_result = 0x60000;
         if variant == 1 { m.allocation_fail_at = 0; }
         translated::run(&mut m, 0x1068b10)?;
-        let object = m.bytes[0x131d020..0x131d048]
-            .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+        let object = checkpoint_hex(&m.bytes[0x131d020..0x131d048]);
         let callback_ptr = m.read32(0x131d044);
-        let callback = m.bytes[callback_ptr as usize..callback_ptr as usize + 8]
-            .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+        let callback = checkpoint_hex(&m.bytes[callback_ptr as usize..callback_ptr as usize + 8]);
         let begin = m.read32(0x1359da8) ^ STARTUP_FIXTURE_POINTER_XOR;
         let end = m.read32(0x1359da4) ^ STARTUP_FIXTURE_POINTER_XOR;
-        let callbacks = m.bytes[begin as usize..end as usize]
-            .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+        let callbacks = checkpoint_hex(&m.bytes[begin as usize..end as usize]);
         checkpoint_println!("STARTUP_CONSTRUCTOR_131_READY variant={variant} stop=01068b10 stack={:08x} frame={:08x} eax={:08x} next={:08x} object={object} callback={callback} callbacks={callbacks} calls={}",
             m.stack, m.frame, m.eax, m.heap_next,
             m.calls.iter().map(|slot| format!("{slot:08x}")).collect::<Vec<_>>().join(","));
@@ -3462,12 +3373,10 @@ fn run_constructor_one_hundred_thirty_seven_checkpoints() -> Result<(), String> 
         m.heap_result = 0x60000;
         if variant == 1 { m.allocation_fail_at = 0; }
         translated::run(&mut m, 0x1068ef0)?;
-        let state = m.bytes[0x131d048..0x131d230]
-            .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+        let state = checkpoint_hex(&m.bytes[0x131d048..0x131d230]);
         let begin = m.read32(0x1359da8) ^ STARTUP_FIXTURE_POINTER_XOR;
         let end = m.read32(0x1359da4) ^ STARTUP_FIXTURE_POINTER_XOR;
-        let callbacks = m.bytes[begin as usize..end as usize]
-            .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+        let callbacks = checkpoint_hex(&m.bytes[begin as usize..end as usize]);
         checkpoint_println!("STARTUP_CONSTRUCTOR_137_READY variant={variant} stop=01068ef0 stack={:08x} frame={:08x} eax={:08x} next={:08x} state={state} callbacks={callbacks} calls={}",
             m.stack, m.frame, m.eax, m.heap_next,
             m.calls.iter().map(|slot| format!("{slot:08x}")).collect::<Vec<_>>().join(","));
@@ -3481,12 +3390,10 @@ fn run_constructor_one_hundred_forty_three_checkpoints() -> Result<(), String> {
         m.heap_result = 0x60000;
         if variant == 1 { m.allocation_fail_at = 0; }
         translated::run(&mut m, 0x10691b0)?;
-        let state = m.bytes[0x131d17c..0x131d5c8]
-            .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+        let state = checkpoint_hex(&m.bytes[0x131d17c..0x131d5c8]);
         let begin = m.read32(0x1359da8) ^ STARTUP_FIXTURE_POINTER_XOR;
         let end = m.read32(0x1359da4) ^ STARTUP_FIXTURE_POINTER_XOR;
-        let callbacks = m.bytes[begin as usize..end as usize]
-            .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+        let callbacks = checkpoint_hex(&m.bytes[begin as usize..end as usize]);
         checkpoint_println!("STARTUP_CONSTRUCTOR_143_READY variant={variant} stop=010691b0 stack={:08x} frame={:08x} eax={:08x} next={:08x} state={state} callbacks={callbacks} calls={}",
             m.stack, m.frame, m.eax, m.heap_next,
             m.calls.iter().map(|slot| format!("{slot:08x}")).collect::<Vec<_>>().join(","));
@@ -3500,12 +3407,10 @@ fn run_constructor_one_hundred_forty_four_checkpoints() -> Result<(), String> {
         m.heap_result = 0x60000;
         if variant == 1 { m.allocation_fail_at = 0; }
         translated::run(&mut m, 0x1069280)?;
-        let state = m.bytes[0x131d17c..0x131d5f0]
-            .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+        let state = checkpoint_hex(&m.bytes[0x131d17c..0x131d5f0]);
         let begin = m.read32(0x1359da8) ^ STARTUP_FIXTURE_POINTER_XOR;
         let end = m.read32(0x1359da4) ^ STARTUP_FIXTURE_POINTER_XOR;
-        let callbacks = m.bytes[begin as usize..end as usize]
-            .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+        let callbacks = checkpoint_hex(&m.bytes[begin as usize..end as usize]);
         checkpoint_println!("STARTUP_CONSTRUCTOR_144_READY variant={variant} stop=01069280 stack={:08x} frame={:08x} eax={:08x} next={:08x} state={state} callbacks={callbacks} calls={}",
             m.stack, m.frame, m.eax, m.heap_next,
             m.calls.iter().map(|slot| format!("{slot:08x}")).collect::<Vec<_>>().join(","));
@@ -3518,8 +3423,7 @@ fn run_constructor_one_hundred_forty_five_checkpoint() -> Result<(), String> {
     m.write32(0x1317f10, 1);
     m.write32(0x1317f18, 42);
     translated::run(&mut m, 0x10692a0)?;
-    let state = m.bytes[0x131d5f0..0x131d5f9]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let state = checkpoint_hex(&m.bytes[0x131d5f0..0x131d5f9]);
     checkpoint_println!("STARTUP_CONSTRUCTOR_145_READY stop=010692a0 stack={:08x} frame={:08x} eax={:08x} state={state} calls={}",
         m.stack, m.frame, m.eax,
         m.calls.iter().map(|slot| format!("{slot:08x}")).collect::<Vec<_>>().join(","));
@@ -3531,10 +3435,8 @@ fn run_constructor_one_hundred_forty_six_checkpoint() -> Result<(), String> {
     m.write32(0x1317f10, 1);
     m.write32(0x1317f18, 42);
     translated::run(&mut m, 0x10692c0)?;
-    let state = m.bytes[0x131d5f0..0x131d614]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
-    let heap = m.bytes[0x80000..m.heap_next as usize]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let state = checkpoint_hex(&m.bytes[0x131d5f0..0x131d614]);
+    let heap = checkpoint_hex(&m.bytes[0x80000..m.heap_next as usize]);
     checkpoint_println!("STARTUP_CONSTRUCTOR_146_READY stop=010692c0 stack={:08x} frame={:08x} eax={:08x} next={:08x} state={state} heap={heap} calls={}",
         m.stack, m.frame, m.eax, m.heap_next,
         m.calls.iter().map(|slot| format!("{slot:08x}")).collect::<Vec<_>>().join(","));
@@ -3546,10 +3448,8 @@ fn run_constructor_one_hundred_forty_seven_checkpoint() -> Result<(), String> {
     m.write32(0x1317f10, 1);
     m.write32(0x1317f18, 42);
     translated::run(&mut m, 0x10692e0)?;
-    let state = m.bytes[0x131d5f0..0x131d618]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
-    let heap = m.bytes[0x80000..m.heap_next as usize]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let state = checkpoint_hex(&m.bytes[0x131d5f0..0x131d618]);
+    let heap = checkpoint_hex(&m.bytes[0x80000..m.heap_next as usize]);
     checkpoint_println!("STARTUP_CONSTRUCTOR_147_READY stop=010692e0 stack={:08x} frame={:08x} eax={:08x} next={:08x} state={state} heap={heap} calls={}",
         m.stack, m.frame, m.eax, m.heap_next,
         m.calls.iter().map(|slot| format!("{slot:08x}")).collect::<Vec<_>>().join(","));
@@ -3575,12 +3475,10 @@ fn run_constructor_one_hundred_fifty_checkpoints() -> Result<(), String> {
         m.write32(0x1317f10, 1);
         m.write32(0x1317f18, 42);
         translated::run(&mut m, 0x10694a0)?;
-        let state = m.bytes[0x131d5f0..0x131d734]
-            .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+        let state = checkpoint_hex(&m.bytes[0x131d5f0..0x131d734]);
         let begin = m.read32(0x1359da8) ^ STARTUP_FIXTURE_POINTER_XOR;
         let end = m.read32(0x1359da4) ^ STARTUP_FIXTURE_POINTER_XOR;
-        let callbacks = m.bytes[begin as usize..end as usize]
-            .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+        let callbacks = checkpoint_hex(&m.bytes[begin as usize..end as usize]);
         checkpoint_println!("STARTUP_CONSTRUCTOR_150_READY variant={variant} stop=010694a0 stack={:08x} frame={:08x} eax={:08x} next={:08x} state={state} callbacks={callbacks} calls={}",
             m.stack, m.frame, m.eax, m.heap_next,
             m.calls.iter().map(|slot| format!("{slot:08x}")).collect::<Vec<_>>().join(","));
@@ -3593,12 +3491,10 @@ fn run_constructor_one_hundred_fifty_four_checkpoint() -> Result<(), String> {
     m.write32(0x1317f10, 1);
     m.write32(0x1317f18, 42);
     translated::run(&mut m, 0x10695e0)?;
-    let state = m.bytes[0x131d738..0x131d998]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let state = checkpoint_hex(&m.bytes[0x131d738..0x131d998]);
     let begin = m.read32(0x1359da8) ^ STARTUP_FIXTURE_POINTER_XOR;
     let end = m.read32(0x1359da4) ^ STARTUP_FIXTURE_POINTER_XOR;
-    let callbacks = m.bytes[begin as usize..end as usize]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let callbacks = checkpoint_hex(&m.bytes[begin as usize..end as usize]);
     checkpoint_println!("STARTUP_CONSTRUCTOR_154_READY stop=010695e0 stack={:08x} frame={:08x} eax={:08x} state={state} callbacks={callbacks} calls={}",
         m.stack, m.frame, m.eax,
         m.calls.iter().map(|slot| format!("{slot:08x}")).collect::<Vec<_>>().join(","));
@@ -3610,14 +3506,11 @@ fn run_constructor_one_hundred_fifty_six_checkpoint() -> Result<(), String> {
     m.write32(0x1317f10, 1);
     m.write32(0x1317f18, 42);
     translated::run(&mut m, 0x1069720)?;
-    let state = m.bytes[0x131d99c..0x131d9e4]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
-    let heap = m.bytes[0x80000..m.heap_next as usize]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let state = checkpoint_hex(&m.bytes[0x131d99c..0x131d9e4]);
+    let heap = checkpoint_hex(&m.bytes[0x80000..m.heap_next as usize]);
     let begin = m.read32(0x1359da8) ^ STARTUP_FIXTURE_POINTER_XOR;
     let end = m.read32(0x1359da4) ^ STARTUP_FIXTURE_POINTER_XOR;
-    let callbacks = m.bytes[begin as usize..end as usize]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let callbacks = checkpoint_hex(&m.bytes[begin as usize..end as usize]);
     checkpoint_println!("STARTUP_CONSTRUCTOR_156_READY stop=01069720 stack={:08x} frame={:08x} eax={:08x} next={:08x} state={state} heap={heap} callbacks={callbacks} calls={}",
         m.stack, m.frame, m.eax, m.heap_next,
         m.calls.iter().map(|slot| format!("{slot:08x}")).collect::<Vec<_>>().join(","));
@@ -3629,12 +3522,10 @@ fn run_constructor_one_hundred_sixty_four_checkpoint() -> Result<(), String> {
     m.write32(0x1317f10, 1);
     m.write32(0x1317f18, 42);
     translated::run(&mut m, 0x10699a0)?;
-    let state = m.bytes[0x131d9e8..0x131ded8]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let state = checkpoint_hex(&m.bytes[0x131d9e8..0x131ded8]);
     let begin = m.read32(0x1359da8) ^ STARTUP_FIXTURE_POINTER_XOR;
     let end = m.read32(0x1359da4) ^ STARTUP_FIXTURE_POINTER_XOR;
-    let callbacks = m.bytes[begin as usize..end as usize]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let callbacks = checkpoint_hex(&m.bytes[begin as usize..end as usize]);
     checkpoint_println!("STARTUP_CONSTRUCTOR_164_READY stop=010699a0 stack={:08x} frame={:08x} eax={:08x} state={state} callbacks={callbacks} calls={}",
         m.stack, m.frame, m.eax,
         m.calls.iter().map(|slot| format!("{slot:08x}")).collect::<Vec<_>>().join(","));
@@ -3646,14 +3537,11 @@ fn run_constructor_one_hundred_sixty_eight_checkpoint() -> Result<(), String> {
     m.write32(0x1317f10, 1);
     m.write32(0x1317f18, 42);
     translated::run(&mut m, 0x1069b30)?;
-    let state = m.bytes[0x131def8..0x131e0d8]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
-    let heap = m.bytes[0x80000..m.heap_next as usize]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let state = checkpoint_hex(&m.bytes[0x131def8..0x131e0d8]);
+    let heap = checkpoint_hex(&m.bytes[0x80000..m.heap_next as usize]);
     let begin = m.read32(0x1359da8) ^ STARTUP_FIXTURE_POINTER_XOR;
     let end = m.read32(0x1359da4) ^ STARTUP_FIXTURE_POINTER_XOR;
-    let callbacks = m.bytes[begin as usize..end as usize]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let callbacks = checkpoint_hex(&m.bytes[begin as usize..end as usize]);
     checkpoint_println!("STARTUP_CONSTRUCTOR_168_READY stop=01069b30 stack={:08x} frame={:08x} eax={:08x} next={:08x} state={state} heap={heap} callbacks={callbacks} calls={}",
         m.stack, m.frame, m.eax, m.heap_next,
         m.calls.iter().map(|slot| format!("{slot:08x}")).collect::<Vec<_>>().join(","));
@@ -3665,12 +3553,10 @@ fn run_constructor_one_hundred_seventy_eight_checkpoint() -> Result<(), String> 
     m.write32(0x1317f10, 1);
     m.write32(0x1317f18, 42);
     translated::run(&mut m, 0x1069dc0)?;
-    let state = m.bytes[0x131e400..0x131e978]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let state = checkpoint_hex(&m.bytes[0x131e400..0x131e978]);
     let begin = m.read32(0x1359da8) ^ STARTUP_FIXTURE_POINTER_XOR;
     let end = m.read32(0x1359da4) ^ STARTUP_FIXTURE_POINTER_XOR;
-    let callbacks = m.bytes[begin as usize..end as usize]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let callbacks = checkpoint_hex(&m.bytes[begin as usize..end as usize]);
     checkpoint_println!("STARTUP_CONSTRUCTOR_178_READY stop=01069dc0 stack={:08x} frame={:08x} eax={:08x} state={state} callbacks={callbacks} calls={}",
         m.stack, m.frame, m.eax,
         m.calls.iter().map(|slot| format!("{slot:08x}")).collect::<Vec<_>>().join(","));
@@ -3682,14 +3568,11 @@ fn run_constructor_one_hundred_eighty_five_checkpoint() -> Result<(), String> {
     m.write32(0x1317f10, 1);
     m.write32(0x1317f18, 42);
     translated::run(&mut m, 0x1069e80)?;
-    let state = m.bytes[0x131e978..0x131ed28]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
-    let heap = m.bytes[0x80000..m.heap_next as usize]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let state = checkpoint_hex(&m.bytes[0x131e978..0x131ed28]);
+    let heap = checkpoint_hex(&m.bytes[0x80000..m.heap_next as usize]);
     let begin = m.read32(0x1359da8) ^ STARTUP_FIXTURE_POINTER_XOR;
     let end = m.read32(0x1359da4) ^ STARTUP_FIXTURE_POINTER_XOR;
-    let callbacks = m.bytes[begin as usize..end as usize]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let callbacks = checkpoint_hex(&m.bytes[begin as usize..end as usize]);
     checkpoint_println!("STARTUP_CONSTRUCTOR_185_READY stop=01069e80 stack={:08x} frame={:08x} eax={:08x} next={:08x} state={state} heap={heap} callbacks={callbacks} calls={}",
         m.stack, m.frame, m.eax, m.heap_next,
         m.calls.iter().map(|slot| format!("{slot:08x}")).collect::<Vec<_>>().join(","));
@@ -3701,12 +3584,10 @@ fn run_constructor_one_hundred_eighty_seven_checkpoint() -> Result<(), String> {
     m.write32(0x1317f10, 1);
     m.write32(0x1317f18, 42);
     translated::run(&mut m, 0x1069f20)?;
-    let state = m.bytes[0x131ed28..0x131ee50]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let state = checkpoint_hex(&m.bytes[0x131ed28..0x131ee50]);
     let begin = m.read32(0x1359da8) ^ STARTUP_FIXTURE_POINTER_XOR;
     let end = m.read32(0x1359da4) ^ STARTUP_FIXTURE_POINTER_XOR;
-    let callbacks = m.bytes[begin as usize..end as usize]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let callbacks = checkpoint_hex(&m.bytes[begin as usize..end as usize]);
     checkpoint_println!("STARTUP_CONSTRUCTOR_187_READY stop=01069f20 stack={:08x} frame={:08x} eax={:08x} state={state} callbacks={callbacks} calls={}",
         m.stack, m.frame, m.eax,
         m.calls.iter().map(|slot| format!("{slot:08x}")).collect::<Vec<_>>().join(","));
@@ -3718,12 +3599,10 @@ fn run_constructor_two_hundred_twenty_nine_checkpoint() -> Result<(), String> {
     m.write32(0x1317f10, 1);
     m.write32(0x1317f18, 42);
     translated::run(&mut m, 0x106a1c0)?;
-    let state = m.bytes[0x131ed24..0x131eef4]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let state = checkpoint_hex(&m.bytes[0x131ed24..0x131eef4]);
     let begin = m.read32(0x1359da8) ^ STARTUP_FIXTURE_POINTER_XOR;
     let end = m.read32(0x1359da4) ^ STARTUP_FIXTURE_POINTER_XOR;
-    let callbacks = m.bytes[begin as usize..end as usize]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let callbacks = checkpoint_hex(&m.bytes[begin as usize..end as usize]);
     checkpoint_println!("STARTUP_CONSTRUCTOR_229_READY stop=0106a1c0 stack={:08x} frame={:08x} eax={:08x} state={state} callbacks={callbacks} calls={}",
         m.stack, m.frame, m.eax,
         m.calls.iter().map(|slot| format!("{slot:08x}")).collect::<Vec<_>>().join(","));
@@ -3735,12 +3614,10 @@ fn run_constructor_two_hundred_thirty_three_checkpoint() -> Result<(), String> {
     m.write32(0x1317f10, 1);
     m.write32(0x1317f18, 42);
     translated::run(&mut m, 0x106a210)?;
-    let state = m.bytes[0x131ed24..0x131f09c]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let state = checkpoint_hex(&m.bytes[0x131ed24..0x131f09c]);
     let begin = m.read32(0x1359da8) ^ STARTUP_FIXTURE_POINTER_XOR;
     let end = m.read32(0x1359da4) ^ STARTUP_FIXTURE_POINTER_XOR;
-    let callbacks = m.bytes[begin as usize..end as usize]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let callbacks = checkpoint_hex(&m.bytes[begin as usize..end as usize]);
     checkpoint_println!("STARTUP_CONSTRUCTOR_233_READY stop=0106a210 stack={:08x} frame={:08x} eax={:08x} state={state} callbacks={callbacks} calls={}",
         m.stack, m.frame, m.eax,
         m.calls.iter().map(|slot| format!("{slot:08x}")).collect::<Vec<_>>().join(","));
@@ -3752,12 +3629,10 @@ fn run_constructor_two_hundred_sixty_seven_checkpoint() -> Result<(), String> {
     m.write32(0x1317f10, 1);
     m.write32(0x1317f18, 42);
     translated::run(&mut m, 0x106abb0)?;
-    let state = m.bytes[0x131f0a0..0x13220b8]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let state = checkpoint_hex(&m.bytes[0x131f0a0..0x13220b8]);
     let begin = m.read32(0x1359da8) ^ STARTUP_FIXTURE_POINTER_XOR;
     let end = m.read32(0x1359da4) ^ STARTUP_FIXTURE_POINTER_XOR;
-    let callbacks = m.bytes[begin as usize..end as usize]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let callbacks = checkpoint_hex(&m.bytes[begin as usize..end as usize]);
     checkpoint_println!("STARTUP_CONSTRUCTOR_267_READY stop=0106abb0 stack={:08x} frame={:08x} eax={:08x} state={state} callbacks={callbacks} calls={}",
         m.stack, m.frame, m.eax,
         m.calls.iter().map(|slot| format!("{slot:08x}")).collect::<Vec<_>>().join(","));
@@ -3769,16 +3644,13 @@ fn run_constructor_two_hundred_sixty_eight_checkpoint() -> Result<(), String> {
     m.write32(0x1317f10, 1);
     m.write32(0x1317f18, 42);
     translated::run(&mut m, 0x106abf0)?;
-    let state = m.bytes[0x13220c8..0x13220f4]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let state = checkpoint_hex(&m.bytes[0x13220c8..0x13220f4]);
     let registry = (0..3).map(|index| m.read32(0x131c580 + index * 4))
         .map(|value| format!("{value:08x}")).collect::<Vec<_>>().join(",");
-    let heap = m.bytes[0x80000..m.heap_next as usize]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let heap = checkpoint_hex(&m.bytes[0x80000..m.heap_next as usize]);
     let begin = m.read32(0x1359da8) ^ STARTUP_FIXTURE_POINTER_XOR;
     let end = m.read32(0x1359da4) ^ STARTUP_FIXTURE_POINTER_XOR;
-    let callbacks = m.bytes[begin as usize..end as usize]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let callbacks = checkpoint_hex(&m.bytes[begin as usize..end as usize]);
     checkpoint_println!("STARTUP_CONSTRUCTOR_268_READY stop=0106abf0 stack={:08x} frame={:08x} eax={:08x} next={:08x} registry={registry} state={state} heap={heap} callbacks={callbacks} calls={}",
         m.stack, m.frame, m.eax, m.heap_next,
         m.calls.iter().map(|slot| format!("{slot:08x}")).collect::<Vec<_>>().join(","));
@@ -3790,19 +3662,15 @@ fn run_constructor_two_hundred_eighty_four_checkpoint() -> Result<(), String> {
     m.write32(0x1317f10, 1);
     m.write32(0x1317f18, 42);
     translated::run(&mut m, 0x106aff0)?;
-    let state = m.bytes[0x13220c8..0x13223d4]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let state = checkpoint_hex(&m.bytes[0x13220c8..0x13223d4]);
     let registry_object = m.read32(0x131c580);
     let registry = (0..3).map(|index| m.read32(registry_object + index * 4))
         .map(|value| format!("{value:08x}")).collect::<Vec<_>>().join(",");
-    let registry_data = m.bytes[m.read32(registry_object) as usize..m.read32(registry_object + 4) as usize]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
-    let heap = m.bytes[0x80000..m.heap_next as usize]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let registry_data = checkpoint_hex(&m.bytes[m.read32(registry_object) as usize..m.read32(registry_object + 4) as usize]);
+    let heap = checkpoint_hex(&m.bytes[0x80000..m.heap_next as usize]);
     let begin = m.read32(0x1359da8) ^ STARTUP_FIXTURE_POINTER_XOR;
     let end = m.read32(0x1359da4) ^ STARTUP_FIXTURE_POINTER_XOR;
-    let callbacks = m.bytes[begin as usize..end as usize]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let callbacks = checkpoint_hex(&m.bytes[begin as usize..end as usize]);
     checkpoint_println!("STARTUP_CONSTRUCTOR_284_READY stop=0106aff0 stack={:08x} frame={:08x} eax={:08x} next={:08x} registry_object={registry_object:08x} registry={registry} registry_data={registry_data} state={state} heap={heap} callbacks={callbacks} calls={}",
         m.stack, m.frame, m.eax, m.heap_next,
         m.calls.iter().map(|slot| format!("{slot:08x}")).collect::<Vec<_>>().join(","));
@@ -3814,14 +3682,11 @@ fn run_constructor_three_hundred_five_checkpoint() -> Result<(), String> {
     m.write32(0x1317f10, 1);
     m.write32(0x1317f18, 42);
     translated::run(&mut m, 0x106b550)?;
-    let state = m.bytes[0x13223d8..0x1322e58]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
-    let heap = m.bytes[0x80000..m.heap_next as usize]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let state = checkpoint_hex(&m.bytes[0x13223d8..0x1322e58]);
+    let heap = checkpoint_hex(&m.bytes[0x80000..m.heap_next as usize]);
     let begin = m.read32(0x1359da8) ^ STARTUP_FIXTURE_POINTER_XOR;
     let end = m.read32(0x1359da4) ^ STARTUP_FIXTURE_POINTER_XOR;
-    let callbacks = m.bytes[begin as usize..end as usize]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let callbacks = checkpoint_hex(&m.bytes[begin as usize..end as usize]);
     checkpoint_println!("STARTUP_CONSTRUCTOR_305_READY stop=0106b550 stack={:08x} frame={:08x} eax={:08x} next={:08x} state={state} heap={heap} callbacks={callbacks} calls={}",
         m.stack, m.frame, m.eax, m.heap_next,
         m.calls.iter().map(|slot| format!("{slot:08x}")).collect::<Vec<_>>().join(","));
@@ -3833,14 +3698,11 @@ fn run_constructor_three_hundred_twenty_one_checkpoint() -> Result<(), String> {
     m.write32(0x1317f10, 1);
     m.write32(0x1317f18, 42);
     translated::run(&mut m, 0x106b900)?;
-    let state = m.bytes[0x1322e5c..0x132371c]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
-    let heap = m.bytes[0x80000..m.heap_next as usize]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let state = checkpoint_hex(&m.bytes[0x1322e5c..0x132371c]);
+    let heap = checkpoint_hex(&m.bytes[0x80000..m.heap_next as usize]);
     let begin = m.read32(0x1359da8) ^ STARTUP_FIXTURE_POINTER_XOR;
     let end = m.read32(0x1359da4) ^ STARTUP_FIXTURE_POINTER_XOR;
-    let callbacks = m.bytes[begin as usize..end as usize]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let callbacks = checkpoint_hex(&m.bytes[begin as usize..end as usize]);
     checkpoint_println!("STARTUP_CONSTRUCTOR_321_READY stop=0106b900 stack={:08x} frame={:08x} eax={:08x} next={:08x} state={state} heap={heap} callbacks={callbacks} calls={}",
         m.stack, m.frame, m.eax, m.heap_next,
         m.calls.iter().map(|slot| format!("{slot:08x}")).collect::<Vec<_>>().join(","));
@@ -3852,12 +3714,10 @@ fn run_constructor_three_hundred_twenty_six_checkpoint() -> Result<(), String> {
     m.write32(0x1317f10, 1);
     m.write32(0x1317f18, 42);
     translated::run(&mut m, 0x106b9f0)?;
-    let state = m.bytes[0x129ff7c..0x12a0020]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let state = checkpoint_hex(&m.bytes[0x129ff7c..0x12a0020]);
     let begin = m.read32(0x1359da8) ^ STARTUP_FIXTURE_POINTER_XOR;
     let end = m.read32(0x1359da4) ^ STARTUP_FIXTURE_POINTER_XOR;
-    let callbacks = m.bytes[begin as usize..end as usize]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let callbacks = checkpoint_hex(&m.bytes[begin as usize..end as usize]);
     checkpoint_println!("STARTUP_CONSTRUCTOR_326_READY stop=0106b9f0 stack={:08x} frame={:08x} eax={:08x} state={state} callbacks={callbacks} calls={}",
         m.stack, m.frame, m.eax,
         m.calls.iter().map(|slot| format!("{slot:08x}")).collect::<Vec<_>>().join(","));
@@ -3869,14 +3729,11 @@ fn run_constructor_three_hundred_thirty_six_checkpoint() -> Result<(), String> {
     m.write32(0x1317f10, 1);
     m.write32(0x1317f18, 42);
     translated::run(&mut m, 0x106bcf0)?;
-    let state = m.bytes[0x1323720..0x1323db0]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
-    let heap = m.bytes[0x80000..m.heap_next as usize]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let state = checkpoint_hex(&m.bytes[0x1323720..0x1323db0]);
+    let heap = checkpoint_hex(&m.bytes[0x80000..m.heap_next as usize]);
     let begin = m.read32(0x1359da8) ^ STARTUP_FIXTURE_POINTER_XOR;
     let end = m.read32(0x1359da4) ^ STARTUP_FIXTURE_POINTER_XOR;
-    let callbacks = m.bytes[begin as usize..end as usize]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let callbacks = checkpoint_hex(&m.bytes[begin as usize..end as usize]);
     checkpoint_println!("STARTUP_CONSTRUCTOR_336_READY stop=0106bcf0 stack={:08x} frame={:08x} eax={:08x} next={:08x} state={state} heap={heap} callbacks={callbacks} calls={}",
         m.stack, m.frame, m.eax, m.heap_next,
         m.calls.iter().map(|slot| format!("{slot:08x}")).collect::<Vec<_>>().join(","));
@@ -3888,14 +3745,11 @@ fn run_constructor_three_hundred_forty_checkpoint() -> Result<(), String> {
     m.write32(0x1317f10, 1);
     m.write32(0x1317f18, 42);
     translated::run(&mut m, 0x106bdb0)?;
-    let state = m.bytes[0x1324028..0x13240c0]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
-    let heap = m.bytes[0x80000..m.heap_next as usize]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let state = checkpoint_hex(&m.bytes[0x1324028..0x13240c0]);
+    let heap = checkpoint_hex(&m.bytes[0x80000..m.heap_next as usize]);
     let begin = m.read32(0x1359da8) ^ STARTUP_FIXTURE_POINTER_XOR;
     let end = m.read32(0x1359da4) ^ STARTUP_FIXTURE_POINTER_XOR;
-    let callbacks = m.bytes[begin as usize..end as usize]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let callbacks = checkpoint_hex(&m.bytes[begin as usize..end as usize]);
     checkpoint_println!("STARTUP_CONSTRUCTOR_340_READY stop=0106bdb0 stack={:08x} frame={:08x} eax={:08x} next={:08x} state={state} heap={heap} callbacks={callbacks} calls={}",
         m.stack, m.frame, m.eax, m.heap_next,
         m.calls.iter().map(|slot| format!("{slot:08x}")).collect::<Vec<_>>().join(","));
@@ -3907,14 +3761,11 @@ fn run_constructor_three_hundred_forty_five_checkpoint() -> Result<(), String> {
     m.write32(0x1317f10, 1);
     m.write32(0x1317f18, 42);
     translated::run(&mut m, 0x106bee0)?;
-    let state = m.bytes[0x13240c0..0x13242a0]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
-    let heap = m.bytes[0x80000..m.heap_next as usize]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let state = checkpoint_hex(&m.bytes[0x13240c0..0x13242a0]);
+    let heap = checkpoint_hex(&m.bytes[0x80000..m.heap_next as usize]);
     let begin = m.read32(0x1359da8) ^ STARTUP_FIXTURE_POINTER_XOR;
     let end = m.read32(0x1359da4) ^ STARTUP_FIXTURE_POINTER_XOR;
-    let callbacks = m.bytes[begin as usize..end as usize]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let callbacks = checkpoint_hex(&m.bytes[begin as usize..end as usize]);
     checkpoint_println!("STARTUP_CONSTRUCTOR_345_READY stop=0106bee0 stack={:08x} frame={:08x} eax={:08x} next={:08x} state={state} heap={heap} callbacks={callbacks} calls={}",
         m.stack, m.frame, m.eax, m.heap_next,
         m.calls.iter().map(|slot| format!("{slot:08x}")).collect::<Vec<_>>().join(","));
@@ -3926,14 +3777,11 @@ fn run_constructor_three_hundred_fifty_four_checkpoint() -> Result<(), String> {
     m.write32(0x1317f10, 1);
     m.write32(0x1317f18, 42);
     translated::run(&mut m, 0x106c1b0)?;
-    let state = m.bytes[0x13242b0..0x1324a00]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
-    let heap = m.bytes[0x80000..m.heap_next as usize]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let state = checkpoint_hex(&m.bytes[0x13242b0..0x1324a00]);
+    let heap = checkpoint_hex(&m.bytes[0x80000..m.heap_next as usize]);
     let begin = m.read32(0x1359da8) ^ STARTUP_FIXTURE_POINTER_XOR;
     let end = m.read32(0x1359da4) ^ STARTUP_FIXTURE_POINTER_XOR;
-    let callbacks = m.bytes[begin as usize..end as usize]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let callbacks = checkpoint_hex(&m.bytes[begin as usize..end as usize]);
     checkpoint_println!("STARTUP_CONSTRUCTOR_354_READY stop=0106c1b0 stack={:08x} frame={:08x} eax={:08x} next={:08x} state={state} heap={heap} callbacks={callbacks} calls={}",
         m.stack, m.frame, m.eax, m.heap_next,
         m.calls.iter().map(|slot| format!("{slot:08x}")).collect::<Vec<_>>().join(","));
@@ -3945,14 +3793,11 @@ fn run_constructor_three_hundred_eighty_eight_checkpoint() -> Result<(), String>
     m.write32(0x1317f10, 1);
     m.write32(0x1317f18, 42);
     translated::run(&mut m, 0x106c9a0)?;
-    let state = m.bytes[0x1324ac0..0x1326000]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
-    let heap = m.bytes[0x80000..m.heap_next as usize]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let state = checkpoint_hex(&m.bytes[0x1324ac0..0x1326000]);
+    let heap = checkpoint_hex(&m.bytes[0x80000..m.heap_next as usize]);
     let begin = m.read32(0x1359da8) ^ STARTUP_FIXTURE_POINTER_XOR;
     let end = m.read32(0x1359da4) ^ STARTUP_FIXTURE_POINTER_XOR;
-    let callbacks = m.bytes[begin as usize..end as usize]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let callbacks = checkpoint_hex(&m.bytes[begin as usize..end as usize]);
     checkpoint_println!("STARTUP_CONSTRUCTOR_388_READY stop=0106c9a0 stack={:08x} frame={:08x} eax={:08x} next={:08x} state={state} heap={heap} callbacks={callbacks} calls={}",
         m.stack, m.frame, m.eax, m.heap_next,
         m.calls.iter().map(|slot| format!("{slot:08x}")).collect::<Vec<_>>().join(","));
@@ -3964,14 +3809,11 @@ fn run_constructor_four_hundred_checkpoint() -> Result<(), String> {
     m.write32(0x1317f10, 1);
     m.write32(0x1317f18, 42);
     translated::run(&mut m, 0x106cce0)?;
-    let state = m.bytes[0x1326000..0x1327000]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
-    let heap = m.bytes[0x80000..m.heap_next as usize]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let state = checkpoint_hex(&m.bytes[0x1326000..0x1327000]);
+    let heap = checkpoint_hex(&m.bytes[0x80000..m.heap_next as usize]);
     let begin = m.read32(0x1359da8) ^ STARTUP_FIXTURE_POINTER_XOR;
     let end = m.read32(0x1359da4) ^ STARTUP_FIXTURE_POINTER_XOR;
-    let callbacks = m.bytes[begin as usize..end as usize]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let callbacks = checkpoint_hex(&m.bytes[begin as usize..end as usize]);
     checkpoint_println!("STARTUP_CONSTRUCTOR_400_READY stop=0106cce0 stack={:08x} frame={:08x} eax={:08x} next={:08x} state={state} heap={heap} callbacks={callbacks} calls={}",
         m.stack, m.frame, m.eax, m.heap_next,
         m.calls.iter().map(|slot| format!("{slot:08x}")).collect::<Vec<_>>().join(","));
@@ -3983,14 +3825,11 @@ fn run_constructor_four_hundred_one_checkpoint() -> Result<(), String> {
     m.write32(0x1317f10, 1);
     m.write32(0x1317f18, 42);
     translated::run(&mut m, 0x106cd50)?;
-    let state = m.bytes[0x12a7794..0x12a77a4]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
-    let heap = m.bytes[0x80000..m.heap_next as usize]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let state = checkpoint_hex(&m.bytes[0x12a7794..0x12a77a4]);
+    let heap = checkpoint_hex(&m.bytes[0x80000..m.heap_next as usize]);
     let begin = m.read32(0x1359da8) ^ STARTUP_FIXTURE_POINTER_XOR;
     let end = m.read32(0x1359da4) ^ STARTUP_FIXTURE_POINTER_XOR;
-    let callbacks = m.bytes[begin as usize..end as usize]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let callbacks = checkpoint_hex(&m.bytes[begin as usize..end as usize]);
     checkpoint_println!("STARTUP_CONSTRUCTOR_401_READY stop=0106cd50 stack={:08x} frame={:08x} eax={:08x} next={:08x} state={state} heap={heap} callbacks={callbacks} calls={}",
         m.stack, m.frame, m.eax, m.heap_next,
         m.calls.iter().map(|slot| format!("{slot:08x}")).collect::<Vec<_>>().join(","));
@@ -4005,12 +3844,10 @@ fn run_constructor_four_hundred_sixteen_checkpoint() -> Result<(), String> {
     let state = m.bytes[0x128d970..0x128da00].iter()
         .chain(m.bytes[0x1327000..0x1328000].iter())
         .map(|byte| format!("{byte:02x}")).collect::<String>();
-    let heap = m.bytes[0x80000..m.heap_next as usize]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let heap = checkpoint_hex(&m.bytes[0x80000..m.heap_next as usize]);
     let begin = m.read32(0x1359da8) ^ STARTUP_FIXTURE_POINTER_XOR;
     let end = m.read32(0x1359da4) ^ STARTUP_FIXTURE_POINTER_XOR;
-    let callbacks = m.bytes[begin as usize..end as usize]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let callbacks = checkpoint_hex(&m.bytes[begin as usize..end as usize]);
     checkpoint_println!("STARTUP_CONSTRUCTOR_416_READY stop=0106cf50 stack={:08x} frame={:08x} eax={:08x} next={:08x} state={state} heap={heap} callbacks={callbacks} calls={}",
         m.stack, m.frame, m.eax, m.heap_next,
         m.calls.iter().map(|slot| format!("{slot:08x}")).collect::<Vec<_>>().join(","));
@@ -4022,14 +3859,11 @@ fn run_constructor_four_hundred_fifty_four_checkpoint() -> Result<(), String> {
     m.write32(0x1317f10, 1);
     m.write32(0x1317f18, 42);
     translated::run(&mut m, 0x106d860)?;
-    let state = m.bytes[0x1326080..0x1328000]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
-    let heap = m.bytes[0x80000..m.heap_next as usize]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let state = checkpoint_hex(&m.bytes[0x1326080..0x1328000]);
+    let heap = checkpoint_hex(&m.bytes[0x80000..m.heap_next as usize]);
     let begin = m.read32(0x1359da8) ^ STARTUP_FIXTURE_POINTER_XOR;
     let end = m.read32(0x1359da4) ^ STARTUP_FIXTURE_POINTER_XOR;
-    let callbacks = m.bytes[begin as usize..end as usize]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let callbacks = checkpoint_hex(&m.bytes[begin as usize..end as usize]);
     checkpoint_println!("STARTUP_CONSTRUCTOR_454_READY stop=0106d860 stack={:08x} frame={:08x} eax={:08x} next={:08x} state={state} heap={heap} callbacks={callbacks} calls={}",
         m.stack, m.frame, m.eax, m.heap_next,
         m.calls.iter().map(|slot| format!("{slot:08x}")).collect::<Vec<_>>().join(","));
@@ -4041,14 +3875,11 @@ fn run_constructor_four_hundred_fifty_five_checkpoint() -> Result<(), String> {
     m.write32(0x1317f10, 1);
     m.write32(0x1317f18, 42);
     translated::run(&mut m, 0x106d930)?;
-    let state = m.bytes[0x1328000..0x1329000]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
-    let heap = m.bytes[0x80000..m.heap_next as usize]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let state = checkpoint_hex(&m.bytes[0x1328000..0x1329000]);
+    let heap = checkpoint_hex(&m.bytes[0x80000..m.heap_next as usize]);
     let begin = m.read32(0x1359da8) ^ STARTUP_FIXTURE_POINTER_XOR;
     let end = m.read32(0x1359da4) ^ STARTUP_FIXTURE_POINTER_XOR;
-    let callbacks = m.bytes[begin as usize..end as usize]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let callbacks = checkpoint_hex(&m.bytes[begin as usize..end as usize]);
     checkpoint_println!("STARTUP_CONSTRUCTOR_455_READY stop=0106d930 stack={:08x} frame={:08x} eax={:08x} next={:08x} state={state} heap={heap} callbacks={callbacks} calls={}",
         m.stack, m.frame, m.eax, m.heap_next,
         m.calls.iter().map(|slot| format!("{slot:08x}")).collect::<Vec<_>>().join(","));
@@ -4113,14 +3944,11 @@ fn run_batch_state_checkpoint(label: &str, dirty_selector: &str, stop: u32) -> R
     let before = track_dirty.then(|| m.bytes.clone());
     m.dirty_baseline = track_dirty.then(Vec::new);
     translated::run(&mut m, stop).map_err(|error| format!("{label}: {error}"))?;
-    let state = m.bytes[0x1327000..0x1328000]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
-    let heap = m.bytes[0x80000..m.heap_next as usize]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let state = checkpoint_hex(&m.bytes[0x1327000..0x1328000]);
+    let heap = checkpoint_hex(&m.bytes[0x80000..m.heap_next as usize]);
     let begin = m.read32(0x1359da8) ^ STARTUP_FIXTURE_POINTER_XOR;
     let end = m.read32(0x1359da4) ^ STARTUP_FIXTURE_POINTER_XOR;
-    let callbacks = m.bytes[begin as usize..end as usize]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let callbacks = checkpoint_hex(&m.bytes[begin as usize..end as usize]);
     let before = m.dirty_baseline.as_ref().filter(|snapshot| !snapshot.is_empty()).or(before.as_ref());
     let dirty = before.map_or_else(|| "-".into(), |before| dirty_page_hashes(before, &m.bytes, m.stack as usize));
     let winmain = [0x134e354, 0x1319a2c, 0x13591c4, 0x1358c7c, 0x1358048,
@@ -4132,21 +3960,17 @@ fn run_batch_state_checkpoint(label: &str, dirty_selector: &str, stop: u32) -> R
         0x1357f80, 0x134eb68, 0x134e358, 0x1351920, 0x13524ec,
         0x13524ce]
         .iter().map(|address| format!("{:08x}", m.read32(*address))).collect::<Vec<_>>().join(",");
-    let local54 = m.bytes[m.stack as usize + 0x54..m.stack as usize + 0x74]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
-    let args = m.bytes[m.stack as usize..m.stack as usize + 0x10]
-        .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let local54 = checkpoint_hex(&m.bytes[m.stack as usize + 0x54..m.stack as usize + 0x74]);
+    let args = checkpoint_hex(&m.bytes[m.stack as usize..m.stack as usize + 0x10]);
     let (arg0, arg0bytes) = if matches!(stop, 0x4014a0 | 0xc3ce70 | 0x6c5a20 | 0x5b4520 | 0x420ac0 | 0x4b8360 | 0x401560 | 0x654c00 | 0x5ee220 | 0x512c00 | 0x512db5 | 0x69a800 | 0x69a92d | 0x5d2c90 | 0x5d2d2c | 0x4bf010 | 0xb4c1f0 | 0x9ff2d0 | 0xd7f4c0 | 0xc3d340 | 0xc6bcd0 | 0xf132e0 | 0xcb0a70 | 0xd5de90 | 0xdd8c00 | 0xdcf660) {
         let pointer = m.read32(m.stack + 4);
-        let bytes = m.bytes[pointer as usize..pointer as usize + 0x40]
-            .iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+        let bytes = checkpoint_hex(&m.bytes[pointer as usize..pointer as usize + 0x40]);
         (pointer, bytes)
     } else {
         (0, "-".into())
     };
     let eaxbytes = if stop == 0x401320 {
-        m.bytes[m.eax as usize..m.eax as usize + 0x130]
-            .iter().map(|byte| format!("{byte:02x}")).collect::<String>()
+        checkpoint_hex(&m.bytes[m.eax as usize..m.eax as usize + 0x130])
     } else { "-".into() };
     checkpoint_println!("{label} stop={stop:08x} stack={:08x} frame={:08x} eax={:08x} ecx={:08x} esi={:08x} next={:08x} winmain={winmain} local54={local54} args={args} arg0={arg0:08x} arg0bytes={arg0bytes} eaxbytes={eaxbytes} state={state} heap={heap} callbacks={callbacks} dirty={dirty} calls={}",
         m.stack, m.frame, m.eax, m.ecx, m.esi, m.heap_next,
@@ -4466,6 +4290,14 @@ mod tests {
         }
         assert_eq!(m.guest_copy(stack, false).unwrap(), 0x310);
         assert_eq!(&m.bytes[0x310..0x318], b"ababcdef");
+    }
+
+    #[test]
+    fn checkpoint_hex_matches_original_formatting() {
+        let bytes: Vec<u8> = (0..=255).collect();
+        let expected = bytes.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+        assert_eq!(checkpoint_hex(&bytes), expected);
+        assert!(checkpoint_hex(&[]).is_empty());
     }
 
     #[cfg(windows)]

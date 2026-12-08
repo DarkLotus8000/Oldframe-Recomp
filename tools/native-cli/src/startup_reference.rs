@@ -86,8 +86,11 @@ fn c_string(uc:&Engine<'_>,address:u32,size:u32)->Result<Vec<u8>>{
 
 fn read_wide_bytes(uc:&Engine<'_>,address:u32,count:u32)->Result<Vec<u8>>{
     let mut data=Vec::new();
+    let mut unit=[0;2];
     for offset in 0..count{
-        let unit=read_bytes(uc,address+offset*2,2)?;
+        let at=u64::from(address)+u64::from(offset)*2;
+        if at+2>0x2000000{return Err("reference read outside guest mapping".into());}
+        uc.read(at,&mut unit)?;
         if unit==[0,0]{break;}
         data.extend(unit);
     }
@@ -99,9 +102,12 @@ fn decode_wide(bytes:&[u8])->Result<String>{
 }
 
 fn hex_bytes(uc:&Engine<'_>,address:u32,size:usize)->Result<String>{
-    use std::fmt::Write;
+    const HEX:&[u8;16]=b"0123456789abcdef";
     let mut out=String::with_capacity(size*2);
-    for byte in read_bytes(uc,address,size)?{write!(&mut out,"{byte:02x}")?;}
+    for byte in read_bytes(uc,address,size)?{
+        out.push(char::from(HEX[(byte>>4) as usize]));
+        out.push(char::from(HEX[(byte&15) as usize]));
+    }
     Ok(out)
 }
 
@@ -149,12 +155,45 @@ fn initialize_reference(uc:&Engine<'_>,image:&[u8],layout:&Value,initial:u32,var
     Ok(())
 }
 
+// One bit per executed address, with pages allocated only when visited.
+struct ReferenceTrace{
+    pages:Vec<Option<Box<[u64;64]>>>,
+}
+
+impl ReferenceTrace{
+    fn new()->Self{Self{pages:vec![None;0x2000000/4096]}}
+
+    fn record(&mut self,pc:u64)->Result<()>{
+        let page=self.pages.get_mut(usize::try_from(pc>>12)?).ok_or("reference trace outside guest mapping")?;
+        let words=page.get_or_insert_with(||Box::new([0;64]));
+        let offset=(pc&4095) as usize;
+        words[offset>>6]|=1u64<<(offset&63);
+        Ok(())
+    }
+
+    fn addresses(&self)->BTreeSet<u64>{
+        let mut addresses=BTreeSet::new();
+        for (page,words) in self.pages.iter().enumerate(){
+            let Some(words)=words else{continue;};
+            for (index,&word) in words.iter().enumerate(){
+                let mut bits=word;
+                while bits!=0{
+                    let bit=bits.trailing_zeros();
+                    addresses.insert(page as u64*4096+index as u64*64+u64::from(bit));
+                    bits&=bits-1;
+                }
+            }
+        }
+        addresses
+    }
+}
+
 struct EarlyHook<'a,'b>{
     uc:&'a Engine<'b>,
     stop:u32,
     entropy:u32,
     imports:BTreeMap<u32,(String,u32,bool)>,
-    visited:BTreeSet<u64>,
+    visited:ReferenceTrace,
     calls:Vec<u32>,
     failure:Option<String>,
     heap_next:u32,
@@ -173,7 +212,7 @@ struct EarlyHook<'a,'b>{
 
 impl EarlyHook<'_,'_>{
     fn event(&mut self,pc:u64)->Result<()>{
-        self.visited.insert(pc);
+        self.visited.record(pc)?;
         let pc=u32::try_from(pc)?;
         let uc=self.uc;
         if pc==0x401140&&self.stop!=pc&&self.dirty_before.is_some(){self.dirty_before=Some(read_bytes(uc,0,0x1400000)?);}
@@ -663,7 +702,7 @@ impl Unicorn{
             write_word(&uc,0x1317f10,1)?;write_word(&uc,0x1317f18,42)?;
         }
         let dirty_before=if arguments["dirty_memory"]==true{Some(read_bytes(&uc,0,0x1400000)?)}else{None};
-        let mut state=EarlyHook{uc:&uc,stop,entropy,imports,visited:BTreeSet::new(),calls:vec![],failure:None,
+        let mut state=EarlyHook{uc:&uc,stop,entropy,imports,visited:ReferenceTrace::new(),calls:vec![],failure:None,
             heap_next:0x80000,attempts:0,allocation_failures,last_error:0,runtime_variant,environment_variant,tls:BTreeMap::new(),tls_allocations:vec![],locks:vec![],game_allocations:BTreeMap::new(),dirty_before,fail_game_allocate:["constructor_one_hundred_thirty_one_case","constructor_one_hundred_thirty_seven_case",
                 "constructor_one_hundred_forty_three_case","constructor_one_hundred_forty_four_case","constructor_one_hundred_fifty_case"]
                 .iter().any(|key|arguments[*key].as_u64()==Some(2))};
@@ -773,7 +812,7 @@ impl Unicorn{
             }
         };
         // The callback has been removed before releasing its context.
-        let visited=std::mem::take(&mut state.visited);
+        let visited=state.visited.addresses();
         drop(state);
         Ok((result,visited))
     }
@@ -795,7 +834,7 @@ mod early_tests{
             uc.set(ESP,&0x1800u32).unwrap();
             let name=if fail{"unknown_fixture"}else{"GetCurrentProcessId"};
             let mut state=EarlyHook{uc:&uc,stop:0x1006,entropy:0,imports:BTreeMap::from([(0x1010,(name.into(),0,false))]),
-                visited:BTreeSet::new(),calls:vec![],failure:None,heap_next:0x80000,attempts:0,allocation_failures:0,last_error:0,runtime_variant:None,environment_variant:None,tls:BTreeMap::new(),tls_allocations:vec![],locks:vec![],game_allocations:BTreeMap::new(),dirty_before:None,fail_game_allocate:false};
+                visited:ReferenceTrace::new(),calls:vec![],failure:None,heap_next:0x80000,attempts:0,allocation_failures:0,last_error:0,runtime_variant:None,environment_variant:None,tls:BTreeMap::new(),tls_allocations:vec![],locks:vec![],game_allocations:BTreeMap::new(),dirty_before:None,fail_game_allocate:false};
             let mut hook=0;
             api.check(unsafe{(api.hook)(uc.handle,&mut hook,4,early_callback as *const () as *mut c_void,
                 (&mut state as *mut EarlyHook<'_,'_>).cast(),1,0)}).unwrap();
@@ -805,10 +844,10 @@ mod early_tests{
             assert_eq!(state.calls,[0x1010]);
             if fail{
                 assert!(state.failure.as_deref().is_some_and(|s|s.contains("unknown_fixture")));
-                assert_eq!(state.visited,BTreeSet::from([0x1000,0x1010]));
+                assert_eq!(state.visited.addresses(),BTreeSet::from([0x1000,0x1010]));
             }else{
                 assert!(state.failure.is_none());
-                assert_eq!(state.visited,BTreeSet::from([0x1000,0x1005,0x1006,0x1010]));
+                assert_eq!(state.visited.addresses(),BTreeSet::from([0x1000,0x1005,0x1006,0x1010]));
                 assert_eq!(uc.get32(EAX).unwrap(),0x1234);
                 assert_eq!(uc.get32(ESP).unwrap(),0x1800);
                 assert_eq!(uc.get32(EIP).unwrap(),0x1006);
@@ -826,7 +865,7 @@ mod early_tests{
         uc.write(0x1010,&[0xc3]).unwrap();
         uc.set(ESP,&0x1800u32).unwrap();
         let mut state=EarlyHook{uc:&uc,stop:0x100c,entropy:0,imports:BTreeMap::from([(0x1010,("GetCurrentProcessId".into(),0,false))]),
-            visited:BTreeSet::new(),calls:vec![],failure:None,heap_next:0x80000,attempts:0,allocation_failures:0,last_error:0,
+            visited:ReferenceTrace::new(),calls:vec![],failure:None,heap_next:0x80000,attempts:0,allocation_failures:0,last_error:0,
             runtime_variant:None,environment_variant:None,tls:BTreeMap::new(),tls_allocations:vec![],locks:vec![],
             game_allocations:BTreeMap::new(),dirty_before:None,fail_game_allocate:false};
         let mut hook=0;
@@ -837,10 +876,20 @@ mod early_tests{
         api.check(status).unwrap();
         assert!(state.failure.is_none());
         assert_eq!(state.calls,[0x1010;3]);
-        assert_eq!(state.visited,BTreeSet::from([0x1000,0x1005,0x100a,0x100c,0x1010]));
+        assert_eq!(state.visited.addresses(),BTreeSet::from([0x1000,0x1005,0x100a,0x100c,0x1010]));
         assert_eq!(uc.get32(EAX).unwrap(),0x1234);
         assert_eq!(uc.get32(ESP).unwrap(),0x1800);
         assert_eq!(uc.get32(ECX).unwrap(),0);
+    }
+
+    #[test]
+    fn sparse_reference_trace_preserves_exact_unique_addresses(){
+        let mut trace=ReferenceTrace::new();
+        for pc in [0x1000,0x1001,0x103f,0x1040,0x1fff,0x2000,0x1000,0x1ffffff]{
+            trace.record(pc).unwrap();
+        }
+        assert_eq!(trace.addresses(),BTreeSet::from([0x1000,0x1001,0x103f,0x1040,0x1fff,0x2000,0x1ffffff]));
+        assert!(trace.record(0x2000000).is_err());
     }
 
     #[test]
