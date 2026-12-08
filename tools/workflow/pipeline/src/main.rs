@@ -15,13 +15,13 @@ fn task(name: &'static str, dependencies: &[&'static str], program: impl Into<Os
     Stage { name, dependencies: dependencies.to_vec(), task: Task { program: program.into(), args, environment: Vec::new() } }
 }
 
-fn args(values: &[&str]) -> Vec<OsString> { values.iter().map(OsString::from).collect() }
+fn args(values: &[&str]) -> Vec<OsString> { values.iter().map(|value| OsString::from(*value)).collect() }
 
 fn tool(name: &'static str, dependencies: &[&'static str], binary: &str, args: Vec<OsString>) -> Stage<Task> {
     task(name, dependencies, format!("target/native-cli/release/oldframe-{binary}.exe"), args)
 }
 
-fn plan(game: &Path, reuse: bool) -> Vec<Stage<Task>> {
+fn plan(game: &Path, reuse: bool, jobs: usize) -> Vec<Stage<Task>> {
     let mut build = args(&["build", "--release", "--offline", "--locked", "--manifest-path", "tools/native-cli/Cargo.toml",
         "--target-dir", "target/native-cli"]);
     for name in ["format", "startup-verification", "startup-generate", "log", "bulk-translation",
@@ -45,7 +45,7 @@ fn plan(game: &Path, reuse: bool) -> Vec<Stage<Task>> {
     let mut ir_probe = game_args();
     ir_probe.extend(args(&["--group", "all"]));
     if reuse { ir_probe.push("--reuse-evidence".into()); }
-    vec![
+    let mut stages=vec![
         task("build", &[], "cargo", build),
         validation,
         tool("semantic", &["validation"], "bulk-translation", game_args()),
@@ -61,7 +61,32 @@ fn plan(game: &Path, reuse: bool) -> Vec<Stage<Task>> {
         tool("production", &["coverage", "integration", "ir-probe", "bridge"], "discovery-frontier",
             args(&["target/startup-discovery.json", "target/ida-analysis.json", "--agent-limit", "12",
                 "--probe-production", "target/debug/oldframe-game.exe"])),
-    ]
+    ];
+    // Cap internally parallel tools on the concurrent branch to avoid multiplying
+    // their default worker pools by the number of simultaneous pipeline stages.
+    if jobs>1{
+        let share=(std::thread::available_parallelism().map_or(1,usize::from)/jobs).max(1);
+        for stage in &mut stages{
+            let limit=match stage.name{
+                "ir"|"audit"=>Some(share.min(12)),
+                "objects"=>Some(share.min(4)),
+                "integration"=>Some(share.min(8)),
+                _=>None,
+            };
+            if let Some(limit)=limit{
+                stage.task.args.extend(args(&["--workers",&limit.to_string()]));
+            }
+            let variable=match stage.name{
+                "ir-probe"=>Some("OLDFRAME_IR_JOBS"),
+                "bridge"=>Some("OLDFRAME_BRIDGE_JOBS"),
+                _=>None,
+            };
+            if let Some(variable)=variable.filter(|name|env::var_os(name).is_none()){
+                stage.task.environment.push((variable.into(),share.min(6).to_string().into()));
+            }
+        }
+    }
+    stages
 }
 
 fn execute(stage: &Stage<Task>, directory: &Path) -> Result<(), String> {
@@ -106,7 +131,7 @@ fn main_result() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     if !(1..=4).contains(&jobs) { return Err("--jobs must be 1..4 (individual tools also use workers)".into()); }
-    let stages = plan(&game, reuse);
+    let stages = plan(&game, reuse, jobs);
     if show_plan {
         for stage in &stages { println!("{}: {}", stage.name, stage.dependencies.join(", ")); }
         return Ok(());
@@ -143,4 +168,26 @@ fn main_result() -> Result<(), Box<dyn std::error::Error>> {
 
 fn main() {
     if let Err(error) = main_result() { logging::error(error); std::process::exit(1); }
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]
+    fn production_depends_on_every_verification_branch(){
+        let stages=plan(Path::new("fixture"),true,2);
+        let production=stages.iter().find(|stage|stage.name=="production").unwrap();
+        assert_eq!(production.dependencies,["coverage","integration","ir-probe","bridge"]);
+        let rows=run(&stages,2,|_|Ok(()),|_,_|{}).unwrap();
+        assert!(rows.iter().all(|row|row.state==State::Passed));
+    }
+
+    #[test]
+    fn fresh_plan_does_not_request_evidence_reuse(){
+        let stages=plan(Path::new("fixture"),false,1);
+        let ir=stages.iter().find(|stage|stage.name=="ir-probe").unwrap();
+        assert!(!ir.task.args.iter().any(|arg|arg=="--reuse-evidence"));
+        let validation=stages.iter().find(|stage|stage.name=="validation").unwrap();
+        assert!(validation.task.environment.iter().any(|(key,value)|key=="OLDFRAME_PIPELINE_REUSE"&&value=="0"));
+    }
 }

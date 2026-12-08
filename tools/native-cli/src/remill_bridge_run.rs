@@ -146,7 +146,11 @@ pub fn execute(build:&Value,unicorn:&Path,count:usize)->Result<Vec<Value>>{
         }
         batches.push(rows);
     }
-    let workers=std::thread::available_parallelism().map_or(1,usize::from).min(6).min(blocks.len());
+    let workers=std::env::var("OLDFRAME_BRIDGE_JOBS").ok().filter(|value|!value.is_empty())
+        .map(|value|value.parse::<usize>()).transpose()?
+        .unwrap_or_else(||std::thread::available_parallelism().map_or(1,usize::from).min(6));
+    if !(1..=32).contains(&workers){return Err("OLDFRAME_BRIDGE_JOBS must be 1..32".into());}
+    let workers=workers.min(blocks.len());
     let cursor=std::sync::atomic::AtomicUsize::new(0);
     let binary=Path::new(build["binary"].as_str().ok_or("missing bridge binary")?).canonicalize()?;
     // The native executable and independent Unicorn cases have no shared mutable state.

@@ -75,3 +75,7 @@ The native Unicorn 2.1.4 verification dependency can be installed with `tools\ve
 ## Manual maintenance
 
 Never invoke `tools\cleanup.cmd` from an agent, test, or automated workflow. It is an optional user-only command. Preserve reusable generated artifacts, compiler caches and verification evidence across runs. Tests that require absent or pristine output must use isolated scratch fixtures; do not clear shared temporary directories or regenerate expensive evidence solely to tidy files.
+
+## Dependency scheduler
+
+The new independent Rust workflow workspace is under `tools/workflow`. Validate the parallel pipeline through `tools\iterate-parallel.cmd "D:\Warframe 2012"`; use `--plan` to inspect dependencies or `--jobs 1` to diagnose scheduling differences. Until Windows parity is confirmed, retain `tools\iterate-agent.cmd` as the established fallback. The scheduler records stage wall times in `target/pipeline/timings.tsv` and captures separate logs; inspect the failed stage log instead of dumping all reports. Do not run multiple pipelines or manual generation commands concurrently. Keep reusable test probes under `target/test-probe-cache`; each regression still executes both implementations freshly. Binary IR offset indexes accelerate sparse queries while preserving the original JSON shards and validating both hashes.
