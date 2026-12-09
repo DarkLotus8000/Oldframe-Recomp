@@ -93,14 +93,42 @@ impl NativeRows {
         Ok(Self { bytes, stride, xmm_bytes, memory_bytes })
     }
 
+    fn row_bytes(&self, index: usize) -> &[u8] {
+        &self.bytes[index * self.stride..(index + 1) * self.stride]
+    }
+
+    fn from_reference(rows: Vec<Vec<u128>>, simd: bool, memory: bool) -> std::result::Result<Self, String> {
+        let count = rows.len();
+        let registers = 9 + if simd { 8 } else { 0 };
+        let memory_bytes = if memory { MEMORY_SIZE } else { 0 };
+        let stride = 36 + if simd { 128 } else { 0 } + memory_bytes;
+        let mut bytes = Vec::with_capacity(count.checked_mul(stride).ok_or("reference result size overflow")?);
+        for row in rows {
+            if row.len() != registers + memory_bytes {
+                return Err("reference result width mismatch".into());
+            }
+            for &word in &row[..9] {
+                bytes.extend_from_slice(&u32::try_from(word).map_err(|_| "invalid reference register width")?.to_le_bytes());
+            }
+            for &word in &row[9..registers] {
+                bytes.extend_from_slice(&word.to_le_bytes());
+            }
+            for &byte in &row[registers..] {
+                bytes.push(u8::try_from(byte).map_err(|_| "invalid reference memory byte")?);
+            }
+        }
+        Self::new(bytes, count, simd, memory).map_err(|error| error.to_string())
+    }
+
     fn decode(&self, index: usize, row: &mut Vec<u128>) {
-        let body = &self.bytes[index * self.stride..(index + 1) * self.stride];
+        let body = self.row_bytes(index);
         row.clear();
         row.extend(body[..36].chunks_exact(4).map(|word| u128::from(u32::from_le_bytes(word.try_into().unwrap()))));
         row.extend(body[36..36+self.xmm_bytes].chunks_exact(16).map(|word| u128::from_le_bytes(word.try_into().unwrap())));
         row.extend(body[36+self.xmm_bytes..].iter().map(|&byte| u128::from(byte)));
     }
 
+    #[cfg(test)]
     fn matches(&self, index: usize, expected: &[u128]) -> bool {
         if expected.len() != 9 + self.xmm_bytes / 16 + self.memory_bytes { return false; }
         let body = &self.bytes[index * self.stride..(index + 1) * self.stride];
@@ -122,6 +150,9 @@ fn native_wire_format_preserves_every_field(){
     let mut row = Vec::new();
     rows.decode(0, &mut row);
     assert!(rows.matches(0, &row));
+    let reference = NativeRows::from_reference(vec![row.clone()], true, true).unwrap();
+    assert_eq!(rows.row_bytes(0), reference.row_bytes(0));
+    assert!(NativeRows::from_reference(vec![vec![0;9]], true, true).is_err());
     assert_eq!(row.len(),17+MEMORY_SIZE);
     assert_eq!(row[0],u32::MAX as u128);
     assert_eq!(row[8],(u32::MAX-8) as u128);
@@ -389,15 +420,15 @@ fn horizontal_hardware_reference_has_known_results() {
     }
 }
 
-fn reference_results(cases:&[Value],batches:&[Vec<Input>],unicorn:&Path,memory:bool)->Result<Vec<Vec<Vec<u128>>>>{
+fn reference_results(cases:&[Value],batches:&[Vec<Input>],unicorn:&Path,memory:bool)->Result<Vec<NativeRows>>{
     let workers=std::env::var("OLDFRAME_IR_JOBS").ok().filter(|v|!v.is_empty()).map(|v|v.parse::<usize>()).transpose()?
         .unwrap_or_else(||crate::available_workers().min(32));
     if workers==0||workers>32{return Err("OLDFRAME_IR_JOBS must be 1..32".into());}
     let cursor=std::sync::atomic::AtomicUsize::new(0);
-    let rows=thread::scope(|scope|->std::result::Result<Vec<(usize,Vec<Vec<u128>>)>,String>{
+    let rows=thread::scope(|scope|->std::result::Result<Vec<(usize,NativeRows)>,String>{
         let handles:Vec<_>=(0..workers.min(cases.len())).map(|_|{
             let cursor=&cursor;
-            scope.spawn(move||->std::result::Result<Vec<(usize,Vec<Vec<u128>>)>,String>{
+            scope.spawn(move||->std::result::Result<Vec<(usize,NativeRows)>,String>{
                 let api=Unicorn::load(unicorn).map_err(|e|e.to_string())?;
                 let mut results=Vec::new();
                 loop{
@@ -413,7 +444,8 @@ fn reference_results(cases:&[Value],batches:&[Vec<Input>],unicorn:&Path,memory:b
                         }
                     }
                     if expected.len()!=batches[i].len(){return Err(format!("original-x86 result count mismatch at {}",case["address"]));}
-                    results.push((i,expected));
+                    let packed = NativeRows::from_reference(expected, case["sse"] == true, memory)?;
+                    results.push((i,packed));
                 }
                 Ok(results)
             })
@@ -454,6 +486,7 @@ fn run_inner(options:Options<'_>,persist:bool)->Result<Value> {
     let mut failures=Vec::new();
     let mut total_failed=0;
     let mut decoded = Vec::with_capacity(17 + MEMORY_SIZE);
+    let mut decoded_reference = Vec::with_capacity(17 + MEMORY_SIZE);
     for (i,case) in cases.iter().enumerate() {
         let stats=forms.entry(case["form"].as_str().ok_or("missing form")?.to_owned())
             .or_insert_with(||json!({"instructions":0,"cases":0,"failed_cases":0}));
@@ -462,12 +495,17 @@ fn run_inner(options:Options<'_>,persist:bool)->Result<Value> {
         let expected=&reference[i];
         let mut first=None;
         let mut failed=0usize;
-        for (j,want) in expected.iter().enumerate() {
+        if expected.stride != actual.stride || expected.bytes.len() / expected.stride != count ||
+            expected.memory_bytes != actual.memory_bytes || expected.xmm_bytes != actual.xmm_bytes {
+            return Err("reference/native result width mismatch".into());
+        }
+        for j in 0..count {
             let index = i * count + j;
-            if actual.matches(index, want) { continue; }
+            if actual.row_bytes(index) == expected.row_bytes(j) { continue; }
             actual.decode(index, &mut decoded);
+            expected.decode(j, &mut decoded_reference);
             let got = decoded.as_slice();
-            if want.len()!=got.len(){return Err("reference/native result width mismatch".into());}
+            let want = decoded_reference.as_slice();
             let input=&batches[i][j];
             let differences=probe_vectors::differences(case,want,got,input);
             if differences.is_empty(){continue;}
