@@ -1,6 +1,5 @@
 use serde_json::{json, Value};
 use std::collections::{BTreeMap,BTreeSet,HashMap};
-use sha2::{Digest,Sha256};
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -78,10 +77,11 @@ pub fn agent_worklist(startup:&Value,ida:&Value,cache:&Value,integration:&Value,
     let functions:BTreeMap<_,_>=ida["functions"].as_array().ok_or("missing functions")?.iter()
         .filter_map(|row|Some((row["start"].as_u64()?,row))).collect();
     let mut rows=Vec::new();
+    let mut buffer=Vec::new();
     for (pc,candidate) in candidates{
         let function=functions.get(&pc).copied();
         let entry=&cache["functions"][&pc.to_string()];
-        let semantic=if cache_current && function.is_some_and(|f|crate::bulk_translation::current_entry(entry,f,&format!("{:x}",Sha256::digest(f.to_string().as_bytes())))){
+        let semantic=if cache_current && function.is_some_and(|f|crate::bulk_translation::current_function_entry(entry,f,&mut buffer)){
             Some(&entry["result"])
         }else{None};
         let native_ready=semantic.is_some_and(|r|r["supported"].is_u64()&&r["supported"]==r["expected"]&&
