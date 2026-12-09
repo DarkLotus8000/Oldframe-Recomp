@@ -505,6 +505,31 @@ pub fn reusable(previous:&Value,key:&str,output:&Path,workers:usize) -> bool {
     })
 }
 
+// A translator revision may change its identity without changing a single
+// selected range. Match the exact current candidate keys and blocker metadata
+// before reusing the complete previous inventory; all files are still hashed.
+fn same_selection(previous: &Value, selection: &Selection<'_>, tool: &[u8]) -> bool {
+    if previous["eligible_block_ranges"] != selection.eligible ||
+        previous["excluded_block_ranges"] != selection.exclusions.len() ||
+        previous["excluded_ranges"].as_array() != Some(&selection.exclusions) {
+        return false;
+    }
+    for (field, candidates) in [("blocks", &selection.blocks), ("outside_instructions", &selection.outside)] {
+        let Some(rows) = previous[field].as_array() else { return false; };
+        if rows.len() != candidates.len() { return false; }
+        for (row, candidate) in rows.iter().zip(candidates) {
+            let key = candidate_key(tool, candidate);
+            let relative = Path::new(&key[..2]).join(format!("{key}.bc"));
+            if row["start"] != candidate.start || row["end"] != candidate.end ||
+                row["sha256"] != key || row["bitcode"] != library_name(&relative) ||
+                row["blockers"] != json!(candidate.blockers) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 pub fn report(image:&[u8],index:Index,cache:Value,coverage:Value,remill:&Path,output:&Path,tool:&[u8],
     selection_key:&str,limit:usize,workers:usize,previous:Value,retry_failed:bool) -> Result<Value> {
     if coverage["executable_sha256"]!=index.executable_sha256 {return Err("coverage report belongs to a different executable".into());}
@@ -518,6 +543,27 @@ pub fn report(image:&[u8],index:Index,cache:Value,coverage:Value,remill:&Path,ou
     drop(coverage);
     drop(index.functions);
     eprintln!("Remill selection: {:.3}s; {} workers", started.elapsed().as_secs_f64(), workers);
+    let mut previous = previous;
+    if !retry_failed && previous["executable_sha256"] == executable_sha256 &&
+        previous["remill_sha256"] == hex(tool) && same_selection(&previous, &selection, tool) {
+        let old_key = previous["selection_key"].as_str().unwrap_or_default();
+        let checked = std::time::Instant::now();
+        if reusable(&previous, old_key, output, workers) {
+            eprintln!("Remill timing: unchanged selection; complete artifact check {:.3}s; {workers} workers", checked.elapsed().as_secs_f64());
+            previous["selection_key"] = json!(selection_key);
+            previous["reused_failures"] = json!(0);
+            for (field, generated, reused, selected) in [
+                ("blocks", "generated_blocks", "reused_blocks", "selected_blocks"),
+                ("outside_instructions", "generated_outside_instructions", "reused_outside_instructions", "selected_outside_instructions")
+            ] {
+                for row in previous[field].as_array_mut().unwrap() { row["status"] = json!("reused"); }
+                previous[generated] = json!(0);
+                previous[reused] = previous[selected].clone();
+            }
+            previous["inventory_sha256"] = json!(inventory_digest(&previous));
+            return Ok(previous);
+        }
+    }
     let mut reasons = BTreeMap::<&str,usize>::new();
     for row in &selection.exclusions {
         let names:BTreeSet<_> = row["owners"].as_array().unwrap().iter().filter_map(|row| row["reason"].as_str()).collect();
@@ -570,6 +616,23 @@ pub fn comparable(mut report:Value) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unchanged_selection_requires_exact_order_bytes_and_blockers() {
+        let tool = b"fixture";
+        let candidate = Candidate { priority: 0, start: 1, end: 2,
+            blockers: BTreeSet::from(["fixture".into()]), body: &[0x90] };
+        let key = candidate_key(tool, &candidate);
+        let path = library_name(&Path::new(&key[..2]).join(format!("{key}.bc")));
+        let selection = Selection { blocks: vec![candidate], outside: vec![], exclusions: vec![], eligible: 1 };
+        let mut previous = json!({"eligible_block_ranges":1,"excluded_block_ranges":0,"excluded_ranges":[],
+            "blocks":[{"start":1,"end":2,"blockers":["fixture"],"sha256":key,"bitcode":path}],
+            "outside_instructions":[]});
+        assert!(same_selection(&previous, &selection, tool));
+        assert!(!same_selection(&previous, &selection, b"changed tool"));
+        previous["blocks"][0]["blockers"] = json!(["different"]);
+        assert!(!same_selection(&previous, &selection, tool));
+    }
 
     #[test]
     fn durable_receipts_reject_corruption_and_wrong_identity(){
