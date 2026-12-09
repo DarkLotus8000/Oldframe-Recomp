@@ -274,7 +274,24 @@ fn dispatch_worklist(dependencies: &[Value],objects: &Value,ir: &Path,manifest:&
     Ok(result)
 }
 
-fn archive_symbols(path: &Path,wanted: &Names) -> Result<Names> {
+struct ArchiveQuery<'a>{
+    wanted:&'a Names,
+    ascii:bool,
+    exact:HashSet<&'a [u8]>,
+    min:usize,
+    max:usize,
+}
+
+impl<'a> ArchiveQuery<'a>{
+    fn new(wanted:&'a Names)->Self{
+        Self{wanted,ascii:wanted.iter().all(|name|name.is_ascii()),
+            exact:wanted.iter().map(|name|name.as_bytes()).collect(),
+            min:wanted.iter().map(String::len).min().unwrap_or(0),
+            max:wanted.iter().map(String::len).max().unwrap_or(0)}
+    }
+}
+
+fn archive_symbols(path: &Path,query:&ArchiveQuery<'_>) -> Result<Names> {
     let mut matches = Names::new();
     let mut stream = fs::File::open(path)?;
     let mut magic = [0;8];
@@ -290,10 +307,8 @@ fn archive_symbols(path: &Path,wanted: &Names) -> Result<Names> {
     let count = u32::from_be_bytes(body[..4].try_into().unwrap()) as usize;
     if count > (size-4)/4 {return Err("invalid archive linker symbol count".into());}
     let mut machines=BTreeMap::new();
-    let ascii=wanted.iter().all(|name|name.is_ascii());
-    let exact:HashSet<_>=wanted.iter().map(|name|name.as_bytes()).collect();
-    let min=wanted.iter().map(String::len).min().unwrap_or(0);
-    let max=wanted.iter().map(String::len).max().unwrap_or(0);
+    let ArchiveQuery{wanted,ascii,exact,min,max}=query;
+    let (ascii,min,max)=(*ascii,*min,*max);
     let mut names = body[4+4*count..].splitn(count+1,|&b| b == 0);
     for i in 0..count {
         let raw=names.next().ok_or("truncated archive linker names")?;
@@ -379,18 +394,19 @@ pub fn report(dependencies: &Value,objects: &Value,audit: &Value,bitcode: &Path,
     let mut library_errors = Vec::new();
     // Each archive is independent; keep provider ordering identical to the input list.
     if !libraries.is_empty(){
+        let query=ArchiveQuery::new(&other);
         let cursor=AtomicUsize::new(0);
         let rows=std::thread::scope(|scope|->Result<Vec<(usize,std::result::Result<Names,String>)>>{
             let workers=workers.max(1).min(libraries.len());
             let handles:Vec<_>=(0..workers).map(|_|{
-                let (cursor,other)=(&cursor,&other);
+                let (cursor,query)=(&cursor,&query);
                 scope.spawn(move||{
                     let mut rows=Vec::new();
                     loop{
                         let start=cursor.fetch_add(8,Ordering::Relaxed);
                         if start>=libraries.len(){break;}
                         for index in start..(start+8).min(libraries.len()){
-                            rows.push((index,archive_symbols(&libraries[index],other).map_err(|error|error.to_string())));
+                            rows.push((index,archive_symbols(&libraries[index],query).map_err(|error|error.to_string())));
                         }
                     }
                     rows
@@ -491,7 +507,7 @@ mod tests {
             object[..2].copy_from_slice(&machine.to_le_bytes());
             archive.extend(member("obj/",&object));
             fs::write(&path,archive).unwrap();
-            let matches = archive_symbols(&path,&wanted).unwrap();
+            let matches = archive_symbols(&path,&ArchiveQuery::new(&wanted)).unwrap();
             assert_eq!(matches,if machine == 0x14c {Names::from(["_sqrtf".into()])} else {Names::new()});
         }
 

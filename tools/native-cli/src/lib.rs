@@ -68,6 +68,25 @@ fn worker_budget(cpus:usize,setting:Option<&str>)->usize{
         .map_or(cpus,|value|value.min(cpus))
 }
 
+/// Consumers of the object report need its selected entries, not the second
+/// copy of object metadata used exclusively by resumable compilation.
+pub fn object_report_view(bytes:&[u8])->serde_json::Result<Value>{
+    #[derive(serde::Deserialize)]
+    struct View{
+        executable_sha256:Value,
+        llc:Value,
+        llvm_nm:Value,
+        entries:Value,
+    }
+    let View{executable_sha256,llc,llvm_nm,entries}=serde_json::from_slice(bytes)?;
+    Ok(Value::Object([
+        ("executable_sha256".into(),executable_sha256),
+        ("llc".into(),llc),
+        ("llvm_nm".into(),llvm_nm),
+        ("entries".into(),entries),
+    ].into_iter().collect()))
+}
+
 /// Hold an OS-backed exclusive lock for the lifetime of an artifact writer.
 pub fn lock_output(directory:&Path)->Result<fs::File,Box<dyn std::error::Error>>{
     fs::create_dir_all(directory)?;
@@ -180,6 +199,18 @@ pub fn test_scratch(name:&str)->std::path::PathBuf{
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn object_report_view_preserves_consumer_fields(){
+        let full=json!({"executable_sha256":"image","llc":"llc","llvm_nm":"nm",
+            "entries":[{"start":1,"defined_symbols":["entry"]}],"objects":{"key":{"unused":[1,2,3]}},"summary":{"count":1}});
+        let bytes=serde_json::to_vec(&full).unwrap();
+        let view=object_report_view(&bytes).unwrap();
+        for field in ["executable_sha256","llc","llvm_nm","entries"]{assert_eq!(view[field],full[field]);}
+        assert!(view.get("objects").is_none());
+        assert!(view.get("summary").is_none());
+        assert!(object_report_view(&bytes[..bytes.len()-1]).is_err());
+    }
 
     #[test]
     fn nested_worker_budget_stays_within_cpu_capacity(){

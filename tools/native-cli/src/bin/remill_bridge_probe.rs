@@ -57,8 +57,9 @@ fn run()->Result<bool,Box<dyn std::error::Error>>{
     let expected=reference.as_deref().map(read).transpose()?;
     let image=fs::read(installation.join("Warframe.exe"))?;
     oldframe_tools::ir_probe::checked_manifest(&image,&ir,&index)?;
-    let object_report=read(&objects)?;
+    let object_report=oldframe_tools::object_report_view(&fs::read(&objects)?)?;
     let audit_report=read(&audit)?;
+    let selection_started=Instant::now();
     let selection=if let Some(root)=leaf{
         if reference.is_some(){return Err("targeted leaf verification does not use a historical report".into());}
         if !explicit_output{output=PathBuf::from(format!("target/remill-bridge-leaf-{root:x}"));}
@@ -67,9 +68,15 @@ fn run()->Result<bool,Box<dyn std::error::Error>>{
         remill_bridge_select::select(SelectionInputs{image:&image,objects:&object_report,audit:&audit_report,
             object_dir:objects.parent().unwrap_or(Path::new(".")),bitcode_dir:&bitcode,ir:&ir,limit,native_leaves:leaves,original_callers:callers})?
     };
+    let selection_seconds=selection_started.elapsed().as_secs_f64();
     let llc=PathBuf::from(object_report["llc"].as_str().ok_or("missing llc path")?);
     let nm=PathBuf::from(object_report["llvm_nm"].as_str().ok_or("missing llvm-nm path")?);
     let dis=remill_compile::find_tool("llvm-dis",audit_report["summary"]["llvm_opt"].as_str().map(Path::new)).ok_or("llvm-dis not found")?;
+    // The selection owns its inputs; release the large parsed inventories
+    // before allocating build and execution buffers.
+    drop(object_report);
+    drop(audit_report);
+    let build_started=Instant::now();
     let clang=clang.or_else(||remill_bridge_build::bridge_compiler(&llc)).ok_or("clang++ not found; supply --clang")?;
     let version=Command::new(&clang).arg("--version").output()?;
     if !version.status.success(){return Err("clang version check failed".into());}
@@ -80,7 +87,11 @@ fn run()->Result<bool,Box<dyn std::error::Error>>{
     write_report(&output.join("build.json"),&build)?;
     if build_only{println!("Built {}",build["binary"]);return Ok(true);}
     let unicorn=oldframe_tools::unicorn_location::resolve(unicorn.as_deref())?;
+    let build_seconds=build_started.elapsed().as_secs_f64();
+    let execution_started=Instant::now();
     let results=remill_bridge_run::execute(&build,&unicorn,count)?;
+    println!("Bridge timing: selection {:.3}s, build/ABI {:.3}s, execution {:.3}s",
+        selection_seconds,build_seconds,execution_started.elapsed().as_secs_f64());
     let existing=selection["existing"].as_array().unwrap().len();
     let mut report=json!({"status":"bounded_x86_ffi_execution_probe","target":remill_bridge_build::TARGET,
         "bridge_compiler":clang.to_string_lossy(),"bridge_compiler_version":version,

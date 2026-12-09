@@ -212,6 +212,22 @@ fn flag_mask(rows:&[Decoded])->u32{
     if rows.iter().any(|row|matches!(row.instruction.mnemonic.as_str(),"mul"|"imul")){0xc01}else{0xcd5}
 }
 
+fn shard_leaves(mapped:&FileMappings<'_>,ir:&Path,manifest:&Value,shard:&str,addresses:&BTreeSet<u64>,
+    decoder:&mut Decoder)->Result<Vec<Value>>{
+    let Some(meta)=manifest["shard_inputs"].get(shard) else{return Ok(Vec::new());};
+    let functions=crate::ir_shards::read_selected::<Vec<Value>>(&ir.join(shard),meta,addresses)?;
+    let mut leaves=Vec::new();
+    for (root,blocks) in functions{
+        if blocks.len()!=1||blocks[0][0]!=root{continue;}
+        let end=blocks[0][1].as_u64().ok_or("missing native block end")?;
+        if end<=root||end-root>64{continue;}
+        let Some(body)=mapped.exact_body(root,end) else{continue;};
+        let Some(rows)=decode_all(decoder,body,root)? else{continue;};
+        if let Some(leaf)=native_leaf(root,&blocks,body,&rows){leaves.push(leaf);}
+    }
+    Ok(leaves)
+}
+
 fn leaves(mapped:&FileMappings<'_>,objects:&[Value],ir:&Path,manifest:&Value,decoder:&mut Decoder)->Result<Vec<Value>>{
     let symbols=|field:&str|->BTreeSet<&str>{
         objects.iter().filter(|row|compiled(row)).flat_map(|row|
@@ -227,18 +243,34 @@ fn leaves(mapped:&FileMappings<'_>,objects:&[Value],ir:&Path,manifest:&Value,dec
             wanted.entry(format!("shard_{:04x}.json",pc>>16)).or_default().insert(pc);
         }
     }
+    let wanted:Vec<_>=wanted.into_iter().collect();
+    let workers=crate::available_workers().min(wanted.len());
     let mut leaves=Vec::new();
-    for (shard,addresses) in wanted{
-        let Some(meta)=manifest["shard_inputs"].get(&shard) else{continue;};
-        let functions=crate::ir_shards::read_selected::<Vec<Value>>(&ir.join(&shard),meta,&addresses)?;
-        for (root,blocks) in functions{
-            if blocks.len()!=1||blocks[0][0]!=root{continue;}
-            let end=blocks[0][1].as_u64().ok_or("missing native block end")?;
-            if end<=root||end-root>64{continue;}
-            let Some(body)=mapped.exact_body(root,end) else{continue;};
-            let Some(rows)=decode_all(decoder,body,root)? else{continue;};
-            if let Some(leaf)=native_leaf(root,&blocks,body,&rows){leaves.push(leaf);}
+    if workers<=1{
+        for (shard,addresses) in &wanted{
+            leaves.extend(shard_leaves(mapped,ir,manifest,shard,addresses,decoder)?);
         }
+    }else{
+        use std::sync::atomic::{AtomicUsize,Ordering};
+        let cursor=AtomicUsize::new(0);
+        std::thread::scope(|scope|->Result<()>{
+            let handles:Vec<_>=(0..workers).map(|_|{
+                let (cursor,wanted)=(&cursor,&wanted);
+                scope.spawn(move||->std::result::Result<Vec<Value>,String>{
+                    let mut decoder=Decoder::with_details().map_err(|error|error.to_string())?;
+                    let mut rows=Vec::new();
+                    loop{
+                        let index=cursor.fetch_add(1,Ordering::Relaxed);
+                        let Some((shard,addresses))=wanted.get(index)else{break;};
+                        rows.extend(shard_leaves(mapped,ir,manifest,shard,addresses,&mut decoder)
+                            .map_err(|error|error.to_string())?);
+                    }
+                    Ok(rows)
+                })
+            }).collect();
+            for handle in handles{leaves.extend(handle.join().map_err(|_|"bridge leaf worker panicked")??);}
+            Ok(())
+        })?;
     }
     leaves.sort_by_key(|row|(row["lines"].as_array().unwrap().is_empty(),number(row,"start")));
     Ok(leaves)
@@ -296,6 +328,8 @@ pub fn select(input:Inputs<'_>)->Result<Value>{
     let mut bodies=BTreeSet::new();
     for &row in &ordered{
         let(start,end)=bounds(row);
+        // Reject impossible sizes before allocating symbol sets or decoding.
+        if end.saturating_sub(start)>128{break;}
         let name=format!("sub_{start:x}");
         let symbols=names(&row["defined_symbols"]);
         let undefined=names(&row["undefined_symbols"]);

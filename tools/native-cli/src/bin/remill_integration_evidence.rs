@@ -43,7 +43,10 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
         }
     }
     let (dependencies,dependencies_sha)=read_hashed(&dependencies)?;
-    let (objects,objects_sha)=read_hashed(&objects)?;
+    let (objects,objects_sha)={
+        let bytes=fs::read(&objects)?;
+        (oldframe_tools::object_report_view(&bytes)?,format!("{:x}",Sha256::digest(&bytes)))
+    };
     let (audit,audit_sha)=read_hashed(&audit)?;
     if dependencies["executable_sha256"] != objects["executable_sha256"] || dependencies["executable_sha256"] != audit["executable_sha256"] {
         return Err("input reports belong to different executables".into());

@@ -166,7 +166,9 @@ fn wait_with_progress(child:&mut std::process::Child,path:&Path)->std::io::Resul
                     Ok(0)=>break,
                     Ok(_) if pending.last()==Some(&b'\n')=>{
                         let line=String::from_utf8_lossy(&pending);
-                        if line.starts_with("LLVM objects: "){latest=Some(line.trim_end().to_owned());}
+                        if line.starts_with("LLVM objects: ")&&!line.starts_with("LLVM objects: reused complete"){
+                            latest=Some(line.trim_end().to_owned());
+                        }
                         pending.clear();
                     }
                     Ok(_)=>break,
