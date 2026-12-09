@@ -25,7 +25,7 @@ fn integer(op:&str)->bool {
 pub(crate) fn shift(op:&str)->bool {matches!(op,"shl"|"shr"|"sar"|"shld"|"shrd"|"rol"|"ror"|"rcl"|"rcr")}
 fn stack(op:&str)->bool {matches!(op,"push"|"pop"|"leave")}
 fn vector(op:&str)->bool {
-    matches!(op,"movaps"|"movups"|"movapd"|"movupd"|"movdqa"|"movdqu"|"movq"|"movss"|"movsd"|"movlpd"|"pxor"|"xorps"|"xorpd"|"andps"|"andpd"|"pand"|"orps"|"orpd"|"por"|"andnps"|"andnpd"|"pandn"|
+    matches!(op,"movaps"|"movups"|"movapd"|"movupd"|"movdqa"|"movdqu"|"movq"|"movss"|"movsd"|"movlpd"|"movhpd"|"movlps"|"movhps"|"movhlps"|"movlhps"|"pxor"|"xorps"|"xorpd"|"andps"|"andpd"|"pand"|"orps"|"orpd"|"por"|"andnps"|"andnpd"|"pandn"|
         "paddb"|"paddw"|"paddd"|"paddq"|"psubb"|"psubw"|"psubd"|"psubq"|
         "paddsb"|"paddsw"|"paddusb"|"paddusw"|"psubsb"|"psubsw"|"psubusb"|"psubusw"|
         "pminub"|"pmaxub"|"pminsw"|"pmaxsw"|"pavgb"|"pavgw"|"pmullw"|"pmulhw"|"pmulhuw"|
@@ -34,7 +34,7 @@ fn vector(op:&str)->bool {
         "psllw"|"pslld"|"psllq"|"psrlw"|"psrld"|"psrlq"|"psraw"|"psrad"|"pslldq"|"psrldq"|
         "pshufd"|"pshuflw"|"pshufhw"|"punpcklbw"|"punpcklwd"|"punpckldq"|"punpcklqdq"|
         "punpckhbw"|"punpckhwd"|"punpckhdq"|"punpckhqdq"|"movmskps"|"movmskpd"|
-        "shufps"|"unpcklps"|"unpckhps"|"unpcklpd"|"unpckhpd")
+        "shufps"|"shufpd"|"unpcklps"|"unpckhps"|"unpcklpd"|"unpckhpd")
 }
 pub(crate) fn gpr(name:&str)->bool {
     REGISTERS.contains(&name) || matches!(name,"ax"|"cx"|"dx"|"bx"|"sp"|"bp"|"si"|"di"|"al"|"cl"|"dl"|"bl"|"ah"|"ch"|"dh"|"bh")
@@ -45,14 +45,16 @@ pub fn valid_group(group:&str)->bool {GROUPS.contains(&group)}
 pub fn has_memory(group:&str)->bool {matches!(group,"memory"|"stack"|"strings")||is_simd(group)}
 
 fn memory_operand(insn:&Instruction,simd:bool)->Option<Value> {
-    let operands:Vec<_>=insn.operands.iter().filter(|arg|matches!(arg.kind,OperandKind::Memory{..})).collect();
+    let mut operands=insn.operands.iter().filter(|arg|matches!(arg.kind,OperandKind::Memory{..}));
+    let operand=operands.next();
+    if operands.next().is_some(){return None;}
     let stack=stack(&insn.mnemonic);
     if stack {
         if insn.address_size!=4 || insn.operands.iter().any(|arg|!matches!(arg.size,1|2|4)) {return None;}
-    } else if operands.len()!=1 && !(simd && operands.is_empty()) {return None;}
-    if operands.is_empty() {return Some(json!({"stack":stack}));}
-    if operands.len()!=1 || !(if simd {matches!(operands[0].size,4|8|16)} else {matches!(operands[0].size,1|2|4)}) {return None;}
-    let OperandKind::Memory{segment,base,index,scale,disp}=&operands[0].kind else {return None;};
+    } else if operand.is_none() && !simd {return None;}
+    let Some(operand)=operand else{return Some(json!({"stack":stack}));};
+    if !(if simd {matches!(operand.size,4|8|16)||(operand.size==2&&insn.mnemonic=="pinsrw")} else {matches!(operand.size,1|2|4)}) {return None;}
+    let OperandKind::Memory{segment,base,index,scale,disp}=&operand.kind else {return None;};
     if !segment.is_empty() || (base.is_empty() && index.is_empty()) || insn.address_size!=4 {return None;}
     if [base,index].iter().any(|name|!name.is_empty() && !REGISTERS.contains(&name.as_str())) {return None;}
     if simd && (base.is_empty() || base==index) {return None;}
@@ -97,13 +99,13 @@ fn candidate_metadata(insn:&Instruction,body:&[u8],group:&str)->Option<Value> {
         "sse-float"=>matches!(op,"addss"|"subss"|"mulss"|"divss"|"addps"|"subps"|"mulps"|"divps"|"sqrtss"|"comiss")&&
             insn.operands.iter().all(|arg|matches!(&arg.kind,OperandKind::Register(name) if XMM_REGISTERS.contains(&name.as_str()))),_=>false,
     } {return None;}
-    let mut registers=Vec::new();
+    let mut has_xmm=false;
     let mut forms=Vec::new();
     for operand in &insn.operands {
         let kind=match &operand.kind {
             OperandKind::Register(name)=>{
                 if !gpr(name) && !(simd && XMM_REGISTERS.contains(&name.as_str())) {return None;}
-                registers.push(name.as_str());
+                has_xmm|=XMM_REGISTERS.contains(&name.as_str());
                 "reg"
             }
             OperandKind::Immediate(_)=>"imm",
@@ -112,7 +114,7 @@ fn candidate_metadata(insn:&Instruction,body:&[u8],group:&str)->Option<Value> {
         };
         forms.push(format!("{kind}{}",u16::from(operand.size)*8));
     }
-    if simd && !registers.iter().any(|name|XMM_REGISTERS.contains(name)) {return None;}
+    if simd && !has_xmm {return None;}
     let mut form=format!("{op} {}",forms.join(","));
     let mut row=json!({});
     if memory {
@@ -408,6 +410,17 @@ mod tests {
         assert_eq!(classify(&[0x5c],"stack").unwrap()["form"],"pop reg32 implicit esp");
         assert_eq!(classify(&[0x0f,0x28,0xc1],"sse").unwrap()["memory"],json!({"stack":false}));
         assert!(classify(&[0x0f,0x28,0x04,0x00],"sse").is_none());
+    }
+
+    #[test]
+    fn word_memory_pinsrw_and_half_vector_moves_are_admitted(){
+        let row=classify(&[0x66,0x0f,0xc4,0x03,3],"sse").unwrap();
+        assert_eq!(row["form"],"pinsrw reg128,mem16,imm8 base");
+        assert_eq!(row["memory"]["base"],"ebx");
+        assert!(classify(&[0x0f,0xc4,0x03,3],"sse").is_none());
+        for body in [&[0x0f,0x12,0xc1][..],&[0x0f,0x16,0xc1],&[0x0f,0x12,0x03],&[0x0f,0x17,0x03],&[0x66,0x0f,0x16,0x03],&[0x66,0x0f,0xc6,0xc1,3]]{
+            assert!(classify(body,"sse").is_some(),"{body:02x?}");
+        }
     }
 
     #[test]
