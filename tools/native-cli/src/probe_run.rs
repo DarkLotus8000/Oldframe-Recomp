@@ -231,7 +231,11 @@ impl EvidenceIdentity{
     }
 }
 
-fn case_key(case:&Value)->Result<String>{Ok(hex(&crate::report_cache::json_digest(case)?))}
+fn case_key(case:&Value,buffer:&mut Vec<u8>)->Result<String>{
+    buffer.clear();
+    serde_json::to_writer(&mut *buffer,case)?;
+    Ok(format!("{:x}",Sha256::digest(buffer)))
+}
 
 fn summarize_cases(report:&mut Value,cases:&[Value],count:usize)->Result<()>{
     let failures=report["divergences"].as_array().ok_or("missing probe divergences")?;
@@ -266,7 +270,8 @@ fn summarize_cases(report:&mut Value,cases:&[Value],count:usize)->Result<()>{
 pub fn run_with_evidence(options:Options<'_>,reuse:bool,identity:&EvidenceIdentity)->Result<(Value,bool)>{
     if options.count==0||options.cases.is_empty(){return Err("invalid probe inputs".into());}
     let key=identity.key(&options)?;
-    let keys=options.cases.iter().map(case_key).collect::<Result<Vec<_>>>()?;
+    let mut buffer=Vec::new();
+    let keys=options.cases.iter().map(|case|case_key(case,&mut buffer)).collect::<Result<Vec<_>>>()?;
     let report_path=options.output.join("report.json");
     let stamp_path=options.output.join("evidence.json");
     let mut previous=None;
