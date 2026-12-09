@@ -4531,8 +4531,8 @@ mod tests {
                 m.write32(begin+i as u32*4,entry);
                 m.write32(entry+4,text);
                 m.write32(entry+8,text+2);
-                m.write8(text,a); m.write8(text+1,0);
-                m.write8(text+2,b); m.write8(text+3,0);
+                m.write8(text,u32::from(a)); m.write8(text+1,0);
+                m.write8(text+2,u32::from(b)); m.write8(text+3,0);
             }
             m.write32(key+4,0x700); m.write32(key+8,0x702);
             m.write32(stack,output); m.write32(stack+4,begin);
@@ -4542,8 +4542,8 @@ mod tests {
                 (4,b'a',b'b',1),(4,b'a',b'c',1),(4,b'b',b'a',2),
                 (4,b'c',b'a',2),(4,b'z',b'z',4)] {
                 m.write32(stack+8,begin+count*4);
-                m.write8(0x700,a); m.write8(0x701,0);
-                m.write8(0x702,b); m.write8(0x703,0);
+                m.write8(0x700,u32::from(a)); m.write8(0x701,0);
+                m.write8(0x702,u32::from(b)); m.write8(0x703,0);
                 assert_eq!(m.import(0x4a4ec0,stack,0).unwrap(),output);
                 assert_eq!(m.read32(output),begin+expected*4);
                 assert_eq!(m.read32(output+4),0x12345678);
