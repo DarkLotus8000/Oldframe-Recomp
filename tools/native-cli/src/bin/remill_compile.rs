@@ -102,19 +102,10 @@ fn artifacts<'a>(input:&'a FrontierView,audit:&'a AuditView,report:&'a ObjectVie
     }).collect()
 }
 
-fn complete_summary(input:&[u8],audit:&AuditView,report:&[u8],directory:&Path,output:&Path,workers:usize)->Option<Value>{
-    // Parse the two independent inventories concurrently without exceeding
-    // the worker budget.
-    let (input,report):(FrontierView,ObjectView)=if workers>1{
-        std::thread::scope(|scope|{
-            let input=scope.spawn(||serde_json::from_slice::<FrontierView>(input));
-            let report=serde_json::from_slice::<ObjectView>(report).ok()?;
-            Some((input.join().ok()?.ok()?,report))
-        })?
-    }else{
-        (serde_json::from_slice(input).ok()?,serde_json::from_slice(report).ok()?)
-    };
-    let rows=artifacts(&input,audit,&report)?;
+fn complete_summary(input:&FrontierView,audit:&AuditView,report:&[u8],directory:&Path,output:&Path,workers:usize)->Option<Value>{
+    // The frontier was already parsed to compute the compilation identity.
+    let report: ObjectView = serde_json::from_slice(report).ok()?;
+    let rows=artifacts(input,audit,&report)?;
     if !artifacts_match(&rows,directory,output,workers){return None;}
     let count=rows.len();
     drop(rows);
@@ -256,7 +247,7 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
     let path = output.join("manifest.json");
     let directory=manifest.parent().unwrap_or(Path::new("."));
     let stamp=output.join("complete-report.json");
-    let (key,previous_bytes)=if reuse_report&&compare.is_none(){
+    let (key,previous_bytes,input_view)=if reuse_report&&compare.is_none(){
         let options=serde_json::to_vec(&(directory,&output,&llc,&nm,limit))?;
         // Read the previous report alongside the independent receipt hashes.
         // Do not create an additional worker beyond the assigned budget.
@@ -264,29 +255,33 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
             let hash:[u8;32]=match kind{
                 0=>{
                     let input: FrontierView = serde_json::from_slice(&input_bytes).map_err(|error|error.to_string())?;
-                    compilation_inputs(&input, &audit_view).map_err(|error|error.to_string())?
+                    let hash = compilation_inputs(&input, &audit_view).map_err(|error|error.to_string())?;
+                    return Ok((Some(hash), Vec::new(), Some(input)));
                 }
                 1=>Sha256::digest(&options).into(),
                 2=>report_cache::file_digest(&llc).map_err(|error|error.to_string())?,
                 3=>report_cache::file_digest(&nm).map_err(|error|error.to_string())?,
-                _=>return Ok((None,fs::read(&path).unwrap_or_default())),
+                _=>return Ok((None,fs::read(&path).unwrap_or_default(),None)),
             };
-            Ok((Some(hash),Vec::new()))
+            Ok((Some(hash),Vec::new(),None))
         })?;
         let mut digests=Vec::with_capacity(4);
         let mut previous=Vec::new();
-        for (hash,bytes) in results{
+        let mut input_view = None;
+        for (hash,bytes,view) in results{
             if let Some(hash)=hash{digests.push(hash);}else{previous=bytes;}
+            if view.is_some() { input_view = view; }
         }
-        (Some(compilation_key(digests)),previous)
-    }else{(None,fs::read(&path).unwrap_or_default())};
+        (Some(compilation_key(digests)),previous,input_view)
+    }else{(None,fs::read(&path).unwrap_or_default(),None)};
     let previous_receipt: Option<Value> = fs::read(&stamp).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok());
     let trusted_report = previous_receipt.as_ref().is_some_and(|receipt|
         receipt["report_sha256"].as_str().is_some_and(|hash| digest_matches(&previous_bytes, hash)));
     let summary=key.as_deref().and_then(|key|{
         if !trusted_report || previous_receipt.as_ref()?["key"] != key { return None; }
-        complete_summary(&input_bytes,&audit_view,&previous_bytes,directory,&output,workers)
+        complete_summary(input_view.as_ref()?,&audit_view,&previous_bytes,directory,&output,workers)
     });
+    drop(input_view);
     drop(audit_view);
     let complete=summary.is_some();
     let report=if let Some(summary)=summary{
@@ -431,13 +426,12 @@ mod tests{
         let audit_view:AuditView=serde_json::from_value(audit.clone()).unwrap();
         let report_view:ObjectView=serde_json::from_value(report.clone()).unwrap();
         let rows=artifacts(&input_view,&audit_view,&report_view).unwrap();
-        let input_bytes=serde_json::to_vec(&input).unwrap();
         let report_bytes=serde_json::to_vec(&report).unwrap();
-        assert_eq!(complete_summary(&input_bytes,&audit_view,&report_bytes,&directory,&directory,12),Some(report["summary"].clone()));
-        assert_eq!(complete_summary(&input_bytes,&audit_view,&report_bytes,&directory,&directory,1),
-            complete_summary(&input_bytes,&audit_view,&report_bytes,&directory,&directory,12));
-        assert!(complete_summary(b"{",&audit_view,&report_bytes,&directory,&directory,12).is_none());
-        assert!(complete_summary(&input_bytes,&audit_view,b"{",&directory,&directory,12).is_none());
+        assert_eq!(complete_summary(&input_view,&audit_view,&report_bytes,&directory,&directory,12),Some(report["summary"].clone()));
+        assert_eq!(complete_summary(&input_view,&audit_view,&report_bytes,&directory,&directory,1),
+            complete_summary(&input_view,&audit_view,&report_bytes,&directory,&directory,12));
+        assert!(serde_json::from_slice::<FrontierView>(b"{").is_err());
+        assert!(complete_summary(&input_view,&audit_view,b"{",&directory,&directory,12).is_none());
         assert!(artifacts_match(&rows,&directory,&directory,1));
         assert!(artifacts_match(&rows,&directory,&directory,12));
         object[19]=1;
