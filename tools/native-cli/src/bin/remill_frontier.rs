@@ -47,6 +47,7 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
             _=>return Err(format!("unknown option: {}",flag.to_string_lossy()).into()),
         }
     }
+    let input_started = Instant::now();
     let inputs=oldframe_tools::ir_generation_cache::parallel_map(&[installation.join("Warframe.exe"),index,cache],workers,|path|{
         let bytes=fs::read(path).map_err(|error|error.to_string())?;
         let hash=Sha256::digest(&bytes);
@@ -62,14 +63,20 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
         coverage["translator_sha256"]!=translator{
         return Err("stale semantic coverage report; run oldframe-bulk-translation before frontier selection".into());
     }
+    let input_elapsed = input_started.elapsed();
+    let tool_started = Instant::now();
     eprintln!("Remill: checking installed toolchain and semantic cache");
     let tool=remill_frontier::toolchain_digest(&remill,workers)?;
+    let tool_elapsed = tool_started.elapsed();
     let key=remill_frontier::selection_key(index_hash.into(),cache_hash.into(),&coverage,image_hash.into(),&tool,limit);
     let _writer=oldframe_tools::lock_output(&output)?;
     let manifest=manifest.unwrap_or_else(|| output.join("manifest.json"));
     let previous:Value=fs::read(&manifest).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let reuse_started = Instant::now();
     let reused=!retry_failed&&previous["executable_sha256"]==image_sha&&previous["selection_key"]==key&&
         cache_identity_matches(&cache_bytes,&image_sha,&translator)&&remill_frontier::reusable(&previous,&key,&output,workers);
+    eprintln!("Remill timing: input hashing {:.3}s; toolchain hashing {:.3}s; cache check {:.3}s",
+        input_elapsed.as_secs_f64(), tool_elapsed.as_secs_f64(), reuse_started.elapsed().as_secs_f64());
     if reused{eprintln!("Remill: reused complete content-checked frontier");}else{eprintln!("Remill: selecting candidate ranges");}
     let mut report=if reused {
         drop(image);
@@ -78,6 +85,7 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
         previous
     } else {
         // A changed input or damaged artifact requires full semantic validation.
+        let parse_started = Instant::now();
         let mut parsed=oldframe_tools::ir_generation_cache::parallel_map(&[index_bytes.as_slice(),cache_bytes.as_slice()],workers,|bytes|
             serde_json::from_slice::<Value>(bytes).map_err(|error|error.to_string()))?.into_iter();
         drop(index_bytes);
@@ -85,10 +93,15 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
         let full_index=parsed.next().ok_or("missing analysis index")?;
         if full_index["executable_sha256"]!=image_sha{return Err("analysis index belongs to a different executable".into());}
         let cache=parsed.next().ok_or("missing semantic cache")?;
+        let parse_elapsed = parse_started.elapsed();
+        let validation_started = Instant::now();
         if !oldframe_tools::bulk_translation::cache_current(&full_index,&cache){
             return Err("stale semantic cache; run oldframe-bulk-translation before frontier selection".into());
         }
         let index=Index::deserialize(&full_index)?;
+        drop(full_index);
+        eprintln!("Remill timing: input parsing {:.3}s; semantic validation and index conversion {:.3}s",
+            parse_elapsed.as_secs_f64(), validation_started.elapsed().as_secs_f64());
         remill_frontier::report(&image,&index,&cache,&coverage,&remill,&output,&tool,&key,limit,workers,&previous,retry_failed)?
     };
     if let Some(reference)=compare {
