@@ -297,10 +297,30 @@ pub(crate) fn basic(insn:&Instruction) -> Option<Vec<String>> {
             }
         }
         "cmovae"=>lines![format!("if !r.carry {{ {} }}",s(0,&v(1)?)?)],
-        "setb"|"setne"|"sete"|"sets"|"setl"|"setle"|"setg" if args.len()==1 && bits()==8=>lines![s(0,match op {
-            "setb"=>"u32::from(r.carry)","setne"=>"u32::from(!r.zero)","sets"=>"u32::from(r.sign)",
-            "setl"=>"u32::from(r.sign != r.overflow)","setle"=>"u32::from(r.zero || r.sign != r.overflow)",
-            "setg"=>"u32::from(!r.zero && r.sign == r.overflow)",_=>"u32::from(r.zero)"})?],
+        "seto"|"setno"|"setb"|"setae"|"sete"|"setne"|"setbe"|"seta"|"sets"|"setns"|
+        "setp"|"setnp"|"setl"|"setge"|"setle"|"setg" if args.len()==1 && bits()==8=>lines![s(0,match op {
+            "seto"=>"u32::from(r.overflow)","setno"=>"u32::from(!r.overflow)",
+            "setb"=>"u32::from(r.carry)","setae"=>"u32::from(!r.carry)",
+            "sete"=>"u32::from(r.zero)","setne"=>"u32::from(!r.zero)",
+            "setbe"=>"u32::from(r.carry || r.zero)","seta"=>"u32::from(!r.carry && !r.zero)",
+            "sets"=>"u32::from(r.sign)","setns"=>"u32::from(!r.sign)",
+            "setp"=>"u32::from(r.parity)","setnp"=>"u32::from(!r.parity)",
+            "setl"=>"u32::from(r.sign != r.overflow)","setge"=>"u32::from(r.sign == r.overflow)",
+            "setle"=>"u32::from(r.zero || r.sign != r.overflow)",
+            "setg"=>"u32::from(!r.zero && r.sign == r.overflow)",_=>return None})?],
+        // Unsigned widening multiplication writes the implicit accumulator pair.
+        // CF and OF are defined by the upper half; other arithmetic flags are undefined.
+        "mul" if args.len()==1=>match bits(){
+            8=>lines![format!("let product = u32::from(r.eax as u8) * u32::from({} as u8);",v(0)?),
+                "r.eax = (r.eax & !0xffff) | product;","r.carry = product >> 8 != 0;","r.overflow = r.carry;"],
+            16=>lines![format!("let product = u32::from(r.eax as u16) * u32::from({} as u16);",v(0)?),
+                "r.eax = (r.eax & !0xffff) | (product & 0xffff);","r.edx = (r.edx & !0xffff) | (product >> 16);",
+                "r.carry = product >> 16 != 0;","r.overflow = r.carry;"],
+            32=>lines![format!("let product = u64::from(r.eax) * u64::from({});",v(0)?),
+                "r.eax = product as u32;","r.edx = (product >> 32) as u32;",
+                "r.carry = r.edx != 0;","r.overflow = r.carry;"],
+            _=>return None,
+        },
         "inc"|"dec"=>{
             let lhs=v(0)?;
             let bits=bits();
@@ -563,6 +583,24 @@ mod tests {
         assert!(!rotate.contains("r.zero ="));
         assert!(lower(&[0xd3,0xda]).unwrap().join("\n").contains("u32::from(r.ecx as u8) & 31"));
         assert!(lower(&[0x66,0xd1,0xd8]).is_none());
+    }
+
+    #[test]
+    fn unsigned_multiply_and_all_condition_codes_lower(){
+        for opcode in 0x90..=0x9f{
+            let rows=lower(&[0x0f,opcode,0xc4]).unwrap();
+            assert!(rows[0].contains("r.eax & !0xff00"));
+            assert!(rows[0].contains("u32::from("));
+            assert!(lower(&[0x0f,opcode,0x03]).unwrap()[0].starts_with("m.write8("));
+        }
+        let byte=lower(&[0xf6,0xe4]).unwrap().join("\n");
+        assert!(byte.contains("r.eax & !0xffff"));
+        assert!(!byte.contains("r.edx ="));
+        let word=lower(&[0x66,0xf7,0xe2]).unwrap().join("\n");
+        assert!(word.contains("r.edx & !0xffff"));
+        let dword=lower(&[0xf7,0xe2]).unwrap().join("\n");
+        assert!(dword.contains("u64::from(r.edx)"));
+        assert!(dword.contains("r.carry = r.edx != 0;"));
     }
 
     #[test]

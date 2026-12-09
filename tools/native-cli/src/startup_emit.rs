@@ -151,6 +151,19 @@ fn lower(config:&Config,pc:u64,insn:&Instruction)->Result<Vec<String>>{
         "ret"=>lines!["pc = m.read32(r.esp);",format!("r.esp += {};",4+immediate.unwrap_or_default())],
         "int3"=>lines![format!("return Err(\"guest breakpoint at {pc:#x}\".into());")],
         "jmp"=>{
+            if immediate.is_none(){
+                if let Some(targets)=config.indirect_targets.get(&pc).filter(|targets|
+                    !targets.is_empty()&&!config.indirect_imports.contains_key(&pc)){
+                    let mut body=lines![format!("let target = {};",operand()?),"match target {"];
+                    for &target in targets{
+                        body.push(if config.host_import(target){
+                            format!("{target:#x} => {{ r.eax = m.import(target, r.esp + 4, r.ecx)?; pc = m.read32(r.esp); r.esp += {}; }},",config.cleanup(target)?)
+                        }else{format!("{target:#x} => {{ pc = target; }},")});
+                    }
+                    body.extend(lines![format!("_ => return Err(format!(\"unresolved indirect jump at {pc:#x}: target {{target:#x}}\")),"),"}"]);
+                    return Ok(body);
+                }
+            }
             let mut body=Vec::new();
             let target=if let Some(target)=immediate{target}else{
                 let target=indirect_slot()?;
@@ -408,6 +421,14 @@ mod tests{
         assert!(serial.contains_key("startup_lifted/chunk_000101.rs"));
         assert_eq!(serial,render_with_workers(&image,&config,4).unwrap());
         let mut decoder=Decoder::with_details().unwrap();
+        config.indirect_targets.insert(0x401000,vec![0x401005,0x402000]);
+        let jump=decoder.decode_detail(&[0xff,0xe0],0x401000).unwrap().unwrap();
+        let body=lower(&config,0x401000,&jump).unwrap().join("\n");
+        assert!(body.contains("let target = r.eax;"));
+        assert!(body.contains("0x401005 => { pc = target; }"));
+        assert!(body.contains("0x402000 => { r.eax = m.import(target"));
+        assert!(body.contains("unresolved indirect jump at 0x401000: target"));
+        assert!(!body.contains("r.esp -= 4"));
         for bytes in [&[0xf2,0xae][..],&[0xf3,0xab][..]]{
             let insn=decoder.decode_detail(bytes,0x401000).unwrap().unwrap();
             let code=lower(&config,0x401000,&insn).unwrap().join("\n");

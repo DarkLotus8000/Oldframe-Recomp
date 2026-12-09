@@ -81,6 +81,7 @@
   [4451216,"manager_register",2,false],
   [4500192,"vector_insert_u32",3,false],
   [4689168,"vector_insert_u8",3,false],
+  [4283104,"copy_small_string",1,false],
   [4274128,"game_free",2,true],
   [15825825,"security_cookie_check",0,false],
   [4284032,"concat_small_string",3,true],

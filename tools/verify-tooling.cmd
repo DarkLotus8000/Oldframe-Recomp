@@ -4,6 +4,12 @@ cd /d "%~dp0.."
 set "MANIFEST=tools\native-cli\Cargo.toml"
 set "NATIVE_TARGET=target\native-cli"
 set "TEST_TARGETS=--lib --bin oldframe-native-lower --bin oldframe-worklist --bin oldframe-remill-frontier --bin oldframe-remill-compile --bin oldframe-remill-audit --bin oldframe-bulk-translation --bin oldframe-startup-index"
+set "TEST_FILTER="
+if /i "%~1"=="--instructions" (
+    set "TEST_TARGETS=--lib"
+    set "TEST_FILTER=probe_run::tests"
+)
+if not "%~1"=="" if not defined TEST_FILTER exit /b 2
 if "%OLDFRAME_PIPELINE_COMPILE_TESTS%"=="1" (
     cargo test --no-run --release --offline --locked --manifest-path "%MANIFEST%" --target-dir "%NATIVE_TARGET%" %TEST_TARGETS% || exit /b 1
     exit /b 0
@@ -16,5 +22,9 @@ for /f "delims=" %%I in ('%NATIVE_TARGET%\release\oldframe-startup-verification.
 if not defined UNICORN_PATH exit /b 1
 set "UNICORN_DLL=%UNICORN_PATH%"
 echo === Rust tooling tests with actual Unicorn execution ===
-cargo test --release --offline --locked --manifest-path "%MANIFEST%" --target-dir "%NATIVE_TARGET%" %TEST_TARGETS% -- --quiet || exit /b 1
-"%NATIVE_TARGET%\release\oldframe-log.exe" "native tooling tests" || exit /b 1
+cargo test --release --offline --locked --manifest-path "%MANIFEST%" --target-dir "%NATIVE_TARGET%" %TEST_TARGETS% -- %TEST_FILTER% --quiet || exit /b 1
+if defined TEST_FILTER (
+    "%NATIVE_TARGET%\release\oldframe-log.exe" "focused independent instruction tests" || exit /b 1
+) else (
+    "%NATIVE_TARGET%\release\oldframe-log.exe" "native tooling tests" || exit /b 1
+)

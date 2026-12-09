@@ -704,7 +704,7 @@ pub(super) fn builtin()->Policy{
         constructor_table:[0x10a761c,0x10a99ec],assertion_roots:AUTO_ASSERTION_FUNCTIONS.to_vec(),
         factory_batches:json!(factory_batches),
         imports:contracts.iter().map(|(address,_,argc,_)|(*address,*argc)).collect(),
-        fixture_imports:BTreeMap::from([(0xf25852,0),(0x415ae0,1)]),
+        fixture_imports:BTreeMap::from([(0xf25852,0)]),
         cdecl:contracts.iter().filter(|row|row.3).map(|row|row.0).collect(),
         indirect_targets:INDIRECT_TARGETS.iter().map(|(pc,targets)|(*pc,targets.to_vec())).collect(),
         indirect_imports:INDIRECT_IMPORTS.iter().copied().collect(),

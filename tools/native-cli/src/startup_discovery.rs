@@ -84,13 +84,23 @@ fn scope(mapped:&FileMappings<'_>,decoder:&mut Decoder,cache:&mut BTreeMap<u64,I
                 if op=="call"{pending.push(following);}
                 continue;
             }
-            if op=="call"{
-                if let Some(targets)=config.indirect_targets.get(&pc){
-                    let unresolved:Vec<_>=targets.iter().copied().filter(|target|!resolved.contains(target)).collect();
-                    if unresolved.is_empty()||targets.iter().all(|target|resolved.contains(target)||config.returning_targets.contains(target)){
-                        pending.push(following);
+            if matches!(op,"call"|"jmp")&&insn.address_size==4&&insn.operands.first().and_then(semantic::value).is_some(){
+                if let Some(targets)=config.indirect_targets.get(&pc).filter(|targets|!targets.is_empty()){
+                    if op=="call"{
+                        if targets.iter().all(|target|resolved.contains(target)||config.returning_targets.contains(target)){
+                            pending.push(following);
+                        }
+                        calls.extend(targets.iter().copied().filter(|target|!resolved.contains(target)));
+                    }else{
+                        // Indexed switch targets inside this function are CFG
+                        // edges; external targets remain explicit boundaries.
+                        let local_end=config.function_ends.get(&root).copied().unwrap_or(end).min(end);
+                        for &target in targets{
+                            if resolved.contains(&target){continue;}
+                            if root<=target&&target<local_end{pending.push(target);}
+                            else{calls.insert(target);}
+                        }
                     }
-                    calls.extend(unresolved);
                     continue;
                 }
             }
@@ -216,7 +226,9 @@ pub fn discover(image:&[u8],config:&Config)->Result<Value>{
                 }else if (op=="call"&&absolute_import(&insn,&config.imports))||
                     (matches!(op,"call"|"jmp")&&config.indirect_imports.contains(&pc)&&
                         matches!(insn.operands.first().map(|o|&o.kind),Some(OperandKind::Register(_)))){
-                }else if let Some(targets)=config.indirect_targets.get(&pc).filter(|_|op=="call"){
+                }else if let Some(targets)=config.indirect_targets.get(&pc).filter(|targets|
+                    matches!(op,"call"|"jmp")&&!targets.is_empty()&&insn.address_size==4&&
+                    insn.operands.first().and_then(semantic::value).is_some()){
                     pending.extend(targets.iter().copied().filter(|target|!config.imports.contains(target)));
                 }else{return Err(format!("unresolved {op} at {pc:#x}: {}",insn.operands_text));}
                 if op!="jmp"&&!(op=="call"&&automatic.contains(&pc)&&!automatic.contains(&following)){pending.push(following);}
@@ -330,6 +342,25 @@ mod tests{
             &config,0x401000,&Addresses::new()).unwrap();
         assert_eq!(addresses,Addresses::from([0x401000,0x401004]));
         assert_eq!(boundaries,Addresses::from([0x402000,0x403000]));
+    }
+
+    #[test]
+    fn indexed_indirect_jump_discovers_targets_without_fallthrough(){
+        // JMP EAX, invalid fallthrough, RET, RET.
+        let(image,mut config)=fixture(&[0xff,0xe0,0x0f,0x0b,0xc3,0xc3]);
+        config.indirect_targets.insert(0x401000,vec![0x401004,0x401005]);
+        config.auto_function_roots=vec![0x401000];
+        config.function_ends.insert(0x401000,0x401006);
+        assert_eq!(discover(&image,&config).unwrap()["addresses"],json!([0x401000,0x401004,0x401005]));
+        let mapped=FileMappings::new(&image).unwrap();
+        config.indirect_targets.get_mut(&0x401000).unwrap().push(0x402000);
+        let(addresses,boundaries)=scope(&mapped,&mut Decoder::with_details().unwrap(),&mut BTreeMap::new(),
+            &config,0x401000,&Addresses::new()).unwrap();
+        assert_eq!(addresses,Addresses::from([0x401000,0x401004,0x401005]));
+        assert_eq!(boundaries,Addresses::from([0x402000]));
+        config.indirect_targets.get_mut(&0x401000).unwrap().clear();
+        config.auto_function_roots.clear();
+        assert!(discover(&image,&config).is_err());
     }
 
     #[test]

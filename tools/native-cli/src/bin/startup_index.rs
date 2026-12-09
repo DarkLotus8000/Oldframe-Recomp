@@ -1,6 +1,6 @@
 use oldframe_tools::{load_inputs,startup_index,write_report};
 use serde_json::Value;
-use std::{env,fs,io::Write,path::PathBuf};
+use std::{collections::BTreeSet,env,fs,io::Write,path::PathBuf};
 
 fn print_agent_packet(report:&Value,limit:usize,mut out:impl Write)->std::io::Result<()>{
     let string=|key:&str|report[key].as_str().unwrap_or("?");
@@ -67,12 +67,32 @@ fn print_agent_packet(report:&Value,limit:usize,mut out:impl Write)->std::io::Re
     Ok(())
 }
 
+// Select a bounded batch from the persisted ranking, not from copied console text.
+fn worklist_roots(report:&Value,index:&oldframe_tools::coverage::Index,limit:usize)->Result<(Vec<u64>,Vec<u64>),String>{
+    if limit==0{return Err("worklist limit must be positive".into());}
+    if report["executable_sha256"]!=index.executable_sha256{return Err("worklist belongs to a different executable".into());}
+    let indexed:BTreeSet<_>=index.functions.iter().map(|function|function.start).collect();
+    let mut selected=Vec::with_capacity(limit.min(indexed.len()));
+    let mut missing=Vec::new();
+    let mut seen=BTreeSet::new();
+    for row in report["candidates"].as_array().ok_or("missing worklist candidates")?{
+        let root=oldframe_tools::discovery_frontier::address(row["address"].as_str().ok_or("missing candidate address")?)?;
+        if !seen.insert(root){continue;}
+        if indexed.contains(&root){selected.push(root);}
+        else{missing.push(root);}
+        if selected.len()==limit{break;}
+    }
+    Ok((selected,missing))
+}
+
 fn run()->Result<(),Box<dyn std::error::Error>>{
     let mut args=env::args_os().skip(1);
     let installation=PathBuf::from(args.next().ok_or("usage: oldframe-startup-index INSTALLATION [--analysis-index PATH] [--output PATH] [--function ADDRESS]")?);
     let mut index=oldframe_tools::logging::native_path("target/ida-analysis.json");
     let mut output=oldframe_tools::logging::native_path("target/startup-index.json");
     let mut failures=None;
+    let mut worklist=None;
+    let mut worklist_limit=3;
     let mut functions=Vec::new();
     let mut packet=false;
     let mut compact=false;
@@ -85,6 +105,8 @@ fn run()->Result<(),Box<dyn std::error::Error>>{
         match flag.to_str(){
             Some("--analysis-index")=>index=value.into(),Some("--output")=>output=value.into(),
             Some("--rank-failures")=>failures=Some(PathBuf::from(value)),
+            Some("--worklist")=>worklist=Some(PathBuf::from(value)),
+            Some("--worklist-limit")=>worklist_limit=value.to_str().ok_or("invalid worklist limit")?.parse::<usize>()?,
             Some("--function"|"--functions")=>{
                 let value=value.to_str().ok_or("invalid function address")?;
                 for address in value.split(','){
@@ -97,10 +119,35 @@ fn run()->Result<(),Box<dyn std::error::Error>>{
             _=>return Err(format!("unknown option: {}",flag.to_string_lossy()).into()),
         }
     }
-    if !functions.is_empty() && failures.is_some(){return Err("--function and --rank-failures are mutually exclusive".into());}
-    if packet&&functions.is_empty(){return Err("--packet requires --function ADDRESS".into());}
+    if (!functions.is_empty()&&(failures.is_some()||worklist.is_some()))||(failures.is_some()&&worklist.is_some()){
+        return Err("--function, --worklist and --rank-failures are mutually exclusive".into());
+    }
+    if packet&&functions.is_empty()&&worklist.is_none(){return Err("--packet requires --function ADDRESS or --worklist PATH".into());}
     if compact&&!packet{return Err("--compact requires --packet".into());}
-    let (image,index)=load_inputs(&installation,&index)?;
+    let index_path=index;
+    let (image,index)=load_inputs(&installation,&index_path)?;
+    if let Some(path)=worklist{
+        let report:Value=serde_json::from_slice(&fs::read(path)?)?;
+        let expected=report["analysis_index_sha256"].as_str()
+            .or_else(||report["observed_blocker"]["analysis_index_sha256"].as_str())
+            .ok_or("worklist lacks index identity; refresh production worklist")?;
+        let actual=oldframe_tools::report_cache::file_digest(&index_path)?;
+        use std::fmt::Write as _;
+        let mut hash=String::with_capacity(64);
+        for byte in actual{write!(hash,"{byte:02x}").unwrap();}
+        if expected!=hash{return Err("worklist index changed; refresh production worklist".into());}
+        let (roots,missing)=worklist_roots(&report,&index,worklist_limit)?;
+        println!("Saved worklist: {} indexed candidates selected (ranking may predate local edits)",roots.len());
+        for root in missing.iter().take(8){
+            println!("Unindexed candidate {root:#010x}: inspect exact address in IDA");
+        }
+        if missing.len()>8{println!("{} additional unindexed candidates skipped",missing.len()-8);}
+        if roots.is_empty(){return Err("no indexed candidates in saved worklist".into());}
+        functions=roots;
+        packet=true;
+        compact=true;
+        agent_text=true;
+    }
     if !functions.is_empty(){
         let mut reports=startup_index::function_batch(&image,&index,&functions,packet)?;
         for report in &mut reports{
@@ -138,6 +185,20 @@ fn main(){if let Err(error)=run(){oldframe_tools::logging::error(error);std::pro
 mod tests{
     use super::*;
     use serde_json::json;
+    #[test]
+    fn worklist_batch_preserves_priority_and_skips_unindexed_targets(){
+        let index:oldframe_tools::coverage::Index=serde_json::from_value(json!({"executable_sha256":"same","functions":[
+            {"start":16,"instruction_count":1,"instruction_deltas":"","basic_blocks":[]},
+            {"start":32,"instruction_count":1,"instruction_deltas":"","basic_blocks":[]}]})).unwrap();
+        let mut report=json!({"executable_sha256":"same","candidates":[{"address":"0xff"},{"address":"0x20"},
+            {"address":"0x20"},{"address":"0x10"}]});
+        assert_eq!(worklist_roots(&report,&index,1).unwrap(),(vec![32],vec![255]));
+        assert_eq!(worklist_roots(&report,&index,2).unwrap(),(vec![32,16],vec![255]));
+        assert!(worklist_roots(&report,&index,0).is_err());
+        report["executable_sha256"]=json!("other");
+        assert!(worklist_roots(&report,&index,2).is_err());
+    }
+
     #[test]
     fn bounded_packet_retains_unresolved_sites_and_full_count(){
         let instructions:Vec<_>=(0..20).map(|i|json!({"address":format!("{i:#x}"),"bytes":"90",

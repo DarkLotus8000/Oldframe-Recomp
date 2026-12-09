@@ -123,6 +123,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             let evidence:Value=serde_json::from_slice(&evidence_bytes)?;
             drop(evidence_bytes);
             let mut report=discovery_frontier::agent_worklist(&startup,&ida,&cache,&evidence,blocker)?;
+            report["analysis_index_sha256"]=serde_json::json!(index_sha);
             if let Some(observed)=&observed{report["observed_blocker"]=observed.clone();}
             if let Some(key)=key{report_cache::save(&output,&key,&report)?;}
             else{write_report(&output,&report)?;}

@@ -144,7 +144,7 @@ pub(crate) fn memory_input(case:&Value,input:&Input,i:usize)->Input {
 }
 
 pub(crate) fn flag_mask(op:&str,count:Option<u32>)->u32 {
-    if op=="imul" {0xc01}
+    if matches!(op,"imul"|"mul") {0xc01}
     else if crate::ir_probe::shift(op) && count.is_some_and(|count|count&31>1) {MODELED_FLAGS&!0x800}
     else {MODELED_FLAGS}
 }

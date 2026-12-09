@@ -253,6 +253,17 @@ pub fn generate_from_image(input:Inputs<'_>,image:&[u8])->Result<Value>{
 mod tests{
     use super::*;
     #[test]
+    fn production_string_constructor_keeps_the_original_reference_contract(){
+        let policy=Policy::builtin();
+        assert!(policy.production_roots.contains(&0x415ae0));
+        assert_eq!(policy.imports.get(&0x415ae0),Some(&1));
+        assert!(!policy.cdecl.contains(&0x415ae0));
+        assert!(!policy.fixture_imports.contains_key(&0x415ae0));
+        let fixture:Vec<(u64,String,usize,bool)>=serde_json::from_str(include_str!("../../fixture_imports.json")).unwrap();
+        assert!(fixture.iter().any(|row|row.0==0x415ae0&&row.1=="copy_small_string"&&row.2==1&&!row.3));
+    }
+
+    #[test]
     fn root_union_preserves_explicit_then_indexed_order(){
         assert_eq!(unique([8,3,8,2,3,5]),[8,3,2,5]);
     }

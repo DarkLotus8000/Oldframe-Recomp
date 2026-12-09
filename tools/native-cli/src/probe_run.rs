@@ -370,7 +370,10 @@ mod tests {
 
     #[test]
     fn integer_execution_regression(){
-        check("integer",&["86e0","86c4","87d8","6693","94","00d8","6601d8","01d8","80c0ff","83d0ff","80d4ff","18d8","6683d8ff","f6d0","f6d4","f6d8","f7d8","6639d8","6631d8","660dffff","29d8","6629d8"],80,None);
+        check("integer",&["86e0","86c4","87d8","6693","94","00d8","6601d8","01d8","80c0ff","83d0ff","80d4ff","18d8","6683d8ff","f6d0","f6d4","f6d8","f7d8","6639d8","6631d8","660dffff","29d8","6629d8",
+            "f6e0","f6e4","f6e3","66f7e0","66f7e2","f7e0","f7e2","f7e3",
+            "0f90c0","0f91c4","0f92c0","0f93c4","0f94c0","0f95c4","0f96c0","0f97c4",
+            "0f98c0","0f99c4","0f9ac0","0f9bc4","0f9cc0","0f9dc4","0f9ec0","0f9fc4"],80,None);
     }
 
     #[test]
@@ -380,7 +383,7 @@ mod tests {
 
     #[test]
     fn memory_execution_regression(){
-        check("memory",&["8b448bf0","88442404","6601442404","50","58","c9","8d448bf0"],40,Some((1,"memory")));
+        check("memory",&["8b448bf0","88442404","6601442404","50","58","c9","8d448bf0","f623","66f723","f723","0f9303","0f9703","0f9c03","0f9f03"],40,Some((1,"memory")));
     }
 
     #[test]

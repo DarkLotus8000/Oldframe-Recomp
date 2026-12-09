@@ -1,0 +1,9 @@
+@echo off
+setlocal
+cd /d "%~dp0.."
+set "COUNT=%~1"
+if not defined COUNT set "COUNT=3"
+set "GAME_ROOT=%~2"
+if not defined GAME_ROOT set "GAME_ROOT=D:\Warframe 2012"
+cargo run --quiet --release --offline --locked --manifest-path tools\native-cli\Cargo.toml --target-dir target\native-cli --bin oldframe-startup-index -- "%GAME_ROOT%" --worklist target\agent-worklist.json --worklist-limit "%COUNT%" --output target\function-evidence.json
+exit /b %errorlevel%
