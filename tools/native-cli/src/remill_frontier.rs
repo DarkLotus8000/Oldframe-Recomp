@@ -63,16 +63,17 @@ struct Selection<'a> {
     eligible: usize,
 }
 
-fn select<'a>(image: &'a [u8],index: &Index,cache:&Value,report:&Value,limit:usize) -> Result<Selection<'a>> {
+type Exclusions = BTreeMap<Range, Vec<Value>>;
+
+fn select_batch<'a>(image: &'a [u8], functions: &[crate::coverage::Function], cache: &Value,
+    rank: &BTreeMap<&str, usize>) -> Result<(Candidates<'a>, Candidates<'a>, Exclusions)> {
     let mapped = FileMappings::new(image)?;
     let mut decoder = Decoder::with_details()?;
-    let rank: BTreeMap<_,_> = report["unsupported_forms"].as_array().ok_or("missing unsupported forms")?.iter()
-        .enumerate().map(|(i,row)| (row["form"].as_str().unwrap_or_default(),i)).collect();
     let priority = |form:&str| rank.get(form).copied().unwrap_or(rank.len());
     let mut blocks = Candidates::new();
     let mut outside = Candidates::new();
     let mut excluded = BTreeMap::<Range,Vec<Value>>::new();
-    for function in &index.functions {
+    for function in functions {
         let root = function.start;
         let cached = &cache["functions"][&root.to_string()]["result"];
         let statuses = cached["block_statuses"].as_array().map(Vec::as_slice).unwrap_or_default();
@@ -117,6 +118,30 @@ fn select<'a>(image: &'a [u8],index: &Index,cache:&Value,report:&Value,limit:usi
                 } else {"range_not_file_backed"}
             };
             excluded.entry((start,end)).or_default().push(json!({"function":root,"reason":reason}));
+        }
+    }
+    Ok((blocks, outside, excluded))
+}
+
+fn select<'a>(image: &'a [u8], index: &Index, cache: &Value, report: &Value,
+    limit: usize, workers: usize) -> Result<Selection<'a>> {
+    let rank: BTreeMap<_, _> = report["unsupported_forms"].as_array().ok_or("missing unsupported forms")?.iter()
+        .enumerate().map(|(i, row)| (row["form"].as_str().unwrap_or_default(), i)).collect();
+    let workers = workers.max(1).min(index.functions.len().max(1));
+    let chunk_size = index.functions.len().div_ceil(workers * 4).max(1);
+    let batches: Vec<_> = index.functions.chunks(chunk_size).collect();
+    let batches = crate::ir_generation_cache::parallel_map(&batches, workers, |batch|
+        select_batch(image, batch, cache, &rank))?;
+    let mut blocks = Candidates::new();
+    let mut outside = Candidates::new();
+    let mut excluded = Exclusions::new();
+    // Merge in index order: duplicate ownership, blocker priority and final
+    // ordering are identical to the serial selection.
+    for (batch_blocks, batch_outside, batch_excluded) in batches {
+        for candidate in batch_blocks.into_values() { insert(&mut blocks, candidate)?; }
+        for candidate in batch_outside.into_values() { insert(&mut outside, candidate)?; }
+        for (range, owners) in batch_excluded {
+            excluded.entry(range).or_default().extend(owners);
         }
     }
     let exclusions = excluded.into_iter().filter(|(range,_)| !blocks.contains_key(range))
@@ -423,7 +448,9 @@ pub fn report(image:&[u8],index:&Index,cache:&Value,coverage:&Value,remill:&Path
     selection_key:&str,limit:usize,workers:usize,previous:&Value,retry_failed:bool) -> Result<Value> {
     if coverage["executable_sha256"]!=index.executable_sha256 {return Err("coverage report belongs to a different executable".into());}
     if cache["executable_sha256"]!=index.executable_sha256 {return Err("semantic cache belongs to a different executable".into());}
-    let selection = select(image,index,cache,coverage,limit)?;
+    let started = std::time::Instant::now();
+    let selection = select(image,index,cache,coverage,limit,workers)?;
+    eprintln!("Remill selection: {:.3}s; {} workers", started.elapsed().as_secs_f64(), workers);
     let mut reasons = BTreeMap::<&str,usize>::new();
     for row in &selection.exclusions {
         let names:BTreeSet<_> = row["owners"].as_array().unwrap().iter().filter_map(|row| row["reason"].as_str()).collect();
@@ -555,11 +582,17 @@ mod tests {
         let mut image = crate::pe::tests::fixture();
         image[0x200..0x208].copy_from_slice(&[0xc3,0xdd,0x05,0x78,0x56,0x34,0x12,0x90]);
         let index:Index = serde_json::from_value(json!({"executable_sha256":"fixture","functions":[
+            {"start":0x401000,"instruction_deltas":"AAIM","basic_blocks":[[0,1,[]],[7,7,[]]]},
             {"start":0x401000,"instruction_deltas":"AAIM","basic_blocks":[[0,1,[]],[7,7,[]]]}
         ]})).unwrap();
         let cache = json!({"functions":{"4198400":{"result":{"block_statuses":["fully_supported","blocked"],"unsupported":{"fld mem:8":1}}}}});
         let coverage = json!({"unsupported_forms":[{"form":"fld mem:8"}]});
-        let selected = select(&image,&index,&cache,&coverage,0).unwrap();
+        let selected = select(&image,&index,&cache,&coverage,0,1).unwrap();
+        let parallel = select(&image,&index,&cache,&coverage,0,4).unwrap();
+        assert_eq!(selected.blocks, parallel.blocks);
+        assert_eq!(selected.outside, parallel.outside);
+        assert_eq!(selected.exclusions, parallel.exclusions);
+        assert_eq!(selected.eligible, parallel.eligible);
         assert_eq!(selected.eligible,0);
         assert_eq!(selected.exclusions[0]["owners"][0]["reason"],"no_indexed_instructions");
         assert_eq!(selected.outside.len(),1);
