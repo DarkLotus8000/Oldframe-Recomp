@@ -38,7 +38,7 @@ fn plan(game: &Path, reuse: bool, _jobs: usize) -> Vec<Stage<Task>> {
         build.extend(args(&["--bin", &format!("oldframe-{name}")]));
     }
     let game_args = || vec![game.as_os_str().to_owned()];
-    let mut runtime_build=task("runtime-build",&["preflight"],"cmd.exe",args(&["/D","/C","tools\\verify-all.cmd"]));
+    let mut runtime_build=task("runtime-build",&["test-build"],"cmd.exe",args(&["/D","/C","tools\\verify-all.cmd"]));
     runtime_build.task.environment=vec![
         ("OLDFRAME_PIPELINE_GAME_ROOT".into(), game.as_os_str().to_owned()),
         ("OLDFRAME_PIPELINE_PREBUILT".into(), "1".into()),
@@ -54,9 +54,9 @@ fn plan(game: &Path, reuse: bool, _jobs: usize) -> Vec<Stage<Task>> {
     validation.task.environment=runtime_build.task.environment.clone();
     runtime_build.task.environment.push(("OLDFRAME_PIPELINE_PHASE".into(),"build".into()));
     validation.task.environment.push(("OLDFRAME_PIPELINE_PHASE".into(),"checkpoints".into()));
-    let mut test_build=task("test-build",&["build"],"cmd.exe",args(&["/D","/C","tools\\verify-tooling.cmd"]));
+    let mut test_build=task("test-build",&["preflight"],"cmd.exe",args(&["/D","/C","tools\\verify-tooling.cmd"]));
     test_build.task.environment.push(("OLDFRAME_PIPELINE_COMPILE_TESTS".into(),"1".into()));
-    let mut tooling_tests=task("tooling-tests",&["preflight"],"cmd.exe",args(&["/D","/C","tools\\verify-tooling.cmd"]));
+    let mut tooling_tests=task("tooling-tests",&["test-build"],"cmd.exe",args(&["/D","/C","tools\\verify-tooling.cmd"]));
     tooling_tests.task.environment.push(("OLDFRAME_PIPELINE_PREBUILT".into(),"1".into()));
     let mut coverage = game_args();
     coverage.extend(args(&["--output", "target/index-coverage.json"]));
@@ -78,14 +78,14 @@ fn plan(game: &Path, reuse: bool, _jobs: usize) -> Vec<Stage<Task>> {
     let stages=vec![
         task("build", &[], "cargo", build),
         test_build,
-        tool("preflight", &["test-build"], "format", vec![]),
+        tool("preflight", &["build"], "format", vec![]),
         runtime_build,
         validation,
         tooling_tests,
         // Analysis reads the original executable and index, not generated runtime code.
         // Overlap it with runtime validation; production still requires both branches.
-        tool("semantic", &["preflight"], "bulk-translation", game_args()),
-        tool("coverage", &["preflight"], "index-coverage", coverage),
+        tool("semantic", &["test-build"], "bulk-translation", game_args()),
+        tool("coverage", &["test-build"], "index-coverage", coverage),
         tool("remill", &["semantic"], "remill-frontier", frontier),
         tool("ir", &["remill"], "translation-ir", ir_args),
         tool("audit", &["remill"], "remill-audit", audit),
@@ -584,18 +584,18 @@ mod tests{
         assert_eq!(production.dependencies,["validation","tooling-tests","coverage","integration","ir-probe","bridge"]);
         let semantic=stages.iter().find(|stage|stage.name=="semantic").unwrap();
         let validation=stages.iter().find(|stage|stage.name=="validation").unwrap();
-        assert_eq!(semantic.dependencies,["preflight"]);
+        assert_eq!(semantic.dependencies,["test-build"]);
         assert_eq!(validation.dependencies,["runtime-build"]);
         let runtime=stages.iter().find(|stage|stage.name=="runtime-build").unwrap();
-        assert_eq!(runtime.dependencies,["preflight"]);
+        assert_eq!(runtime.dependencies,["test-build"]);
         assert!(runtime.task.environment.iter().any(|(key,value)|key=="OLDFRAME_PIPELINE_PHASE"&&value=="build"));
         assert!(validation.task.environment.iter().any(|(key,value)|key=="OLDFRAME_PIPELINE_PHASE"&&value=="checkpoints"));
         let tests=stages.iter().find(|stage|stage.name=="tooling-tests").unwrap();
-        assert_eq!(tests.dependencies,["preflight"]);
+        assert_eq!(tests.dependencies,["test-build"]);
         let test_build=stages.iter().find(|stage|stage.name=="test-build").unwrap();
-        assert_eq!(test_build.dependencies,["build"]);
+        assert_eq!(test_build.dependencies,["preflight"]);
         assert!(test_build.task.environment.iter().any(|(key,value)|key=="OLDFRAME_PIPELINE_COMPILE_TESTS"&&value=="1"));
-        assert_eq!(stages.iter().find(|stage|stage.name=="preflight").unwrap().dependencies,["test-build"]);
+        assert_eq!(stages.iter().find(|stage|stage.name=="preflight").unwrap().dependencies,["build"]);
         let mut command=Command::new("fixture");
         configure_workers(&mut command,"test-build",12);
         assert!(command.get_envs().any(|(key,value)|key=="CARGO_BUILD_JOBS"&&value==Some(std::ffi::OsStr::new("12"))));

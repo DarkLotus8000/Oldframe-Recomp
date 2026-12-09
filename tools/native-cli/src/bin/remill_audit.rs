@@ -27,7 +27,6 @@ fn complete_inventory(report:&CompleteAudit)->bool{
         report.entries.iter().all(|row|row.artifact_status=="input_key_and_header_match"&&row.llvm_status=="verified")
 }
 
-
 fn artifact_matches(row:&AuditArtifact,directory:&Path,bytes:&mut Vec<u8>)->bool{
     bytes.clear();
     fs::File::open(directory.join(&row.bitcode)).and_then(|mut file|file.read_to_end(bytes)).is_ok()&&

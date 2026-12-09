@@ -7,7 +7,6 @@ use std::{collections::HashMap,env,fs,io::Read,path::{Path,PathBuf},sync::atomic
 
 fn digest(bytes:&[u8])->String{format!("{:x}",Sha256::digest(bytes))}
 
-
 struct Artifact<'a>{
     bitcode:&'a str,
     bitcode_sha:&'a str,

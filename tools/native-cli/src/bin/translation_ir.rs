@@ -66,6 +66,7 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
         let index_bytes=fs::read(&index)?;
         let index_sha256=format!("{:x}",Sha256::digest(&index_bytes));
         let index:Value=serde_json::from_slice(&index_bytes)?;
+        drop(index_bytes);
         let mut previous=read(&cache).unwrap_or_default();
         if !bulk_translation::cache_current(&index,&previous) {
             println!("Refreshing stale semantic cache before IR generation");

@@ -39,13 +39,17 @@ pub fn parallel_map<T:Sync,R:Send>(items:&[T],workers:usize,
 pub fn key(image:&[u8],inputs:&[&Path],seeds:&[u64],limit:Option<usize>,workers:usize)->Result<String>{
     // Paths matter because the manifest contains the resolved Remill artifact paths.
     // Preserve input ordering and the existing content-key serialization.
-    let hashes=parallel_map(inputs,workers,|path|{
+    // Hash the original image in the same pool as the independent input files.
+    let hashes=parallel_map(&(0..=inputs.len()).collect::<Vec<_>>(),workers,|&i|{
+        if i==inputs.len(){return Ok(Some(Sha256::digest(image).into()));}
+        let path=inputs[i];
         if path.is_file(){crate::report_cache::file_digest(path).map(Some).map_err(|error|error.to_string())}
         else{Ok(None)}
     })?;
-    let keys:Vec<_>=inputs.iter().zip(hashes).collect();
+    let image_hash=hashes.last().copied().flatten().ok_or("missing image digest")?;
+    let keys:Vec<_>=inputs.iter().zip(hashes.into_iter().take(inputs.len())).collect();
     let options=serde_json::to_vec(&(keys,seeds,limit))?;
-    crate::report_cache::key_from_digests([Sha256::digest(image).into(),Sha256::digest(options).into()])
+    crate::report_cache::key_from_digests([image_hash,Sha256::digest(options).into()])
 }
 
 fn digest(path:&Path)->Result<String>{
@@ -60,7 +64,7 @@ fn file_name(name:&str)->bool{
         name[6..name.len()-5].bytes().all(|byte|byte.is_ascii_hexdigit())
 }
 
-fn inventory(output:&Path,manifest:&Value,workers:usize)->Result<BTreeMap<String,Option<String>>>{
+fn inventory(output:&Path,manifest:&Value,manifest_hash:String,workers:usize)->Result<BTreeMap<String,Option<String>>>{
     let shards=manifest["shard_inputs"].as_object().ok_or("missing IR shard inventory")?;
     let mut actual=BTreeSet::new();
     for entry in fs::read_dir(output)?{
@@ -70,8 +74,7 @@ fn inventory(output:&Path,manifest:&Value,workers:usize)->Result<BTreeMap<String
     if actual.len()!=shards.len()||actual.iter().any(|name|!shards.contains_key(name)){
         return Err("IR shard inventory changed".into());
     }
-    let mut files=Vec::with_capacity(1+shards.len()*2+SIDECARS.len());
-    files.push(("manifest.json".to_owned(),None));
+    let mut files=Vec::with_capacity(shards.len()*2+SIDECARS.len());
     for (name,row) in shards{
         if !file_name(name){return Err("invalid IR shard filename".into());}
         files.push((name.clone(),Some(row["sha256"].as_str().ok_or("missing IR shard digest")?)));
@@ -79,6 +82,7 @@ fn inventory(output:&Path,manifest:&Value,workers:usize)->Result<BTreeMap<String
         files.push((index,Some(row["offset_index_sha256"].as_str().ok_or("missing IR offset digest")?)));
     }
     let mut result=BTreeMap::new();
+    result.insert("manifest.json".to_owned(),Some(manifest_hash));
     for name in SIDECARS{
         if output.join(name).is_file(){files.push((name.to_owned(),None));}
         else if matches!(name,"blocked_blocks.json"|"outside_flowchart.json"){return Err("missing required IR sidecar".into());}
@@ -134,9 +138,14 @@ fn check_bitcode(path:&Path,workers:usize)->Result<()>{
 pub fn load(output:&Path,key:&str,remill:&Path,workers:usize)->Option<Value>{
     let receipt:Value=serde_json::from_slice(&fs::read(output.join("generation-receipt.json")).ok()?).ok()?;
     if receipt["key"]!=key{return None;}
-    let mut manifest:Value=serde_json::from_slice(&fs::read(output.join("manifest.json")).ok()?).ok()?;
-    let expected:BTreeMap<String,Option<String>>=serde_json::from_value(receipt.get("files")?.clone()).ok()?;
-    if inventory(output,&manifest,workers).ok()?!=expected{return None;}
+    let mut receipt=receipt;
+    let expected:BTreeMap<String,Option<String>>=serde_json::from_value(receipt.as_object_mut()?.remove("files")?).ok()?;
+    let manifest_bytes=fs::read(output.join("manifest.json")).ok()?;
+    let manifest_hash=expected.get("manifest.json")?.as_ref()?;
+    if !crate::report_cache::digest_matches(&manifest_bytes,manifest_hash){return None;}
+    let mut manifest:Value=serde_json::from_slice(&manifest_bytes).ok()?;
+    drop(manifest_bytes);
+    if inventory(output,&manifest,manifest_hash.clone(),workers).ok()?!=expected{return None;}
     check_bitcode(remill,workers).ok()?;
     manifest["changed_shards"]=json!(0);
     manifest["reused_shards"]=manifest["shards"].clone();
@@ -144,8 +153,11 @@ pub fn load(output:&Path,key:&str,remill:&Path,workers:usize)->Option<Value>{
 }
 
 pub fn save(output:&Path,key:&str,workers:usize)->Result<()>{
-    let manifest:Value=serde_json::from_slice(&fs::read(output.join("manifest.json"))?)?;
-    crate::write_report(&output.join("generation-receipt.json"),&json!({"key":key,"files":inventory(output,&manifest,workers)?}))
+    let bytes=fs::read(output.join("manifest.json"))?;
+    let manifest:Value=serde_json::from_slice(&bytes)?;
+    let manifest_hash=format!("{:x}",Sha256::digest(&bytes));
+    drop(bytes);
+    crate::write_report(&output.join("generation-receipt.json"),&json!({"key":key,"files":inventory(output,&manifest,manifest_hash,workers)?}))
 }
 
 #[cfg(test)]
