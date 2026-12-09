@@ -188,9 +188,9 @@ pub(crate) fn translate(insn:&Instruction,pc:u64) -> Option<Vec<String>> {
         "movaps"|"movups"|"movapd"|"movupd"|"movdqa"|"movdqu" if two && all_xmm()=>{
             if reg(0)==reg(1){lines!["// register move to itself"]}else{lines![format!("r.{} = r.{};",reg(0)?,reg(1)?)]}
         }
-        "movaps"|"movups"|"movapd"|"movupd"|"movdqa"|"movdqu" if two && xmm(0) && mem(1)&&size(1)==16=>
+        "movaps"|"movups"|"movapd"|"movupd"|"movdqa"|"movdqu"|"lddqu"|"movntdqa" if two && xmm(0) && mem(1)&&size(1)==16=>
             lines![format!("r.{} = m.read128({});",reg(0)?,m(1)?)],
-        "movaps"|"movups"|"movapd"|"movupd"|"movdqa"|"movdqu" if two && mem(0)&&size(0)==16 && xmm(1)=>
+        "movaps"|"movups"|"movapd"|"movupd"|"movdqa"|"movdqu"|"movntps"|"movntpd"|"movntdq" if two && mem(0)&&size(0)==16 && xmm(1)=>
             lines![format!("m.write128({}, r.{});",m(0)?,reg(1)?)],
         "xorps"|"xorpd"|"pxor" if two && xmm(0) && reg(0)==reg(1)=>lines![format!("r.{} = 0;",reg(0)?)],
         "xorps" if two && xmm(0) && mem(1)=>lines![format!("r.{} ^= m.read128({});",reg(0)?,m(1)?)],
@@ -444,6 +444,27 @@ pub(crate) fn translate(insn:&Instruction,pc:u64) -> Option<Vec<String>> {
                 format!("    let rhs = (source >> shift) as {ty}{width};"),
                 format!("    result |= u128::from({operation} as u{width}) << shift;"),"}",
                 format!("r.{d} = result;")]
+        }
+        "mpsadbw" if args.len() == 3 && xmm(0) && (xmm(1) || mem(1) && size(1) == 16) => {
+            let d = reg(0)?;
+            let control = imm(2)? as u8;
+            let source_offset = (control & 3) * 4;
+            let destination_offset = ((control >> 2) & 1) * 4;
+            lines![
+                format!("let destination = r.{d};"),
+                format!("let source = {};", f(1,128)?),
+                "let mut result = 0u128;",
+                "for lane in 0..8 {",
+                "    let mut sum = 0u16;",
+                "    for byte in 0..4 {",
+                format!("        let lhs = (destination >> (({destination_offset} + lane + byte) * 8)) as u8;"),
+                format!("        let rhs = (source >> (({source_offset} + byte) * 8)) as u8;"),
+                "        sum += u16::from(lhs.abs_diff(rhs));",
+                "    }",
+                "    result |= u128::from(sum) << (lane * 16);",
+                "}",
+                format!("r.{d} = result;")
+            ]
         }
         "psadbw" if two && xmm(0) && (xmm(1)||mem(1)&&size(1)==16)=>{
             let d=reg(0)?;
@@ -1481,6 +1502,23 @@ mod tests {
         let ptest = lower(&[0x66, 0x0f, 0x38, 0x17, 0xc1]).unwrap();
         assert!(ptest.iter().any(|line| line.contains("r.carry =")));
         assert!(!ptest.iter().any(|line| line.contains("r.direction")));
+    }
+
+    #[test]
+    fn packed_sad_and_streaming_memory_forms_lower() {
+        for control in 0..8 {
+            for modrm in [0xc1, 0xc0, 0x03] {
+                let rows = lower(&[0x66, 0x0f, 0x3a, 0x42, modrm, control]).unwrap();
+                assert!(rows.join("\n").contains(&format!("({} + lane + byte)", ((control >> 2) & 1) * 4)));
+                assert!(rows.join("\n").contains(&format!("({} + byte)", (control & 3) * 4)));
+            }
+        }
+        for body in [&[0xf2, 0x0f, 0xf0, 0x03][..], &[0x66, 0x0f, 0x38, 0x2a, 0x03]] {
+            assert!(lower(body).unwrap()[0].contains("m.read128("));
+        }
+        for body in [&[0x0f, 0x2b, 0x03][..], &[0x66, 0x0f, 0x2b, 0x03], &[0x66, 0x0f, 0xe7, 0x03]] {
+            assert!(lower(body).unwrap()[0].contains("m.write128("));
+        }
     }
 
     #[test]
