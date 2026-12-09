@@ -74,8 +74,22 @@ pub(crate) fn xmm_inputs(index:usize)->[u128;8] {
     std::array::from_fn(|_|random.wide())
 }
 
+fn repeat_edge(word:u32)->u128{u128::from(word)*0x1000000010000000100000001u128}
+
 pub(crate) fn xmm_for(case:&Value,index:usize)->[u128;8]{
     let mut values=xmm_inputs(index);
+    if case["packed_integer_edges"]==true{
+        let edges=[0u32,0xffffffff,0x80008000,0x7fff7fff,0x80000000,0x7fffffff,0x80808080,0x7f7f7f7f];
+        if let Some(&word)=edges.get(index){
+            // Identical minimum signed words exercise PMADDWD's exceptional
+            // wrapping sum. Distinct register pairs exercise saturation too.
+            values.fill(repeat_edge(word));
+        }else if index<edges.len()*2{
+            for (slot,value) in values.iter_mut().enumerate(){
+                *value=repeat_edge(edges[(index+slot)%edges.len()]);
+            }
+        }
+    }
     if let Some(register)=case["packed_shift_count_register"].as_str(){
         if let Some(slot)=XMM_REGISTERS.iter().position(|&name|name==register){
             let width=case["packed_shift_lane_bits"].as_u64().unwrap_or(64);
@@ -244,6 +258,17 @@ pub(crate) fn rust_source(cases:&[Value],memory:bool)->String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn packed_integer_edges_include_multiply_add_overflow(){
+        let case=json!({"packed_integer_edges":true});
+        assert_eq!(xmm_for(&case,0),[0;8]);
+        assert_eq!(xmm_for(&case,1),[u128::MAX;8]);
+        assert_eq!(xmm_for(&case,2),[0x80008000800080008000800080008000;8]);
+        let mixed=xmm_for(&case,8);
+        assert_ne!(mixed[0],mixed[1]);
+        assert_eq!(xmm_for(&case,16),xmm_inputs(16));
+    }
 
     #[test]
     fn packed_shift_counts_cover_width_and_ignore_upper_qword(){

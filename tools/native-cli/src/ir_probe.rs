@@ -27,6 +27,9 @@ fn stack(op:&str)->bool {matches!(op,"push"|"pop"|"leave")}
 fn vector(op:&str)->bool {
     matches!(op,"movaps"|"movups"|"movdqa"|"movq"|"movss"|"movsd"|"movlpd"|"pxor"|"xorps"|"xorpd"|"andps"|"andpd"|"pand"|"orps"|"orpd"|"por"|"andnps"|"andnpd"|"pandn"|
         "paddb"|"paddw"|"paddd"|"paddq"|"psubb"|"psubw"|"psubd"|"psubq"|
+        "paddsb"|"paddsw"|"paddusb"|"paddusw"|"psubsb"|"psubsw"|"psubusb"|"psubusw"|
+        "pminub"|"pmaxub"|"pminsw"|"pmaxsw"|"pavgb"|"pavgw"|"pmullw"|"pmulhw"|"pmulhuw"|
+        "pmuludq"|"pmaddwd"|"packsswb"|"packssdw"|"packuswb"|
         "pcmpeqb"|"pcmpeqw"|"pcmpeqd"|"pcmpgtb"|"pcmpgtw"|"pcmpgtd"|"movd"|"pmovmskb"|
         "psllw"|"pslld"|"psllq"|"psrlw"|"psrld"|"psrlq"|"psraw"|"psrad"|"pslldq"|"psrldq"|
         "pshufd"|"pshuflw"|"pshufhw"|"punpcklbw"|"punpcklwd"|"punpckldq"|"punpcklqdq"|
@@ -136,6 +139,11 @@ fn candidate_metadata(insn:&Instruction,body:&[u8],group:&str)->Option<Value> {
         if !matches!(destination.size,2|4){return None;}
         row["scan_destination"]=json!(register);
         row["operand_bits"]=json!(destination.size*8);
+    }
+    if matches!(op,"paddsb"|"paddsw"|"paddusb"|"paddusw"|"psubsb"|"psubsw"|"psubusb"|"psubusw"|
+        "pminub"|"pmaxub"|"pminsw"|"pmaxsw"|"pavgb"|"pavgw"|"pmullw"|"pmulhw"|"pmulhuw"|
+        "pmuludq"|"pmaddwd"|"packsswb"|"packssdw"|"packuswb"){
+        row["packed_integer_edges"]=json!(true);
     }
     if matches!(op,"psllw"|"pslld"|"psllq"|"psrlw"|"psrld"|"psrlq"|"psraw"|"psrad"){
         let width=match op.as_bytes().last()?{b'w'=>16,b'd'=>32,_=>64};

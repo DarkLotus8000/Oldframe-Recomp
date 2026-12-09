@@ -237,6 +237,60 @@ pub(crate) fn translate(insn:&Instruction,pc:u64) -> Option<Vec<String>> {
                 format!("    result |= u128::from(lhs.{method}(rhs)) << shift;"),"}",
                 format!("r.{d} = result;")]
         }
+        "paddsb"|"paddsw"|"paddusb"|"paddusw"|"psubsb"|"psubsw"|"psubusb"|"psubusw"|
+        "pminub"|"pmaxub"|"pminsw"|"pmaxsw"|"pavgb"|"pavgw"|"pmullw"|"pmulhw"|"pmulhuw"
+            if two && xmm(0) && (xmm(1)||mem(1)&&size(1)==16)=>{
+            let d=reg(0)?;
+            let width=if op.ends_with('b'){8}else{16};
+            let signed=matches!(op,"paddsb"|"paddsw"|"psubsb"|"psubsw"|"pminsw"|"pmaxsw"|"pmulhw");
+            let ty=if signed{"i"}else{"u"};
+            let operation=match op{
+                "paddsb"|"paddsw"|"paddusb"|"paddusw"=>"lhs.saturating_add(rhs)",
+                "psubsb"|"psubsw"|"psubusb"|"psubusw"=>"lhs.saturating_sub(rhs)",
+                "pminub"|"pminsw"=>"lhs.min(rhs)",
+                "pmaxub"|"pmaxsw"=>"lhs.max(rhs)",
+                "pavgb"|"pavgw"=>"((u32::from(lhs) + u32::from(rhs) + 1) >> 1)",
+                "pmullw"=>"lhs.wrapping_mul(rhs)",
+                "pmulhw"=>"((i32::from(lhs) * i32::from(rhs)) >> 16)",
+                "pmulhuw"=>"((u32::from(lhs) * u32::from(rhs)) >> 16)",
+                _=>return None,
+            };
+            lines![format!("let destination = r.{d};"),format!("let source = {};",f(1,128)?),
+                "let mut result = 0u128;",format!("for lane in 0..{} {{",128/width),
+                format!("    let shift = lane * {width};"),
+                format!("    let lhs = (destination >> shift) as {ty}{width};"),
+                format!("    let rhs = (source >> shift) as {ty}{width};"),
+                format!("    result |= u128::from({operation} as u{width}) << shift;"),"}",
+                format!("r.{d} = result;")]
+        }
+        "pmuludq" if two && xmm(0) && (xmm(1)||mem(1)&&size(1)==16)=>{
+            let d=reg(0)?;
+            lines![format!("let destination = r.{d};"),format!("let source = {};",f(1,128)?),
+                "let low = u64::from(destination as u32) * u64::from(source as u32);",
+                "let high = u64::from((destination >> 64) as u32) * u64::from((source >> 64) as u32);",
+                format!("r.{d} = u128::from(low) | (u128::from(high) << 64);")]
+        }
+        "pmaddwd" if two && xmm(0) && (xmm(1)||mem(1)&&size(1)==16)=>{
+            let d=reg(0)?;
+            lines![format!("let destination = r.{d};"),format!("let source = {};",f(1,128)?),
+                "let mut result = 0u128;","for lane in 0..4 {","    let shift = lane * 32;",
+                "    let lhs = i32::from((destination >> shift) as i16) * i32::from((source >> shift) as i16);",
+                "    let rhs = i32::from((destination >> (shift + 16)) as i16) * i32::from((source >> (shift + 16)) as i16);",
+                "    result |= u128::from(lhs.wrapping_add(rhs) as u32) << shift;","}",
+                format!("r.{d} = result;")]
+        }
+        "packsswb"|"packssdw"|"packuswb" if two && xmm(0) && (xmm(1)||mem(1)&&size(1)==16)=>{
+            let d=reg(0)?;
+            let width=if op=="packssdw"{16}else{8};
+            let (low,high)=if op=="packuswb"{(0,255)}else if width==8{(-128,127)}else{(-32768,32767)};
+            lines![format!("let destination = r.{d};"),format!("let source = {};",f(1,128)?),
+                "let mut result = 0u128;","for (half, input) in [destination, source].into_iter().enumerate() {",
+                format!("    for lane in 0..{} {{",64/width),
+                format!("        let value = (input >> (lane * {})) as i{};",width*2,width*2),
+                format!("        let value = value.clamp({low}, {high}) as u{width};"),
+                format!("        result |= u128::from(value) << (half * 64 + lane * {width});"),"    }","}",
+                format!("r.{d} = result;")]
+        }
         "pcmpeqb"|"pcmpeqw"|"pcmpeqd"|"pcmpgtb"|"pcmpgtw"|"pcmpgtd"
             if two && xmm(0) && (xmm(1)||mem(1)&&size(1)==16)=>{
             let d=reg(0)?;
@@ -911,6 +965,19 @@ mod tests {
             assert!(code.contains("if count == 1"));
             assert!(!code.contains("r.zero ="));
         }
+    }
+
+    #[test]
+    fn packed_saturating_arithmetic_and_multiply_preserve_lanes(){
+        for opcode in [0xec,0xed,0xdc,0xdd,0xe8,0xe9,0xd8,0xd9,0xda,0xde,0xea,0xee,0xe0,0xe3,0xd5,0xe5,0xe4,0xf4,0xf5,0x63,0x6b,0x67]{
+            assert!(lower(&[0x66,0x0f,opcode,0xc1]).is_some());
+            assert!(lower(&[0x66,0x0f,opcode,0x03]).is_some());
+            assert!(lower(&[0x0f,opcode,0xc1]).is_none());
+        }
+        assert!(lower(&[0x66,0x0f,0xec,0xc1]).unwrap().join("\n").contains("lhs.saturating_add(rhs) as u8"));
+        assert!(lower(&[0x66,0x0f,0xe5,0xc1]).unwrap().join("\n").contains("i32::from(lhs) * i32::from(rhs)"));
+        assert!(lower(&[0x66,0x0f,0xf5,0xc1]).unwrap().join("\n").contains("lhs.wrapping_add(rhs)"));
+        assert!(lower(&[0x66,0x0f,0x67,0xc1]).unwrap().join("\n").contains("value.clamp(0, 255)"));
     }
 
     #[test]

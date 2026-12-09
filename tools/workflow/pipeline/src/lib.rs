@@ -116,7 +116,13 @@ fn ready_batch(order:&[usize],active:&BTreeMap<usize,usize>,edges:&[Vec<usize>],
 }
 
 fn allocate(ready:&[usize],free:usize,limits:&[usize],costs:&[Duration],capacity:usize)->Vec<usize>{
-    let mut slots:Vec<_>=ready.iter().map(|&index|preferred_workers(index,capacity,limits,costs)).collect();
+    // Preserve useful minimum pools for ordinary balanced work. When one
+    // stage dominates the estimated total work, let marginal savings govern
+    // allocation rather than forcing three equal pools.
+    let total:Duration=ready.iter().map(|&index|costs[index]).sum();
+    let largest=ready.iter().map(|&index|costs[index]).max().unwrap_or_default();
+    let skewed=largest>total.saturating_sub(largest).saturating_mul(4);
+    let mut slots:Vec<_>=ready.iter().map(|&index|if skewed{1}else{preferred_workers(index,capacity,limits,costs)}).collect();
     for _ in slots.iter().sum::<usize>()..free{
         let best=(0..ready.len()).filter(|&i|slots[i]<limits[ready[i]])
             .max_by(|&a,&b|{
@@ -313,6 +319,18 @@ mod tests {
         assert!(slots[1]>0&&slots[2]>0);
         assert_eq!(allocate(&[0],12,&limits,&costs,12),[12]);
         assert_eq!(allocate(&[3],12,&limits,&costs,12),[1]);
+    }
+
+    #[test]
+    fn dominant_rebuild_is_not_capped_by_three_ready_stages(){
+        let costs=[300,16,12].map(Duration::from_secs);
+        let slots=allocate(&[0,1,2],12,&[12;3],&costs,12);
+        assert_eq!(slots.iter().sum::<usize>(),12);
+        assert!(slots[0]>=8);
+        assert!(slots[1]>0&&slots[2]>0);
+        let estimated=|workers:&[usize]|costs.iter().zip(workers).map(|(cost,workers)|cost.as_secs_f64()/(*workers as f64)).sum::<f64>();
+        assert!(estimated(&slots)<estimated(&[4,4,4]));
+        assert_eq!(allocate(&[0,1,2],12,&[12;3],&[16,12,10].map(Duration::from_secs),12),[4,4,4]);
     }
 
     #[test]

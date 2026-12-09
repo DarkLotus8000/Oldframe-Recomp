@@ -285,6 +285,18 @@ mod tests{
     }
 
     #[test]
+    fn duration_and_string_roots_preserve_fixture_abi(){
+        let policy=Policy::builtin();
+        for address in [0x41d560,0x4227f0,0x418070]{
+            assert!(policy.production_roots.contains(&address));
+            assert!(policy.automatic_roots.contains(&address));
+        }
+        assert_eq!(policy.imports.get(&0x41d560),Some(&1));
+        assert!(!policy.cdecl.contains(&0x41d560));
+        assert!(policy.x87_i64.contains(&0xf18186));
+    }
+
+    #[test]
     fn root_union_preserves_explicit_then_indexed_order(){
         assert_eq!(unique([8,3,8,2,3,5]),[8,3,2,5]);
     }
