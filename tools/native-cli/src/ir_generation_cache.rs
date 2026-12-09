@@ -41,7 +41,7 @@ pub fn parallel_map_with_state<T:Sync,R:Send,S>(items:&[T],workers:usize,
         }
         Ok::<_,String>(rows)
     };
-    let mut rows=std::thread::scope(|scope|{
+    let rows=std::thread::scope(|scope|{
         let handles:Vec<_>=(1..workers).map(|_|scope.spawn(&collect)).collect();
         let mut result=collect();
         if let Ok(rows)=&mut result{rows.reserve(items.len()-rows.len());}
@@ -57,7 +57,7 @@ pub fn parallel_map_with_state<T:Sync,R:Send,S>(items:&[T],workers:usize,
     // Each index is claimed once. Restore input order in linear time rather
     // than sorting the combined dynamic-worker inventory.
     let mut ordered:Vec<Option<R>>=std::iter::repeat_with(||None).take(items.len()).collect();
-    for (index,value) in rows.drain(..){ordered[index]=Some(value);}
+    for (index,value) in rows{ordered[index]=Some(value);}
     ordered.into_iter().map(|value|value.ok_or_else(||"incomplete parallel work inventory".into())).collect()
 }
 
