@@ -119,8 +119,8 @@ fn reference_sources_changed(directory:&Path)->bool{
         "tools/native-cli/src/startup_verify_run.rs","tools/native-cli/src/startup_reference.rs",
         "tools/native-cli/src/startup_constructor_evidence.rs","tools/native-cli/src/startup_trace.rs",
         "tools/native-cli/src/startup_checkpoints.rs","tools/native-cli/src/startup_verification.rs",
-        "tools/native-cli/src/unicorn_probe.rs","tools/native-cli/src/pe.rs","tools/native-cli/src/ir_probe.rs",
-        "tools/native-cli/src/probe_vectors.rs","src/dirty_pages.rs","tools/fixture_imports.json",
+        "tools/native-cli/src/unicorn_probe.rs","tools/native-cli/src/pe.rs",
+        "src/dirty_pages.rs","tools/fixture_imports.json",
         "tools/startup_checkpoints.json","tools/startup_specialized.json","tools/startup_fixture_inputs.json"]
         .iter().any(|path|fs::metadata(path).and_then(|row|row.modified()).is_ok_and(|modified|modified>saved))
 }
