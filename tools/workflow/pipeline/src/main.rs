@@ -171,7 +171,8 @@ fn execute(stage: &Stage<Task>, directory: &Path,workers:usize) -> Result<(), St
     let stderr = file.try_clone().map_err(|error| error.to_string())?;
     let mut command = Command::new(&stage.task.program);
     command.args(&stage.task.args).envs(stage.task.environment.iter().map(|(key, value)| (key, value)))
-        .env("OLDFRAME_COMPACT_LOG", "1").stdin(Stdio::null()).stdout(file).stderr(stderr);
+        .env("OLDFRAME_COMPACT_LOG", "1").env("CARGO_TERM_COLOR", "never")
+        .stdin(Stdio::null()).stdout(file).stderr(stderr);
     configure_workers(&mut command,stage.name,workers);
     let mut child=command.spawn().map_err(|error|format!("{}: {error}",stage.task.program.to_string_lossy()))?;
     let status=if stage.name=="objects"{wait_with_progress(&mut child,&path)}else{child.wait()}
@@ -225,7 +226,7 @@ fn wait_with_progress(child:&mut std::process::Child,path:&Path)->std::io::Resul
 // inventories or Cargo harness chatter. Failed stages always replay in full.
 fn agent_line(line:&str)->bool{
     let line=line.trim_start();
-    ["ERROR:","WARNING:","error:","error[","warning:","PASS:","INFO:",
+    ["ERROR:","WARNING:","error:","error[","warning:","warning[","PASS:","INFO:",
         "Timing:","Bridge timing:","IR case selection:","Worklist:","0x",
         "Shared failure ","Oldframe production startup:","Full worklist:",
         "Rust original-x86 ","Dispatch observations:","Native checkpoint plans:",
@@ -256,6 +257,24 @@ fn agent_metric(stage:&str,line:&str)->bool{
         keys.contains(&key)&&value.trim().trim_end_matches(',').parse::<u64>().is_ok())
 }
 
+// Normalize Cargo and rustc diagnostics at replay time. Keep error codes,
+// compiler spans and the original raw stage logs intact.
+fn diagnostic(line: &str) -> Option<(&'static str, String)> {
+    let line = line.trim_start();
+    for (prefix, label) in [("ERROR: ", "ERROR"), ("error: ", "ERROR"),
+        ("WARNING: ", "WARNING"), ("warning: ", "WARNING"), ("PASS: ", "PASS")] {
+        if let Some(message) = line.strip_prefix(prefix) {
+            return Some((label, message.to_owned()));
+        }
+    }
+    for (prefix, label) in [("error[", "ERROR"), ("warning[", "WARNING")] {
+        if let Some((code, message)) = line.strip_prefix(prefix).and_then(|line| line.split_once("]: ")) {
+            return Some((label, format!("[{code}] {message}")));
+        }
+    }
+    None
+}
+
 fn replay(path: &Path, stage:&str, compact: bool, agent:bool) -> std::io::Result<()> {
     let mut reader=BufReader::new(fs::File::open(path)?);
     let mut bytes=Vec::new();
@@ -266,9 +285,13 @@ fn replay(path: &Path, stage:&str, compact: bool, agent:bool) -> std::io::Result
         let line = line.trim_end_matches(['\r','\n']);
         if compact && line.starts_with("LLVM objects: ") && !line.starts_with("LLVM objects: reused complete") { continue; }
         if compact&&agent&&!agent_line(line)&&!agent_metric(stage,line){continue;}
-        if let Some(message) = line.strip_prefix("ERROR: ") { logging::error(message); }
-        else if let Some(message) = line.strip_prefix("WARNING: ") { logging::warning(message); }
-        else if let Some(message) = line.strip_prefix("PASS: ") { logging::pass(message); }
+        if let Some((label, message)) = diagnostic(line) {
+            match label {
+                "ERROR" => logging::error(message),
+                "WARNING" => logging::warning(message),
+                _ => logging::pass(message),
+            }
+        }
         else if cfg!(windows)&&["Running unittests ","Executable unittests "].into_iter().any(|prefix|line.trim_start().starts_with(prefix)){
             // Cargo itself may print a mixture of native and portable path separators.
             println!("{}",line.replace('/',"\\"));
@@ -612,6 +635,16 @@ mod tests{
         assert!(!agent_metric("bridge","  \"passed\": \"unknown\","));
         assert!(!agent_metric("bridge","  \"executable_sha256\": \"digest\","));
         assert!(!agent_metric("semantic","  \"passed\": 1536,"));
+    }
+
+    #[test]
+    fn cargo_diagnostics_share_project_log_style() {
+        assert_eq!(diagnostic("error: test failed"), Some(("ERROR", "test failed".into())));
+        assert_eq!(diagnostic("error[E0624]: private method"), Some(("ERROR", "[E0624] private method".into())));
+        assert_eq!(diagnostic("  warning: unused import"), Some(("WARNING", "unused import".into())));
+        assert_eq!(diagnostic("ERROR: build failed"), Some(("ERROR", "build failed".into())));
+        assert_eq!(diagnostic("  --> src/ir_probe.rs:171:32"), None);
+        assert_eq!(diagnostic("error count: 3"), None);
     }
 
     #[test]
