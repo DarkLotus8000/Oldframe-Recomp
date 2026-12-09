@@ -19,6 +19,109 @@ fn task(name: &'static str, dependencies: &[&'static str], program: impl Into<Os
 
 use logging::native_path;
 
+// Observe system memory rather than guessing from allocated worker slots.
+// This does not impose a RAM limit or change the pipeline's concurrency.
+#[derive(Clone, Copy)]
+struct MemorySample {
+    total: u64,
+    available: u64,
+    commit_available: u64,
+}
+
+#[cfg(windows)]
+fn system_memory() -> Option<MemorySample> {
+    #[repr(C)]
+    struct Status {
+        length: u32,
+        load: u32,
+        total_phys: u64,
+        avail_phys: u64,
+        total_page_file: u64,
+        avail_page_file: u64,
+        total_virtual: u64,
+        avail_virtual: u64,
+        avail_extended_virtual: u64,
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GlobalMemoryStatusEx(status: *mut Status) -> i32;
+    }
+    let mut status: Status = unsafe { std::mem::zeroed() };
+    status.length = std::mem::size_of::<Status>() as u32;
+    (unsafe { GlobalMemoryStatusEx(&mut status) } != 0).then_some(MemorySample {
+        total: status.total_phys,
+        available: status.avail_phys,
+        commit_available: status.avail_page_file,
+    })
+}
+
+#[cfg(not(windows))]
+fn system_memory() -> Option<MemorySample> { None }
+
+struct MemoryPeak {
+    total: u64,
+    initial_available: u64,
+    min_available: u64,
+    min_commit_available: u64,
+}
+
+impl MemoryPeak {
+    fn new(sample: MemorySample) -> Self {
+        Self { total: sample.total, initial_available: sample.available,
+            min_available: sample.available, min_commit_available: sample.commit_available }
+    }
+
+    fn observe(&mut self, sample: MemorySample) {
+        self.min_available = self.min_available.min(sample.available);
+        self.min_commit_available = self.min_commit_available.min(sample.commit_available);
+    }
+
+    fn summary(&self) -> String {
+        let gib = |bytes: u64| bytes as f64 / 1073741824.0;
+        format!("System RAM: {:.2}/{:.2} GiB initially used; {:.2} GiB peak used; {:.2} GiB minimum available; {:.2} GiB minimum available commit",
+            gib(self.total.saturating_sub(self.initial_available)), gib(self.total),
+            gib(self.total.saturating_sub(self.min_available)), gib(self.min_available),
+            gib(self.min_commit_available))
+    }
+}
+
+struct MemoryMonitor {
+    stop: std::sync::mpsc::Sender<()>,
+    worker: Option<std::thread::JoinHandle<MemoryPeak>>,
+}
+
+impl MemoryMonitor {
+    fn start() -> Option<Self> {
+        let mut peak = MemoryPeak::new(system_memory()?);
+        let (stop, receiver) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            loop {
+                match receiver.recv_timeout(Duration::from_millis(250)) {
+                    Ok(()) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                        if let Some(sample) = system_memory() { peak.observe(sample); }
+                    }
+                }
+            }
+            if let Some(sample) = system_memory() { peak.observe(sample); }
+            peak
+        });
+        Some(Self { stop, worker: Some(worker) })
+    }
+
+    fn finish(mut self) -> Option<MemoryPeak> {
+        let _ = self.stop.send(());
+        self.worker.take()?.join().ok()
+    }
+}
+
+impl Drop for MemoryMonitor {
+    fn drop(&mut self) {
+        let _ = self.stop.send(());
+        if let Some(worker) = self.worker.take() { let _ = worker.join(); }
+    }
+}
+
 fn args(values: &[&str]) -> Vec<OsString> {
     values.iter().map(|&value|if value.starts_with("target/")||value.starts_with("tools/"){
         native_path(value).into_os_string()
@@ -578,6 +681,7 @@ fn run_once(stages:&[Stage<Task>],limits:&[usize],directory:&Path,jobs:usize,cap
     }
     let run_id=SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis();
     let started = Instant::now();
+    let memory = MemoryMonitor::start();
     let rows=run_budgeted_adaptive(stages,jobs,capacity,limits,&costs,|stage,workers|execute(stage,directory,workers),|stage,row|{
         let log = directory.join(format!("{}.log", stage.name));
         println!("--- {}: {} ({:.3}s, {}w) ---", stage.name, row.state.label(), row.elapsed.as_secs_f64(),row.workers);
@@ -606,6 +710,7 @@ fn run_once(stages:&[Stage<Task>],limits:&[usize],directory:&Path,jobs:usize,cap
         changed
     })?;
     let total=started.elapsed();
+    let memory = memory.and_then(MemoryMonitor::finish);
     let passed=rows.iter().all(|row|row.state==State::Passed);
     let mut report=fs::File::create(directory.join("timings.tsv"))?;
     writeln!(report,"stage\tstatus\twall_seconds\tstart_seconds\tworkers")?;
@@ -627,6 +732,7 @@ fn run_once(stages:&[Stage<Task>],limits:&[usize],directory:&Path,jobs:usize,cap
     history.flush()?;
     let work:Duration=rows.iter().map(|row|row.elapsed).sum();
     println!("Pipeline total: {:.3}s wall; {:.3}s summed stage time",total.as_secs_f64(),work.as_secs_f64());
+    if let Some(memory) = memory { println!("{}", memory.summary()); }
     let slot_seconds:f64=rows.iter().map(|row|row.elapsed.as_secs_f64()*row.workers as f64).sum();
     let occupancy=slot_seconds/(total.as_secs_f64().max(f64::EPSILON)*capacity as f64);
     if interrupted_timing(total.as_secs_f64(),work.as_secs_f64()){
@@ -739,6 +845,17 @@ mod tests{
         assert_eq!(worker_limit("link",12),3);
         assert_eq!(worker_limit("link",1),1);
         assert_eq!(worker_limit("production",12),12);
+    }
+
+    #[test]
+    fn memory_summary_retains_peak_usage_and_minimum_commit() {
+        let gib = 1073741824u64;
+        let mut peak = MemoryPeak::new(MemorySample { total: 16*gib, available: 8*gib, commit_available: 12*gib });
+        peak.observe(MemorySample { total: 16*gib, available: gib, commit_available: 3*gib });
+        peak.observe(MemorySample { total: 16*gib, available: 6*gib, commit_available: 5*gib });
+        assert_eq!(peak.min_available, gib);
+        assert_eq!(peak.min_commit_available, 3*gib);
+        assert!(peak.summary().contains("15.00 GiB peak used"));
     }
 
     #[test]
