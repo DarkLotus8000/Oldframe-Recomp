@@ -590,6 +590,20 @@ mod tests {
 
     #[test]
     fn arithmetic_sse_uses_a_separate_bounded_vector_group(){
+        for (body, double, integer) in [
+            (&[0xf3, 0x0f, 0x2a, 0xc1][..], false, false),
+            (&[0xf2, 0x0f, 0x2a, 0xc1], true, false),
+            (&[0xf3, 0x0f, 0x5a, 0xc1], false, false),
+            (&[0xf2, 0x0f, 0x5a, 0xc1], true, false),
+            (&[0x0f, 0x5a, 0xc1], false, false),
+            (&[0x66, 0x0f, 0x5a, 0xc1], true, false),
+            (&[0x0f, 0x5b, 0xc1], false, true),
+            (&[0xf3, 0x0f, 0xe6, 0xc1], false, true),
+        ] {
+            let row = classify(body, "sse-float").unwrap();
+            assert_eq!(row["finite_double_vectors"] == true, double, "{body:02x?}");
+            assert_eq!(row["packed_integer_edges"] == true, integer, "{body:02x?}");
+        }
         let double = classify(&[0xf2, 0x0f, 0x58, 0xc1], "sse-float").unwrap();
         assert_eq!(double["finite_double_vectors"], true);
         let row=classify(&[0xf3,0x0f,0x58,0xc1],"sse-float").unwrap();
