@@ -468,6 +468,8 @@ pub fn generate(input:Inputs<'_>) -> Result<Value> {
     write_report(&output.join("manifest.json"),&manifest)?;
     manifest["changed_shards"]=json!(changed);
     manifest["reused_shards"]=json!(expected.len()-jobs.len());
+    // Regenerated shards can be byte-identical and require no disk rewrite.
+    manifest["unchanged_regenerated_shards"]=json!(jobs.len()-changed);
     Ok(manifest)
 }
 
