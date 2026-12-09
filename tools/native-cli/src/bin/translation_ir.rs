@@ -80,7 +80,7 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
         }
         let report=translation_ir::generate(Inputs{image:&image,index:&index,index_sha256:&index_sha256,cache:&previous,output:&output,
             remill_manifest:&remill,donor_matches:&donor,winapi_manifest:&winapi,seeds:&seeds,limit,workers})?;
-        if let Some(key)=receipt_key.as_deref(){oldframe_tools::ir_generation_cache::save(&output,key,workers)?;}
+        if let Some(key)=receipt_key.as_deref(){oldframe_tools::ir_generation_cache::save_generated(&output,key,&report,workers)?;}
         report
     };
     if let Some(reference)=compare {
