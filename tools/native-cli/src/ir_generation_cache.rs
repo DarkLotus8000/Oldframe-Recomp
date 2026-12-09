@@ -200,6 +200,16 @@ pub fn load(output:&Path,key:&str,remill:&Path,workers:usize)->Option<Value>{
     Some(manifest)
 }
 
+// On generation, use the actual in-memory manifest rather than opening
+// and parsing the identical file again. The on-disk manifest is still
+// hashed, and every shard and sidecar is independently content-checked.
+pub fn save_generated(output:&Path,key:&str,manifest:&Value,workers:usize)->Result<()> {
+    let manifest_hash = digest(&output.join("manifest.json"))?;
+    crate::write_report(&output.join("generation-receipt.json"), &json!({
+        "key":key,"files":inventory(output,manifest,manifest_hash,None,workers)?
+    }))
+}
+
 pub fn save(output:&Path,key:&str,workers:usize)->Result<()>{
     let bytes=fs::read(output.join("manifest.json"))?;
     let manifest:Value=serde_json::from_slice(&bytes)?;
