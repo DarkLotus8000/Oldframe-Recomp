@@ -3,7 +3,7 @@ use oldframe_tools::report_cache::digest_matches;
 use serde::Deserialize;
 use serde_json::{json,Value};
 use sha2::{Digest,Sha256};
-use std::{env,fs,io::Read,path::{Path,PathBuf},sync::atomic::{AtomicUsize,Ordering},time::Instant};
+use std::{env,fs,io::Read,path::{Path,PathBuf},sync::atomic::{AtomicBool,AtomicUsize,Ordering},time::Instant};
 
 #[derive(Deserialize)]
 struct CompleteAudit{
@@ -27,6 +27,14 @@ fn complete_inventory(report:&CompleteAudit)->bool{
         report.entries.iter().all(|row|row.artifact_status=="input_key_and_header_match"&&row.llvm_status=="verified")
 }
 
+fn complete_report(report:&Value)->bool{
+    let Some(rows)=report["entries"].as_array()else{return false;};
+    report["summary"]["audited_entries"]==rows.len()&&
+        report["summary"]["reused_llvm_inspections"]==rows.iter().filter(|row|row["reused_inspection"]==true).count()&&
+        rows.iter().all(|row|row["artifact_status"]=="input_key_and_header_match"&&row["llvm_status"]=="verified"&&
+            row["bitcode"].is_string()&&row["artifact_sha256"].is_string()&&row["reused_inspection"].is_boolean())
+}
+
 fn artifact_matches(row:&AuditArtifact,directory:&Path,bytes:&mut Vec<u8>)->bool{
     bytes.clear();
     fs::File::open(directory.join(&row.bitcode)).and_then(|mut file|file.read_to_end(bytes)).is_ok()&&
@@ -45,19 +53,22 @@ fn complete_summary(report:&[u8],receipt:&Value,key:&str,directory:&Path,workers
         rows.iter().all(|row|artifact_matches(row,directory,&mut bytes))
     }else{
         let cursor=AtomicUsize::new(0);
+        let cancelled=AtomicBool::new(false);
+        let verify=||{
+            let mut bytes=Vec::new();
+            while !cancelled.load(Ordering::Relaxed){
+                let start=cursor.fetch_add(16,Ordering::Relaxed);
+                if start>=rows.len(){return true;}
+                if !rows[start..(start+16).min(rows.len())].iter().all(|row|artifact_matches(row,directory,&mut bytes)){
+                    cancelled.store(true,Ordering::Relaxed);
+                    return false;
+                }
+            }
+            false
+        };
         std::thread::scope(|scope|{
-            let handles:Vec<_>=(0..workers).map(|_|{
-                let cursor=&cursor;
-                scope.spawn(move||{
-                    let mut bytes=Vec::new();
-                    loop{
-                        let start=cursor.fetch_add(16,Ordering::Relaxed);
-                        if start>=rows.len(){return true;}
-                        if !rows[start..(start+16).min(rows.len())].iter().all(|row|artifact_matches(row,directory,&mut bytes)){return false;}
-                    }
-                })
-            }).collect();
-            let mut valid=true;
+            let handles:Vec<_>=(1..workers).map(|_|scope.spawn(&verify)).collect();
+            let mut valid=verify();
             for handle in handles{valid&=handle.join().unwrap_or(false);}
             valid
         })
@@ -165,9 +176,12 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
         }
         println!("Rust/reference Remill audit: MATCH");
     }
+    // The audit just produced this inventory. Check the same fields directly
+    // rather than parsing the entire newly serialized report again.
+    let complete=key.is_some()&&complete_report(&report);
     let bytes=write_compact_report(&output,&report)?;
     if let Some(key)=key{
-        if serde_json::from_slice::<CompleteAudit>(&bytes).is_ok_and(|view|complete_inventory(&view)){
+        if complete{
             write_report(&receipt_path,&json!({"key":key,"report_sha256":format!("{:x}",Sha256::digest(&bytes))}))?;
         }
     }
@@ -225,6 +239,7 @@ mod tests{
             "artifact_status":"input_key_and_header_match","llvm_status":"verified","reused_inspection":true}]});
         let bytes=serde_json::to_vec(&report).unwrap();
         let receipt=json!({"key":"same","report_sha256":format!("{:x}",Sha256::digest(&bytes))});
+        assert!(complete_report(&report));
         assert!(complete_summary(&bytes,&receipt,"same",&directory,12).is_some());
         assert!(complete_summary(&bytes,&receipt,"other",&directory,12).is_none());
         report["entries"][0]["reused_inspection"]=json!(false);
@@ -235,6 +250,7 @@ mod tests{
         let fresh_receipt=json!({"key":"same","report_sha256":format!("{:x}",Sha256::digest(&fresh))});
         assert_eq!(complete_summary(&fresh,&fresh_receipt,"same",&directory,12).unwrap()["reused_llvm_inspections"],1);
         report["entries"][0]["llvm_status"]=json!("failed");
+        assert!(!complete_report(&report));
         assert!(!complete_inventory(&serde_json::from_value(report).unwrap()));
         fs::write(directory.join("a.bc"),b"BC\xc0\xdechanged").unwrap();
         assert!(complete_summary(&bytes,&receipt,"same",&directory,12).is_none());

@@ -315,6 +315,7 @@ fn rebuilt(elapsed:Duration)->bool{elapsed>=Duration::from_secs(2)}
 fn recent_work_mode(history:&str,jobs:usize,reuse:bool,capacity:usize,cold_only:bool)->std::collections::BTreeMap<&str,Duration>{
     use std::collections::{BTreeMap,VecDeque};
     let mut runs=VecDeque::new();
+    let mut latest_cold=None;
     let mut current=BTreeMap::new();
     let mut summed=0.0;
     let mut cold=false;
@@ -330,9 +331,13 @@ fn recent_work_mode(history:&str,jobs:usize,reuse:bool,capacity:usize,cold_only:
         let (Ok(seconds),Ok(workers))=(seconds.parse::<f64>(),workers.parse::<usize>())else{continue;};
         if !seconds.is_finite()||!(0.0..=86400.0).contains(&seconds)||!(1..=capacity).contains(&workers){continue;}
         if stage=="total"{
-            if status=="passed"&&!interrupted_timing(seconds,summed)&&(!cold_only||cold){
-                runs.push_back(std::mem::take(&mut current));
-                if runs.len()>4{runs.pop_front();}
+            if status=="passed"&&!interrupted_timing(seconds,summed){
+                let completed=std::mem::take(&mut current);
+                if cold{latest_cold=Some(completed);}
+                else if !cold_only{
+                    runs.push_back(completed);
+                    if runs.len()>4{runs.pop_front();}
+                }
             }else{current.clear();}
             summed=0.0;
         }else if status=="passed"{
@@ -341,7 +346,9 @@ fn recent_work_mode(history:&str,jobs:usize,reuse:bool,capacity:usize,cold_only:
             current.insert(stage,Duration::from_secs_f64(seconds*workers as f64));
         }
     }
-    if cold_only{return runs.pop_back().unwrap_or_default();}
+    // Cold and warm samples have different work profiles. Do not mix
+    // them merely because they share the same command-line settings.
+    if cold_only||runs.is_empty(){return latest_cold.unwrap_or_default();}
     let mut costs=BTreeMap::<&str,Duration>::new();
     for run in runs{
         for (stage,work) in run{
@@ -664,6 +671,10 @@ mod tests{
         assert_eq!(recent_work(history,12,true,12)["objects"],Duration::from_secs(8));
         assert_eq!(recent_work_mode(history,12,true,12,true)["objects"],Duration::from_secs(72));
         assert!(recent_work_mode(history,12,false,12,true).is_empty());
+        // A cheap cold sample must not replace the actual warm estimate.
+        let faster_cold=history.replace("objects\tpassed\t18\t20\t4","objects\tpassed\t0.5\t20\t4");
+        assert_eq!(recent_work(&faster_cold,12,true,12)["objects"],Duration::from_secs(8));
+        assert_eq!(recent_work_mode(&faster_cold,12,true,12,true)["objects"],Duration::from_secs(2));
     }
 
     #[test]

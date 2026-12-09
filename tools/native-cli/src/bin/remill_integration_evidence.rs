@@ -42,15 +42,25 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
             _ => return Err(format!("unknown option: {}",flag.to_string_lossy()).into()),
         }
     }
-    let inputs=oldframe_tools::ir_generation_cache::parallel_map(&[(&dependencies,false),(&objects,true),(&audit,false)],workers,|(path,objects)|{
-        if *objects{
+    let manifest=ir.join("manifest.json");
+    let inputs=oldframe_tools::ir_generation_cache::parallel_map(&[(&dependencies,0),(&objects,1),(&audit,2),(&manifest,3)],workers,|(path,kind)|{
+        if *kind==3{
+            // The IR manifest is parsed by the integration engine. Only
+            // fingerprint it here, concurrently with the other inputs.
+            use std::fmt::Write;
+            let mut hash=String::with_capacity(64);
+            for byte in oldframe_tools::report_cache::file_digest(path).map_err(|error|error.to_string())?{
+                write!(hash,"{byte:02x}").unwrap();
+            }
+            Ok((Value::Null,hash))
+        }else if *kind==1{
             let bytes=fs::read(path).map_err(|error|error.to_string())?;
             let hash=format!("{:x}",Sha256::digest(&bytes));
             let report=oldframe_tools::object_report_view(&bytes).map_err(|error|error.to_string())?;
             Ok((report,hash))
         }else{read_hashed(path).map_err(|error|error.to_string())}
     })?;
-    let [(dependencies,dependencies_sha),(objects,objects_sha),(audit,audit_sha)]:[(Value,String);3]=
+    let [(dependencies,dependencies_sha),(objects,objects_sha),(audit,audit_sha),(_,ir_sha)]:[(Value,String);4]=
         inputs.try_into().map_err(|_|"incomplete integration input inventory")?;
     if dependencies["executable_sha256"] != objects["executable_sha256"] || dependencies["executable_sha256"] != audit["executable_sha256"] {
         return Err("input reports belong to different executables".into());
@@ -70,7 +80,7 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
         "objects":objects_sha,
         "dependencies":dependencies_sha,
         "audit":audit_sha,
-        "ir":format!("{:x}",Sha256::digest(fs::read(ir.join("manifest.json"))?))
+        "ir":ir_sha
     });
     if let Some(reference) = compare {
         compare_report(&reference,&report)?;

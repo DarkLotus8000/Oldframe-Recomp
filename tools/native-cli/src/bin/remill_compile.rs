@@ -3,7 +3,7 @@ use oldframe_tools::report_cache::digest_matches;
 use serde::Deserialize;
 use serde_json::{json,Value};
 use sha2::{Digest,Sha256};
-use std::{collections::HashMap,env,fs,io::Read,path::{Path,PathBuf},sync::atomic::{AtomicUsize,Ordering},time::Instant};
+use std::{collections::{HashMap,HashSet},env,fs,io::Read,path::{Path,PathBuf},sync::atomic::{AtomicBool,AtomicUsize,Ordering},time::Instant};
 
 fn digest(bytes:&[u8])->String{format!("{:x}",Sha256::digest(bytes))}
 
@@ -87,9 +87,13 @@ fn artifacts<'a>(input:&'a FrontierView,audit:&'a AuditView,report:&'a ObjectVie
         if verified.insert(key,hash).is_some_and(|previous|previous!=hash){return None;}
     }
     if report.summary["selected_artifacts"].as_u64()?!=report.entries.len() as u64{return None;}
+    let mut selected=HashSet::with_capacity(report.entries.len());
     report.entries.iter().map(|row|{
         if !matches!(row.status.as_str(),"compiled"|"reused")||row.object_format.as_deref()!=Some("COFF-x86"){return None;}
         let bitcode=*paths.get(&(row.kind.as_str(),row.start,row.end))?;
+        // Compilation selects each bitcode path once, even if the frontier
+        // contains multiple references. A duplicate cannot stand in for a missing object.
+        if !selected.insert(bitcode){return None;}
         let bitcode_sha=*verified.get(&(row.start,row.end,bitcode))?;
         Some(Artifact{bitcode,bitcode_sha,object:row.object.as_deref()?,
             object_sha:row.object_sha256.as_deref()?,object_bytes:row.object_bytes?})
@@ -138,19 +142,22 @@ fn artifacts_match(rows:&[Artifact<'_>],directory:&Path,output:&Path,workers:usi
         return rows.iter().all(|row|check(row,&mut buffer));
     }
     let cursor=AtomicUsize::new(0);
+    let cancelled=AtomicBool::new(false);
+    let verify=||{
+        let mut buffer=Vec::new();
+        while !cancelled.load(Ordering::Relaxed){
+            let start=cursor.fetch_add(16,Ordering::Relaxed);
+            if start>=rows.len(){return true;}
+            if !rows[start..(start+16).min(rows.len())].iter().all(|row|check(row,&mut buffer)){
+                cancelled.store(true,Ordering::Relaxed);
+                return false;
+            }
+        }
+        false
+    };
     std::thread::scope(|scope|{
-        let handles:Vec<_>=(0..workers).map(|_|{
-            let (cursor,check)=(&cursor,&check);
-            scope.spawn(move||{
-                let mut buffer=Vec::new();
-                loop{
-                    let start=cursor.fetch_add(16,Ordering::Relaxed);
-                    if start>=rows.len(){return true;}
-                    if !rows[start..(start+16).min(rows.len())].iter().all(|row|check(row,&mut buffer)){return false;}
-                }
-            })
-        }).collect();
-        let mut valid=true;
+        let handles:Vec<_>=(1..workers).map(|_|scope.spawn(&verify)).collect();
+        let mut valid=verify();
         for handle in handles{valid&=handle.join().unwrap_or(false);}
         valid
     })
@@ -368,6 +375,11 @@ mod tests{
         fresh["summary"]["statuses"]=json!({"compiled":1});
         let valid=|value:Value|{let view:ObjectView=serde_json::from_value(value).unwrap();artifacts(&input_view,&audit_view,&view).is_some()};
         assert!(valid(fresh));
+        let mut damaged=report.clone();
+        let duplicate=damaged["entries"][0].clone();
+        damaged["entries"].as_array_mut().unwrap().push(duplicate);
+        damaged["summary"]["selected_artifacts"]=json!(2);
+        assert!(!valid(damaged));
         let mut damaged=report.clone();
         damaged["entries"][0]["status"]=json!("not_llvm_verified");
         assert!(!valid(damaged));
