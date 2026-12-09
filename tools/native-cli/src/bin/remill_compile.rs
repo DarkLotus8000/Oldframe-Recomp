@@ -213,6 +213,7 @@ fn compilation_key(inputs: impl IntoIterator<Item = [u8; 32]>) -> String {
     format!("{:x}", hash.finalize())
 }
 
+#[cfg(test)]
 fn receipt_matches(receipt:&Value,key:&str,bytes:&[u8])->bool{
     receipt["key"]==key&&receipt["report_sha256"].as_str().is_some_and(|hash|digest_matches(bytes,hash))
 }
@@ -279,9 +280,11 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
         }
         (Some(compilation_key(digests)),previous)
     }else{(None,fs::read(&path).unwrap_or_default())};
+    let previous_receipt: Option<Value> = fs::read(&stamp).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok());
+    let trusted_report = previous_receipt.as_ref().is_some_and(|receipt|
+        receipt["report_sha256"].as_str().is_some_and(|hash| digest_matches(&previous_bytes, hash)));
     let summary=key.as_deref().and_then(|key|{
-        let receipt:Value=serde_json::from_slice(&fs::read(&stamp).ok()?).ok()?;
-        if !receipt_matches(&receipt,key,&previous_bytes){return None;}
+        if !trusted_report || previous_receipt.as_ref()?["key"] != key { return None; }
         complete_summary(&input_bytes,&audit_view,&previous_bytes,directory,&output,workers)
     });
     drop(audit_view);
@@ -313,7 +316,7 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
                 }
             })?
         }else{(parse(input_bytes)?,parse(audit_bytes)?,parse_cached(previous_bytes))};
-        remill_compile::compile(&input,&audit,directory,&output,&llc,&nm,cached,limit,workers)?
+        remill_compile::compile(&input,&audit,directory,&output,&llc,&nm,cached,limit,workers,trusted_report)?
     };
     if let Some(reference) = compare {
         let expected: Value = serde_json::from_slice(&fs::read(reference)?)?;
