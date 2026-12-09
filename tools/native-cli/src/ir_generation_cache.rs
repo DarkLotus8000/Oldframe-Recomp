@@ -16,7 +16,7 @@ pub fn parallel_map<T:Sync,R:Send>(items:&[T],workers:usize,
 
 // A worker can retain its scratch buffer across independent batches. Stop
 // claiming new work after an error and join every worker before returning.
-fn parallel_map_with_state<T:Sync,R:Send,S>(items:&[T],workers:usize,
+pub(crate) fn parallel_map_with_state<T:Sync,R:Send,S>(items:&[T],workers:usize,
     init:impl Fn()->S+Sync,work:impl Fn(&mut S,&T)->std::result::Result<R,String>+Sync)->std::result::Result<Vec<R>,String>{
     let workers=workers.max(1).min(items.len());
     if workers<=1{
