@@ -175,6 +175,7 @@ fn summarize_cases(report:&mut Value,cases:&[Value],count:usize)->Result<()>{
     report["summary"]=json!({"selected_instruction_addresses":cases.len(),"instruction_forms":forms.len(),"executed_cases":total,
         "passed_cases":total-failed,"failed_cases":failed,"addresses_with_divergences":failures.len(),
         "failing_forms":forms.iter().filter(|(_,stats)|stats["failed_cases"]!=0).collect::<BTreeMap<_,_>>()});
+    report["hardware_horizontal_alias_cases"]=json!(hardware_alias_count(cases,count));
     report["forms"]=json!(forms);
     report["selected_addresses"]=json!(cases.iter().map(|row|&row["address"]).collect::<Vec<_>>());
     Ok(())
@@ -280,6 +281,12 @@ fn horizontal_alias(body: &[u8]) -> Option<usize> {
             && (modrm >> 3) & 7 == modrm & 7 => Some(usize::from(modrm & 7)),
         _ => None,
     }
+}
+
+fn hardware_alias_count(cases: &[Value], count: usize) -> usize {
+    cases.iter().filter(|case| {
+        case["bytes"].as_str().and_then(|body| unhex(body).ok()).is_some_and(|body| horizontal_alias(&body).is_some())
+    }).count() * count
 }
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
@@ -450,9 +457,7 @@ pub fn run(options:Options<'_>)->Result<Value> {
         }
     }
     let total=cases.len()*count;
-    let hardware_cases = cases.iter().filter(|case| {
-        case["bytes"].as_str().and_then(|body| unhex(body).ok()).is_some_and(|body| horizontal_alias(&body).is_some())
-    }).count() * count;
+    let hardware_cases = hardware_alias_count(cases,count);
     if hardware_cases != 0 {
         println!("Reference: {hardware_cases} horizontal alias destinations checked on x86 hardware; remaining state checked with Unicorn");
     }
@@ -629,6 +634,9 @@ mod tests {
             "660f3a0fc008","660f3a0f0308","660f3a0f0310","660f3a0f0320",
             "660f3801c1","660f380103","660f3801c0","660f3802c1","660f380203","660f3802c0","660f3803c1","660f380303","660f3803c0","660f3804c1","660f380403","660f3804c0",
             "660f3805c1","660f380503","660f3805c0","660f3806c1","660f380603","660f3806c0","660f3807c1","660f380703","660f3807c0","660f3808c1","660f380803","660f3808c0",
-            "660f3809c1","660f380903","660f3809c0","660f380ac1","660f380a03","660f380ac0","660f380bc1","660f380b03","660f380bc0"],64,Some((0,"xmm0")));
+            "660f3809c1","660f380903","660f3809c0","660f380ac1","660f380a03","660f380ac0","660f380bc1","660f380b03","660f380bc0",
+            "660f3828c1","660f382803","660f3828c0","660f3838c1","660f383803","660f3838c0","660f3839c1","660f383903","660f3839c0","660f383ac1","660f383a03","660f383ac0",
+            "660f383bc1","660f383b03","660f383bc0","660f383cc1","660f383c03","660f383cc0","660f383dc1","660f383d03","660f383dc0","660f383ec1","660f383e03","660f383ec0",
+            "660f383fc1","660f383f03","660f383fc0","660f3840c1","660f384003","660f3840c0"],64,Some((0,"xmm0")));
     }
 }
