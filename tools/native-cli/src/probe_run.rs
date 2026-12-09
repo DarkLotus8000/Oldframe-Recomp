@@ -803,6 +803,16 @@ mod tests {
     }
 
     #[test]
+    fn parallel_bit_deposit_extract_execution_regression() {
+        check_family("integer", Some("bit-deposit-extract"), &[
+            "c4e273f5c1","c4e273f5c0","c4e273f5d3","c4e273f5c9",
+            "c4e272f5c1","c4e272f5c0","c4e272f5d3","c4e272f5c9"], 80, None);
+        check_family("memory", Some("bit-deposit-extract"), &[
+            "c4e273f503","c4e273f50b","c4e273f54308",
+            "c4e272f503","c4e272f50b","c4e272f54308"], 40, None);
+    }
+
+    #[test]
     fn crc32c_and_nontemporal_store_execution_regression() {
         check_family("integer", Some("crc32c"), &[
             "f20f38f0c1","f20f38f0c0","f20f38f0c4","f20f38f0e3",
