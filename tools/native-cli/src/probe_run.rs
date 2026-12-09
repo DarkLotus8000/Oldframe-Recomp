@@ -1080,6 +1080,14 @@ mod tests {
     }
 
     #[test]
+    fn memory_exchange_execution_regression(){
+        check_family("memory",Some("memory-exchange"),&[
+            "0fc003","0fc023","0fc01b","660fc103","660fc11b","0fc103","0fc11b","0fc14808",
+            "0fb003","0fb023","0fb01b","660fb103","660fb11b","0fb103","0fb11b","0fb14808"
+        ],80,None);
+    }
+
+    #[test]
     fn cmpxchg8b_execution_regression(){
         check_family("memory",Some("cmpxchg8b"),&[
             "0fc70b","0fc709","0fc74808","0fc70a","0fc70c90","0fc74c2408"
