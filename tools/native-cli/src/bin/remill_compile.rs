@@ -138,6 +138,11 @@ fn artifacts_match(rows:&[Artifact<'_>],directory:&Path,output:&Path,workers:usi
             buffer.len() as u64==row.object_bytes&&remill_compile::object_format(buffer)=="COFF-x86"&&
             digest_matches(buffer,row.object_sha)
     };
+    // Keep nearby hash-directory entries together instead of following the
+    // semantic priority order, which scatters reads over the artifact tree.
+    let mut ordered: Vec<_> = rows.iter().collect();
+    ordered.sort_unstable_by_key(|row| row.bitcode);
+    let rows = ordered.as_slice();
     let workers=workers.max(1).min(rows.len());
     if workers<=1{
         let mut buffer=Vec::new();
