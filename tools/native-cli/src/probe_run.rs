@@ -257,6 +257,7 @@ fn summarize_cases(report:&mut Value,cases:&[Value],count:usize)->Result<()>{
     report["hardware_horizontal_alias_cases"]=json!(hardware_alias_count(cases,count));
     report["hardware_dot_product_cases"]=json!(hardware_dot_count(cases,count));
     report["hardware_bmi_cases"]=json!(hardware_bmi_count(cases,count));
+    report["hardware_extended_integer_cases"]=json!(hardware_extended_count(cases,count));
     report["forms"]=json!(forms);
     report["selected_addresses"]=json!(cases.iter().map(|row|&row["address"]).collect::<Vec<_>>());
     Ok(())
@@ -624,6 +625,135 @@ fn bmi_hardware_reference_checks_reported_and_boundary_inputs(){
     }
 }
 
+// Unicorn does not execute every ADX encoding. Use a separate, bounded
+// hardware oracle for these exact scalar instructions, not a software copy
+// of the lowering. Other registers and read-only memory must stay unchanged.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+enum ExtendedInteger { Mulx, Adcx, Adox }
+
+fn extended_integer(body:&[u8])->Option<(ExtendedInteger,usize,usize,Option<usize>)>{
+    let (op,modrm,secondary,tail)=match body {
+        [0xc4,0xe2,vex,0xf6,modrm,tail @ ..] if vex&0x87==3=>{
+            let low=usize::from((!vex>>3)&15);
+            if low>=8{return None;}
+            (ExtendedInteger::Mulx,*modrm,low,tail)
+        }
+        [0x66,0x0f,0x38,0xf6,modrm,tail @ ..]=>(ExtendedInteger::Adcx,*modrm,0,tail),
+        [0xf3,0x0f,0x38,0xf6,modrm,tail @ ..]=>(ExtendedInteger::Adox,*modrm,0,tail),
+        _=>return None,
+    };
+    let source=if modrm&0xc0==0xc0{
+        if !tail.is_empty(){return None;}
+        Some(usize::from(modrm&7))
+    }else{None};
+    Some((op,usize::from((modrm>>3)&7),secondary,source))
+}
+
+#[cfg(any(target_arch="x86",target_arch="x86_64"))]
+fn hardware_mulx(multiplier:u32,source:u32,alias:bool)->std::result::Result<(u32,u32),String>{
+    if !std::is_x86_feature_detected!("bmi2"){return Err("BMI2 CPU required for MULX reference".into());}
+    let high:u32;
+    if alias{
+        unsafe{std::arch::asm!("mulx {high:e}, {high:e}, {source:e}",
+            high=out(reg)high,source=in(reg)source,in("edx")multiplier,options(nostack,preserves_flags));}
+        return Ok((high,high));
+    }
+    let low:u32;
+    unsafe{std::arch::asm!("mulx {high:e}, {low:e}, {source:e}",
+        high=out(reg)high,low=out(reg)low,source=in(reg)source,in("edx")multiplier,options(nostack,preserves_flags));}
+    Ok((high,low))
+}
+
+#[cfg(not(any(target_arch="x86",target_arch="x86_64")))]
+fn hardware_mulx(_:u32,_:u32,_:bool)->std::result::Result<(u32,u32),String>{
+    Err("x86 BMI2 hardware required for MULX reference".into())
+}
+
+#[cfg(any(target_arch="x86",target_arch="x86_64"))]
+fn hardware_adx(op:ExtendedInteger,mut destination:u32,source:u32,seed:bool)->std::result::Result<(u32,bool),String>{
+    if !std::is_x86_feature_detected!("adx"){return Err("ADX CPU required for independent carry reference".into());}
+    let flag:u8;
+    let seed=u32::from(seed);
+    match op{
+        ExtendedInteger::Adcx=>unsafe{std::arch::asm!(
+            "bt {seed:e}, 0","adcx {destination:e}, {source:e}","setc {flag}",
+            seed=in(reg)seed,destination=inout(reg)destination,source=in(reg)source,
+            flag=lateout(reg_byte)flag,options(nostack));},
+        ExtendedInteger::Adox=>unsafe{std::arch::asm!(
+            "add {scratch:e}, {seed:e}","adox {destination:e}, {source:e}","seto {flag}",
+            scratch=inout(reg)0x7fffffffu32=>_,seed=in(reg)seed,
+            destination=inout(reg)destination,source=in(reg)source,
+            flag=lateout(reg_byte)flag,options(nostack));},
+        ExtendedInteger::Mulx=>return Err("invalid ADX oracle instruction".into()),
+    }
+    Ok((destination,flag!=0))
+}
+
+#[cfg(not(any(target_arch="x86",target_arch="x86_64")))]
+fn hardware_adx(_:ExtendedInteger,_:u32,_:u32,_:bool)->std::result::Result<(u32,bool),String>{
+    Err("x86 ADX hardware required for independent carry reference".into())
+}
+
+fn extended_integer_rows(case:&Value,encoding:(ExtendedInteger,usize,usize,Option<usize>),
+    inputs:&[Input],memory:bool)->std::result::Result<Vec<Vec<u128>>,String>{
+    let (op,destination,secondary,source)=encoding;
+    if case["sse"]==true{return Err("extended integer reference requires scalar state".into());}
+    inputs.iter().enumerate().map(|(i,input)|{
+        let value=match source{
+            Some(slot)=>input.registers[slot],
+            None if memory=>bmi_memory_source(case,input,i)?,
+            None=>return Err("extended integer memory operand without memory probe".into()),
+        };
+        let mut row=Vec::with_capacity(9+if memory{MEMORY_SIZE}else{0});
+        row.extend(input.registers.into_iter().map(u128::from));
+        let mut flags=input.flags;
+        if op==ExtendedInteger::Mulx{
+            let (high,low)=hardware_mulx(input.registers[2],value,destination==secondary)?;
+            row[secondary]=u128::from(low);
+            row[destination]=u128::from(high);
+        }else{
+            let mask=if op==ExtendedInteger::Adcx{1}else{0x800};
+            let (result,carry)=hardware_adx(op,input.registers[destination],value,flags&mask!=0)?;
+            row[destination]=u128::from(result);
+            flags=(flags&!mask)|if carry{mask}else{0};
+        }
+        row.push(u128::from(flags));
+        if memory{row.extend(probe_vectors::memory_bytes(i).into_iter().map(u128::from));}
+        Ok(row)
+    }).collect()
+}
+
+fn hardware_extended_count(cases:&[Value],count:usize)->usize{
+    cases.iter().filter(|case|case["bytes"].as_str().and_then(|body|unhex(body).ok())
+        .is_some_and(|body|extended_integer(&body).is_some())).count()*count
+}
+
+#[test]
+fn extended_integer_reference_scope(){
+    assert_eq!(extended_integer(&[0xc4,0xe2,0x73,0xf6,0xc3]),Some((ExtendedInteger::Mulx,0,1,Some(3))));
+    assert_eq!(extended_integer(&[0xc4,0xe2,0x7b,0xf6,0xc3]),Some((ExtendedInteger::Mulx,0,0,Some(3))));
+    assert_eq!(extended_integer(&[0x66,0x0f,0x38,0xf6,0x03]),Some((ExtendedInteger::Adcx,0,0,None)));
+    assert_eq!(extended_integer(&[0xf3,0x0f,0x38,0xf6,0xc3]),Some((ExtendedInteger::Adox,0,0,Some(3))));
+    assert!(extended_integer(&[0xc4,0xe2,0xf3,0xf6,0xc3]).is_none());
+    assert!(extended_integer(&[0x66,0x0f,0x38,0xf6,0xc3,0]).is_none());
+}
+
+#[cfg(any(target_arch="x86",target_arch="x86_64"))]
+#[test]
+fn extended_integer_hardware_boundary_results(){
+    if std::is_x86_feature_detected!("bmi2"){
+        assert_eq!(hardware_mulx(u32::MAX,2,false).unwrap(),(1,0xfffffffe));
+        assert_eq!(hardware_mulx(u32::MAX,2,true).unwrap(),(1,1));
+    }
+    if std::is_x86_feature_detected!("adx"){
+        for op in [ExtendedInteger::Adcx,ExtendedInteger::Adox]{
+            assert_eq!(hardware_adx(op,u32::MAX,0,true).unwrap(),(0,true));
+            assert_eq!(hardware_adx(op,0x7fffffff,0,true).unwrap(),(0x80000000,false));
+            assert_eq!(hardware_adx(op,0,0,false).unwrap(),(0,false));
+        }
+    }
+}
+
 fn reference_results(cases:&[Value],batches:&[Vec<Input>],unicorn:&Path,memory:bool)->Result<Vec<NativeRows>>{
     let workers=std::env::var("OLDFRAME_IR_JOBS").ok().filter(|v|!v.is_empty()).map(|v|v.parse::<usize>()).transpose()?
         .unwrap_or_else(||crate::available_workers().min(32));
@@ -639,7 +769,11 @@ fn reference_results(cases:&[Value],batches:&[Vec<Input>],unicorn:&Path,memory:b
                     let i=cursor.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
                     let Some(case)=cases.get(i)else{break;};
                     let body=unhex(case["bytes"].as_str().ok_or("missing instruction bytes")?).map_err(|e|e.to_string())?;
-                    let mut expected=api.results(case,&body,&batches[i],memory).map_err(|e|format!("reference case {}: {e}",case["address"]))?;
+                    let mut expected=if let Some(encoding)=extended_integer(&body){
+                        extended_integer_rows(case,encoding,&batches[i],memory)
+                    }else{
+                        api.results(case,&body,&batches[i],memory).map_err(|e|e.to_string())
+                    }.map_err(|e|format!("reference case {} ({} {}): {e}",case["address"],case["mnemonic"],case["bytes"]))?;
                     // Keep Unicorn's GPR, flags, memory and other XMM observations.
                     // Only the affected destination is obtained from physical x86.
                     if let Some(slot) = horizontal_alias(&body) {
@@ -768,11 +902,13 @@ fn run_inner(options:Options<'_>,persist:bool)->Result<Value> {
     }
     let bmi_cases=hardware_bmi_count(cases,count);
     if bmi_cases!=0 {println!("Reference: {bmi_cases} BMI destinations and defined flags checked on x86 hardware; remaining state checked with Unicorn");}
+    let extended_cases=hardware_extended_count(cases,count);
+    if extended_cases!=0 {println!("Reference: {extended_cases} MULX/ADX cases checked with physical x86 scalar results and unchanged-state contracts");}
     let summary=json!({"selected_instruction_addresses":cases.len(),"instruction_forms":forms.len(),"executed_cases":total,
         "passed_cases":total-total_failed,"failed_cases":total_failed,"addresses_with_divergences":failures.len(),
         "failing_forms":forms.iter().filter(|(_,stats)|stats["failed_cases"]!=0).map(|(k,v)|(k,v)).collect::<BTreeMap<_,_>>()});
     let report=json!({"status":"bounded_native_ir_differential_probe","executable_sha256":format!("{:x}",Sha256::digest(image)),
-        "group":group,"seed":seed,"hardware_horizontal_alias_cases":hardware_cases,"hardware_dot_product_cases":hardware_dot_count(cases,count),"hardware_bmi_cases":hardware_bmi_count(cases,count),"modeled_flags":FLAGS.into_iter().collect::<BTreeMap<_,_>>(),"register_order":REGISTERS,
+        "group":group,"seed":seed,"hardware_horizontal_alias_cases":hardware_cases,"hardware_dot_product_cases":hardware_dot_count(cases,count),"hardware_bmi_cases":bmi_cases,"hardware_extended_integer_cases":extended_cases,"modeled_flags":FLAGS.into_iter().collect::<BTreeMap<_,_>>(),"register_order":REGISTERS,
         "memory_base":memory.then_some(MEMORY_BASE),"memory_size":if memory{MEMORY_SIZE}else{0},
         "summary":summary,"forms":forms,"selected_addresses":cases.iter().map(|row|&row["address"]).collect::<Vec<_>>(),"divergences":failures});
     if persist { write_report(&output.join("report.json"),&report)?; }
@@ -817,9 +953,17 @@ mod tests {
         assert_eq!(report["summary"]["failed_cases"],0,"{}; first divergence: {}; full report: {}",
             report["summary"],report["divergences"][0],crate::logging::path_text(&output.join("positive/report.json")));
         if let Some((i,difference))=wrong {
-            cases[i]["lines"]=json!([]);
+            if REGISTERS.contains(&difference){
+                // Corrupt the requested register directly: a removed
+                // instruction may first diverge only in flags on a zero input.
+                cases[i]["lines"].as_array_mut().unwrap().push(json!(format!("r.{difference} ^= 1;")));
+            }else{
+                cases[i]["lines"]=json!([]);
+            }
             let report=execute(&cases[i..i+1],"negative");
-            assert!(report["divergences"][0]["first_divergence"]["differences"].as_array().unwrap().iter().any(|v|v==difference));
+            assert!(report["summary"]["failed_cases"].as_u64().unwrap()>0);
+            assert!(report["divergences"][0]["first_divergence"]["differences"].as_array().unwrap().iter().any(|v|v==difference),
+                "negative control did not detect {difference}: {}",report["divergences"][0]);
         }
     }
 
