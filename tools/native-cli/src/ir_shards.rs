@@ -2,6 +2,7 @@
 use serde::de::{DeserializeOwned,DeserializeSeed,Error,IgnoredAny,SeqAccess,Visitor};
 use serde::Deserializer;
 use serde_json::Value;
+#[cfg(test)]
 use sha2::{Digest,Sha256};
 use std::{fs,path::Path};
 use std::{collections::BTreeSet,fmt,marker::PhantomData};
@@ -126,7 +127,7 @@ fn selected_indexed<T:DeserializeOwned>(data:&[u8],index:&[u8],count:usize,wante
 
 pub(crate) fn read_selected<T:DeserializeOwned>(path:&Path,metadata:&Value,wanted:&BTreeSet<u64>)->ReadResult<Vec<(u64,T)>>{
     let data=fs::read(path)?;
-    if metadata["sha256"]!=format!("{:x}",Sha256::digest(&data)){
+    if !metadata["sha256"].as_str().is_some_and(|expected|crate::report_cache::digest_matches(&data,expected)){
         return Err(format!("IR shard content mismatch: {}",crate::logging::path_text(&path)).into());
     }
     // Historical shards and synthetic fixtures do not have offset indexes.
@@ -134,7 +135,7 @@ pub(crate) fn read_selected<T:DeserializeOwned>(path:&Path,metadata:&Value,wante
         return Ok(selected_functions(&data,wanted)?);
     };
     let index=fs::read(path.with_extension("idx"))?;
-    if expected!=format!("{:x}",Sha256::digest(&index)){return Err("IR offset index content mismatch; regenerate IR".into());}
+    if !crate::report_cache::digest_matches(&index,expected){return Err("IR offset index content mismatch; regenerate IR".into());}
     let count=usize::try_from(metadata["functions"].as_u64().ok_or("missing IR function count")?)?;
     selected_indexed(&data,&index,count,wanted)
 }
