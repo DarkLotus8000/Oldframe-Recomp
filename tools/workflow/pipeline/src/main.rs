@@ -107,6 +107,25 @@ fn defer_validation(stages:&mut [Stage<Task>]){
     validation.dependencies.extend(["tooling-tests","coverage","integration","ir-probe","bridge"]);
 }
 
+// Scheduling hint only. A costly runtime build must not compete with large
+// semantic/IR inventories for RAM or start with a permanently undersized pool.
+fn prioritize_runtime_build(stages: &mut [Stage<Task>]) {
+    for stage in stages {
+        if matches!(stage.name, "semantic"|"coverage"|"tooling-tests") {
+            stage.dependencies.push("runtime-build");
+        }
+    }
+}
+
+fn runtime_generation_inputs_changed() -> bool {
+    let Ok(saved) = fs::metadata("target/startup-discovery.generation.json").and_then(|row| row.modified()) else { return true; };
+    ["tools/native-cli/src/fallback_lower.rs", "tools/native-cli/src/semantic.rs",
+        "tools/native-cli/src/native_lower.rs", "tools/native-cli/src/startup_generate.rs",
+        "tools/native-cli/src/startup_emit.rs", "tools/native-cli/src/startup_scan.rs",
+        "tools/native-cli/src/startup_index.rs", "target/ida-analysis.json"]
+        .iter().any(|path| fs::metadata(path).and_then(|row| row.modified()).is_ok_and(|modified| modified > saved))
+}
+
 fn reference_available(directory:&Path)->bool{
     directory.join("reference-evidence.json").is_file()&&directory.join("reference-evidence.payload.json").is_file()
 }
@@ -481,6 +500,12 @@ fn main_result() -> Result<(), Box<dyn std::error::Error>> {
     if !(1..=10).contains(&repeat){return Err("--repeat must be 1..10".into());}
     let make_plan=||{
         let mut stages=plan(&game,reuse,jobs);
+        let history = fs::read_to_string("target/pipeline/timings-budgeted-history.tsv").unwrap_or_default();
+        let estimates = recent_work_mode(&history, jobs, reuse, capacity, true);
+        if reuse && runtime_generation_inputs_changed() &&
+            estimates.get("runtime-build").is_some_and(|cost| *cost >= Duration::from_secs(60)) {
+            prioritize_runtime_build(&mut stages);
+        }
         let reference=native_path("target/startup-verification");
         if !reuse||!reference_available(&reference)||reference_sources_changed(&reference)||
             env::var("OLDFRAME_VERIFY_TRACE_DETAIL").ok().as_deref()==Some("1"){
@@ -511,6 +536,9 @@ fn main_result() -> Result<(), Box<dyn std::error::Error>> {
         if repeat>1{println!("=== Pipeline run {pass}/{repeat} ===");}
         let stages=make_plan();
         let limits:Vec<_>=stages.iter().map(|stage|worker_limit(stage.name,capacity)).collect();
+        if stages.iter().any(|stage| stage.name == "semantic" && stage.dependencies.contains(&"runtime-build")) {
+            println!("Scheduling: expected runtime rebuild; finish compilation before memory-intensive analysis");
+        }
         if stages.iter().find(|stage|stage.name=="validation").is_some_and(|stage|stage.dependencies.len()>1){
             println!("Fresh reference scheduling: full worker budget after independent analysis");
         }
@@ -711,6 +739,18 @@ mod tests{
         assert_eq!(worker_limit("link",12),3);
         assert_eq!(worker_limit("link",1),1);
         assert_eq!(worker_limit("production",12),12);
+    }
+
+    #[test]
+    fn expensive_runtime_build_can_finish_before_memory_intensive_analysis() {
+        let mut stages = plan(Path::new("fixture"), true, 12);
+        prioritize_runtime_build(&mut stages);
+        for name in ["semantic", "coverage", "tooling-tests"] {
+            assert!(stages.iter().find(|stage| stage.name == name).unwrap().dependencies.contains(&"runtime-build"));
+        }
+        assert_eq!(stages.iter().find(|stage| stage.name == "runtime-build").unwrap().dependencies, ["test-build"]);
+        let rows = run(&stages, 12, |_| Ok(()), |_, _| {}).unwrap();
+        assert!(rows.iter().all(|row| row.state == State::Passed));
     }
 
     #[test]
