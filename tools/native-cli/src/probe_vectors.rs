@@ -207,8 +207,11 @@ pub(crate) fn memory_input(case:&Value,input:&Input,i:usize)->Input {
         values[4]=MEMORY_BASE+240;
         values[6]=MEMORY_BASE+if backward{80}else{32};
         values[7]=MEMORY_BASE+if backward{176}else{128};
-        if case["mnemonic"]=="rep movsd" && i%5==0 {
-            values[7]=if backward{values[6]-4}else{values[6]+4};
+        let width=match case["mnemonic"].as_str(){
+            Some("rep movsb")=>1,Some("rep movsw")=>2,Some("rep movsd")=>4,_=>0,
+        };
+        if width!=0&&i%5==0{
+            values[7]=if backward{values[6]-width}else{values[6]+width};
         }
         if case["mnemonic"]=="repne scasb"{
             let bytes=memory_bytes(i);
