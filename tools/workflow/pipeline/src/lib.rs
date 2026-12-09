@@ -134,23 +134,27 @@ fn allocate(ready:&[usize],free:usize,limits:&[usize],costs:&[Duration],capacity
 fn admission_budget(ready:&[usize],active:&BTreeMap<usize,usize>,edges:&[Vec<usize>],
     outcomes:&[Option<Outcome>],limits:&[usize],costs:&[Duration],free:usize,capacity:usize,jobs:usize)->usize{
     if ready.is_empty()||active.len()+ready.len()>=jobs{return free;}
-    let reserve=(0..edges.len()).filter(|&index|outcomes[index].is_none()&&!active.contains_key(&index)&&
-        !ready.contains(&index)&&limits[index]>1&&
-        ready.iter().any(|stage|!edges[index].contains(stage))&&
-        edges[index].iter().any(|dep|active.contains_key(dep)||ready.contains(dep))&&
-        edges[index].iter().all(|&dep|active.contains_key(&dep)||ready.contains(&dep)||
-            outcomes[dep].as_ref().is_some_and(|row|row.state==State::Passed)))
-        .map(|index|{
-            // Account for prerequisites in the new batch as well as running
-            // ones. A serial link step can unlock integration while the bridge
-            // is still using its worker pool.
-            let released:usize=edges[index].iter().map(|&dep|{
-                active.get(&dep).copied().unwrap_or_else(||{
-                    if ready.contains(&dep){preferred_workers(dep,capacity,limits,costs)}else{0}
-                })
-            }).sum();
-            preferred_workers(index,capacity,limits,costs).saturating_sub(released)
-        }).max().unwrap_or(0);
+    // Group successors which become ready together. A single prerequisite
+    // can release both audit and IR; its workers must not be counted twice.
+    let mut groups=BTreeMap::<Vec<usize>,Vec<usize>>::new();
+    for index in 0..edges.len(){
+        if outcomes[index].is_some()||active.contains_key(&index)||ready.contains(&index)||
+            limits[index]<=1||!ready.iter().any(|stage|!edges[index].contains(stage))||
+            !edges[index].iter().all(|&dep|active.contains_key(&dep)||ready.contains(&dep)||
+                outcomes[dep].as_ref().is_some_and(|row|row.state==State::Passed)){continue;}
+        let mut pending:Vec<_>=edges[index].iter().copied().filter(|dep|active.contains_key(dep)||ready.contains(dep)).collect();
+        if pending.is_empty(){continue;}
+        pending.sort_unstable();
+        pending.dedup();
+        groups.entry(pending).or_default().push(preferred_workers(index,capacity,limits,costs));
+    }
+    let reserve=groups.into_iter().map(|(pending,mut pools)|{
+        let released:usize=pending.iter().map(|dep|active.get(dep).copied().unwrap_or_else(||
+            preferred_workers(*dep,capacity,limits,costs))).sum();
+        let available_jobs=jobs.saturating_sub(active.len()+ready.len()).saturating_add(pending.len());
+        pools.sort_unstable_by(|a,b|b.cmp(a));
+        pools.into_iter().take(available_jobs).sum::<usize>().min(capacity).saturating_sub(released)
+    }).max().unwrap_or(0);
     let minimum:usize=ready.iter().map(|&index|preferred_workers(index,capacity,limits,costs)).sum();
     free-free.saturating_sub(minimum).min(reserve)
 }
@@ -294,6 +298,22 @@ mod tests {
         assert_eq!(admission_budget(&[1],&active,&edges,&outcomes,&limits,&costs,1,12,12),1);
         let joined=vec![vec![],vec![],vec![0,1]];
         assert_eq!(admission_budget(&[1],&active,&joined,&outcomes,&limits,&costs,10,12,12),10);
+    }
+
+    #[test]
+    fn fanout_reserves_workers_for_both_parallel_successors(){
+        let active=BTreeMap::from([(0,4)]);
+        let outcomes=vec![None;4];
+        let edges=vec![vec![],vec![],vec![0],vec![0]];
+        let limits=[12;4];
+        let costs=[4,12,4,4].map(Duration::from_secs);
+        let budget=admission_budget(&[1],&active,&edges,&outcomes,&limits,&costs,8,12,12);
+        assert_eq!(budget,4);
+        assert_eq!(allocate(&[1],budget,&limits,&costs,12),[4]);
+        // A stage limit of two admits only one successor alongside validation.
+        assert_eq!(admission_budget(&[1],&active,&edges,&outcomes,&limits,&costs,8,12,2),8);
+        let cheap=[Duration::from_secs(4),Duration::from_secs(12),Duration::from_millis(100),Duration::from_millis(100)];
+        assert_eq!(admission_budget(&[1],&active,&edges,&outcomes,&limits,&cheap,8,12,12),8);
     }
 
     #[test]

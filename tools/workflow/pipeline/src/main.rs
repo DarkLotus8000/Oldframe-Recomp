@@ -211,13 +211,34 @@ fn agent_line(line:&str)->bool{
         line.contains(" passed, 0 failed, ")
 }
 
-fn replay(path: &Path, compact: bool, agent:bool) -> std::io::Result<()> {
-    for line in BufReader::new(fs::File::open(path)?).split(b'\n') {
-        let bytes = line?;
+// Keep a small set of progress counters that were previously hidden with
+// the full JSON inventories. These are log fields, not verification inputs.
+fn agent_metric(stage:&str,line:&str)->bool{
+    let keys:&[&str]=match stage{
+        "semantic"=>&["recognized_functions","cache_hits","cache_misses","blocked_basic_blocks"],
+        "remill"=>&["generated_blocks","reused_blocks","failed_blocks","failed_outside_instructions"],
+        "audit"=>&["audited_entries","reused_llvm_inspections"],
+        "ir"=>&["generated_functions","generated_instruction_instances","remaining_nonempty_blocked_ranges","changed_shards","reused_shards"],
+        "integration"=>&["guest_dispatch_targets","entry_artifact_not_found","llvm_sample_errors","library_scan_errors"],
+        "bridge"=>&["entries","passed","failed"],
+        _=>&[],
+    };
+    let line=line.trim_start();
+    if stage=="objects"&&line.starts_with("{\"distinct_undefined_symbols\":"){return true;}
+    line.strip_prefix('"').and_then(|line|line.split_once("\":")).is_some_and(|(key,value)|
+        keys.contains(&key)&&value.trim().trim_end_matches(',').parse::<u64>().is_ok())
+}
+
+fn replay(path: &Path, stage:&str, compact: bool, agent:bool) -> std::io::Result<()> {
+    let mut reader=BufReader::new(fs::File::open(path)?);
+    let mut bytes=Vec::new();
+    loop {
+        bytes.clear();
+        if reader.read_until(b'\n',&mut bytes)?==0{break;}
         let line = String::from_utf8_lossy(&bytes);
-        let line = line.trim_end_matches('\r');
+        let line = line.trim_end_matches(['\r','\n']);
         if compact && line.starts_with("LLVM objects: ") && !line.starts_with("LLVM objects: reused complete") { continue; }
-        if compact&&agent&&!agent_line(line){continue;}
+        if compact&&agent&&!agent_line(line)&&!agent_metric(stage,line){continue;}
         if let Some(message) = line.strip_prefix("ERROR: ") { logging::error(message); }
         else if let Some(message) = line.strip_prefix("WARNING: ") { logging::warning(message); }
         else if let Some(message) = line.strip_prefix("PASS: ") { logging::pass(message); }
@@ -406,7 +427,7 @@ fn run_once(stages:&[Stage<Task>],limits:&[usize],directory:&Path,jobs:usize,cap
     let rows=run_budgeted(stages,jobs,capacity,limits,&costs,|stage,workers|execute(stage,directory,workers),|stage,row|{
         let log = directory.join(format!("{}.log", stage.name));
         println!("--- {}: {} ({:.3}s, {}w) ---", stage.name, row.state.label(), row.elapsed.as_secs_f64(),row.workers);
-        if let Err(error) = replay(&log, row.state == State::Passed,agent) { logging::warning(error); }
+        if let Err(error) = replay(&log,stage.name,row.state == State::Passed,agent) { logging::warning(error); }
         if let Some(error) = &row.error {
             logging::error(error);
             println!("Stage log: {}",logging::path_text(&log));
@@ -476,6 +497,16 @@ fn main() {
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn agent_metrics_keep_counts_without_full_inventories(){
+        assert!(agent_metric("bridge","  \"passed\": 1536,"));
+        assert!(agent_metric("ir","  \"remaining_nonempty_blocked_ranges\": 0,"));
+        assert!(agent_metric("objects","{\"distinct_undefined_symbols\":1565}"));
+        assert!(!agent_metric("bridge","  \"passed\": \"unknown\","));
+        assert!(!agent_metric("bridge","  \"executable_sha256\": \"digest\","));
+        assert!(!agent_metric("semantic","  \"passed\": 1536,"));
+    }
+
     #[test]
     fn agent_output_retains_diagnostics_and_verification(){
         for line in ["ERROR: unresolved startup address 0x44a690","  warning: unused import",

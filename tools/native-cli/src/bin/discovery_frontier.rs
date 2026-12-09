@@ -99,12 +99,18 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             digests.insert(1,index_digest.into());
             Some(report_cache::key_from_digests(digests)?)
         }else{None};
+        drop(startup_bytes);
+        drop(evidence_bytes);
         let report=if let Some(report)=key.as_deref().and_then(|key|report_cache::load(&output,key)){
+            drop(index_bytes);
+            drop(cache_bytes);
             println!("Worklist: reused content-checked ranking");
             report
         }else{
             let ida:Value=serde_json::from_slice(&index_bytes)?;
+            drop(index_bytes);
             let cache:Value=serde_json::from_slice(&cache_bytes)?;
+            drop(cache_bytes);
             let mut report=discovery_frontier::agent_worklist(&startup,&ida,&cache,&evidence,blocker)?;
             if let Some(observed)=&observed{report["observed_blocker"]=observed.clone();}
             if let Some(key)=key{report_cache::save(&output,&key,&report)?;}

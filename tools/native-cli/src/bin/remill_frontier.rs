@@ -71,11 +71,18 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
     let reused=!retry_failed&&previous["executable_sha256"]==image_sha&&previous["selection_key"]==key&&
         cache_identity_matches(&cache_bytes,&image_sha,&translator)&&remill_frontier::reusable(&previous,&key,&output,workers);
     if reused{eprintln!("Remill: reused complete content-checked frontier");}else{eprintln!("Remill: selecting candidate ranges");}
-    let mut report=if reused {previous} else {
+    let mut report=if reused {
+        drop(image);
+        drop(index_bytes);
+        drop(cache_bytes);
+        previous
+    } else {
         // A changed input or damaged artifact requires full semantic validation.
         let full_index:Value=serde_json::from_slice(&index_bytes)?;
+        drop(index_bytes);
         if full_index["executable_sha256"]!=image_sha{return Err("analysis index belongs to a different executable".into());}
         let cache:Value=serde_json::from_slice(&cache_bytes)?;
+        drop(cache_bytes);
         if !oldframe_tools::bulk_translation::cache_current(&full_index,&cache){
             return Err("stale semantic cache; run oldframe-bulk-translation before frontier selection".into());
         }

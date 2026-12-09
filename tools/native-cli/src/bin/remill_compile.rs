@@ -87,7 +87,7 @@ fn artifacts<'a>(input:&'a FrontierView,audit:&'a AuditView,report:&'a ObjectVie
     }
     if report.summary["selected_artifacts"].as_u64()?!=report.entries.len() as u64{return None;}
     report.entries.iter().map(|row|{
-        if row.status!="reused"||row.object_format.as_deref()!=Some("COFF-x86"){return None;}
+        if !matches!(row.status.as_str(),"compiled"|"reused")||row.object_format.as_deref()!=Some("COFF-x86"){return None;}
         let bitcode=*paths.get(&(row.kind.as_str(),row.start,row.end))?;
         let bitcode_sha=*verified.get(&(row.start,row.end,bitcode))?;
         Some(Artifact{bitcode,bitcode_sha,object:row.object.as_deref()?,
@@ -100,7 +100,13 @@ fn complete_summary(input:&[u8],audit:&AuditView,report:&[u8],directory:&Path,ou
     let report:ObjectView=serde_json::from_slice(report).ok()?;
     let rows=artifacts(&input,audit,&report)?;
     if !artifacts_match(&rows,directory,output,workers){return None;}
-    Some(report.summary)
+    let count=rows.len();
+    drop(rows);
+    let mut summary=report.summary;
+    // The persisted report records the original compilation. Only the
+    // current console summary describes this complete reuse operation.
+    summary["statuses"]=json!({"reused":count});
+    Some(summary)
 }
 
 fn artifacts_match(rows:&[Artifact<'_>],directory:&Path,output:&Path,workers:usize)->bool{
@@ -210,14 +216,14 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
         json!({"summary":summary})
     }else{
         let input:Value=serde_json::from_slice(&input_bytes)?;
+        drop(input_bytes);
         let audit:Value=serde_json::from_slice(&audit_bytes)?;
+        drop(audit_bytes);
         #[derive(Deserialize)]
         struct Previous{
             objects:serde_json::Map<String,Value>,
         }
         let cached=serde_json::from_slice::<Previous>(&previous_bytes).map(|report|report.objects).unwrap_or_default();
-        drop(input_bytes);
-        drop(audit_bytes);
         drop(previous_bytes);
         remill_compile::compile(&input,&audit,directory,&output,&llc,&nm,cached,limit,workers)?
     };
@@ -238,7 +244,7 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
     if !complete{
         write_compact_report(&path,&report)?;
         if let Some(key)=key.filter(|_|report["entries"].as_array().is_some_and(|rows|
-            rows.iter().all(|row|row["status"]=="reused"&&row["object_format"]=="COFF-x86"))){
+            rows.iter().all(|row|matches!(row["status"].as_str(),Some("compiled"|"reused"))&&row["object_format"]=="COFF-x86"))){
             write_report(&stamp,&json!({"key":key,"report_sha256":digest(&fs::read(&path)?)}))?;
         }
     }
@@ -288,7 +294,7 @@ mod tests{
             {"start":1,"end":2,"bitcode":"a.bc","status":"generated"}]});
         let audit=json!({"executable_sha256":"image","summary":{},"entries":[{"start":1,"end":2,"bitcode":"a.bc",
             "llvm_status":"verified","artifact_sha256":digest(bitcode)}]});
-        let report=json!({"executable_sha256":"image","summary":{"selected_artifacts":1},"entries":[
+        let report=json!({"executable_sha256":"image","summary":{"selected_artifacts":1,"statuses":{"reused":1}},"entries":[
             {"start":1,"end":2,"kind":"block","status":"reused","object":"a.obj","object_format":"COFF-x86",
             "object_sha256":digest(&object),"object_bytes":object.len()}]});
         let input_view:FrontierView=serde_json::from_value(input.clone()).unwrap();
@@ -309,9 +315,13 @@ mod tests{
         assert!(!artifacts_match(&rows,&directory,&directory,12));
         fs::remove_file(directory.join("a.bc")).unwrap();
         assert!(!artifacts_match(&rows,&directory,&directory,12));
-        let mut damaged=report.clone();
-        damaged["entries"][0]["status"]=json!("compiled");
+        let mut fresh=report.clone();
+        fresh["entries"][0]["status"]=json!("compiled");
+        fresh["summary"]["statuses"]=json!({"compiled":1});
         let valid=|value:Value|{let view:ObjectView=serde_json::from_value(value).unwrap();artifacts(&input_view,&audit_view,&view).is_some()};
+        assert!(valid(fresh));
+        let mut damaged=report.clone();
+        damaged["entries"][0]["status"]=json!("not_llvm_verified");
         assert!(!valid(damaged));
         damaged=report.clone();
         damaged["entries"][0]["start"]=json!(3);

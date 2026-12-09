@@ -21,15 +21,15 @@ struct AuditArtifact{
 
 fn complete_inventory(report:&CompleteAudit)->bool{
     let count=report.entries.len() as u64;
-    report.summary["audited_entries"]==count&&report.summary["reused_llvm_inspections"]==count&&
-        report.entries.iter().all(|row|row.artifact_status=="input_key_and_header_match"&&
-            row.llvm_status=="verified"&&row.reused_inspection)
+    report.summary["audited_entries"]==count&&
+        report.summary["reused_llvm_inspections"]==report.entries.iter().filter(|row|row.reused_inspection).count()&&
+        report.entries.iter().all(|row|row.artifact_status=="input_key_and_header_match"&&row.llvm_status=="verified")
 }
 
 fn artifact_matches(row:&AuditArtifact,directory:&Path,bytes:&mut Vec<u8>)->bool{
     bytes.clear();
     fs::File::open(directory.join(&row.bitcode)).and_then(|mut file|file.read_to_end(bytes)).is_ok()&&
-        (bytes.starts_with(b"BC\xc0\xde")||bytes.starts_with(b"\xde\xc0\x17\x0b"))&&
+        bytes.len()>4&&(bytes.starts_with(b"BC\xc0\xde")||bytes.starts_with(b"\xde\xc0\x17\x0b"))&&
         format!("{:x}",Sha256::digest(&*bytes))==row.artifact_sha256
 }
 
@@ -61,7 +61,10 @@ fn complete_summary(report:&[u8],receipt:&Value,key:&str,directory:&Path,workers
             valid
         })
     };
-    if valid{Some(report.summary)}else{None}
+    if !valid{return None;}
+    let mut summary=report.summary;
+    summary["reused_llvm_inspections"]=json!(summary["audited_entries"]);
+    Some(summary)
 }
 
 fn run() -> Result<(),Box<dyn std::error::Error>> {
@@ -197,6 +200,13 @@ mod tests{
         assert!(complete_summary(&bytes,&receipt,"same",&directory,12).is_some());
         assert!(complete_summary(&bytes,&receipt,"other",&directory,12).is_none());
         report["entries"][0]["reused_inspection"]=json!(false);
+        assert!(!complete_inventory(&serde_json::from_value(report.clone()).unwrap()));
+        report["summary"]["reused_llvm_inspections"]=json!(0);
+        assert!(complete_inventory(&serde_json::from_value(report.clone()).unwrap()));
+        let fresh=serde_json::to_vec(&report).unwrap();
+        let fresh_receipt=json!({"key":"same","report_sha256":format!("{:x}",Sha256::digest(&fresh))});
+        assert_eq!(complete_summary(&fresh,&fresh_receipt,"same",&directory,12).unwrap()["reused_llvm_inspections"],1);
+        report["entries"][0]["llvm_status"]=json!("failed");
         assert!(!complete_inventory(&serde_json::from_value(report).unwrap()));
         fs::write(directory.join("a.bc"),b"BC\xc0\xdechanged").unwrap();
         assert!(complete_summary(&bytes,&receipt,"same",&directory,12).is_none());
