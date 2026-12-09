@@ -253,9 +253,11 @@ pub fn instruction_inventory(image:&[u8],index:&Index)->Result<Value>{
         failures+=failed;
     }
     let mut vex_map2=0usize;
+    let mut vex_map3_rorx=0usize;
     let mut adx_opcode=0usize;
     for window in image.windows(4){
         if window[0]==0xc4&&window[1]&31==2&&matches!(window[3],0xf2|0xf3|0xf5|0xf6|0xf7){vex_map2+=1;}
+        if window[0]==0xc4&&window[1]&31==3&&window[3]==0xf0{vex_map3_rorx+=1;}
     }
     for window in image.windows(3){
         if window==[0x0f,0x38,0xf6]{adx_opcode+=1;}
@@ -268,7 +270,7 @@ pub fn instruction_inventory(image:&[u8],index:&Index)->Result<Value>{
         "mnemonics":mnemonics,"forms":forms.into_iter().map(|(form,(count,pc))|
             json!({"form":form,"unique_addresses":count,"sample_address":format!("{pc:#010x}")})).collect::<Vec<_>>(),
         "modern_instruction_candidates":pruning,
-        "raw_file_opcode_candidates":{"vex_map2_bmi_opcode":vex_map2,"adx_opcode_0f38f6":adx_opcode},
+        "raw_file_opcode_candidates":{"vex_map2_bmi_opcode":vex_map2,"vex_map3_rorx_opcode":vex_map3_rorx,"adx_opcode_0f38f6":adx_opcode},
         "scope":"unique IDA indexed addresses; raw opcode matches are not proof of executable instructions"}))
 }
 
