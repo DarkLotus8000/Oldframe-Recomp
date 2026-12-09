@@ -421,6 +421,14 @@ mod tests{
         assert!(serial.contains_key("startup_lifted/chunk_000101.rs"));
         assert_eq!(serial,render_with_workers(&image,&config,4).unwrap());
         let mut decoder=Decoder::with_details().unwrap();
+        config.imports.insert(0x10a7128,1);
+        config.indirect_targets.insert(0x41d075,vec![0x10a7128]);
+        let call = decoder.decode_detail(&[0xff,0x15,0x28,0x71,0x0a,0x01],0x41d075).unwrap().unwrap();
+        let body = lower(&config,0x41d075,&call).unwrap().join("\n");
+        assert!(body.contains("m.import(0x10a7128, r.esp + 4, r.ecx)?"));
+        assert!(body.contains("r.esp += 8;"));
+        assert!(body.contains("pc = 0x41d07b;"));
+        assert!(!body.contains("unresolved indirect call"));
         config.indirect_targets.insert(0x401000,vec![0x401005,0x402000]);
         let jump=decoder.decode_detail(&[0xff,0xe0],0x401000).unwrap().unwrap();
         let body=lower(&config,0x401000,&jump).unwrap().join("\n");
