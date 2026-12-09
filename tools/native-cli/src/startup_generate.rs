@@ -102,6 +102,27 @@ fn production_stops(policy:&Policy,mut stops:Addresses,roots:&Addresses,ends:&BT
     stops
 }
 
+// Observed production target from the U5.1 runtime log. This is a
+// discovery candidate, not an execution-verified function or ABI contract.
+const OBSERVED_PRODUCTION_CALLS: &[(u64,u64)] = &[(0x41d075, 0xe88dd8)];
+
+fn observed_call_candidate(image: &[u8], index: &Index, site: u64, target: u64) -> Result<bool> {
+    if index.instruction_owner(site)?.is_none() ||
+        !index.function_starts().any(|entry| entry == target) { return Ok(false); }
+    let (_, sections) = crate::pe::executable_sections(image)?;
+    let executable = |pc| sections.iter().any(|section|
+        pc >= section.start && pc - section.start < section.body.len() as u64);
+    if !executable(site) || !executable(target) { return Ok(false); }
+    let mapped = FileMappings::new(image)?;
+    let mut decoder = crate::executable_gaps::Decoder::with_details()?;
+    let Some(call) = decoder.decode_detail(mapped.address_bytes(site), site)? else { return Ok(false); };
+    Ok(call.mnemonic == "call" && call.address_size == 4 && !call.prefix.contains(&0x66) &&
+        call.operands.first().is_some_and(|operand|
+            matches!(&operand.kind, crate::semantic::OperandKind::Register(_) |
+                crate::semantic::OperandKind::Memory{..}) && crate::semantic::value(operand).is_some()) &&
+        decoder.decode_detail(mapped.address_bytes(target), target)?.is_some())
+}
+
 pub struct Inputs<'a>{
     pub executable:&'a Path,
     pub policy:&'a Policy,
@@ -196,6 +217,25 @@ pub fn generate_from_image(input:Inputs<'_>,image:&[u8])->Result<Value>{
         println!("Integrated fixture discovery: MATCH");
     }
     roots=unique(roots.into_iter().chain(indexed_indirect_roots.iter().copied()));
+    let mut observed_calls = Vec::new();
+    if compare.is_none() && compare_stages.is_none() {
+        if let Some(index) = &index {
+            for &(site, target) in OBSERVED_PRODUCTION_CALLS {
+                let accepted = !imports.contains(&target) && !policy.fixture_imports.contains_key(&target) &&
+                    !policy.special_boundaries.contains(&target) && !policy.indirect_imports.contains_key(&site) &&
+                    observed_call_candidate(image, index, site, target)?;
+                if accepted {
+                    let entries = targets.entry(site).or_default();
+                    if !entries.contains(&target) { entries.push(target); }
+                    if !roots.contains(&target) { roots.push(target); }
+                }
+                println!("Production observed call {site:#x} -> {target:#x}: {}",
+                    if accepted { "indexed discovery candidate" } else { "requires exact indexed evidence" });
+                observed_calls.push(json!({"site":site,"target":target,"indexed_candidate":accepted,
+                    "execution_verified":false}));
+            }
+        }
+    }
     let production_stops=production_stops(policy,stops,&production_roots,&ends);
     let production_imports:Addresses=imports.difference(&production_roots).copied().collect();
     let admitted=if let Some(path)=admissions{
@@ -229,6 +269,7 @@ pub fn generate_from_image(input:Inputs<'_>,image:&[u8])->Result<Value>{
         report["experimental_leaf_count"]=json!(count);
         addresses.extend(additional);
     }
+    if !observed_calls.is_empty() { report["observed_production_calls"] = json!(observed_calls); }
     report["executable_sha256"]=json!(digest);
     report["analysis_index_sha256"]=json!(index_digest);
     report["production_discovered_instructions"]=json!(production["addresses"].as_array().unwrap().len());
@@ -315,6 +356,19 @@ mod tests{
         assert!(resumed.contains(&0x4171df));
         assert!(policy.stops.contains(&0x41d070));
         assert!(policy.production_roots.contains(&0x4241c0));
+    }
+
+    #[test]
+    fn observed_call_requires_exact_indexed_entry_and_indirect_opcode() {
+        let mut image = crate::pe::tests::fixture();
+        image[0x200..0x204].copy_from_slice(&[0xff,0xd0,0x90,0xc3]);
+        let index: Index = serde_json::from_value(json!({"executable_sha256":"fixture","functions":[
+            {"start":0x401000,"end":0x401002,"instruction_deltas":"AA==","basic_blocks":[]},
+            {"start":0x401003,"end":0x401004,"instruction_deltas":"AA==","basic_blocks":[]}
+        ]})).unwrap();
+        assert!(observed_call_candidate(&image, &index, 0x401000, 0x401003).unwrap());
+        assert!(!observed_call_candidate(&image, &index, 0x401000, 0x401002).unwrap());
+        assert!(!observed_call_candidate(&image, &index, 0x401003, 0x401000).unwrap());
     }
 
     #[test]
