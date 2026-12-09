@@ -120,8 +120,14 @@ fn artifacts_match(rows:&[Artifact<'_>],directory:&Path,output:&Path,workers:usi
     // Do not alternate between separate artifact trees for every entry.
     // On rotating disks these independent passes reduce directory seeks.
     let workers = oldframe_tools::ir_generation_cache::artifact_io_workers(workers);
-    let batches: Vec<_> = rows.chunks(32).collect();
+    let mut ordered: Vec<_> = rows.iter().collect();
+    let sort = std::env::var("OLDFRAME_ARTIFACT_READ_ORDER").as_deref() != Ok("candidate");
     for objects in [false, true] {
+        if sort {
+            ordered.sort_unstable_by(|a,b| if objects { a.object.cmp(b.object) }
+                else { a.bitcode.cmp(b.bitcode) });
+        }
+        let batches: Vec<_> = ordered.chunks(64).collect();
         let root = if objects { output } else { directory };
         let checked = oldframe_tools::ir_generation_cache::parallel_map_with_state(&batches, workers, Vec::new, |buffer, batch| {
             for row in *batch {
