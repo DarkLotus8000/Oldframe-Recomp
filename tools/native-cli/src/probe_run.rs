@@ -1148,6 +1148,16 @@ mod tests {
     }
 
     #[test]
+    fn scalar_string_transfer_execution_regression(){
+        check_family("strings",Some("scalar-transfers"),&[
+            "ac","66ad","ad","f3ac","f366ad","f3ad",
+            "aa","66ab","f3aa","f366ab",
+            "a4","66a5","a5","f3a4","f366a5",
+            "66f3ad","66f3ab","66f3a5"
+        ],72,None);
+    }
+
+    #[test]
     fn repeated_string_execution_regression(){
         check("strings",&["f2ae","f3ab","f3a5","ab"],72,Some((1,"memory")));
     }
