@@ -545,7 +545,8 @@ pub fn report(image:&[u8],index:Index,cache:Value,coverage:Value,remill:&Path,ou
         let old_key = previous["selection_key"].as_str().unwrap_or_default();
         let checked = std::time::Instant::now();
         if reusable(&previous, old_key, output, workers) {
-            eprintln!("Remill timing: unchanged selection; complete artifact check {:.3}s; {workers} workers", checked.elapsed().as_secs_f64());
+            eprintln!("Remill timing: unchanged selection cached path; {} I/O workers; {:.3}s",
+                crate::ir_generation_cache::artifact_io_workers(workers),checked.elapsed().as_secs_f64());
             previous["selection_key"] = json!(selection_key);
             previous["deferred_block_ranges"] = json!(selection.eligible - selection.blocks.len());
             previous["excluded_block_reasons"] = json!(reasons);
