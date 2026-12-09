@@ -574,6 +574,44 @@ mod tests {
     }
 
     #[test]
+    fn archive_scan_reuses_buffer_and_groups_unsorted_member_offsets(){
+        fn append_member(archive:&mut Vec<u8>,name:&str,body:&[u8]){
+            let mut header=[b' ';60];
+            header[..name.len()].copy_from_slice(name.as_bytes());
+            let size=body.len().to_string();
+            header[48..48+size.len()].copy_from_slice(size.as_bytes());
+            header[58..].copy_from_slice(b"\x60\n");
+            archive.extend(header);
+            archive.extend_from_slice(body);
+            if body.len()%2!=0{archive.push(b'\n');}
+        }
+        let root=crate::test_scratch("archive-grouped-offsets");
+        let path=root.join("runtime.lib");
+        let mut linker=vec![0;16];
+        linker[..4].copy_from_slice(&3u32.to_be_bytes());
+        linker.extend_from_slice(b"_a\0_b\0_c\0");
+        let first=68+linker.len()+linker.len()%2;
+        let second=first+80;
+        for (i,offset) in [second,first,second].into_iter().enumerate(){
+            linker[4+i*4..8+i*4].copy_from_slice(&(offset as u32).to_be_bytes());
+        }
+        let mut archive=b"!<arch>\n".to_vec();
+        append_member(&mut archive,"/",&linker);
+        let mut object=[0;20];
+        object[..2].copy_from_slice(&0x8664u16.to_le_bytes());
+        append_member(&mut archive,"first/",&object);
+        object[..2].copy_from_slice(&0x14cu16.to_le_bytes());
+        append_member(&mut archive,"second/",&object);
+        fs::write(&path,&archive).unwrap();
+        let wanted=Names::from(["_a".into(),"_b".into(),"_c".into()]);
+        let mut scratch=vec![0xff;4096];
+        assert_eq!(archive_symbols_buffered(&path,&ArchiveQuery::new(&wanted),&mut scratch).unwrap(),
+            Names::from(["_a".into(),"_c".into()]));
+        fs::write(&path,b"not an archive").unwrap();
+        assert!(archive_symbols_buffered(&path,&ArchiveQuery::new(&wanted),&mut scratch).unwrap().is_empty());
+    }
+
+    #[test]
     fn dispatch_requires_instruction_at_function_entry() {
         let directory = crate::test_scratch("oldframe-dispatch-test");
         fs::create_dir_all(&directory).unwrap();
