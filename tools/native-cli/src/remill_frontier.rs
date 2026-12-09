@@ -295,18 +295,21 @@ fn lift_batch(remill:&Path,output:&Path,tool_digest:&[u8],candidates:&[Candidate
     eprintln!("Remill {label}: {total} candidates, {workers} workers (resumable)");
     if total == 0 { return Ok(Vec::new()); }
 
-    // Preserve candidate order: hash-directory sorting can scatter reads on
-    // disks whose artifacts were originally written in semantic order.
-    // Use bounded I/O concurrency on the all-cached path, leaving the full
-    // worker budget available for genuine lifting and recovery.
-    let inventory: Vec<_> = candidates.iter().enumerate().map(|(i, candidate)| {
+    // Cold HDD reads benefit from keeping directory lookups local. The
+    // semantic ordering is restored before publishing the report.
+    let mut inventory: Vec<_> = candidates.iter().enumerate().map(|(i, candidate)| {
         let key = candidate_key(tool_digest, candidate);
         let expected = known.get(&key);
         (i, key, expected)
     }).collect();
     if inventory.iter().all(|(_, _, expected)| expected.is_some()) {
         let io_workers = crate::ir_generation_cache::artifact_io_workers(workers);
-        let batch_size = total.div_ceil(io_workers * 4).clamp(16, 256);
+        // Group by hash directory, retaining candidate order within each.
+        // Allow an A/B comparison on drives with different physical layouts.
+        if std::env::var("OLDFRAME_ARTIFACT_READ_ORDER").as_deref() != Ok("candidate") {
+            inventory.sort_by(|a,b| a.1[..2].cmp(&b.1[..2]));
+        }
+        let batch_size = total.div_ceil(io_workers * 8).clamp(16, 128);
         let batches: Vec<_> = inventory.chunks(batch_size).collect();
         let checked = crate::ir_generation_cache::parallel_map_with_state(&batches, io_workers, Vec::new, |buffer, batch| {
             let mut rows = Vec::with_capacity(batch.len());
@@ -323,11 +326,13 @@ fn lift_batch(remill:&Path,output:&Path,tool_digest:&[u8],candidates:&[Candidate
                     // Recover only this artifact, not the entire inventory.
                     lift_one(remill,output,tool_digest,candidate,known,failures,retry_failed,buffer)?
                 };
-                rows.push(row);
+                rows.push((*i,row));
             }
             Ok(rows)
         })?;
-        let rows: Vec<_> = checked.into_iter().flatten().collect();
+        let mut ordered: Vec<_> = checked.into_iter().flatten().collect();
+        ordered.sort_unstable_by_key(|(i,_)| *i);
+        let rows: Vec<_> = ordered.into_iter().map(|(_,row)| row).collect();
         let generated = rows.iter().filter(|row| row["status"] == "generated").count();
         let reused = rows.iter().filter(|row| row["status"] == "reused").count();
         let failed = total - generated - reused;
@@ -479,7 +484,10 @@ pub fn reusable(previous:&Value,key:&str,output:&Path,workers:usize) -> bool {
             artifacts.push((path,row));
         }
     }
-    let batches: Vec<_> = artifacts.chunks(32).collect();
+    if std::env::var("OLDFRAME_ARTIFACT_READ_ORDER").as_deref() != Ok("candidate") {
+        artifacts.sort_unstable_by(|a,b| a.0.cmp(b.0));
+    }
+    let batches: Vec<_> = artifacts.chunks(64).collect();
     crate::ir_generation_cache::parallel_map_with_state(&batches,
         crate::ir_generation_cache::artifact_io_workers(workers), Vec::new, |buffer, batch| {
             if batch.iter().all(|(path,row)| artifact_matches_buffered(&output.join(path),row,buffer)) {
