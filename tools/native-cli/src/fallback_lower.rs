@@ -366,6 +366,39 @@ pub(crate) fn translate(insn:&Instruction,pc:u64) -> Option<Vec<String>> {
             lines![format!("let destination = r.{d};"),format!("let source = {};",f(1,128)?),
                 format!("r.{d} = ((destination >> {}) & 0xffffffff) | (((destination >> {}) & 0xffffffff) << 32) | (((source >> {}) & 0xffffffff) << 64) | (((source >> {}) & 0xffffffff) << 96);",lane(0),lane(2),lane(4),lane(6))]
         }
+        "dpps"|"dppd" if args.len() == 3 && xmm(0) && (xmm(1) || mem(1) && size(1) == 16) => {
+            let d = reg(0)?;
+            let width = if op == "dpps" { 32 } else { 64 };
+            let lanes = 128 / width;
+            let control = imm(2)? as u8;
+            let mut rows = lines![
+                format!("let destination = r.{d};"),
+                format!("let source = {};", f(1, 128)?)
+            ];
+            // Disabled input lanes contribute positive zero. Preserve the
+            // specified pairwise reduction, rather than a left-fold or FMA.
+            for lane in 0..lanes {
+                let shift = lane * width;
+                rows.push(if control & (1 << (lane + 4)) != 0 {
+                    format!("let p{lane} = f{width}::from_bits((destination >> {shift}) as u{width}) * f{width}::from_bits((source >> {shift}) as u{width});")
+                } else {
+                    format!("let p{lane} = 0.0f{width};")
+                });
+            }
+            rows.push(if width == 32 {
+                "let sum = ((p0 + p1) + (p2 + p3)).to_bits();".to_owned()
+            } else {
+                "let sum = (p0 + p1).to_bits();".to_owned()
+            });
+            rows.push("let mut result = 0u128;".to_owned());
+            for lane in 0..lanes {
+                if control & (1 << lane) != 0 {
+                    rows.push(format!("result |= u128::from(sum) << {};", lane * width));
+                }
+            }
+            rows.push(format!("r.{d} = result;"));
+            rows
+        }
         "roundps"|"roundpd"|"roundss"|"roundsd" if args.len() == 3 && xmm(0) => {
             let d = reg(0)?;
             let width = if op.ends_with("pd") || op.ends_with("sd") { 64 } else { 32 };
@@ -1556,6 +1589,26 @@ mod tests {
         let ptest = lower(&[0x66, 0x0f, 0x38, 0x17, 0xc1]).unwrap();
         assert!(ptest.iter().any(|line| line.contains("r.carry =")));
         assert!(!ptest.iter().any(|line| line.contains("r.direction")));
+    }
+
+    #[test]
+    fn dot_products_preserve_pairwise_order_and_immediate_masks() {
+        for opcode in [0x40, 0x41] {
+            for modrm in [0xc1, 0xc0, 0x03] {
+                for control in [0, 0xff, 0x51, 0xa2, 0x31] {
+                    let rows = lower(&[0x66, 0x0f, 0x3a, opcode, modrm, control]).unwrap();
+                    let text = rows.join("\n");
+                    assert!(text.contains(if opcode == 0x40 { "(p0 + p1) + (p2 + p3)" } else { "(p0 + p1).to_bits()" }));
+                    if control == 0 {
+                        assert!(!text.contains("result |= "));
+                        assert!(text.contains("let p0 = 0.0"));
+                    }
+                    if modrm == 0x03 { assert!(text.contains("m.read128(")); }
+                }
+            }
+        }
+        assert_eq!(lower(&[0x66, 0x0f, 0x3a, 0x41, 0xc1, 0x33]),
+            lower(&[0x66, 0x0f, 0x3a, 0x41, 0xc1, 0xff]));
     }
 
     #[test]
