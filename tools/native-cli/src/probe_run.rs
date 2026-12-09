@@ -790,6 +790,23 @@ mod tests {
     }
 
     #[test]
+    fn sse_float_predicate_execution_regression() {
+        check_family("sse-float", Some("predicates"), &[
+            "0fc2c100", "0fc2c101", "0fc2c102", "0fc2c103", "0fc2c104", "0fc2c105", "0fc2c106", "0fc2c107",
+            "0fc2c000", "0fc2c001", "0fc2c002", "0fc2c003", "0fc2c004", "0fc2c005", "0fc2c006", "0fc2c007",
+            "0fc2d300", "0fc2d301", "0fc2d302", "0fc2d303", "0fc2d304", "0fc2d305", "0fc2d306", "0fc2d307",
+            "660fc2c100", "660fc2c101", "660fc2c102", "660fc2c103", "660fc2c104", "660fc2c105", "660fc2c106", "660fc2c107",
+            "660fc2c000", "660fc2c001", "660fc2c002", "660fc2c003", "660fc2c004", "660fc2c005", "660fc2c006", "660fc2c007",
+            "660fc2d300", "660fc2d301", "660fc2d302", "660fc2d303", "660fc2d304", "660fc2d305", "660fc2d306", "660fc2d307",
+            "f30fc2c100", "f30fc2c101", "f30fc2c102", "f30fc2c103", "f30fc2c104", "f30fc2c105", "f30fc2c106", "f30fc2c107",
+            "f30fc2c000", "f30fc2c001", "f30fc2c002", "f30fc2c003", "f30fc2c004", "f30fc2c005", "f30fc2c006", "f30fc2c007",
+            "f30fc2d300", "f30fc2d301", "f30fc2d302", "f30fc2d303", "f30fc2d304", "f30fc2d305", "f30fc2d306", "f30fc2d307",
+            "f20fc2c100", "f20fc2c101", "f20fc2c102", "f20fc2c103", "f20fc2c104", "f20fc2c105", "f20fc2c106", "f20fc2c107",
+            "f20fc2c000", "f20fc2c001", "f20fc2c002", "f20fc2c003", "f20fc2c004", "f20fc2c005", "f20fc2c006", "f20fc2c007",
+            "f20fc2d300", "f20fc2d301", "f20fc2d302", "f20fc2d303", "f20fc2d304", "f20fc2d305", "f20fc2d306", "f20fc2d307"], 64, None);
+    }
+
+    #[test]
     fn sse_float_execution_regression(){
         check("sse-float",&["f30f58c1","f30f5cc1","f30f59c1","f30f5ec1","f30f51c1","0f58c1","0f5cc1","0f59c1","0f5ec1","0f2fc1",
             "f20f58c1", "f20f58c0", "f20f58d3", "f20f59c1", "f20f59c0", "f20f59d3", "f20f5cc1", "f20f5cc0", "f20f5cd3", "f20f5ec1",
