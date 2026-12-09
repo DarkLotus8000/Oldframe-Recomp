@@ -272,9 +272,10 @@ pub(crate) fn rust_source(cases:&[Value],memory:bool)->String {
     if simd {fields.extend(XMM_REGISTERS.iter().map(|reg|format!("{reg}: u128")));}
     if x87{fields.extend(["x87_st0: f64".to_owned(),"x87_st1: f64".to_owned()]);}
     fields.extend(FLAGS.iter().map(|(flag,_)|format!("{flag}: bool")));
-    let mut lines=vec!["// Generated from local native IR; do not edit.".to_owned(),"use std::io::{self, BufRead, BufReader, Read, Write};".to_owned(),"use std::convert::TryInto;".to_owned(),
-        format!("struct Registers {{ {} }}",fields.join(", "))];
-    macro_rules! add {($($s:expr),* $(,)?)=>{lines.extend([$($s.to_string()),*]);}}
+    let mut source = String::new();
+    macro_rules! add {($($s:expr),* $(,)?)=>{ $(source.push_str(($s).as_ref()); source.push('\n');)* }}
+    add!("// Generated from local native IR; do not edit.", "use std::io::{self, BufRead, BufReader, Read, Write};",
+        "use std::convert::TryInto;", format!("struct Registers {{ {} }}", fields.join(", ")));
     if memory {
         add!(format!("struct Memory {{ bytes: [u8; {MEMORY_SIZE}] }}"),"#[allow(dead_code)]","impl Memory {","fn new(seed: u32) -> Self {",
             "Self { bytes: std::array::from_fn(|i| if seed < 2 { (seed * 255) as u8 } else { (i as u32 * 37 + seed * 53) as u8 }) }","}",
@@ -294,21 +295,28 @@ pub(crate) fn rust_source(cases:&[Value],memory:bool)->String {
     add!("#[allow(unused_variables, unused_mut, unused_assignments, unused_parens)]",format!("fn execute({params}) {{"),"match id {");
     // Keep distinct test IDs and inputs, but compile identical emitted
     // statements only once. Immediate high bits often produce the same IR.
-    let mut groups = Vec::<(Vec<usize>, Vec<&str>)>::new();
+    let mut groups = Vec::<Vec<usize>>::new();
     let mut lookup = std::collections::HashMap::<Vec<&str>, usize>::new();
     for (i, case) in cases.iter().enumerate() {
         let body: Vec<_> = case["lines"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
         if let Some(&group) = lookup.get(&body) {
-            groups[group].0.push(i);
+            groups[group].push(i);
         } else {
-            lookup.insert(body.clone(), groups.len());
-            groups.push((vec![i], body));
+            lookup.insert(body, groups.len());
+            groups.push(vec![i]);
         }
     }
-    for (ids, body) in groups {
-        let pattern = ids.iter().map(usize::to_string).collect::<Vec<_>>().join(" | ");
-        add!(format!("{pattern} => {{"));
-        lines.extend(body.into_iter().map(str::to_owned));
+    drop(lookup);
+    for ids in groups {
+        use std::fmt::Write as _;
+        for (i, id) in ids.iter().enumerate() {
+            if i != 0 { source.push_str(" | "); }
+            write!(source, "{id}").unwrap();
+        }
+        source.push_str(" => {\n");
+        for line in cases[ids[0]]["lines"].as_array().unwrap() {
+            add!(line.as_str().unwrap());
+        }
         add!("},");
     }
     let base_words=10+usize::from(memory);
@@ -335,7 +343,7 @@ pub(crate) fn rust_source(cases:&[Value],memory:bool)->String {
     if simd {for reg in XMM_REGISTERS {add!(format!("out.write_all(&r.{reg}.to_le_bytes()).unwrap();"));}}
     if memory {add!("out.write_all(&m.bytes).unwrap();");}
     add!("}","out.flush().unwrap();","}");
-    lines.join("\n")+"\n"
+    source
 }
 
 #[cfg(test)]
