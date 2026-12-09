@@ -105,7 +105,21 @@ fn candidate_metadata(insn:&Instruction,body:&[u8],group:&str)->Option<Value> {
             "movsd"=>body==[0xa5],
             "rep movsb"=>body==[0xf3,0xa4],
             "rep movsw"=>matches!(body,[0xf3,0x66,0xa5]|[0x66,0xf3,0xa5]),
-            _=>false,
+            _=>{
+                let (prefix,name)=if let Some(name)=op.strip_prefix("repne "){(Some(0xf2),name)}
+                    else if let Some(name)=op.strip_prefix("repe ").or_else(||op.strip_prefix("rep ")){(Some(0xf3),name)}
+                    else{(None,op)};
+                let encoding=match name{
+                    "cmpsb"=>Some((0xa6,false)),"cmpsw"=>Some((0xa7,true)),"cmpsd"=>Some((0xa7,false)),
+                    "scasb"=>Some((0xae,false)),"scasw"=>Some((0xaf,true)),"scasd"=>Some((0xaf,false)),_=>None,
+                };
+                encoding.is_some_and(|(opcode,word)|match(prefix,word){
+                    (None,false)=>body==[opcode],
+                    (None,true)=>body==[0x66,opcode],
+                    (Some(p),false)=>body==[p,opcode],
+                    (Some(p),true)=>body==[p,0x66,opcode]||body==[0x66,p,opcode],
+                })
+            },
         };
         if !canonical||insn.address_size!=4{return None;}
         return Some(json!({"memory":{},"form":op,"bounded_string":true}));
