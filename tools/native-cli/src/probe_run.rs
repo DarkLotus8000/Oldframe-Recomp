@@ -48,12 +48,15 @@ fn native_results(cases:&[Value],batches:&[Vec<Input>],output:&Path,memory:bool)
         let writer=scope.spawn(move ||->std::io::Result<()> {
             for (i,batch) in batches.iter().enumerate() {
                 for (j,input) in batch.iter().enumerate() {
-                    write!(stdin,"{i}")?;
-                    for value in input.registers {write!(stdin," {value}")?;}
-                    write!(stdin," {}",input.flags)?;
-                    if memory {write!(stdin," {j}")?;}
-                    if simd {for value in probe_vectors::xmm_for(&cases[i],j){write!(stdin," {value}")?;}}
-                    writeln!(stdin)?;
+                    let id=u32::try_from(i).map_err(std::io::Error::other)?;
+                    stdin.write_all(&id.to_le_bytes())?;
+                    for value in input.registers {stdin.write_all(&value.to_le_bytes())?;}
+                    stdin.write_all(&input.flags.to_le_bytes())?;
+                    if memory {
+                        let seed=u32::try_from(j).map_err(std::io::Error::other)?;
+                        stdin.write_all(&seed.to_le_bytes())?;
+                    }
+                    if simd {for value in probe_vectors::xmm_for(&cases[i],j){stdin.write_all(&value.to_le_bytes())?;}}
                 }
             }
             stdin.flush()
