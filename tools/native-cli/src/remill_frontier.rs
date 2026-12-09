@@ -504,19 +504,25 @@ pub fn reusable(previous:&Value,key:&str,output:&Path,workers:usize) -> bool {
     })
 }
 
-pub fn report(image:&[u8],index:&Index,cache:&Value,coverage:&Value,remill:&Path,output:&Path,tool:&[u8],
-    selection_key:&str,limit:usize,workers:usize,previous:&Value,retry_failed:bool) -> Result<Value> {
+pub fn report(image:&[u8],index:Index,cache:Value,coverage:Value,remill:&Path,output:&Path,tool:&[u8],
+    selection_key:&str,limit:usize,workers:usize,previous:Value,retry_failed:bool) -> Result<Value> {
     if coverage["executable_sha256"]!=index.executable_sha256 {return Err("coverage report belongs to a different executable".into());}
     if cache["executable_sha256"]!=index.executable_sha256 {return Err("semantic cache belongs to a different executable".into());}
     let started = std::time::Instant::now();
-    let selection = select(image,index,cache,coverage,limit,workers)?;
+    let selection = select(image,&index,&cache,&coverage,limit,workers)?;
+    let executable_sha256 = index.executable_sha256;
+    // Selection borrows only executable bytes. Release the large JSON census
+    // and analysis index before the potentially long artifact I/O phase.
+    drop(cache);
+    drop(coverage);
+    drop(index.functions);
     eprintln!("Remill selection: {:.3}s; {} workers", started.elapsed().as_secs_f64(), workers);
     let mut reasons = BTreeMap::<&str,usize>::new();
     for row in &selection.exclusions {
         let names:BTreeSet<_> = row["owners"].as_array().unwrap().iter().filter_map(|row| row["reason"].as_str()).collect();
         for name in names {*reasons.entry(name).or_default()+=1;}
     }
-    let valid_inventory=previous["inventory_sha256"]==inventory_digest(previous);
+    let valid_inventory=previous["inventory_sha256"]==inventory_digest(&previous);
     let known:BTreeMap<String,String>=if valid_inventory{
         ["blocks","outside_instructions"].iter()
             .flat_map(|field|previous[*field].as_array().into_iter().flatten())
@@ -529,13 +535,14 @@ pub fn report(image:&[u8],index:&Index,cache:&Value,coverage:&Value,remill:&Path
             .filter(|row|row["status"]=="failed"&&row["failure_cacheable"]==true)
             .filter_map(|row|Some((row["failure_key"].as_str()?.to_owned(),row["error"].as_str()?.to_owned()))).collect()
     }else{BTreeMap::new()};
+    drop(previous);
     let lift_started = std::time::Instant::now();
     let blocks = lift_batch(remill,output,tool,&selection.blocks,workers,&known,&failures,retry_failed,"blocks")?;
     let outside = lift_batch(remill,output,tool,&selection.outside,workers,&known,&failures,retry_failed,"outside instructions")?;
     eprintln!("Remill timing: artifact reuse/lifting {:.3}s", lift_started.elapsed().as_secs_f64());
     let count = |rows:&[Value],status:&str| rows.iter().filter(|r| r["status"]==status).count();
     let cached_failures=blocks.iter().chain(&outside).filter(|row|row["failure_reused"]==true).count();
-    Ok(json!({"executable_sha256":index.executable_sha256,"remill_sha256":hex(tool),"selection_key":selection_key,
+    Ok(json!({"executable_sha256":executable_sha256,"remill_sha256":hex(tool),"selection_key":selection_key,
         "selected_blocks":blocks.len(),"eligible_block_ranges":selection.eligible,"reused_failures":cached_failures,
         "deferred_block_ranges":selection.eligible-blocks.len(),"excluded_block_ranges":selection.exclusions.len(),
         "excluded_block_reasons":reasons,"generated_blocks":count(&blocks,"generated"),"reused_blocks":count(&blocks,"reused"),
