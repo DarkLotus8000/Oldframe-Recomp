@@ -1359,6 +1359,17 @@ pub(crate) fn basic(insn:&Instruction) -> Option<Vec<String>> {
                 "r.parity = (result as u8).count_ones() & 1 == 0;",format!("r.sign = (result & {sign:#x}) != 0;"),
                 format!("r.overflow = ({lhs} & {mask:#x}) == {overflow:#x};"),s(0,"result")?]
         }
+        "cmpxchg8b" if args.len()==1 && arg(0)?.memory() && bits()==64 && !insn.prefix.contains(&0xf0)=>{
+            // Non-LOCK form: snapshot the effective address before EAX/EDX
+            // can change. Only ZF is defined by this instruction.
+            lines![format!("let address = {};",m(0)?),
+                "let old = m.read64(address);",
+                "let expected = (u64::from(r.edx) << 32) | u64::from(r.eax);",
+                "r.zero = old == expected;", "if r.zero {",
+                "    m.write64(address, (u64::from(r.ecx) << 32) | u64::from(r.ebx));",
+                "} else {", "    m.write64(address, old);",
+                "    r.eax = old as u32;", "    r.edx = (old >> 32) as u32;", "}"]
+        }
         "xadd"|"cmpxchg" if two && reg(0).is_some() && reg(1).is_some() &&
             matches!(bits(),8|16|32) && arg(0)?.size==arg(1)?.size=>{
             let bits=bits();
@@ -1562,6 +1573,15 @@ mod tests {
     fn lower(bytes:&[u8]) -> Option<Vec<String>> {
         let mut decoder=Decoder::with_details().unwrap();
         translate(&decoder.decode_detail(bytes,0x401000).unwrap()?,0x401000)
+    }
+
+    #[test]
+    fn cmpxchg8b_snapshots_address_and_does_not_admit_lock(){
+        let rows=lower(&[0x0f,0xc7,0x0c,0x90]).unwrap();
+        assert_eq!(rows[0],"let address = r.eax.wrapping_add(r.edx.wrapping_mul(4));");
+        assert!(rows.iter().any(|row|row.contains("m.write64(address, old)")));
+        assert!(rows.iter().any(|row|row.contains("r.edx = (old >> 32) as u32")));
+        assert!(lower(&[0xf0,0x0f,0xc7,0x0b]).is_none());
     }
 
     #[test]
