@@ -204,6 +204,8 @@ pub fn run_with_evidence(options:Options<'_>,reuse:bool,identity:&EvidenceIdenti
                                 addresses.iter().all(|address|address.as_u64().is_some())&&failed.iter().all(|row|row["address"].as_u64().is_some_and(|address|known.contains(&address))){
                                 // A fully matching successful inventory needs no report rewrite.
                                 if failed.is_empty()&&report["summary"]["failed_cases"]==0&&
+                                    report["summary"]["passed_cases"]==options.cases.len()*options.count&&
+                                    addresses.iter().eq(options.cases.iter().map(|case|&case["address"]))&&
                                     old.iter().map(Value::as_str).eq(keys.iter().map(|key|Some(key.as_str()))){
                                     return Ok((report,true));
                                 }
