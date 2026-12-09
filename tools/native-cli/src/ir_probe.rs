@@ -100,8 +100,10 @@ fn candidate_metadata(insn:&Instruction,body:&[u8],group:&str)->Option<Value> {
     if !match group {
         "integer"=>integer(op),"shifts"=>shift(op),"memory"=>integer(op)||shift(op)||stack(op)||op=="lea",
         "stack"=>stack(op),"sse"=>vector(op),
-        "sse-float"=>matches!(op,"addss"|"subss"|"mulss"|"divss"|"addps"|"subps"|"mulps"|"divps"|"sqrtss"|"sqrtps"|"minss"|"maxss"|"minps"|"maxps"|"minsd"|"maxsd"|"minpd"|"maxpd"|"comiss"|"ucomiss"|"addsd"|"subsd"|"mulsd"|"divsd"|"addpd"|"subpd"|"mulpd"|"divpd"|"sqrtsd"|"sqrtpd"|"comisd"|"ucomisd")&&
-            insn.operands.iter().all(|arg|matches!(&arg.kind,OperandKind::Register(name) if XMM_REGISTERS.contains(&name.as_str()))),_=>false,
+        "sse-float"=>matches!(op,"addss"|"subss"|"mulss"|"divss"|"addps"|"subps"|"mulps"|"divps"|"sqrtss"|"sqrtps"|"minss"|"maxss"|"minps"|"maxps"|"minsd"|"maxsd"|"minpd"|"maxpd"|"comiss"|"ucomiss"|"addsd"|"subsd"|"mulsd"|"divsd"|"addpd"|"subpd"|"mulpd"|"divpd"|"sqrtsd"|"sqrtpd"|"comisd"|"ucomisd"|
+            "cvtsi2ss"|"cvtsi2sd"|"cvtss2sd"|"cvtsd2ss"|"cvtps2pd"|"cvtpd2ps"|"cvtdq2ps"|"cvtdq2pd"|"addsubps"|"addsubpd")&&
+            insn.operands.iter().all(|arg|matches!(&arg.kind,OperandKind::Register(name) if XMM_REGISTERS.contains(&name.as_str()) ||
+                matches!(op, "cvtsi2ss"|"cvtsi2sd") && gpr(name))),_=>false,
     } {return None;}
     use std::fmt::Write;
     let mut has_xmm=false;
@@ -137,11 +139,17 @@ fn candidate_metadata(insn:&Instruction,body:&[u8],group:&str)->Option<Value> {
         row["memory"]=spec;
         if simd {row["sse"]=json!(true);}
         if group == "sse-float" {
-            row["finite_float_vectors"] = json!(true);
+            if matches!(op, "cvtdq2ps"|"cvtdq2pd") {
+                row["packed_integer_edges"] = json!(true);
+            } else {
+                row["finite_float_vectors"] = json!(true);
+            }
             if op.starts_with("min") || op.starts_with("max") {
                 row["float_minmax_edges"] = json!(true);
             }
-            if op.ends_with("sd") || op.ends_with("pd") {
+            if matches!(op, "cvtsd2ss"|"cvtpd2ps") ||
+                (op.ends_with("sd") || op.ends_with("pd")) &&
+                !matches!(op, "cvtss2sd"|"cvtps2pd"|"cvtdq2pd") {
                 row["finite_double_vectors"] = json!(true);
             }
         }
