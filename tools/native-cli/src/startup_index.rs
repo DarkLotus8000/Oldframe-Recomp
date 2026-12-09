@@ -80,6 +80,27 @@ pub fn cached_metadata(image:&[u8],index:&Index,index_digest:&str,path:Option<&s
     }else{Ok((metadata(image,index)?,false))}
 }
 
+/// Inspect an unowned address without asserting that it begins a function.
+pub fn exact_address_evidence(image: &[u8], root: u64) -> Result<Value> {
+    let mapped = FileMappings::new(image)?;
+    let mut decoder = Decoder::with_details()?;
+    let mut instructions = Vec::new();
+    let mut pc = root;
+    for _ in 0..16 {
+        let bytes = mapped.address_bytes(pc);
+        if bytes.is_empty() { break; }
+        let Some(insn) = decoder.decode_detail(bytes, pc)? else { break; };
+        let body = bytes[..insn.size].iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+        instructions.push(json!({"address":format!("{pc:#010x}"),"bytes":body,
+            "mnemonic":insn.mnemonic,"operands":insn.operands_text}));
+        pc += insn.size as u64;
+        if matches!(insn.mnemonic.as_str(), "ret"|"retf"|"jmp"|"int3") { break; }
+    }
+    Ok(json!({"start":format!("{root:#010x}"),"end":format!("{pc:#010x}"),
+        "status":"unowned_address_disassembly_not_execution_verified",
+        "instructions":instructions}))
+}
+
 /// Report the actual indexed instructions of one function, without admitting any new code.
 pub fn function_evidence(image:&[u8],index:&Index,root:u64)->Result<Value>{
     Ok(function_batch(image,index,&[root],false)?.pop().unwrap())
