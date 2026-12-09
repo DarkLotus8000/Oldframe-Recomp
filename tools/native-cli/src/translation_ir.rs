@@ -126,23 +126,26 @@ fn render_function(out: &mut String, task:Task<'_>,mapped:&FileMappings<'_>,impo
     Ok(counts)
 }
 
-fn emit_shard(batch:&[Task<'_>],mapped:&FileMappings<'_>,imports:&[u32],path:&Path,key:&str,decoder:&mut Decoder) -> WorkerResult<(Value,bool)> {
+fn emit_shard(batch:&[Task<'_>],mapped:&FileMappings<'_>,imports:&[u32],path:&Path,key:&str,decoder:&mut Decoder,
+    text: &mut String, offsets: &mut Vec<(u64,usize,usize)>) -> WorkerResult<(Value,bool)> {
     let mut counts=[0usize;5];
     // Render directly into the shard, avoiding a separate allocation and
     // copy for every function (including very large individual functions).
-    let mut text = String::from("[");
-    let mut offsets = Vec::with_capacity(batch.len());
+    text.clear();
+    text.push('[');
+    offsets.clear();
+    offsets.reserve(batch.len());
     for (i, &task) in batch.iter().enumerate() {
         if i > 0 { text.push(','); }
         let start = text.len();
-        let n = render_function(&mut text, task, mapped, imports, decoder)?;
+        let n = render_function(text, task, mapped, imports, decoder)?;
         offsets.push((number(task.0, "start"), start, text.len() - start));
         for (total,n) in counts.iter_mut().zip(n) {*total+=n;}
     }
     text.push_str("]\n");
     let bytes = text.as_bytes();
     let changed=write_bytes(path,bytes).map_err(|e|e.to_string())?;
-    let index=crate::ir_shards::offset_index(&offsets);
+    let index=crate::ir_shards::offset_index(offsets);
     write_bytes(&path.with_extension("idx"),&index).map_err(|e|e.to_string())?;
     Ok((json!({"key":key,"sha256":digest(bytes),"offset_index_sha256":digest(&index),"functions":batch.len(),"blocks":counts[0],
         "instructions":counts[1],"unresolved":counts[2],"traps":counts[3],"native_functions":counts[4]}),changed))
@@ -317,13 +320,13 @@ pub fn generate(input:Inputs<'_>) -> Result<Value> {
     let mut tasks=Tasks::new();
     // Validate independent function receipts in parallel, retaining plan order.
     let batches:Vec<_>=plan.work.chunks(128).collect();
-    let validated=crate::ir_generation_cache::parallel_map(&batches,workers,|roots|{
+    let validated=crate::ir_generation_cache::parallel_map_with_state(&batches,workers,Vec::new,|buffer,roots|{
         let mut batch=Vec::with_capacity(roots.len());
         for &root in *roots{
             let function=functions[&root];
             let cached=&cache["functions"][root.to_string().as_str()];
             let statuses=cached["result"]["block_statuses"].as_array().ok_or("missing cached block statuses")?;
-            if !bulk_translation::current_entry(cached,function,&content(function)){
+            if !bulk_translation::current_function_entry(cached,function,buffer){
                 return Err(format!("regenerate semantic cache for {root:#x}"));
             }
             batch.push((root,(function,statuses.as_slice())));
@@ -378,10 +381,15 @@ pub fn generate(input:Inputs<'_>) -> Result<Value> {
             handles.push(scope.spawn(move || -> WorkerResult<Vec<(String,Value,bool)>> {
                 let mut decoder=Decoder::with_details()?;
                 let mut results=Vec::new();
+                let mut text = String::new();
+                let mut offsets = Vec::new();
                 loop {
                     let i=cursor.fetch_add(1,Ordering::Relaxed);
                     let Some((name,key,batch))=jobs.get(i) else {break;};
-                    let (row,changed)=emit_shard(batch,mapped,imports,&output.join(name),key,&mut decoder)?;
+                    let (row,changed)=emit_shard(batch,mapped,imports,&output.join(name),key,&mut decoder,&mut text,&mut offsets)?;
+                    // Keep typical scratch allocations, but release exceptional
+                    // large shards before processing the smaller tail.
+                    if text.capacity() > 8 * 1024 * 1024 { text = String::new(); }
                     results.push((name.clone(),row,changed));
                 }
                 Ok(results)
