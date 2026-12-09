@@ -10,6 +10,12 @@ type Counts = BTreeMap<String,u64>;
 
 fn digest(data:&[u8]) -> String {format!("{:x}",Sha256::digest(data))}
 fn content(value:&Value) -> String {digest(value.to_string().as_bytes())}
+
+fn content_buffered(value: &Value, buffer: &mut Vec<u8>) -> String {
+    buffer.clear();
+    serde_json::to_writer(&mut *buffer, value).expect("JSON value serialization");
+    digest(buffer)
+}
 fn number(row:&Value,key:&str) -> u64 {row[key].as_u64().unwrap_or_default()}
 fn inc(counts:&mut Counts,key:&str,count:u64) {*counts.entry(key.to_owned()).or_default()+=count;}
 fn merge(counts:&mut Counts,value:&Value) {
@@ -225,9 +231,14 @@ pub fn translator_digest() -> String {
 }
 
 pub(crate) fn current_entry(row:&Value,function:&Value,hash:&str)->bool{
-    row["content_sha256"]==hash && row["result_sha256"]==content(&row["result"]) &&
+    current_entry_buffered(row, function, hash, &mut Vec::new())
+}
+
+fn current_entry_buffered(row: &Value, function: &Value, hash: &str, buffer: &mut Vec<u8>) -> bool {
+    row["content_sha256"] == hash &&
         row["result"]["block_statuses"].as_array().zip(function["basic_blocks"].as_array())
-            .is_some_and(|(statuses,blocks)|statuses.len()==blocks.len())
+            .is_some_and(|(statuses, blocks)| statuses.len() == blocks.len()) &&
+        row["result_sha256"] == content_buffered(&row["result"], buffer)
 }
 
 pub fn cache_current(index:&Value,cache:&Value)->bool{
@@ -237,11 +248,16 @@ pub fn cache_current(index:&Value,cache:&Value)->bool{
     let Some(rows)=cache["functions"].as_object()else{return false;};
     if rows.len()!=functions.len(){return false;}
     if functions.is_empty(){return true;}
-    let workers=std::thread::available_parallelism().map_or(1,usize::from).min(12);
+    let workers=crate::available_workers().clamp(1, functions.len());
     thread::scope(|scope|{
-        let handles:Vec<_>=functions.chunks(functions.len().div_ceil(workers)).map(|batch|scope.spawn(move||
-            batch.iter().all(|function|function["start"].as_u64().and_then(|root|rows.get(&root.to_string()))
-                .is_some_and(|row|current_entry(row,function,&content(function)))))).collect();
+        let handles: Vec<_> = functions.chunks(functions.len().div_ceil(workers)).map(|batch| scope.spawn(move || {
+            let mut buffer = Vec::new();
+            batch.iter().all(|function| function["start"].as_u64().and_then(|root| rows.get(&root.to_string()))
+                .is_some_and(|row| {
+                    let hash = content_buffered(function, &mut buffer);
+                    current_entry_buffered(row, function, &hash, &mut buffer)
+                }))
+        })).collect();
         let mut valid=true;
         for handle in handles{valid &= handle.join().unwrap_or(false);}
         valid
@@ -265,10 +281,11 @@ pub fn census(image:&[u8],index:&Value,previous:&Value,workers:usize) -> Result<
     let mut entries=Map::new();
     let mut tasks=Vec::new();
     let mut hits=0;
+    let mut buffer = Vec::new();
     for (i,function) in functions.iter().enumerate() {
         let root=function["start"].as_u64().ok_or("missing function start")?.to_string();
-        let hash=content(function);
-        if let Some(row)=previous.and_then(|rows|rows.get(&root)).filter(|row|current_entry(row,function,&hash)) {
+        let hash=content_buffered(function, &mut buffer);
+        if let Some(row)=previous.and_then(|rows|rows.get(&root)).filter(|row|current_entry_buffered(row,function,&hash,&mut buffer)) {
             entries.insert(root,row.clone());
             hits+=1;
         } else {tasks.push((i,root,hash));}
@@ -281,11 +298,13 @@ pub fn census(image:&[u8],index:&Value,previous:&Value,workers:usize) -> Result<
             handles.push(scope.spawn(move || -> Result<Vec<(String,Value)>> {
                 let mut decoder=Decoder::with_details()?;
                 let mut rows=Vec::new();
+                let mut buffer = Vec::new();
                 loop {
                     let i=cursor.fetch_add(1,Ordering::Relaxed);
                     let Some((i,root,hash))=tasks.get(i) else {break;};
                     let result=classify(&functions[*i],mapped,slots,&mut decoder)?;
-                    rows.push((root.clone(),json!({"content_sha256":hash,"result_sha256":content(&result),"result":result})));
+                    let result_hash = content_buffered(&result, &mut buffer);
+                    rows.push((root.clone(),json!({"content_sha256":hash,"result_sha256":result_hash,"result":result})));
                 }
                 Ok(rows)
             }));
@@ -338,6 +357,15 @@ pub fn comparable(mut report:Value) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn buffered_content_hash_preserves_exact_cache_identity() {
+        let mut buffer = Vec::new();
+        for value in [json!({"nested":[1,true,null,{"text":"a\nb\\c"}]}),
+            json!(["short"]), json!({"float":1.25,"negative":-7}), Value::Null] {
+            assert_eq!(content_buffered(&value, &mut buffer), content(&value));
+        }
+    }
 
     #[test]
     fn classifies_import_thunks_and_preserves_unsupported_forms() {
