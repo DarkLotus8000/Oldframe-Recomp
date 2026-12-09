@@ -282,19 +282,21 @@ pub(crate) fn translate(insn:&Instruction,pc:u64) -> Option<Vec<String>> {
                 format!("r.{d} = result;")]
         }
         "paddsb"|"paddsw"|"paddusb"|"paddusw"|"psubsb"|"psubsw"|"psubusb"|"psubusw"|
-        "pminub"|"pmaxub"|"pminsw"|"pmaxsw"|"pavgb"|"pavgw"|"pmullw"|"pmulhw"|"pmulhuw"
+        "pminub"|"pmaxub"|"pminsw"|"pmaxsw"|"pminsb"|"pmaxsb"|"pminsd"|"pmaxsd"|
+        "pminuw"|"pmaxuw"|"pminud"|"pmaxud"|"pavgb"|"pavgw"|"pmullw"|"pmulld"|"pmulhw"|"pmulhuw"
             if two && xmm(0) && (xmm(1)||mem(1)&&size(1)==16)=>{
             let d=reg(0)?;
-            let width=if op.ends_with('b'){8}else{16};
-            let signed=matches!(op,"paddsb"|"paddsw"|"psubsb"|"psubsw"|"pminsw"|"pmaxsw"|"pmulhw");
+            let width = match op.as_bytes().last()? { b'b' => 8, b'd' => 32, _ => 16 };
+            let signed = matches!(op, "paddsb"|"paddsw"|"psubsb"|"psubsw"|"pminsw"|"pmaxsw"|
+                "pminsb"|"pmaxsb"|"pminsd"|"pmaxsd"|"pmulhw");
             let ty=if signed{"i"}else{"u"};
             let operation=match op{
                 "paddsb"|"paddsw"|"paddusb"|"paddusw"=>"lhs.saturating_add(rhs)",
                 "psubsb"|"psubsw"|"psubusb"|"psubusw"=>"lhs.saturating_sub(rhs)",
-                "pminub"|"pminsw"=>"lhs.min(rhs)",
-                "pmaxub"|"pmaxsw"=>"lhs.max(rhs)",
+                "pminub"|"pminsw"|"pminsb"|"pminsd"|"pminuw"|"pminud" => "lhs.min(rhs)",
+                "pmaxub"|"pmaxsw"|"pmaxsb"|"pmaxsd"|"pmaxuw"|"pmaxud" => "lhs.max(rhs)",
                 "pavgb"|"pavgw"=>"((u32::from(lhs) + u32::from(rhs) + 1) >> 1)",
-                "pmullw"=>"lhs.wrapping_mul(rhs)",
+                "pmullw"|"pmulld" => "lhs.wrapping_mul(rhs)",
                 "pmulhw"=>"((i32::from(lhs) * i32::from(rhs)) >> 16)",
                 "pmulhuw"=>"((u32::from(lhs) * u32::from(rhs)) >> 16)",
                 _=>return None,
@@ -323,6 +325,16 @@ pub(crate) fn translate(insn:&Instruction,pc:u64) -> Option<Vec<String>> {
         "pextrw" if args.len()==3 && reg(0).is_some()&&size(0)==4&&xmm(1)&&imm(2).is_some()=>{
             let shift=(imm(2)? as u8&7)*16;
             lines![s(0,&format!("((r.{} >> {shift}) & 0xffff) as u32",reg(1)?))?]
+        }
+        "pmuldq" if two && xmm(0) && (xmm(1) || mem(1) && size(1) == 16) => {
+            let d = reg(0)?;
+            lines![
+                format!("let destination = r.{d};"),
+                format!("let source = {};", f(1,128)?),
+                "let low = i64::from(destination as i32) * i64::from(source as i32);",
+                "let high = i64::from((destination >> 64) as i32) * i64::from((source >> 64) as i32);",
+                format!("r.{d} = u128::from(low as u64) | (u128::from(high as u64) << 64);")
+            ]
         }
         "pmuludq" if two && xmm(0) && (xmm(1)||mem(1)&&size(1)==16)=>{
             let d=reg(0)?;
@@ -391,60 +403,103 @@ pub(crate) fn translate(insn:&Instruction,pc:u64) -> Option<Vec<String>> {
             else{lines![format!("r.{d} = r.{d} {direction} {};",u32::from(bytes)*8)]}
         }
         "psignb"|"psignw"|"psignd" if two && xmm(0) && (xmm(1)||mem(1)&&size(1)==16)=>{
-            let d=reg(0)?;
-            let width=match op.as_bytes().last()?{b'b'=>8,b'w'=>16,_=>32};
-            lines![format!("let destination = r.{d};"),format!("let source = {};",f(1,128)?),"let mut result = 0u128;",
-                format!("for lane in 0..{} {{",128/width),format!("    let shift = lane * {width};"),
+            let d = reg(0)?;
+            let width = match op.as_bytes().last()? { b'b' => 8, b'w' => 16, _ => 32 };
+            lines![
+                format!("let destination = r.{d};"),
+                format!("let source = {};",f(1,128)?),
+                "let mut result = 0u128;",
+                format!("for lane in 0..{} {{",128/width),
+                format!("    let shift = lane * {width};"),
                 format!("    let value = (destination >> shift) as i{width};"),
                 format!("    let sign = (source >> shift) as i{width};"),
                 "    let value = if sign < 0 { value.wrapping_neg() } else if sign == 0 { 0 } else { value };",
-                format!("    result |= u128::from(value as u{width}) << shift;"),"}",format!("r.{d} = result;")]
+                format!("    result |= u128::from(value as u{width}) << shift;"),
+                "}",
+                format!("r.{d} = result;")
+            ]
         }
         "phaddw"|"phaddd"|"phaddsw"|"phsubw"|"phsubd"|"phsubsw"
             if two && xmm(0) && (xmm(1)||mem(1)&&size(1)==16)=>{
-            let d=reg(0)?;
+            let d = reg(0)?;
             let width=if op.ends_with('d'){32}else{16};
             let method=match op{"phaddsw"=>"saturating_add","phsubsw"=>"saturating_sub",
                 _ if op.starts_with("phadd")=>"wrapping_add",_=>"wrapping_sub"};
-            lines![format!("let destination = r.{d};"),format!("let source = {};",f(1,128)?),"let mut result = 0u128;",
+            lines![
+                format!("let destination = r.{d};"),
+                format!("let source = {};",f(1,128)?),
+                "let mut result = 0u128;",
                 "for (half, input) in [destination, source].iter().copied().enumerate() {",
                 format!("    for lane in 0..{} {{",64/width),
                 format!("        let shift = lane * {};",width*2),
                 format!("        let lhs = (input >> shift) as i{width};"),
                 format!("        let rhs = (input >> (shift + {width})) as i{width};"),
                 format!("        result |= u128::from(lhs.{method}(rhs) as u{width}) << (half * 64 + lane * {width});"),
-                "    }","}",format!("r.{d} = result;")]
+                "    }",
+                "}",
+                format!("r.{d} = result;")
+            ]
         }
         "pmaddubsw" if two && xmm(0) && (xmm(1)||mem(1)&&size(1)==16)=>{
-            let d=reg(0)?;
-            lines![format!("let destination = r.{d};"),format!("let source = {};",f(1,128)?),"let mut result = 0u128;",
-                "for lane in 0..8 {","    let shift = lane * 16;",
+            let d = reg(0)?;
+            lines![
+                format!("let destination = r.{d};"),
+                format!("let source = {};",f(1,128)?),
+                "let mut result = 0u128;",
+                "for lane in 0..8 {",
+                "    let shift = lane * 16;",
                 "    let lhs = i32::from((destination >> shift) as u8) * i32::from((source >> shift) as i8);",
                 "    let rhs = i32::from((destination >> (shift + 8)) as u8) * i32::from((source >> (shift + 8)) as i8);",
-                "    result |= u128::from((lhs + rhs).clamp(-32768, 32767) as u16) << shift;","}",format!("r.{d} = result;")]
+                "    result |= u128::from((lhs + rhs).clamp(-32768, 32767) as u16) << shift;",
+                "}",
+                format!("r.{d} = result;")
+            ]
         }
         "pmulhrsw" if two && xmm(0) && (xmm(1)||mem(1)&&size(1)==16)=>{
-            let d=reg(0)?;
-            lines![format!("let destination = r.{d};"),format!("let source = {};",f(1,128)?),"let mut result = 0u128;",
-                "for lane in 0..8 {","    let shift = lane * 16;",
+            let d = reg(0)?;
+            lines![
+                format!("let destination = r.{d};"),
+                format!("let source = {};",f(1,128)?),
+                "let mut result = 0u128;",
+                "for lane in 0..8 {",
+                "    let shift = lane * 16;",
                 "    let product = i32::from((destination >> shift) as i16) * i32::from((source >> shift) as i16);",
-                "    result |= u128::from(((product + 0x4000) >> 15) as u16) << shift;","}",format!("r.{d} = result;")]
+                "    result |= u128::from(((product + 0x4000) >> 15) as u16) << shift;",
+                "}",
+                format!("r.{d} = result;")
+            ]
         }
         "pabsb"|"pabsw"|"pabsd" if two && xmm(0) && (xmm(1)||mem(1)&&size(1)==16)=>{
-            let d=reg(0)?;
-            let width=match op.as_bytes().last()?{b'b'=>8,b'w'=>16,_=>32};
-            lines![format!("let source = {};",f(1,128)?),"let mut result = 0u128;",
-                format!("for lane in 0..{} {{",128/width),format!("    let shift = lane * {width};"),
-                format!("    result |= u128::from(((source >> shift) as i{width}).unsigned_abs()) << shift;"),"}",format!("r.{d} = result;")]
+            let d = reg(0)?;
+            let width = match op.as_bytes().last()? { b'b' => 8, b'w' => 16, _ => 32 };
+            lines![
+                format!("let source = {};",f(1,128)?),
+                "let mut result = 0u128;",
+                format!("for lane in 0..{} {{",128/width),
+                format!("    let shift = lane * {width};"),
+                format!("    result |= u128::from(((source >> shift) as i{width}).unsigned_abs()) << shift;"),
+                "}",
+                format!("r.{d} = result;")
+            ]
         }
         "pshufb" if two && xmm(0) && (xmm(1)||mem(1)&&size(1)==16)=>{
-            let d=reg(0)?;
-            lines![format!("let destination = r.{d};"),format!("let control = {};",f(1,128)?),"let mut result = 0u128;",
-                "for lane in 0..16 {","    let index = (control >> (lane * 8)) as u8;",
-                "    if index & 0x80 == 0 { result |= ((destination >> (u32::from(index & 15) * 8)) & 255) << (lane * 8); }","}",format!("r.{d} = result;")]
+            let d = reg(0)?;
+            lines![
+                format!("let destination = r.{d};"),
+                format!("let control = {};",f(1,128)?),
+                "let mut result = 0u128;",
+                "for lane in 0..16 {",
+                "    let index = (control >> (lane * 8)) as u8;",
+                "    if index & 0x80 == 0 {",
+                "        let byte = (destination >> (u32::from(index & 15) * 8)) & 255;",
+                "        result |= byte << (lane * 8);",
+                "    }",
+                "}",
+                format!("r.{d} = result;")
+            ]
         }
         "palignr" if args.len()==3 && xmm(0) && (xmm(1)||mem(1)&&size(1)==16)=>{
-            let d=reg(0)?;
+            let d = reg(0)?;
             let count=u32::from(imm(2)? as u8);
             let mut rows=lines![format!("let source = {};",f(1,128)?)];
             match count{
@@ -1089,6 +1144,14 @@ mod tests {
             assert!(code.contains("if count != 0"));
             assert!(code.contains("if count == 1"));
             assert!(!code.contains("r.zero ="));
+        }
+    }
+
+    #[test]
+    fn sse41_packed_min_max_and_products_lower() {
+        for opcode in [0x28, 0x38, 0x39, 0x3a, 0x3b, 0x3c, 0x3d, 0x3e, 0x3f, 0x40] {
+            assert!(lower(&[0x66, 0x0f, 0x38, opcode, 0xc1]).is_some(), "{opcode:#x}");
+            assert!(lower(&[0x66, 0x0f, 0x38, opcode, 0x03]).is_some(), "{opcode:#x}");
         }
     }
 
