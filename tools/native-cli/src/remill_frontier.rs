@@ -128,13 +128,14 @@ fn select<'a>(image: &'a [u8], index: &Index, cache: &Value, report: &Value,
     let rank: BTreeMap<_, _> = report["unsupported_forms"].as_array().ok_or("missing unsupported forms")?.iter()
         .enumerate().map(|(i, row)| (row["form"].as_str().unwrap_or_default(), i)).collect();
     let workers = workers.max(1).min(index.functions.len().max(1));
-    let chunk_size = index.functions.len().div_ceil(workers * 4).max(1);
+    let chunk_size = if workers == 1 { index.functions.len().max(1) }
+        else { index.functions.len().div_ceil(workers.saturating_mul(4)).max(1) };
     let batches: Vec<_> = index.functions.chunks(chunk_size).collect();
-    let batches = crate::ir_generation_cache::parallel_map(&batches, workers, |batch|
-        select_batch(image, batch, cache, &rank))?;
-    let mut blocks = Candidates::new();
-    let mut outside = Candidates::new();
-    let mut excluded = Exclusions::new();
+    let mut batches = crate::ir_generation_cache::parallel_map(&batches, workers, |batch|
+        select_batch(image, batch, cache, &rank))?.into_iter();
+    // Adopt the first batch's maps rather than reinserting every entry.
+    // The single-worker path requires no merge at all.
+    let (mut blocks, mut outside, mut excluded) = batches.next().unwrap_or_default();
     // Merge in index order: duplicate ownership, blocker priority and final
     // ordering are identical to the serial selection.
     for (batch_blocks, batch_outside, batch_excluded) in batches {
@@ -283,6 +284,7 @@ fn lift_batch(remill:&Path,output:&Path,tool_digest:&[u8],candidates:&[Candidate
     let workers=workers.max(1).min(total);
     let started=Instant::now();
     eprintln!("Remill {label}: {total} candidates, {workers} workers (resumable)");
+    if total == 0 { return Ok(Vec::new()); }
     let mut rows = thread::scope(|scope| -> Result<Vec<(usize,Value)>> {
         let (sender,receiver)=mpsc::channel();
         let mut handles=Vec::new();
@@ -468,8 +470,10 @@ pub fn report(image:&[u8],index:&Index,cache:&Value,coverage:&Value,remill:&Path
             .filter(|row|row["status"]=="failed"&&row["failure_cacheable"]==true)
             .filter_map(|row|Some((row["failure_key"].as_str()?.to_owned(),row["error"].as_str()?.to_owned()))).collect()
     }else{BTreeMap::new()};
+    let lift_started = std::time::Instant::now();
     let blocks = lift_batch(remill,output,tool,&selection.blocks,workers,&known,&failures,retry_failed,"blocks")?;
     let outside = lift_batch(remill,output,tool,&selection.outside,workers,&known,&failures,retry_failed,"outside instructions")?;
+    eprintln!("Remill timing: artifact reuse/lifting {:.3}s", lift_started.elapsed().as_secs_f64());
     let count = |rows:&[Value],status:&str| rows.iter().filter(|r| r["status"]==status).count();
     let cached_failures=blocks.iter().chain(&outside).filter(|row|row["failure_reused"]==true).count();
     Ok(json!({"executable_sha256":index.executable_sha256,"remill_sha256":hex(tool),"selection_key":selection_key,
