@@ -440,6 +440,24 @@ impl Memory {
         Ok(destination)
     }
 
+    // Existing fixture contract for sub_43fd40: cdecl(dst, capacity, src),
+    // returning the number of bytes copied, with a trailing NUL.
+    fn guest_bounded_copy(&mut self, stack: u32) -> Result<u32, String> {
+        let destination = self.read32(stack);
+        let capacity = self.read32(stack + 4) as usize;
+        let source = self.read32(stack + 8);
+        if capacity == 0 { return Ok(0); }
+        let source_start = source as usize;
+        let input = self.bytes.get(source_start..).ok_or("bounded-copy source outside memory")?;
+        let length = input.iter().position(|byte| *byte == 0)
+            .ok_or("unterminated bounded-copy input")?.min(capacity - 1);
+        let end = destination.checked_add(length as u32).ok_or("bounded-copy destination overflow")?;
+        if end as usize >= self.bytes.len() { return Err("bounded-copy destination outside memory".into()); }
+        self.bytes.copy_within(source_start..source_start + length, destination as usize);
+        self.write8(end, 0);
+        Ok(length as u32)
+    }
+
     fn guest_copy(&mut self, stack: u32, allow_overlap: bool) -> Result<u32, String> {
         let destination = self.read32(stack);
         let source = self.read32(stack + 4);
@@ -814,20 +832,7 @@ impl Memory {
                 }
                 Ok(0x90000)
             }
-            0x43fd40 => {
-                let destination = self.read32(stack);
-                let capacity = self.read32(stack + 4) as usize;
-                let source = self.read32(stack + 8);
-                if capacity == 0 { return Ok(0); }
-                let source_start = source as usize;
-                let length = self.bytes[source_start..]
-                    .iter().position(|byte| *byte == 0)
-                    .ok_or("unterminated bounded-copy input")?
-                    .min(capacity - 1);
-                self.bytes.copy_within(source_start..source_start + length, destination as usize);
-                self.write8(destination + length as u32, 0);
-                Ok(length as u32)
-            }
+            0x43fd40 => self.guest_bounded_copy(stack),
             0x4a4ec0 => {
                 let output = self.read32(stack);
                 let begin = self.read32(stack + 4);
@@ -1492,6 +1497,7 @@ impl Memory {
             fn TryEnterCriticalSection(section: *mut std::ffi::c_void) -> i32;
         }
         match slot {
+            0x43fd40 => self.guest_bounded_copy(stack),
             0x44aae0 => self.production_vector_insert_u32(stack,ecx),
             0x478d10 => self.production_vector_insert_u8(stack,ecx),
             0xf1f0dc => {
@@ -4485,6 +4491,34 @@ mod tests {
             m.write32(stack + 4, u32::MAX - 1);
             assert!(m.import(slot, stack, 0).is_err());
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn production_bounded_copy_matches_fixture_contract() {
+        let stack = INITIAL_STACK;
+        let mut fixture = Memory::new(false);
+        let mut production = Memory::new(true);
+        for (destination, capacity, source, expected) in [
+            (0x310, 0, 0x300, 0), (0x310, 1, 0x300, 0),
+            (0x310, 4, 0x300, 3), (0x310, 12, 0x300, 6),
+            (0x302, 5, 0x300, 4), (0x300, 7, 0x300, 6),
+        ] {
+            for m in [&mut fixture, &mut production] {
+                m.bytes[0x300..0x320].fill(0xcc);
+                m.bytes[0x300..0x307].copy_from_slice(b"abcdef\0");
+                m.write32(stack, destination);
+                m.write32(stack+4, capacity);
+                m.write32(stack+8, source);
+                assert_eq!(m.import(0x43fd40,stack,0).unwrap(), expected);
+            }
+            assert_eq!(fixture.bytes[0x300..0x320], production.bytes[0x300..0x320]);
+            if capacity != 0 { assert_eq!(production.read8(destination+expected),0); }
+        }
+        production.write32(stack, u32::MAX);
+        production.write32(stack+4, 8);
+        production.write32(stack+8, 0x300);
+        assert!(production.import(0x43fd40,stack,0).is_err());
     }
 
     #[cfg(windows)]
