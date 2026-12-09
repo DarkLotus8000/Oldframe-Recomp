@@ -1066,6 +1066,16 @@ mod tests {
     }
 
     #[test]
+    fn register_indexed_memory_bits_execution_regression(){
+        check_family("memory",Some("memory-bit-string"),&[
+            "0fa30b","0fab0b","0fb30b","0fbb0b",
+            "660fa30b","660fab0b","660fb30b","660fbb0b",
+            "0fa3548b08","0fab548b08","0fb3548b08","0fbb548b08",
+            "660fa3548b08","660fab548b08","660fb3548b08","660fbb548b08"
+        ],72,None);
+    }
+
+    #[test]
     fn memory_exchange_execution_regression(){
         check_family("memory",Some("memory-exchange"),&[
             "0fc003","0fc023","0fc01b","660fc103","660fc11b","0fc103","0fc11b","0fc14808",
