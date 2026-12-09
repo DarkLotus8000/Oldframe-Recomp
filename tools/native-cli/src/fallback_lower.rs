@@ -127,7 +127,43 @@ fn arithmetic_operator(op:&str) -> &'static str {
     }
 }
 
+// Bounded scalar string transfers. Keep the existing dword REP lowering
+// unchanged so established startup fixtures retain their generated text.
+fn string_transfer(insn:&Instruction)->Option<Vec<String>>{
+    let (repeat,op)=insn.mnemonic.strip_prefix("rep ").map_or((false,insn.mnemonic.as_str()),|op|(true,op));
+    let (kind,width)=match op{
+        "lodsb"=>("load",1),"lodsw"=>("load",2),"lodsd"=>("load",4),
+        "stosb"=>("store",1),"stosw"=>("store",2),
+        "movsb"=>("move",1),"movsw"=>("move",2),"movsd" if !repeat=>("move",4),
+        _=>return None,
+    };
+    if insn.address_size!=4||insn.prefix[1]!=0||
+        insn.size!=1+usize::from(repeat)+usize::from(width==2){return None;}
+    let bits=width*8;
+    let mut body=match kind{
+        "load"=>match width{
+            1=>lines!["r.eax = (r.eax & !0xff) | m.read8(r.esi);"],
+            2=>lines!["r.eax = (r.eax & !0xffff) | m.read16(r.esi);"],
+            _=>lines!["r.eax = m.read32(r.esi);"],
+        },
+        "store"=>lines![format!("m.write{bits}(r.edi, r.eax);")],
+        _=>lines![format!("let value = m.read{bits}(r.esi);"),format!("m.write{bits}(r.edi, value);")],
+    };
+    for reg in ["esi","edi"]{
+        if (reg=="esi"&&kind!="store")||(reg=="edi"&&kind!="load"){
+            body.push(format!("r.{reg} = if r.direction {{ r.{reg}.wrapping_sub({width}) }} else {{ r.{reg}.wrapping_add({width}) }};"));
+        }
+    }
+    if repeat{
+        let mut rows=lines!["while r.ecx != 0 {"];
+        rows.extend(body.into_iter().map(|line|format!("    {line}")));
+        rows.extend(lines!["    r.ecx = r.ecx.wrapping_sub(1);","}"]);
+        Some(rows)
+    }else{Some(body)}
+}
+
 pub(crate) fn translate(insn:&Instruction,pc:u64) -> Option<Vec<String>> {
+    if let Some(rows)=string_transfer(insn){return Some(rows);}
     if insn.address_size!=4 && insn.operands.iter().any(Operand::memory){return None;}
     let op=insn.mnemonic.as_str();
     if insn.address_size!=4 && matches!(op,"repne scasb"|"rep stosd"|"rep movsd"|"stosd"){return None;}
@@ -1623,6 +1659,25 @@ mod tests {
         assert!(rows.iter().any(|row|row.contains("m.write64(address, old)")));
         assert!(rows.iter().any(|row|row.contains("r.edx = (old >> 32) as u32")));
         assert!(lower(&[0xf0,0x0f,0xc7,0x0b]).is_none());
+    }
+
+    #[test]
+    fn scalar_string_transfers_preserve_width_and_repeat_state(){
+        for (opcode,width) in [(0xac,1),(0xad,4),(0xaa,1),(0xa4,1),(0xa5,4)]{
+            let rows=lower(&[opcode]).unwrap().join("\n");
+            assert!(rows.contains(&format!("wrapping_sub({width})")));
+            assert!(!rows.contains("r.ecx"));
+        }
+        for opcode in [0xad,0xab,0xa5]{
+            let rows=lower(&[0x66,opcode]).unwrap().join("\n");
+            assert!(rows.contains("wrapping_sub(2)"));
+            let repeated=lower(&[0xf3,0x66,opcode]).unwrap().join("\n");
+            assert!(repeated.contains("while r.ecx != 0"));
+        }
+        assert!(lower(&[0xf3,0xac]).unwrap().join("\n").contains("r.ecx.wrapping_sub(1)"));
+        assert!(lower(&[0x64,0xac]).is_none());
+        assert!(lower(&[0x67,0xac]).is_none());
+        assert!(lower(&[0xf2,0x0f,0x10,0xc1]).unwrap().join("\n").contains("xmm"));
     }
 
     #[test]
