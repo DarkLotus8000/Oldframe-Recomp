@@ -514,7 +514,8 @@ fn horizontal_hardware_reference_has_known_results() {
 enum BmiReference { Bextr, Bzhi, Blsi }
 
 fn bmi_reference(body:&[u8])->Option<(BmiReference,usize,usize,Option<usize>)>{
-    let &[0xc4,0xe2,vex,opcode,modrm,ref tail @ ..]=body else{return None;};
+    let [0xc4,0xe2,vex,opcode,modrm,tail @ ..]=body else{return None;};
+    let (vex,opcode,modrm)=(*vex,*opcode,*modrm);
     if vex & 0x87 != 0 {return None;}
     let vvvv=usize::from((!vex >> 3)&15);
     if vvvv>=8{return None;}
@@ -904,7 +905,7 @@ mod tests {
             "c4e270f5c3","c4e270f5c0","c4e270f5c1",
             "c4e278f3db","c4e278f3d8","c4e278f3d3","c4e278f3d0",
             "c4e278f3cb","c4e278f3c8"
-        ],80,None);
+        ],80,Some((3,"eax")));
         check_family("memory",Some("bmi-bit-operations"),&[
             "c4e270f203","c4e270f703","c4e270f503",
             "c4e278f31b","c4e278f313","c4e278f30b"
