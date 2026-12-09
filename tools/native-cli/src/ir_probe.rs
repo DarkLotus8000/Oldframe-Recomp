@@ -269,11 +269,9 @@ fn shard_bytes(ir: &Path, name: &str, metadata: &Value) -> Result<Vec<u8>> {
 fn verify_shard(ir: &Path, name: &str, metadata: &Value) -> Result<()> {
     // A cached inventory needs only the shard's content identity, not a
     // potentially large allocation for the entire serialized shard.
-    let digest = crate::report_cache::file_digest(&shard_path(ir, name)?)?;
-    use std::fmt::Write;
-    let mut actual = String::with_capacity(64);
-    for byte in digest { write!(actual, "{byte:02x}").unwrap(); }
-    if metadata["sha256"] != actual {
+    let path = shard_path(ir, name)?;
+    if !metadata["sha256"].as_str().is_some_and(|expected|
+        crate::report_cache::file_digest_matches(&path, expected)) {
         return Err(format!("IR shard content mismatch: {name}").into());
     }
     Ok(())
