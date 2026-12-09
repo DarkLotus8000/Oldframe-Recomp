@@ -161,9 +161,7 @@ fn hex(data:&[u8]) -> String {
 }
 
 fn read_artifact(path: &Path, buffer: &mut Vec<u8>) -> bool {
-    use std::io::Read;
-    buffer.clear();
-    fs::File::open(path).and_then(|mut file| file.read_to_end(buffer)).is_ok() &&
+    crate::report_cache::read_artifact_bytes(path, buffer).is_ok() &&
         buffer.len() > 4 &&
         (buffer.starts_with(b"BC\xc0\xde") || buffer.starts_with(b"\xde\xc0\x17\x0b"))
 }
