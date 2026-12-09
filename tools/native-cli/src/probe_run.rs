@@ -19,7 +19,7 @@ fn unhex(body:&str)->Result<Vec<u8>> {
     (0..body.len()).step_by(2).map(|i|Ok(u8::from_str_radix(&body[i..i+2],16)?)).collect()
 }
 
-fn native_results(cases:&[Value],batches:&[Vec<Input>],output:&Path,memory:bool)->Result<Vec<Vec<u128>>> {
+fn native_results(cases:&[Value],batches:&[Vec<Input>],output:&Path,memory:bool)->Result<NativeRows> {
     let source=output.join("probe.rs");
     let binary=output.join(if cfg!(windows){"probe.exe"}else{"probe"});
     let stamp=output.join("probe.sha256");
@@ -31,7 +31,7 @@ fn native_results(cases:&[Value],batches:&[Vec<Input>],output:&Path,memory:bool)
     // Avoid reading and hashing an obsolete binary when its source identity changed.
     let valid_stamp=fs::read_to_string(&stamp).ok().is_some_and(|old|{
         let Some((old_key,digest))=old.trim().split_once(' ')else{return false;};
-        old_key==key&&crate::report_cache::file_digest(&binary).ok().is_some_and(|actual|hex(&actual)==digest)
+        old_key==key&&crate::report_cache::file_digest_matches(&binary,digest)
     });
     if !valid_stamp || !crate::file_matches(&source, rendered.as_bytes()) {
         fs::write(&source,&rendered)?;
@@ -68,25 +68,47 @@ fn native_results(cases:&[Value],batches:&[Vec<Input>],output:&Path,memory:bool)
     // instead of reporting only the resulting writer's broken pipe.
     if !completed.status.success(){return Err(format!("native probe failed: {}",String::from_utf8_lossy(&completed.stderr)).into());}
     write?;
-    decode_native_rows(&completed.stdout,batches.iter().map(Vec::len).sum(),simd,memory)
+    NativeRows::new(completed.stdout,batches.iter().map(Vec::len).sum(),simd,memory)
 }
 
 // Compact little-endian wire format: eight GPRs, flags, optional XMMs and
 // raw memory. Preserve every compared byte without decimal formatting/parsing.
-fn decode_native_rows(bytes:&[u8],count:usize,simd:bool,memory:bool)->Result<Vec<Vec<u128>>>{
-    let xmm_bytes=if simd{8*16}else{0};
-    let memory_bytes=if memory{MEMORY_SIZE}else{0};
-    let stride=9*4+xmm_bytes+memory_bytes;
-    if count.checked_mul(stride)!=Some(bytes.len()){
-        return Err("unexpected native probe output byte count".into());
+// Keep the binary output compact until each row is compared. Expanding
+// every memory byte into u128 would use 16 times the original storage.
+struct NativeRows {
+    bytes: Vec<u8>,
+    stride: usize,
+    xmm_bytes: usize,
+    memory_bytes: usize,
+}
+
+impl NativeRows {
+    fn new(bytes: Vec<u8>, count: usize, simd: bool, memory: bool) -> Result<Self> {
+        let xmm_bytes = if simd { 8 * 16 } else { 0 };
+        let memory_bytes = if memory { MEMORY_SIZE } else { 0 };
+        let stride = 36 + xmm_bytes + memory_bytes;
+        if count.checked_mul(stride) != Some(bytes.len()) {
+            return Err("unexpected native probe output byte count".into());
+        }
+        Ok(Self { bytes, stride, xmm_bytes, memory_bytes })
     }
-    Ok(bytes.chunks_exact(stride).map(|body|{
-        let mut row=Vec::with_capacity(9+if simd{8}else{0}+memory_bytes);
-        row.extend(body[..36].chunks_exact(4).map(|word|u128::from(u32::from_le_bytes(word.try_into().unwrap()))));
-        row.extend(body[36..36+xmm_bytes].chunks_exact(16).map(|word|u128::from_le_bytes(word.try_into().unwrap())));
-        row.extend(body[36+xmm_bytes..].iter().map(|&byte|u128::from(byte)));
-        row
-    }).collect())
+
+    fn decode(&self, index: usize, row: &mut Vec<u128>) {
+        let body = &self.bytes[index * self.stride..(index + 1) * self.stride];
+        row.clear();
+        row.extend(body[..36].chunks_exact(4).map(|word| u128::from(u32::from_le_bytes(word.try_into().unwrap()))));
+        row.extend(body[36..36+self.xmm_bytes].chunks_exact(16).map(|word| u128::from_le_bytes(word.try_into().unwrap())));
+        row.extend(body[36+self.xmm_bytes..].iter().map(|&byte| u128::from(byte)));
+    }
+
+    fn matches(&self, index: usize, expected: &[u128]) -> bool {
+        if expected.len() != 9 + self.xmm_bytes / 16 + self.memory_bytes { return false; }
+        let body = &self.bytes[index * self.stride..(index + 1) * self.stride];
+        let registers = body[..36].chunks_exact(4).map(|word| u128::from(u32::from_le_bytes(word.try_into().unwrap())));
+        let xmm = body[36..36+self.xmm_bytes].chunks_exact(16).map(|word| u128::from_le_bytes(word.try_into().unwrap()));
+        let memory = body[36+self.xmm_bytes..].iter().map(|&byte| u128::from(byte));
+        registers.chain(xmm).chain(memory).eq(expected.iter().copied())
+    }
 }
 
 #[cfg(test)]
@@ -96,15 +118,24 @@ fn native_wire_format_preserves_every_field(){
     for word in 0..9u32{body.extend((u32::MAX-word).to_le_bytes());}
     for word in 0..8u128{body.extend((u128::MAX-word).to_le_bytes());}
     body.extend((0..MEMORY_SIZE).map(|i|i as u8));
-    let row=decode_native_rows(&body,1,true,true).unwrap().pop().unwrap();
+    let rows = NativeRows::new(body.clone(), 1, true, true).unwrap();
+    let mut row = Vec::new();
+    rows.decode(0, &mut row);
+    assert!(rows.matches(0, &row));
     assert_eq!(row.len(),17+MEMORY_SIZE);
     assert_eq!(row[0],u32::MAX as u128);
     assert_eq!(row[8],(u32::MAX-8) as u128);
     assert_eq!(row[9],u128::MAX);
     assert_eq!(row[16],u128::MAX-7);
     assert_eq!(row[17..],(0..MEMORY_SIZE).map(|i|i as u128).collect::<Vec<_>>());
-    assert!(decode_native_rows(&body[..body.len()-1],1,true,true).is_err());
-    assert_eq!(decode_native_rows(&body[..36],1,false,false).unwrap()[0].len(),9);
+    row[17] ^= 1;
+    assert!(!rows.matches(0, &row));
+    assert!(!rows.matches(0, &row[..9]));
+    assert!(NativeRows::new(body[..body.len()-1].to_vec(),1,true,true).is_err());
+    let scalar = NativeRows::new(body[..36].to_vec(), 1, false, false).unwrap();
+    scalar.decode(0, &mut row);
+    assert_eq!(row.len(), 9);
+    assert!(scalar.matches(0, &row));
 }
 
 #[derive(Clone,Copy)]
@@ -422,6 +453,7 @@ fn run_inner(options:Options<'_>,persist:bool)->Result<Value> {
     let mut forms=BTreeMap::<String,Value>::new();
     let mut failures=Vec::new();
     let mut total_failed=0;
+    let mut decoded = Vec::with_capacity(17 + MEMORY_SIZE);
     for (i,case) in cases.iter().enumerate() {
         let stats=forms.entry(case["form"].as_str().ok_or("missing form")?.to_owned())
             .or_insert_with(||json!({"instructions":0,"cases":0,"failed_cases":0}));
@@ -430,7 +462,11 @@ fn run_inner(options:Options<'_>,persist:bool)->Result<Value> {
         let expected=&reference[i];
         let mut first=None;
         let mut failed=0usize;
-        for (j,(want,got)) in expected.iter().zip(&actual[i*count..(i+1)*count]).enumerate() {
+        for (j,want) in expected.iter().enumerate() {
+            let index = i * count + j;
+            if actual.matches(index, want) { continue; }
+            actual.decode(index, &mut decoded);
+            let got = decoded.as_slice();
             if want.len()!=got.len(){return Err("reference/native result width mismatch".into());}
             let input=&batches[i][j];
             let differences=probe_vectors::differences(case,want,got,input);
