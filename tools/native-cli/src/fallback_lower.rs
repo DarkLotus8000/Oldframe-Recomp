@@ -146,6 +146,20 @@ pub(crate) fn translate(insn:&Instruction,pc:u64) -> Option<Vec<String>> {
     let two=args.len()==2;
     let all_xmm=||args.iter().all(Operand::xmm);
     let result=match op {
+        "rorx"|"shlx"|"shrx"|"sarx" if args.len()==3 && reg(0).is_some() &&
+            size(0)==4 && size(1)==4 => {
+            let count = if op=="rorx" { format!("{}",imm(2)? as u32 & 31) }
+                else if reg(2).is_some() && size(2)==4 { format!("({}) & 31",v(2)?) }
+                else { return None; };
+            let value=v(1)?;
+            let result=match op {
+                "rorx"=>format!("({value}).rotate_right({count})"),
+                "shlx"=>format!("({value}) << ({count})"),
+                "shrx"=>format!("({value}) >> ({count})"),
+                _=>format!("(({value} as i32) >> ({count})) as u32"),
+            };
+            lines![s(0,&result)?]
+        }
         "crc32" if two && reg(0).is_some() && size(0)==4 && matches!(size(1),1|2|4) => {
             // CRC32C uses the reflected Castagnoli polynomial, no initial
             // complement or final XOR. Read the source before writing dest.
@@ -1707,6 +1721,19 @@ mod tests {
         let ptest = lower(&[0x66, 0x0f, 0x38, 0x17, 0xc1]).unwrap();
         assert!(ptest.iter().any(|line| line.contains("r.carry =")));
         assert!(!ptest.iter().any(|line| line.contains("r.direction")));
+    }
+
+    #[test]
+    fn bmi2_shifts_preserve_flags_and_mask_counts() {
+        for (prefix,operator) in [(0x71," << "), (0x73," >> "), (0x72,"as i32")] {
+            for modrm in [0xc3,0xc0,0x03] {
+                let rows=lower(&[0xc4,0xe2,prefix,0xf7,modrm]).unwrap().join("\n");
+                assert!(rows.contains(operator));
+                assert!(rows.contains("& 31"));
+                assert!(!rows.contains("r.carry"));
+            }
+        }
+        assert!(lower(&[0xc4,0xe3,0x7b,0xf0,0xc1,0xff]).unwrap()[0].contains("rotate_right(31)"));
     }
 
     #[test]
