@@ -3,7 +3,7 @@ setlocal
 cd /d "%~dp0.."
 set "MANIFEST=tools\native-cli\Cargo.toml"
 set "NATIVE_TARGET=target\native-cli"
-set "TEST_TARGETS=--lib --bin oldframe-native-lower --bin oldframe-worklist --bin oldframe-remill-frontier --bin oldframe-remill-compile --bin oldframe-remill-audit --bin oldframe-bulk-translation"
+set "TEST_TARGETS=--lib --bin oldframe-native-lower --bin oldframe-worklist --bin oldframe-remill-frontier --bin oldframe-remill-compile --bin oldframe-remill-audit --bin oldframe-bulk-translation --bin oldframe-startup-index"
 if "%OLDFRAME_PIPELINE_COMPILE_TESTS%"=="1" (
     cargo test --no-run --release --offline --locked --manifest-path "%MANIFEST%" --target-dir "%NATIVE_TARGET%" %TEST_TARGETS% || exit /b 1
     exit /b 0
