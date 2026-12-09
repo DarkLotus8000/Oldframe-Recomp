@@ -114,6 +114,10 @@ fn wait_process(child:&mut Child,timeout:u64)->std::io::Result<std::process::Exi
 }
 
 pub(crate) fn execute_input(command:&mut Command,input:Option<Vec<u8>>,timeout:u64) -> std::io::Result<(bool,Vec<u8>,Vec<u8>)> {
+    execute_input_status(command,input,timeout).map(|(status,stdout,stderr)|(status.success(),stdout,stderr))
+}
+
+pub(crate) fn execute_input_status(command:&mut Command,input:Option<Vec<u8>>,timeout:u64) -> std::io::Result<(std::process::ExitStatus,Vec<u8>,Vec<u8>)> {
     use std::io::Write;
     if input.is_some(){command.stdin(Stdio::piped());}
     let mut child = command
@@ -138,7 +142,7 @@ pub(crate) fn execute_input(command:&mut Command,input:Option<Vec<u8>>,timeout:u
         let written=writer.map_or(Ok(()),|handle|handle.join().unwrap());
         let status=status?;
         if status.success(){written?;}
-        Ok((status.success(), stdout, stderr))
+        Ok((status, stdout, stderr))
     })
 }
 
