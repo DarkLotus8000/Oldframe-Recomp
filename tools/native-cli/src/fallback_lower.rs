@@ -102,6 +102,22 @@ fn float_source(operand:&Operand,bits:u32) -> Option<String> {
     } else {Some(format!("m.read{bits}({})",memory(operand)?))}
 }
 
+// Capstone can expose legacy CMP* immediates as named predicate aliases.
+pub(crate) fn float_comparison(op: &str) -> Option<(u32, bool, Option<u8>)> {
+    let name = op.strip_prefix("cmp")?;
+    let (predicate, suffix) = name.split_at_checked(name.len().checked_sub(2)?)?;
+    let (width, scalar) = match suffix {
+        "ps" => (32, false), "pd" => (64, false),
+        "ss" => (32, true), "sd" => (64, true), _ => return None,
+    };
+    let predicate = match predicate {
+        "" => None, "eq" => Some(0), "lt" => Some(1), "le" => Some(2),
+        "unord" => Some(3), "neq" => Some(4), "nlt" => Some(5),
+        "nle" => Some(6), "ord" => Some(7), _ => return None,
+    };
+    Some((width, scalar, predicate))
+}
+
 fn arithmetic_operator(op:&str) -> &'static str {
     match op {
         "addss"|"addps"|"addsd"|"addpd" => "+",
@@ -389,6 +405,34 @@ pub(crate) fn translate(insn:&Instruction,pc:u64) -> Option<Vec<String>> {
             let lane=|i:u32|((control>>i)&3)*32;
             lines![format!("let destination = r.{d};"),format!("let source = {};",f(1,128)?),
                 format!("r.{d} = ((destination >> {}) & 0xffffffff) | (((destination >> {}) & 0xffffffff) << 32) | (((source >> {}) & 0xffffffff) << 64) | (((source >> {}) & 0xffffffff) << 96);",lane(0),lane(2),lane(4),lane(6))]
+        }
+        _ if float_comparison(op).is_some() && xmm(0) => {
+            let (width, scalar, alias) = float_comparison(op)?;
+            let predicate = if args.len() == 3 { imm(2)? as u8 & 7 }
+                else if two { alias? } else { return None; };
+            let source_bits = if scalar { width } else { 128 };
+            if !xmm(1) && !(mem(1) && u32::from(size(1)) * 8 == source_bits) { return None; }
+            let d = reg(0)?;
+            let compare = match predicate {
+                0 => "lhs == rhs", 1 => "lhs < rhs", 2 => "lhs <= rhs",
+                3 => "lhs.is_nan() || rhs.is_nan()", 4 => "lhs != rhs",
+                5 => "lhs >= rhs || lhs.is_nan() || rhs.is_nan()",
+                6 => "lhs > rhs || lhs.is_nan() || rhs.is_nan()",
+                _ => "!lhs.is_nan() && !rhs.is_nan()",
+            };
+            let initial = if scalar { format!("destination & (!0u128 << {width})") } else { "0u128".into() };
+            lines![
+                format!("let destination = r.{d};"),
+                format!("let source = u128::from({});", f(1, source_bits)?),
+                format!("let mut result = {initial};"),
+                format!("for lane in 0..{} {{", if scalar { 1 } else { 128 / width }),
+                format!("    let shift = lane * {width};"),
+                format!("    let lhs = f{width}::from_bits((destination >> shift) as u{width});"),
+                format!("    let rhs = f{width}::from_bits((source >> shift) as u{width});"),
+                format!("    if {compare} {{ result |= u128::from(u{width}::MAX) << shift; }}"),
+                "}",
+                format!("r.{d} = result;")
+            ]
         }
         "dpps"|"dppd" if args.len() == 3 && xmm(0) && (xmm(1) || mem(1) && size(1) == 16) => {
             let d = reg(0)?;
@@ -1627,6 +1671,23 @@ mod tests {
         let ptest = lower(&[0x66, 0x0f, 0x38, 0x17, 0xc1]).unwrap();
         assert!(ptest.iter().any(|line| line.contains("r.carry =")));
         assert!(!ptest.iter().any(|line| line.contains("r.direction")));
+    }
+
+    #[test]
+    fn legacy_float_comparisons_cover_all_predicates_and_widths() {
+        for prefix in [None, Some(0x66), Some(0xf3), Some(0xf2)] {
+            for predicate in 0..8 {
+                for modrm in [0xc1, 0xc0, 0x03] {
+                    let mut body: Vec<u8> = prefix.into_iter().collect();
+                    body.extend([0x0f,0xc2,modrm,predicate]);
+                    let rows = lower(&body).unwrap().join("\n");
+                    assert!(rows.contains("u128::from(u"));
+                    assert_eq!(rows.contains("destination & (!0u128"), matches!(prefix,Some(0xf2|0xf3)));
+                }
+            }
+        }
+        assert_eq!(float_comparison("cmpunordpd"), Some((64,false,Some(3))));
+        assert_eq!(float_comparison("cmpnless"), Some((32,true,Some(6))));
     }
 
     #[test]
