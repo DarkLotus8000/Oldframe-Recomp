@@ -3,7 +3,7 @@ use crate::{coverage::{address,decode},executable_gaps::Decoder,native_lower,pe:
     semantic::{self,OperandKind}};
 use serde_json::{json,Map,Value};
 use sha2::{Digest,Sha256};
-use std::{collections::{BTreeMap,BTreeSet},sync::atomic::{AtomicUsize,Ordering},thread};
+use std::{collections::{BTreeMap,BTreeSet},thread};
 
 type Result<T> = std::result::Result<T,String>;
 type Counts = BTreeMap<String,u64>;
