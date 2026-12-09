@@ -54,8 +54,11 @@ pub fn parallel_map_with_state<T:Sync,R:Send,S>(items:&[T],workers:usize,
         }
         result
     })?;
-    rows.sort_unstable_by_key(|(index,_)|*index);
-    Ok(rows.into_iter().map(|(_,value)|value).collect())
+    // Each index is claimed once. Restore input order in linear time rather
+    // than sorting the combined dynamic-worker inventory.
+    let mut ordered:Vec<Option<R>>=std::iter::repeat_with(||None).take(items.len()).collect();
+    for (index,value) in rows.drain(..){ordered[index]=Some(value);}
+    ordered.into_iter().map(|value|value.ok_or_else(||"incomplete parallel work inventory".into())).collect()
 }
 
 /// Limit concurrent reads of thousands of small artifacts, independently
