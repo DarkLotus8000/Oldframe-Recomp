@@ -148,7 +148,7 @@ pub fn execute(build:&Value,unicorn:&Path,count:usize)->Result<Vec<Value>>{
     }
     let workers=std::env::var("OLDFRAME_BRIDGE_JOBS").ok().filter(|value|!value.is_empty())
         .map(|value|value.parse::<usize>()).transpose()?
-        .unwrap_or_else(||std::thread::available_parallelism().map_or(1,usize::from).min(6));
+        .unwrap_or_else(||crate::available_workers().min(32));
     if !(1..=32).contains(&workers){return Err("OLDFRAME_BRIDGE_JOBS must be 1..32".into());}
     let workers=workers.min(blocks.len());
     let cursor=std::sync::atomic::AtomicUsize::new(0);

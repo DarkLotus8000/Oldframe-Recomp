@@ -22,7 +22,7 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
     let mut remill_root = PathBuf::from(r"C:\Tools\remill");
     let mut dirs = Vec::new();
     let mut extra = Vec::new();
-    let mut workers = std::thread::available_parallelism().map_or(1,usize::from).min(8);
+    let mut workers=oldframe_tools::available_workers();
     let mut compare = None;
     while let Some(flag) = args.next() {
         let value = args.next().ok_or("missing option value")?;

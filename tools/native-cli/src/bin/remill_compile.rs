@@ -155,7 +155,7 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
     let mut compare = None;
     let mut reuse_report=false;
     let mut limit = 64;
-    let mut workers = std::thread::available_parallelism().map_or(1,usize::from);
+    let mut workers=oldframe_tools::available_workers();
     while let Some(flag) = args.next() {
         if flag=="--reuse-report"{reuse_report=true;continue;}
         let value = args.next().ok_or("missing option value")?;

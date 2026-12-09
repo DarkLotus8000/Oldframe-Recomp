@@ -28,7 +28,7 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
     let mut manifest=None;
     let mut remill=PathBuf::from(r"C:\Tools\remill\install\bin\remill-lift-17.exe");
     let mut limit=256;
-    let mut workers=std::thread::available_parallelism().map_or(1,usize::from).min(12);
+    let mut workers=oldframe_tools::available_workers();
     let mut compare=None;
     let mut retry_failed=false;
     while let Some(flag)=args.next() {
@@ -59,7 +59,7 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
         return Err("stale semantic coverage report; run oldframe-bulk-translation before frontier selection".into());
     }
     eprintln!("Remill: checking installed toolchain and semantic cache");
-    let tool=remill_frontier::toolchain_digest(&remill)?;
+    let tool=remill_frontier::toolchain_digest(&remill,workers)?;
     let key=remill_frontier::selection_key(&index_bytes,&cache_bytes,&coverage,&image,&tool,limit);
     let _writer=oldframe_tools::lock_output(&output)?;
     let manifest=manifest.unwrap_or_else(|| output.join("manifest.json"));

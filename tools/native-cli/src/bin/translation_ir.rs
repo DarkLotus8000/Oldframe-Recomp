@@ -19,7 +19,7 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
     let mut winapi=oldframe_tools::logging::native_path("target/winapi-bindings.json");
     let mut seeds=Vec::new();
     let mut limit=None;
-    let mut workers=std::thread::available_parallelism().map_or(1,usize::from).min(12);
+    let mut workers=oldframe_tools::available_workers();
     let mut compare=None;
     let mut reuse_generation=false;
     while let Some(flag)=args.next() {

@@ -77,10 +77,13 @@ fn run()->Result<bool,Box<dyn std::error::Error>>{
     drop(object_report);
     drop(audit_report);
     let build_started=Instant::now();
-    let clang=clang.or_else(||remill_bridge_build::bridge_compiler(&llc)).ok_or("clang++ not found; supply --clang")?;
-    let version=Command::new(&clang).arg("--version").output()?;
-    if !version.status.success(){return Err("clang version check failed".into());}
-    let version=String::from_utf8_lossy(&version.stdout);
+    let (clang,version)=if let Some(clang)=clang{
+        let version=Command::new(&clang).arg("--version").output()?;
+        if !version.status.success(){return Err("clang version check failed".into());}
+        (clang,String::from_utf8_lossy(&version.stdout).into_owned())
+    }else{
+        remill_bridge_build::bridge_compiler(&llc).ok_or("clang++ not found; supply --clang")?
+    };
     let version=version.lines().next().ok_or("empty clang version")?;
     println!("Bridge compiler: {} ({version})",oldframe_tools::logging::path_text(&clang));
     let build=remill_bridge_build::build(BuildInputs{selection:&selection,remill_root:&root,output:&output,clang:&clang,llc:&llc,dis:&dis,nm:&nm})?;

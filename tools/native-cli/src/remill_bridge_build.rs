@@ -36,7 +36,7 @@ fn visual_studio_clang(root:&Path,candidates:&mut Vec<PathBuf>){
     }
 }
 
-pub fn bridge_compiler(llc:&Path)->Option<PathBuf>{
+pub fn bridge_compiler(llc:&Path)->Option<(PathBuf,String)>{
     let mut candidates=Vec::new();
     if let Some(path)=env::var_os("PATH"){candidates.extend(env::split_paths(&path).map(|p|p.join("clang++.exe")));}
     for (variable,default) in [("ProgramFiles",r"C:\Program Files"),("ProgramFiles(x86)",r"C:\Program Files (x86)")]{
@@ -50,15 +50,19 @@ pub fn bridge_compiler(llc:&Path)->Option<PathBuf>{
     visual_studio_clang(Path::new(r"D:\VS_Sucks"),&mut candidates);
     if let Some(path)=find_tool("clang++",Some(llc)){candidates.push(path);}
     let mut seen=BTreeSet::new();
+    let candidates:Vec<_>=candidates.into_iter().filter(|p|p.is_file()).filter(|path|
+        path.canonicalize().is_ok_and(|resolved|seen.insert(resolved))).collect();
+    let versions=crate::ir_generation_cache::parallel_map(&candidates,crate::available_workers(),|path|
+        Ok(run(Command::new(path).arg("--version")).ok())).ok()?;
     let mut best=None;
-    for path in candidates.into_iter().filter(|p|p.is_file()){
-        let Ok(resolved)=path.canonicalize()else{continue;};
-        if !seen.insert(resolved){continue;}
-        let Ok(version)=run(Command::new(&path).arg("--version"))else{continue;};
-        let version=clang_version(&version);
-        if version.0!=0&&best.as_ref().is_none_or(|(old,_)|version>*old){best=Some((version,path));}
+    for (path,version) in candidates.into_iter().zip(versions){
+        let Some(version)=version else{continue;};
+        let rank=clang_version(&version);
+        if rank.0!=0&&best.as_ref().is_none_or(|(old,_,_)|rank>*old){
+            best=Some((rank,path,version));
+        }
     }
-    best.map(|(_,path)|path)
+    best.map(|(_,path,version)|(path,version))
 }
 
 pub(crate) fn unhex(text:&str)->Result<Vec<u8>>{
@@ -119,9 +123,9 @@ fn lift_synthetic(block:&Value,lifter:&Path,llc:&Path,dis:&Path,directory:&Path,
     Ok(result)
 }
 
-fn inspect_batch(blocks:&[Value],dis:&Path,nm:&Path,output:&Path)->Result<Vec<Value>>{
+fn inspect_batch(blocks:&[Value],dis:&Path,nm:&Path,output:&Path,dis_sha:&str,nm_sha:&str)->Result<Vec<Value>>{
     let tool_key=format!("{:x}",Sha256::digest(serde_json::to_vec(&json!([
-        artifact_hash(dis)?,artifact_hash(nm)?,
+        dis_sha,nm_sha,
         format!("{:x}",Sha256::digest(include_bytes!("remill_bridge_abi.rs"))),
         format!("{:x}",Sha256::digest(include_bytes!("remill_bridge_build.rs"))),
         format!("{:x}",Sha256::digest(include_bytes!("remill_compile.rs")))
@@ -142,7 +146,7 @@ fn inspect_batch(blocks:&[Value],dis:&Path,nm:&Path,output:&Path)->Result<Vec<Va
         }else{pending.push(i);}
         keys.push(key);
     }
-    let workers=std::thread::available_parallelism().map_or(1,usize::from).min(6).min(pending.len());
+    let workers=crate::available_workers().min(pending.len());
     let cursor=std::sync::atomic::AtomicUsize::new(0);
     let rows=std::thread::scope(|scope|->std::result::Result<Vec<(usize,Value)>,String>{
         let handles:Vec<_>=(0..workers).map(|_|{
@@ -161,11 +165,13 @@ fn inspect_batch(blocks:&[Value],dis:&Path,nm:&Path,output:&Path)->Result<Vec<Va
     })?;
     if rows.len()!=pending.len(){return Err("incomplete ABI inspection inventory".into());}
     for (i,row) in rows{evidence[i]=row;}
-    let mut cache=serde_json::Map::new();
-    for (key,row) in keys.into_iter().zip(&evidence){
-        cache.insert(key,json!({"sha256":format!("{:x}",Sha256::digest(serde_json::to_vec(row)?)),"evidence":row}));
+    if !pending.is_empty()||previous.as_object().is_none_or(|rows|rows.len()!=keys.len()){
+        let mut cache=serde_json::Map::new();
+        for (key,row) in keys.into_iter().zip(&evidence){
+            cache.insert(key,json!({"sha256":format!("{:x}",Sha256::digest(serde_json::to_vec(row)?)),"evidence":row}));
+        }
+        crate::write_report(&path,&Value::Object(cache))?;
     }
-    crate::write_report(&path,&Value::Object(cache))?;
     println!("Bridge ABI inspections: {} reused, {} fresh",blocks.len()-pending.len(),pending.len());
     Ok(evidence)
 }
@@ -208,8 +214,16 @@ pub fn build(input:Inputs<'_>)->Result<Value>{
     let sources=remill_bridge_sources::plan(selection)?;
     let lifter=remill_root.join("install/bin/remill-lift-17.exe");
     let mut hash=Sha256::new();
-    hash.update(crate::remill_frontier::toolchain_digest(&lifter)?);
-    for path in [llc,dis]{hash.update(artifact_hash(path)?.as_bytes());}
+    hash.update(crate::remill_frontier::toolchain_digest(&lifter,crate::available_workers())?);
+    let tools=crate::ir_generation_cache::parallel_map(&[llc,dis,nm,clang],crate::available_workers(),|path|{
+        use std::fmt::Write;
+        let digest=crate::report_cache::file_digest(path).map_err(|error|error.to_string())?;
+        let mut text=String::with_capacity(64);
+        for byte in digest{write!(text,"{byte:02x}").unwrap();}
+        Ok(text)
+    })?;
+    let [llc_sha,dis_sha,nm_sha,clang_sha]=tools.as_slice() else{return Err("incomplete compiler identity inventory".into());};
+    for digest in [llc_sha,dis_sha]{hash.update(digest.as_bytes());}
     for source in [include_bytes!("remill_bridge_build.rs").as_slice(),include_bytes!("remill_bridge_abi.rs").as_slice(),include_bytes!("../Cargo.lock").as_slice()]{hash.update(Sha256::digest(source));}
     let tool_key=format!("{:x}",hash.finalize());
     let mut blocks=Vec::new();
@@ -225,7 +239,7 @@ pub fn build(input:Inputs<'_>)->Result<Value>{
     for field in ["existing","original_callers"]{
         blocks.extend(selection[field].as_array().ok_or("missing selected blocks")?.iter().cloned());
     }
-    let evidence=inspect_batch(&blocks,dis,nm,output)?;
+    let evidence=inspect_batch(&blocks,dis,nm,output,dis_sha,nm_sha)?;
     let (size,alignment)=state_contract(&evidence)?;
     let directory=output.join("batch");
     fs::create_dir_all(&directory)?;
@@ -248,14 +262,21 @@ pub fn build(input:Inputs<'_>)->Result<Value>{
         Ok(command)
     };
     // Preprocessor output fingerprints the actual transitive C++ headers and configuration.
-    let preprocessed=run(clang_command()?.args(["-E","-P"]).arg(&cpp))?;
-    let rust_version=run(Command::new("rustc").args(["--version","--verbose"]))?;
-    let target_libdir=run(Command::new("rustc").args(["--print","target-libdir","--target",TARGET]))?;
+    // Independent compiler queries and preprocessing need not wait for one another.
+    let compiler_inputs=crate::ir_generation_cache::parallel_map(&[0,1,2],crate::available_workers(),|kind|{
+        let result=match kind{
+            0=>clang_command().and_then(|mut command|run(command.args(["-E","-P"]).arg(&cpp))),
+            1=>run(Command::new("rustc").args(["--version","--verbose"])),
+            _=>run(Command::new("rustc").args(["--print","target-libdir","--target",TARGET])),
+        };
+        result.map_err(|error|error.to_string())
+    })?;
+    let [preprocessed,rust_version,target_libdir]=compiler_inputs.as_slice() else{return Err("incomplete compiler query results".into());};
     let mut shim_hash=Sha256::new();
     for input in [preprocessed.as_bytes(),include_bytes!("remill_bridge_build.rs").as_slice(),TARGET.as_bytes()]{
         shim_hash.update(Sha256::digest(input));
     }
-    shim_hash.update(artifact_hash(clang)?.as_bytes());
+    shim_hash.update(clang_sha.as_bytes());
     for variable in ["PATH","LIB","INCLUDE","LIBPATH","RUSTUP_TOOLCHAIN","VCToolsInstallDir","WindowsSdkDir","WindowsSDKVersion"]{
         shim_hash.update(Sha256::digest(env::var_os(variable).unwrap_or_default().to_string_lossy().as_bytes()));
     }

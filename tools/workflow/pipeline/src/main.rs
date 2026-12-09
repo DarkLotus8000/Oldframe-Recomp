@@ -54,6 +54,8 @@ fn plan(game: &Path, reuse: bool, _jobs: usize) -> Vec<Stage<Task>> {
     validation.task.environment=runtime_build.task.environment.clone();
     runtime_build.task.environment.push(("OLDFRAME_PIPELINE_PHASE".into(),"build".into()));
     validation.task.environment.push(("OLDFRAME_PIPELINE_PHASE".into(),"checkpoints".into()));
+    let mut test_build=task("test-build",&["build"],"cmd.exe",args(&["/D","/C","tools\\verify-tooling.cmd"]));
+    test_build.task.environment.push(("OLDFRAME_PIPELINE_COMPILE_TESTS".into(),"1".into()));
     let mut tooling_tests=task("tooling-tests",&["preflight"],"cmd.exe",args(&["/D","/C","tools\\verify-tooling.cmd"]));
     tooling_tests.task.environment.push(("OLDFRAME_PIPELINE_PREBUILT".into(),"1".into()));
     let mut coverage = game_args();
@@ -75,7 +77,8 @@ fn plan(game: &Path, reuse: bool, _jobs: usize) -> Vec<Stage<Task>> {
     if reuse{production.push("--reuse-report".into());}
     let stages=vec![
         task("build", &[], "cargo", build),
-        tool("preflight", &["build"], "format", vec![]),
+        test_build,
+        tool("preflight", &["test-build"], "format", vec![]),
         runtime_build,
         validation,
         tooling_tests,
@@ -113,7 +116,7 @@ fn configure_workers(command:&mut Command,name:&str,workers:usize){
     // The generation and metadata helpers also respect the same budget.
     command.env("OLDFRAME_WORKER_BUDGET",&value);
     match name{
-        "build"|"tooling-tests"|"runtime-build"|"validation"=>{
+        "build"|"test-build"|"tooling-tests"|"runtime-build"|"validation"=>{
             command.env("CARGO_BUILD_JOBS",&value).env("RUST_TEST_THREADS",&value);
             if name=="tooling-tests"{
                 // Cargo's test harness already runs independent IR regression
@@ -302,7 +305,7 @@ fn estimates(stages:&[Stage<Task>],previous:&str)->Vec<Duration>{
     }
     stages.iter().map(|stage|times.get(stage.name).copied().unwrap_or_else(||
         Duration::from_secs(match stage.name{
-            "build"|"validation"=>30,
+            "build"|"test-build"|"validation"=>30,
             "runtime-build"=>10,
             "tooling-tests"=>20,
             "audit"|"objects"=>5,
@@ -491,6 +494,13 @@ mod tests{
         assert!(validation.task.environment.iter().any(|(key,value)|key=="OLDFRAME_PIPELINE_PHASE"&&value=="checkpoints"));
         let tests=stages.iter().find(|stage|stage.name=="tooling-tests").unwrap();
         assert_eq!(tests.dependencies,["preflight"]);
+        let test_build=stages.iter().find(|stage|stage.name=="test-build").unwrap();
+        assert_eq!(test_build.dependencies,["build"]);
+        assert!(test_build.task.environment.iter().any(|(key,value)|key=="OLDFRAME_PIPELINE_COMPILE_TESTS"&&value=="1"));
+        assert_eq!(stages.iter().find(|stage|stage.name=="preflight").unwrap().dependencies,["test-build"]);
+        let mut command=Command::new("fixture");
+        configure_workers(&mut command,"test-build",12);
+        assert!(command.get_envs().any(|(key,value)|key=="CARGO_BUILD_JOBS"&&value==Some(std::ffi::OsStr::new("12"))));
         assert!(validation.task.environment.iter().any(|(key,value)|key=="OLDFRAME_PIPELINE_TOOL_TESTS"&&value=="1"));
         let rows=run(&stages,2,|_|Ok(()),|_,_|{}).unwrap();
         assert!(rows.iter().all(|row|row.state==State::Passed));

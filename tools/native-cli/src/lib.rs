@@ -58,7 +58,7 @@ use sha2::{Digest, Sha256};
 use std::{fs, path::Path};
 
 /// The scheduler's per-stage budget applies to nested parallel generation too.
-pub(crate) fn available_workers()->usize{
+pub fn available_workers()->usize{
     let cpus=std::thread::available_parallelism().map_or(1,usize::from);
     worker_budget(cpus,std::env::var("OLDFRAME_WORKER_BUDGET").ok().as_deref())
 }

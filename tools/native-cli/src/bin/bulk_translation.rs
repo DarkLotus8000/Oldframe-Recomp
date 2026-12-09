@@ -33,7 +33,7 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
     let mut report=oldframe_tools::logging::native_path("target/bulk-translation-report.json");
     let mut compare_cache=None;
     let mut compare_report=None;
-    let mut workers=std::thread::available_parallelism().map_or(1,usize::from).min(12);
+    let mut workers=oldframe_tools::available_workers();
     while let Some(flag)=args.next() {
         let value=args.next().ok_or("missing option value")?;
         match flag.to_str() {

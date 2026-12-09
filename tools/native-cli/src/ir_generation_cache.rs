@@ -9,7 +9,7 @@ const SIDECARS:[&str;5]=["remill_blocks.json","cross_version_contracts.json","wi
 
 // File sizes and access costs differ substantially. Pull the next item rather
 // than partitioning a sorted inventory into fixed, potentially uneven chunks.
-fn parallel_map<T:Sync,R:Send>(items:&[T],workers:usize,
+pub(crate) fn parallel_map<T:Sync,R:Send>(items:&[T],workers:usize,
     work:impl Fn(&T)->std::result::Result<R,String>+Sync)->std::result::Result<Vec<R>,String>{
     let workers=workers.max(1).min(items.len());
     if workers<=1{return items.iter().map(work).collect();}
@@ -28,7 +28,7 @@ fn parallel_map<T:Sync,R:Send>(items:&[T],workers:usize,
             })
         }).collect();
         let mut rows=Vec::with_capacity(items.len());
-        for handle in handles{rows.extend(handle.join().map_err(|_|"IR receipt worker panicked")??);}
+        for handle in handles{rows.extend(handle.join().map_err(|_|"parallel worker panicked")??);}
         Ok::<_,String>(rows)
     })?;
     rows.sort_unstable_by_key(|(index,_)|*index);

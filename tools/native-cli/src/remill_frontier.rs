@@ -297,7 +297,7 @@ fn lift_batch(remill:&Path,output:&Path,tool_digest:&[u8],candidates:&[Candidate
 }
 
 /// Fingerprint the lifter and installed runtime/semantics files, plus explicitly supplied external dependencies.
-pub fn toolchain_digest(executable:&Path)->Result<[u8;32]>{
+pub fn toolchain_digest(executable:&Path,workers:usize)->Result<[u8;32]>{
     fn collect(dir:&Path,recursive:bool,files:&mut BTreeSet<std::path::PathBuf>)->Result<()>{
         if !dir.is_dir(){return Ok(());}
         for entry in fs::read_dir(dir).map_err(|e|e.to_string())?{
@@ -328,10 +328,16 @@ pub fn toolchain_digest(executable:&Path)->Result<[u8;32]>{
     if let Some(extra)=std::env::var_os("OLDFRAME_REMILL_DEPENDENCIES"){
         for path in std::env::split_paths(&extra){files.insert(path.canonicalize().map_err(|e|e.to_string())?);}
     }
+    ordered_toolchain_digest(&files.into_iter().collect::<Vec<_>>(),workers)
+}
+
+fn ordered_toolchain_digest(files:&[std::path::PathBuf],workers:usize)->Result<[u8;32]>{
+    let digests=crate::ir_generation_cache::parallel_map(files,workers,|file|
+        crate::report_cache::file_digest(file).map_err(|error|error.to_string()))?;
     let mut hash=Sha256::new();
-    for file in files{
+    for (file,digest) in files.iter().zip(digests){
         hash.update(Sha256::digest(file.to_string_lossy().as_bytes()));
-        hash.update(Sha256::digest(fs::read(file).map_err(|e|e.to_string())?));
+        hash.update(digest);
     }
     Ok(hash.finalize().into())
 }
@@ -369,12 +375,21 @@ pub fn reusable(previous:&Value,key:&str,output:&Path,workers:usize) -> bool {
             artifacts.push((path,row));
         }
     }
-    if artifacts.is_empty(){return true;}
+    if workers<=1{return artifacts.iter().all(|(path,row)|artifact_matches(&output.join(path),row));}
+    let cursor=AtomicUsize::new(0);
     thread::scope(|scope|{
-        let handles:Vec<_>=artifacts.chunks(artifacts.len().div_ceil(workers.max(1).min(12))).map(|batch|
-            scope.spawn(move||batch.iter().all(|(path,row)|artifact_matches(&output.join(path),row)))).collect();
+        let handles:Vec<_>=(0..workers.min(artifacts.len())).map(|_|{
+            let cursor=&cursor;
+            let artifacts=&artifacts;
+            scope.spawn(move||loop{
+                let start=cursor.fetch_add(16,Ordering::Relaxed);
+                if start>=artifacts.len(){return true;}
+                if !artifacts[start..(start+16).min(artifacts.len())].iter().all(|(path,row)|
+                    artifact_matches(&output.join(path),row)){return false;}
+            })
+        }).collect();
         let mut valid=true;
-        for handle in handles{valid &= handle.join().unwrap_or(false);}
+        for handle in handles{valid&=handle.join().unwrap_or(false);}
         valid
     })
 }
@@ -447,6 +462,28 @@ mod tests {
         fs::write(&path,serde_json::to_vec(&row).unwrap()).unwrap();
         assert!(read_receipt(&path,"abc").is_none());
 
+    }
+
+    #[test]
+    fn parallel_toolchain_hash_preserves_exact_serial_identity(){
+        let root=crate::test_scratch("parallel-toolchain-digest");
+        let files:Vec<_>=(0..17).map(|i|{
+            let path=root.join(format!("{i:02}.bc"));
+            fs::write(&path,vec![i as u8;2048+i*31]).unwrap();
+            path
+        }).collect();
+        let mut expected=Sha256::new();
+        for path in &files{
+            expected.update(Sha256::digest(path.to_string_lossy().as_bytes()));
+            expected.update(Sha256::digest(fs::read(path).unwrap()));
+        }
+        let expected:[u8;32]=expected.finalize().into();
+        assert_eq!(ordered_toolchain_digest(&files,1).unwrap(),expected);
+        assert_eq!(ordered_toolchain_digest(&files,12).unwrap(),expected);
+        fs::write(&files[16],b"changed").unwrap();
+        assert_ne!(ordered_toolchain_digest(&files,12).unwrap(),expected);
+        fs::remove_file(&files[16]).unwrap();
+        assert!(ordered_toolchain_digest(&files,12).is_err());
     }
 
     #[test]
