@@ -401,7 +401,7 @@ fn wait_with_progress(child:&mut std::process::Child,path:&Path)->std::io::Resul
 fn agent_line(line:&str)->bool{
     let line=line.trim_start();
     ["ERROR:","WARNING:","error:","error[","warning:","warning[","PASS:","INFO:",
-        "Timing:","Bridge timing:","Remill timing:","Remill selection:","IR case selection:","Worklist:","0x",
+        "Timing:","Bridge timing:","LLVM object timing:","Remill timing:","Remill selection:","IR case selection:","Worklist:","0x",
         "Shared failure ","Oldframe production startup:","Full worklist:",
         "Rust original-x86 ","Dispatch observations:","Native checkpoint plans:",
         "test result:","LLVM audit: reused","LLVM objects: reused complete",
@@ -598,8 +598,9 @@ fn estimated_work_seconds(stage: &str, wall: f64, workers: usize, log: &str) -> 
     let mut observed_io_workers = None;
     let mut object_elapsed = 0.0f64;
     for line in log.lines() {
-        if stage == "remill" {
-            let Some(timing) = line.strip_prefix("Remill timing: ") else { continue; };
+        if stage == "remill" || stage == "objects" && line.starts_with("LLVM object timing: ") {
+            let prefix = if stage=="remill" {"Remill timing: "} else {"LLVM object timing: "};
+            let Some(timing) = line.strip_prefix(prefix) else { continue; };
             let Some((_, tail)) = timing.split_once(" cached path; ") else { continue; };
             let Some((count, seconds)) = tail.split_once(" I/O workers; ") else { continue; };
             let (Ok(count), Some(seconds)) = (count.parse::<usize>(),
@@ -621,8 +622,10 @@ fn estimated_work_seconds(stage: &str, wall: f64, workers: usize, log: &str) -> 
             }
         }
     }
-    if let Some(count) = observed_io_workers {
-        discount = object_elapsed * (workers - count) as f64;
+    if discount == 0.0 {
+        if let Some(count) = observed_io_workers {
+            discount = object_elapsed * (workers - count) as f64;
+        }
     }
     (reserved - discount).clamp(wall, reserved.max(wall))
 }
@@ -986,6 +989,8 @@ mod tests{
         let frontier = "Remill timing: blocks cached path; 2 I/O workers; 30.000s\nRemill timing: outside instructions cached path; 2 I/O workers; 1.000s";
         assert_eq!(estimated_work_seconds("remill", 38.0, 4, frontier), 90.0);
         assert_eq!(estimated_work_seconds("objects", 15.0, 8, ""), 120.0);
+        let complete = "LLVM object timing: bitcode cached path; 2 I/O workers; 5.000s\nLLVM object timing: object cached path; 2 I/O workers; 7.000s";
+        assert_eq!(estimated_work_seconds("objects", 15.0, 8, complete),48.0);
         assert_eq!(recorded_work(Some("48.0"), 15.0, 8), Duration::from_secs(48));
         assert_eq!(recorded_work(None, 15.0, 8), Duration::from_secs(120));
         assert_eq!(recorded_work(Some("NaN"), 15.0, 8), Duration::from_secs(120));
