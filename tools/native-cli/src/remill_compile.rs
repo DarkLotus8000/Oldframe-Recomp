@@ -178,17 +178,17 @@ fn compile_one(row: &Value, evidence: Option<&Value>, directory: &Path, output: 
     Ok(result)
 }
 
-fn count_symbols(rows: &[Value], field: &str) -> (BTreeMap<String,usize>,Vec<(String,usize)>) {
-    let mut counts = BTreeMap::<String,usize>::new();
+fn count_symbols<'a>(rows: &'a [Value], field: &str) -> (BTreeMap<&'a str,usize>,Vec<(&'a str,usize)>) {
+    let mut counts = BTreeMap::<&str,usize>::new();
     let mut order = Vec::new();
     for row in rows.iter().filter(|r| matches!(r["status"].as_str(),Some("compiled"|"reused"))) {
         for symbol in row[field].as_array().into_iter().flatten().filter_map(Value::as_str) {
-            let count = counts.entry(symbol.to_owned()).or_default();
-            if *count == 0 { order.push(symbol.to_owned()); }
+            let count = counts.entry(symbol).or_default();
+            if *count == 0 { order.push(symbol); }
             *count += 1;
         }
     }
-    let mut ranked: Vec<_> = order.into_iter().map(|symbol| {let n = counts[&symbol]; (symbol,n)}).collect();
+    let mut ranked: Vec<_> = order.into_iter().map(|symbol| {let n = counts[symbol]; (symbol,n)}).collect();
     ranked.sort_by_key(|(_,n)| std::cmp::Reverse(*n));
     (counts,ranked)
 }
@@ -235,11 +235,19 @@ pub fn compile(manifest: &Value, audit: &Value, directory: &Path, output: &Path,
     eprintln!("LLVM objects: {} selected (resumable)",selected.len());
     // Cache hits are dominated by file reads. Retain the full budget when
     // compilation/recovery is expected, but avoid flooding the disk for reuse.
-    let workers = if trusted_report && selected.len() <= objects.len() {
+    let all_cached = trusted_report && selected.iter().all(|row| {
+        evidence.get(&evidence_key(row)).is_some_and(|audit| {
+            audit["llvm_status"] == "verified" && audit["artifact_sha256"].as_str().is_some_and(|digest| {
+                let key = key(json!([tool_key,digest,row["start"],row["end"]]));
+                objects.contains_key(&key)
+            })
+        })
+    });
+    let workers = if all_cached {
         std::env::var("OLDFRAME_ARTIFACT_IO_WORKERS").ok()
             .and_then(|value| value.parse::<usize>().ok()).unwrap_or(2).clamp(1, workers.max(1))
     } else { workers };
-    eprintln!("LLVM objects: {workers} workers; previous report content checked: {trusted_report}");
+    eprintln!("LLVM objects: {workers} workers; previous report content checked: {trusted_report}; all selected keys cached: {all_cached}");
     let mut rows = thread::scope(|scope| {
         let mut handles = Vec::new();
         for _ in 0..workers.max(1).min(selected.len().max(1)) {
