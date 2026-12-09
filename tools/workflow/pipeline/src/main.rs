@@ -240,7 +240,7 @@ fn wait_with_progress(child:&mut std::process::Child,path:&Path)->std::io::Resul
 fn agent_line(line:&str)->bool{
     let line=line.trim_start();
     ["ERROR:","WARNING:","error:","error[","warning:","warning[","PASS:","INFO:",
-        "Timing:","Bridge timing:","IR case selection:","Worklist:","0x",
+        "Timing:","Bridge timing:","Remill timing:","Remill selection:","IR case selection:","Worklist:","0x",
         "Shared failure ","Oldframe production startup:","Full worklist:",
         "Rust original-x86 ","Dispatch observations:","Native checkpoint plans:",
         "test result:","LLVM audit: reused","LLVM objects: reused complete",
