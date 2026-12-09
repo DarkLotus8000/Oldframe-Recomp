@@ -162,7 +162,7 @@ pub fn production_outcome(binary:&std::path::Path,log:&std::path::Path)->std::re
             return Err(format!("production probe failed: {error}; see {}",crate::logging::path_text(log)).into());
         }
     };
-    let mut output=String::from_utf8_lossy(&stdout).into_owned();
+    let mut output=String::from_utf8(stdout).unwrap_or_else(|error|String::from_utf8_lossy(error.as_bytes()).into_owned());
     if !output.is_empty()&&!output.ends_with('\n')&&!stderr.is_empty(){output.push('\n');}
     output.push_str(&String::from_utf8_lossy(&stderr));
     let outcome=classify_production(status.success(),&output);
