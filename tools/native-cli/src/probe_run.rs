@@ -1080,6 +1080,13 @@ mod tests {
     }
 
     #[test]
+    fn cmpxchg8b_execution_regression(){
+        check_family("memory",Some("cmpxchg8b"),&[
+            "0fc70b","0fc709","0fc74808","0fc70a","0fc70c90","0fc74c2408"
+        ],80,Some((0,"memory")));
+    }
+
+    #[test]
     fn mulx_and_adx_execution_regression() {
         check_family("integer", Some("mulx-adx"), &[
             "c4e273f6c3","c4e273f6c0","c4e273f6d3","c4e27bf6c3","c4e26bf6d2",
