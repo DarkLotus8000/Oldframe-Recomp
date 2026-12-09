@@ -102,25 +102,13 @@ fn production_stops(policy:&Policy,mut stops:Addresses,roots:&Addresses,ends:&BT
     stops
 }
 
-// Observed production target from the U5.1 runtime log. This is a
-// discovery candidate, not an execution-verified function or ABI contract.
-const OBSERVED_PRODUCTION_CALLS: &[(u64,u64)] = &[(0x41d075, 0xe88dd8)];
-
-fn observed_call_candidate(image: &[u8], index: &Index, site: u64, target: u64) -> Result<bool> {
-    if index.instruction_owner(site)?.is_none() ||
-        !index.function_starts().any(|entry| entry == target) { return Ok(false); }
-    let (_, sections) = crate::pe::executable_sections(image)?;
-    let executable = |pc| sections.iter().any(|section|
-        pc >= section.start && pc - section.start < section.body.len() as u64);
-    if !executable(site) || !executable(target) { return Ok(false); }
-    let mapped = FileMappings::new(image)?;
-    let mut decoder = crate::executable_gaps::Decoder::with_details()?;
-    let Some(call) = decoder.decode_detail(mapped.address_bytes(site), site)? else { return Ok(false); };
-    Ok(call.mnemonic == "call" && call.address_size == 4 && !call.prefix.contains(&0x66) &&
-        call.operands.first().is_some_and(|operand|
-            matches!(&operand.kind, crate::semantic::OperandKind::Register(_) |
-                crate::semantic::OperandKind::Memory{..}) && crate::semantic::value(operand).is_some()) &&
-        decoder.decode_detail(mapped.address_bytes(target), target)?.is_some())
+// The timer initialization calls an absolute IAT slot. The original slot
+// contents are not a callable guest function; the loader must bind the import.
+const TIMER_FREQUENCY_SLOT:u64 = 0x10a7128;
+fn timer_frequency_import(imports: &BTreeMap<u64,Value>) -> bool {
+    imports.get(&TIMER_FREQUENCY_SLOT).is_some_and(|row|
+        row["name"] == "QueryPerformanceFrequency" &&
+        matches!(row["dll"].as_str(), Some("kernel32.dll"|"kernelbase.dll")))
 }
 
 pub struct Inputs<'a>{
@@ -217,29 +205,27 @@ pub fn generate_from_image(input:Inputs<'_>,image:&[u8])->Result<Value>{
         println!("Integrated fixture discovery: MATCH");
     }
     roots=unique(roots.into_iter().chain(indexed_indirect_roots.iter().copied()));
-    let mut observed_calls = Vec::new();
+    let mut production_contracts = policy.imports.clone();
+    let mut timer_import = None;
     if compare.is_none() && compare_stages.is_none() &&
-        digest == Policy::builtin().executable_sha256 {
-        if let Some(index) = &index {
-            for &(site, target) in OBSERVED_PRODUCTION_CALLS {
-                let accepted = !imports.contains(&target) && !policy.fixture_imports.contains_key(&target) &&
-                    !policy.special_boundaries.contains(&target) && !stops.contains(&target) &&
-                    !policy.indirect_imports.contains_key(&site) &&
-                    observed_call_candidate(image, index, site, target)?;
-                if accepted {
-                    let entries = targets.entry(site).or_default();
-                    if !entries.contains(&target) { entries.push(target); }
-                    if !roots.contains(&target) { roots.push(target); }
-                }
-                println!("Production observed call {site:#x} -> {target:#x}: {}",
-                    if accepted { "indexed discovery candidate" } else { "requires exact indexed evidence" });
-                observed_calls.push(json!({"site":site,"target":target,"indexed_candidate":accepted,
-                    "execution_verified":false}));
-            }
+        digest == "614c08f25b531d590c5aa6d9cf35b1e406e83d35fbd50e61188f19247fb176ae" {
+        let pe_imports = crate::pe::imports(image)?;
+        let metadata = pe_imports.get(&TIMER_FREQUENCY_SLOT);
+        let mapped = FileMappings::new(image)?;
+        let confirmed = timer_frequency_import(&pe_imports) &&
+            mapped.address_bytes(0x41d075).starts_with(&[0xff,0x15,0x28,0x71,0x0a,0x01]);
+        if confirmed {
+            production_contracts.insert(TIMER_FREQUENCY_SLOT, 1);
+            println!("Production import: QueryPerformanceFrequency at {TIMER_FREQUENCY_SLOT:#x}");
+        } else {
+            crate::logging::warning(format!("Timer import identity not confirmed: {metadata:?}"));
         }
+        timer_import = Some(json!({"slot":TIMER_FREQUENCY_SLOT,"pe_import":metadata,
+            "contract_confirmed":confirmed,"execution_verified":false}));
     }
     let production_stops=production_stops(policy,stops,&production_roots,&ends);
-    let production_imports:Addresses=imports.difference(&production_roots).copied().collect();
+    let production_imports:Addresses=production_contracts.keys().copied()
+        .filter(|pc|!production_roots.contains(pc)).collect();
     let admitted=if let Some(path)=admissions{
         let manifest:Value=serde_json::from_slice(&fs::read(path)?)?;
         let additional=crate::production_admission::validated_addresses(image,index_digest.as_deref().ok_or("admission requires an index")?,
@@ -271,7 +257,7 @@ pub fn generate_from_image(input:Inputs<'_>,image:&[u8])->Result<Value>{
         report["experimental_leaf_count"]=json!(count);
         addresses.extend(additional);
     }
-    if !observed_calls.is_empty() { report["observed_production_calls"] = json!(observed_calls); }
+    if let Some(timer_import) = timer_import { report["timer_frequency_import"] = timer_import; }
     report["executable_sha256"]=json!(digest);
     report["analysis_index_sha256"]=json!(index_digest);
     report["production_discovered_instructions"]=json!(production["addresses"].as_array().unwrap().len());
@@ -284,7 +270,7 @@ pub fn generate_from_image(input:Inputs<'_>,image:&[u8])->Result<Value>{
         report["analysis_index"]=analysis;
     }
     let emission:startup_emit::Config=parse(&json!({"executable_sha256":digest,"addresses":addresses,
-        "entry":policy.entry,"budget":policy.budget,"imports":policy.imports,"fixture_imports":policy.fixture_imports,
+        "entry":policy.entry,"budget":policy.budget,"imports":production_contracts,"fixture_imports":policy.fixture_imports,
         "cdecl":policy.cdecl,"production_roots":production_roots,"indirect_targets":targets,
         "indirect_imports":policy.indirect_imports,"indirect_expected":policy.indirect_expected,
         "indirect_variants":policy.indirect_variants,"u64_div":policy.u64_div,"x87_i64":policy.x87_i64}))?;
@@ -361,17 +347,16 @@ mod tests{
     }
 
     #[test]
-    fn observed_call_requires_exact_indexed_entry_and_indirect_opcode() {
-        let mut image = crate::pe::tests::fixture();
-        image[0x19c..0x1a0].copy_from_slice(&0x60000020u32.to_le_bytes());
-        image[0x200..0x204].copy_from_slice(&[0xff,0xd0,0x90,0xc3]);
-        let index: Index = serde_json::from_value(json!({"executable_sha256":"fixture","functions":[
-            {"start":0x401000,"end":0x401002,"instruction_deltas":"AA==","basic_blocks":[]},
-            {"start":0x401003,"end":0x401004,"instruction_deltas":"AA==","basic_blocks":[]}
-        ]})).unwrap();
-        assert!(observed_call_candidate(&image, &index, 0x401000, 0x401003).unwrap());
-        assert!(!observed_call_candidate(&image, &index, 0x401000, 0x401002).unwrap());
-        assert!(!observed_call_candidate(&image, &index, 0x401003, 0x401000).unwrap());
+    fn timer_frequency_contract_requires_pe_import_identity() {
+        let mut imports = BTreeMap::new();
+        assert!(!timer_frequency_import(&imports));
+        imports.insert(TIMER_FREQUENCY_SLOT,json!({"name":"QueryPerformanceCounter","dll":"kernel32.dll"}));
+        assert!(!timer_frequency_import(&imports));
+        imports.get_mut(&TIMER_FREQUENCY_SLOT).unwrap()["name"] = json!("QueryPerformanceFrequency");
+        assert!(timer_frequency_import(&imports));
+        imports.get_mut(&TIMER_FREQUENCY_SLOT).unwrap()["dll"] = json!("other.dll");
+        assert!(!timer_frequency_import(&imports));
+        assert!(!Policy::builtin().imports.contains_key(&TIMER_FREQUENCY_SLOT));
     }
 
     #[test]
