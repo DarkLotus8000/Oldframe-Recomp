@@ -199,6 +199,7 @@ pub fn load(output:&Path,key:&str,remill:&Path,workers:usize)->Option<Value>{
     if inventory(output,&manifest,manifest_hash.clone(),Some(remill),workers).ok()?!=expected{return None;}
     manifest["changed_shards"]=json!(0);
     manifest["reused_shards"]=manifest["shards"].clone();
+    manifest["unchanged_regenerated_shards"]=json!(0);
     Some(manifest)
 }
 
@@ -210,6 +211,7 @@ pub fn save_generated(output:&Path,key:&str,manifest:&Value,workers:usize)->Resu
     let fields = persisted.as_object_mut().ok_or("missing generated manifest")?;
     fields.remove("changed_shards");
     fields.remove("reused_shards");
+    fields.remove("unchanged_regenerated_shards");
     let bytes = crate::report_bytes(&persisted)?;
     if !crate::file_matches(&output.join("manifest.json"), &bytes) {
         return Err("generated IR manifest changed before receipt publication".into());
