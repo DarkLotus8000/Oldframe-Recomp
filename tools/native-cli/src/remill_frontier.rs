@@ -177,7 +177,7 @@ fn artifact_digest(path: &Path) -> Option<String> {
     artifact_digest_buffered(path, &mut Vec::new())
 }
 
-fn artifact_matches_buffered(path: &Path, row: &Value, buffer: &mut Vec<u8>) -> bool {
+pub(crate) fn artifact_matches_buffered(path: &Path, row: &Value, buffer: &mut Vec<u8>) -> bool {
     read_artifact(path, buffer) && row["artifact_sha256"].as_str().is_some_and(|expected|
         crate::report_cache::digest_matches(buffer, expected))
 }
