@@ -1433,6 +1433,7 @@ impl Memory {
         extern "system" {
             fn GetSystemTimeAsFileTime(value: *mut u64);
             fn QueryPerformanceCounter(value: *mut i64) -> i32;
+            fn QueryPerformanceFrequency(value: *mut i64) -> i32;
             fn GetCurrentProcessId() -> u32;
             fn GetCurrentThreadId() -> u32;
             fn GetTickCount() -> u32;
@@ -1515,9 +1516,12 @@ impl Memory {
                 self.write64(self.read32(stack), value);
                 Ok(0)
             }
-            0x10a709c => {
+            0x10a709c | 0x10a7128 => {
                 let mut value = 0i64;
-                let result = unsafe { QueryPerformanceCounter(&mut value) };
+                let result = unsafe {
+                    if slot == 0x10a7128 { QueryPerformanceFrequency(&mut value) }
+                    else { QueryPerformanceCounter(&mut value) }
+                };
                 self.write64(self.read32(stack), value as u64);
                 Ok(result as u32)
             }
