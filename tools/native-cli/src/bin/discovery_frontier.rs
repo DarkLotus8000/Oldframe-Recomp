@@ -155,7 +155,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 report["observed_blocker"]["target"].as_str()) {
                 println!("Production indirect evidence: {site} -> {target}; indexed target entry: {}",
                     report["observed_blocker"]["target_is_indexed_entry"]);
-                println!("Inspect both addresses: tools\\function-evidence.cmd \"{site},{target}\" \"D:\\Warframe 2012\" --agent");
+                println!("Inspect both addresses: tools\\function-evidence.cmd \"{site},{target}\"");
             }
             println!("Worklist: {} candidates; {} shown (not execution-verified)",compact["candidate_count"],compact["shown"]);
             for row in compact["next"].as_array().ok_or("missing compact worklist")?{
