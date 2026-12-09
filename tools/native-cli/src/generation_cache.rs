@@ -37,11 +37,16 @@ fn inventory(output:&Path,report:&Path)->Result<BTreeMap<String,String>>{
 pub fn key(image:&[u8],policy:&impl serde::Serialize,index:Option<&Path>,expand:usize)->Result<String>{
     let options=serde_json::to_vec(&(policy,expand,index.is_some()))?;
     // A generation-cache hit should not require allocating the IDA index.
-    let index=match index{
-        Some(path)=>crate::report_cache::file_digest(path)?,
-        None=>Sha256::digest([]).into(),
-    };
-    crate::report_cache::key_from_digests([Sha256::digest(image).into(),Sha256::digest(&options).into(),index])
+    // Overlap hashing the already-resident executable with the sequential
+    // index read without adding another disk reader.
+    let (image_hash,index) = if let Some(path) = index {
+        std::thread::scope(|scope| -> Result<_> {
+            let hash = scope.spawn(|| <[u8;32]>::from(Sha256::digest(image)));
+            let index = crate::report_cache::file_digest(path)?;
+            Ok((hash.join().map_err(|_| "startup image hash worker panicked")?,index))
+        })?
+    } else { (Sha256::digest(image).into(), Sha256::digest([]).into()) };
+    crate::report_cache::key_from_digests([image_hash,Sha256::digest(&options).into(),index])
 }
 
 pub fn valid(output:&Path,report:&Path,key:&str)->bool{
