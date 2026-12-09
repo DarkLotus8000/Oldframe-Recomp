@@ -101,7 +101,7 @@ fn candidate_metadata(insn:&Instruction,body:&[u8],group:&str)->Option<Value> {
         "integer"=>integer(op),"shifts"=>shift(op),"memory"=>integer(op)||shift(op)||stack(op)||op=="lea",
         "stack"=>stack(op),"sse"=>vector(op),
         "sse-float"=>matches!(op,"addss"|"subss"|"mulss"|"divss"|"addps"|"subps"|"mulps"|"divps"|"sqrtss"|"sqrtps"|"minss"|"maxss"|"minps"|"maxps"|"minsd"|"maxsd"|"minpd"|"maxpd"|"comiss"|"ucomiss"|"addsd"|"subsd"|"mulsd"|"divsd"|"addpd"|"subpd"|"mulpd"|"divpd"|"sqrtsd"|"sqrtpd"|"comisd"|"ucomisd"|
-            "cvtsi2ss"|"cvtsi2sd"|"cvtss2sd"|"cvtsd2ss"|"cvtps2pd"|"cvtpd2ps"|"cvtdq2ps"|"cvtdq2pd"|"addsubps"|"addsubpd"|
+            "cvtsi2ss"|"cvtsi2sd"|"cvtss2sd"|"cvtsd2ss"|"cvtps2pd"|"cvtpd2ps"|"cvtdq2ps"|"cvtdq2pd"|"addsubps"|"addsubpd"|"haddps"|"haddpd"|"hsubps"|"hsubpd"|
             "cvttss2si"|"cvttsd2si"|"cvtss2si"|"cvtsd2si"|"cvttps2dq"|"cvtps2dq"|"cvttpd2dq"|"cvtpd2dq")&&
             insn.operands.iter().all(|arg|matches!(&arg.kind,OperandKind::Register(name) if XMM_REGISTERS.contains(&name.as_str()) ||
                 matches!(op, "cvtsi2ss"|"cvtsi2sd"|"cvttss2si"|"cvttsd2si"|"cvtss2si"|"cvtsd2si") && gpr(name))),_=>false,
@@ -192,7 +192,7 @@ fn candidate_metadata(insn:&Instruction,body:&[u8],group:&str)->Option<Value> {
             _=>{}
         }
     }
-    if matches!(op, "phaddw"|"phaddd"|"phaddsw"|"phsubw"|"phsubd"|"phsubsw") &&
+    if matches!(op, "phaddw"|"phaddd"|"phaddsw"|"phsubw"|"phsubd"|"phsubsw"|"haddps"|"haddpd"|"hsubps"|"hsubpd") &&
         matches!(insn.operands.as_slice(),
             [lhs, rhs] if matches!((&lhs.kind, &rhs.kind),
                 (OperandKind::Register(a), OperandKind::Register(b)) if a == b)) {
@@ -527,6 +527,20 @@ mod tests {
         fs::write(directory.join(name), b"changed shard").unwrap();
         assert!(verify_shard(&directory, name, &metadata).is_err());
         assert!(verify_shard(&directory, "../shard_ab.json", &metadata).is_err());
+    }
+
+    #[test]
+    fn horizontal_float_forms_preserve_precision_and_alias_classification() {
+        for prefix in [0xf2, 0x66] {
+            for opcode in [0x7c, 0x7d] {
+                let distinct = classify(&[prefix, 0x0f, opcode, 0xc1], "sse-float").unwrap();
+                let alias = classify(&[prefix, 0x0f, opcode, 0xc0], "sse-float").unwrap();
+                assert_eq!(distinct["finite_double_vectors"] == true, prefix == 0x66);
+                assert_eq!(alias["finite_double_vectors"] == true, prefix == 0x66);
+                assert!(alias["form"].as_str().unwrap().ends_with(" alias"));
+                assert!(!distinct["form"].as_str().unwrap().ends_with(" alias"));
+            }
+        }
     }
 
     #[test]
