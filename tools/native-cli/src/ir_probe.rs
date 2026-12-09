@@ -28,7 +28,8 @@ fn vector(op:&str)->bool {
     matches!(op,"movaps"|"movups"|"movapd"|"movupd"|"movdqa"|"movdqu"|"movq"|"movss"|"movsd"|"movlpd"|"movhpd"|"movlps"|"movhps"|"movhlps"|"movlhps"|"movddup"|"movsldup"|"movshdup"|"psignb"|"psignw"|"psignd"|"phaddw"|"phaddd"|"phaddsw"|"phsubw"|"phsubd"|"phsubsw"|"pmaddubsw"|"pmulhrsw"|"pabsb"|"pabsw"|"pabsd"|"pshufb"|"palignr"|"pxor"|"xorps"|"xorpd"|"andps"|"andpd"|"pand"|"orps"|"orpd"|"por"|"andnps"|"andnpd"|"pandn"|
         "paddb"|"paddw"|"paddd"|"paddq"|"psubb"|"psubw"|"psubd"|"psubq"|
         "paddsb"|"paddsw"|"paddusb"|"paddusw"|"psubsb"|"psubsw"|"psubusb"|"psubusw"|
-        "pminub"|"pmaxub"|"pminsw"|"pmaxsw"|"pavgb"|"pavgw"|"pmullw"|"pmulhw"|"pmulhuw"|
+        "pminub"|"pmaxub"|"pminsw"|"pmaxsw"|"pminsb"|"pmaxsb"|"pminsd"|"pmaxsd"|
+        "pminuw"|"pmaxuw"|"pminud"|"pmaxud"|"pavgb"|"pavgw"|"pmullw"|"pmulld"|"pmulhw"|"pmulhuw"|"pmuldq"|
         "pmuludq"|"pmaddwd"|"packsswb"|"packssdw"|"packuswb"|"psadbw"|"pinsrw"|"pextrw"|
         "pcmpeqb"|"pcmpeqw"|"pcmpeqd"|"pcmpgtb"|"pcmpgtw"|"pcmpgtd"|"movd"|"pmovmskb"|
         "psllw"|"pslld"|"psllq"|"psrlw"|"psrld"|"psrlq"|"psraw"|"psrad"|"pslldq"|"psrldq"|
@@ -146,7 +147,8 @@ fn candidate_metadata(insn:&Instruction,body:&[u8],group:&str)->Option<Value> {
         row["operand_bits"]=json!(destination.size*8);
     }
     if matches!(op,"psignb"|"psignw"|"psignd"|"phaddw"|"phaddd"|"phaddsw"|"phsubw"|"phsubd"|"phsubsw"|"pmaddubsw"|"pmulhrsw"|"pabsb"|"pabsw"|"pabsd"|"pshufb"|"paddsb"|"paddsw"|"paddusb"|"paddusw"|"psubsb"|"psubsw"|"psubusb"|"psubusw"|
-        "pminub"|"pmaxub"|"pminsw"|"pmaxsw"|"pavgb"|"pavgw"|"pmullw"|"pmulhw"|"pmulhuw"|
+        "pminub"|"pmaxub"|"pminsw"|"pmaxsw"|"pminsb"|"pmaxsb"|"pminsd"|"pmaxsd"|
+        "pminuw"|"pmaxuw"|"pminud"|"pmaxud"|"pavgb"|"pavgw"|"pmullw"|"pmulld"|"pmulhw"|"pmulhuw"|"pmuldq"|
         "pmuludq"|"pmaddwd"|"packsswb"|"packssdw"|"packuswb"){
         row["packed_integer_edges"]=json!(true);
     }
@@ -164,6 +166,11 @@ fn candidate_metadata(insn:&Instruction,body:&[u8],group:&str)->Option<Value> {
             }
             _=>{}
         }
+    }
+    if matches!(op, "phaddw"|"phaddd"|"phaddsw"|"phsubw"|"phsubd"|"phsubsw") &&
+        insn.operands.first()?.register() == insn.operands.get(1)?.register() &&
+        insn.operands.first()?.register().is_some() {
+        form.push_str(" alias");
     }
     if op=="palignr"{
         let OperandKind::Immediate(count)=&insn.operands.get(2)?.kind else{return None;};
