@@ -605,7 +605,11 @@ mod tests {
 
     #[test]
     fn sse_float_execution_regression(){
-        check("sse-float",&["f30f58c1","f30f5cc1","f30f59c1","f30f5ec1","f30f51c1","0f58c1","0f5cc1","0f59c1","0f5ec1","0f2fc1"],64,Some((0,"xmm0")));
+        check("sse-float",&["f30f58c1","f30f5cc1","f30f59c1","f30f5ec1","f30f51c1","0f58c1","0f5cc1","0f59c1","0f5ec1","0f2fc1",
+            "f20f58c1", "f20f58c0", "f20f58d3", "f20f59c1", "f20f59c0", "f20f59d3", "f20f5cc1", "f20f5cc0", "f20f5cd3", "f20f5ec1",
+            "f20f5ec0", "f20f5ed3", "f20f51c1", "f20f51c0", "f20f51d3", "660f58c1", "660f58c0", "660f58d3", "660f59c1", "660f59c0",
+            "660f59d3", "660f5cc1", "660f5cc0", "660f5cd3", "660f5ec1", "660f5ec0", "660f5ed3", "660f51c1", "660f51c0", "660f51d3",
+            "660f2ec1", "660f2ec0", "660f2fc1", "660f2fc0", "0f51c1", "0f51c0", "0f2ec1", "0f2ec0"],64,Some((0,"xmm0")));
     }
 
     #[test]
