@@ -366,6 +366,25 @@ pub(crate) fn translate(insn:&Instruction,pc:u64) -> Option<Vec<String>> {
             lines![format!("let destination = r.{d};"),format!("let source = {};",f(1,128)?),
                 format!("r.{d} = ((destination >> {}) & 0xffffffff) | (((destination >> {}) & 0xffffffff) << 32) | (((source >> {}) & 0xffffffff) << 64) | (((source >> {}) & 0xffffffff) << 96);",lane(0),lane(2),lane(4),lane(6))]
         }
+        "haddps"|"haddpd"|"hsubps"|"hsubpd" if two && xmm(0) && (xmm(1) || mem(1) && size(1) == 16) => {
+            let d = reg(0)?;
+            let width = if op.ends_with("pd") { 64 } else { 32 };
+            let operator = if op.starts_with("hadd") { "+" } else { "-" };
+            lines![
+                format!("let destination = r.{d};"),
+                format!("let source = {};", f(1, 128)?),
+                "let mut result = 0u128;",
+                "for (half, input) in [destination, source].iter().copied().enumerate() {",
+                format!("    for pair in 0..{} {{", 64 / width),
+                format!("        let shift = pair * {};", width * 2),
+                format!("        let lhs = f{width}::from_bits((input >> shift) as u{width});"),
+                format!("        let rhs = f{width}::from_bits((input >> (shift + {width})) as u{width});"),
+                format!("        result |= u128::from((lhs {operator} rhs).to_bits()) << (half * 64 + pair * {width});"),
+                "    }",
+                "}",
+                format!("r.{d} = result;")
+            ]
+        }
         "addsubps"|"addsubpd" if two && xmm(0) && (xmm(1) || mem(1) && size(1) == 16) => {
             let d = reg(0)?;
             let width = if op == "addsubps" { 32 } else { 64 };
@@ -886,9 +905,9 @@ pub(crate) fn translate(insn:&Instruction,pc:u64) -> Option<Vec<String>> {
                 format!("r.{d} = result;")
             ]
         }
-        "sqrtss" if two && all_xmm()=>{
+        "sqrtss" if two && xmm(0) && (xmm(1) || mem(1) && size(1) == 4) => {
             let d=reg(0)?;
-            lines![format!("let result = f32::from_bits(r.{} as u32).sqrt().to_bits();",reg(1)?),
+            lines![format!("let result = f32::from_bits({}).sqrt().to_bits();",f(1,32)?),
                 format!("r.{d} = (r.{d} & (!0u128 << 32)) | u128::from(result);")]
         }
         "cld"=>lines!["r.direction = false;"],
@@ -1502,6 +1521,21 @@ mod tests {
         let ptest = lower(&[0x66, 0x0f, 0x38, 0x17, 0xc1]).unwrap();
         assert!(ptest.iter().any(|line| line.contains("r.carry =")));
         assert!(!ptest.iter().any(|line| line.contains("r.direction")));
+    }
+
+    #[test]
+    fn horizontal_float_arithmetic_preserves_source_before_writing() {
+        for prefix in [0xf2, 0x66] {
+            for opcode in [0x7c, 0x7d] {
+                for modrm in [0xc1, 0xc0, 0x03] {
+                    let rows = lower(&[prefix, 0x0f, opcode, modrm]).unwrap();
+                    assert!(rows.join("\n").contains("[destination, source].iter().copied()"));
+                    assert!(rows.join("\n").contains(if opcode == 0x7c { "lhs + rhs" } else { "lhs - rhs" }));
+                }
+            }
+        }
+        let rows = lower(&[0xf3, 0x0f, 0x51, 0x03]).unwrap();
+        assert!(rows[0].contains("m.read32("));
     }
 
     #[test]
