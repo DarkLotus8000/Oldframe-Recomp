@@ -100,6 +100,17 @@ fn plan(game: &Path, reuse: bool, _jobs: usize) -> Vec<Stage<Task>> {
     stages
 }
 
+// Fresh reference execution is much more expensive than a warm comparison.
+// Finish independent analysis first so the verifier can use the entire pool.
+fn defer_validation(stages:&mut [Stage<Task>]){
+    let validation=stages.iter_mut().find(|stage|stage.name=="validation").unwrap();
+    validation.dependencies.extend(["tooling-tests","coverage","integration","ir-probe","bridge"]);
+}
+
+fn reference_available(directory:&Path)->bool{
+    directory.join("reference-evidence.json").is_file()&&directory.join("reference-evidence.payload.json").is_file()
+}
+
 fn verification_profile(reuse:bool,explicit:Option<std::ffi::OsString>)->std::ffi::OsString{
     explicit.unwrap_or_else(||if reuse{"release".into()}else{"debug".into()})
 }
@@ -380,9 +391,18 @@ fn main_result() -> Result<(), Box<dyn std::error::Error>> {
     }
     if jobs==0||capacity==0||capacity>cpus{return Err("--jobs must be positive and --cpu-budget must be within available logical CPUs".into());}
     if !(1..=10).contains(&repeat){return Err("--repeat must be 1..10".into());}
-    let stages = plan(&game, reuse, jobs);
-    let limits:Vec<_>=stages.iter().map(|stage|worker_limit(stage.name,capacity)).collect();
+    let make_plan=||{
+        let mut stages=plan(&game,reuse,jobs);
+        let reference=native_path("target/startup-verification");
+        if !reuse||!reference_available(&reference)||
+            env::var("OLDFRAME_VERIFY_TRACE_DETAIL").ok().as_deref()==Some("1"){
+            defer_validation(&mut stages);
+        }
+        stages
+    };
     if show_plan {
+        let stages=make_plan();
+        let limits:Vec<_>=stages.iter().map(|stage|worker_limit(stage.name,capacity)).collect();
         println!("{}",capacity_text(jobs,capacity));
         for (stage,limit) in stages.iter().zip(&limits){println!("{} (up to {limit} workers): {}",stage.name,stage.dependencies.join(", "));}
         return Ok(());
@@ -401,6 +421,11 @@ fn main_result() -> Result<(), Box<dyn std::error::Error>> {
     let mut elapsed=Vec::with_capacity(repeat);
     for pass in 1..=repeat{
         if repeat>1{println!("=== Pipeline run {pass}/{repeat} ===");}
+        let stages=make_plan();
+        let limits:Vec<_>=stages.iter().map(|stage|worker_limit(stage.name,capacity)).collect();
+        if stages.iter().find(|stage|stage.name=="validation").is_some_and(|stage|stage.dependencies.len()>1){
+            println!("Fresh reference scheduling: full worker budget after independent analysis");
+        }
         elapsed.push(run_once(&stages,&limits,directory,jobs,capacity,reuse,agent)?);
     }
     if repeat>1{
@@ -643,6 +668,21 @@ mod tests{
         assert_eq!(cost("objects"),Duration::from_secs(5));
         let measured=estimates(&stages,"stage\tstatus\twall_seconds\tstart_seconds\tworkers\nvalidation\tpassed\t15.0\t0\t4\n");
         assert_eq!(measured[stages.iter().position(|stage|stage.name=="validation").unwrap()],Duration::from_secs(60));
+    }
+
+    #[test]
+    fn deferred_validation_receives_full_worker_budget(){
+        let mut stages=plan(Path::new("fixture"),false,12);
+        defer_validation(&mut stages);
+        let limits:Vec<_>=stages.iter().map(|stage|worker_limit(stage.name,12)).collect();
+        let costs=vec![Duration::from_secs(3);stages.len()];
+        let rows=run_budgeted(&stages,12,12,&limits,&costs,|_,_|Ok(()),|_,_|{}).unwrap();
+        assert!(rows.iter().all(|row|row.state==State::Passed));
+        let validation=stages.iter().position(|stage|stage.name=="validation").unwrap();
+        assert_eq!(rows[validation].workers,12);
+        assert!(stages[validation].dependencies.contains(&"runtime-build"));
+        assert!(stages[validation].dependencies.contains(&"bridge"));
+        assert!(stages[validation].dependencies.contains(&"integration"));
     }
 
     #[test]

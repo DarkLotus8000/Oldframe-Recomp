@@ -26,15 +26,21 @@ fn complete_inventory(report:&CompleteAudit)->bool{
         report.entries.iter().all(|row|row.artifact_status=="input_key_and_header_match"&&row.llvm_status=="verified")
 }
 
+fn digest_matches(bytes:&[u8],expected:&str)->bool{
+    const HEX:&[u8;16]=b"0123456789abcdef";
+    expected.len()==64&&Sha256::digest(bytes).iter().zip(expected.as_bytes().chunks_exact(2))
+        .all(|(&byte,pair)|pair[0]==HEX[(byte>>4) as usize]&&pair[1]==HEX[(byte&15) as usize])
+}
+
 fn artifact_matches(row:&AuditArtifact,directory:&Path,bytes:&mut Vec<u8>)->bool{
     bytes.clear();
     fs::File::open(directory.join(&row.bitcode)).and_then(|mut file|file.read_to_end(bytes)).is_ok()&&
         bytes.len()>4&&(bytes.starts_with(b"BC\xc0\xde")||bytes.starts_with(b"\xde\xc0\x17\x0b"))&&
-        format!("{:x}",Sha256::digest(&*bytes))==row.artifact_sha256
+        digest_matches(bytes,&row.artifact_sha256)
 }
 
 fn complete_summary(report:&[u8],receipt:&Value,key:&str,directory:&Path,workers:usize)->Option<Value>{
-    if receipt["key"]!=key||receipt["report_sha256"]!=format!("{:x}",Sha256::digest(report)){return None;}
+    if receipt["key"]!=key||!receipt["report_sha256"].as_str().is_some_and(|hash|digest_matches(report,hash)){return None;}
     let report:CompleteAudit=serde_json::from_slice(report).ok()?;
     if !complete_inventory(&report){return None;}
     let rows=&report.entries;
@@ -168,6 +174,16 @@ fn main() {
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn digest_comparison_rejects_noncanonical_or_changed_hashes(){
+        let bytes=b"fixture";
+        let hash=format!("{:x}",Sha256::digest(bytes));
+        assert!(digest_matches(bytes,&hash));
+        assert!(!digest_matches(bytes,&hash.to_uppercase()));
+        assert!(!digest_matches(bytes,&hash[..63]));
+        assert!(!digest_matches(b"changed",&hash));
+    }
+
     #[test]
     fn parallel_audit_checks_all_batches(){
         let directory=oldframe_tools::test_scratch("parallel-complete-audit");

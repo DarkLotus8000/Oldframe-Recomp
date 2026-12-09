@@ -93,6 +93,8 @@ fn run()->Result<bool,Box<dyn std::error::Error>>{
         remill_bridge_build::bridge_compiler(&llc).ok_or("clang++ not found; supply --clang")?
     };
     let version=version.lines().next().ok_or("empty clang version")?;
+    // Only targeted admission needs the original executable after selection.
+    let image=if leaf.is_some(){Some(image)}else{None};
     println!("Bridge compiler: {} ({version})",oldframe_tools::logging::path_text(&clang));
     let build=remill_bridge_build::build(BuildInputs{selection:&selection,remill_root:&root,output:&output,clang:&clang,llc:&llc,dis:&dis,nm:&nm})?;
     write_report(&output.join("build.json"),&build)?;
@@ -117,7 +119,7 @@ fn run()->Result<bool,Box<dyn std::error::Error>>{
         if matching.len()!=1||matching[0]["cases"]!=count{return Err("targeted leaf execution inventory mismatch".into());}
         let passed=matching[0]["failed"]==0&&matching[0]["passed"]==count;
         report["admission_unicorn_sha256"]=json!(oldframe_tools::production_admission::digest(&fs::read(&unicorn)?));
-        report["admission_identity"]=oldframe_tools::production_admission::proof_identity(&image,&oldframe_tools::production_admission::digest(&fs::read(&index)?));
+        report["admission_identity"]=oldframe_tools::production_admission::proof_identity(image.as_deref().ok_or("missing targeted executable")?,&oldframe_tools::production_admission::digest(&fs::read(&index)?));
         report["targeted_leaf"]=json!({"address":format!("{root:#x}"),"bounded_cases":count,
             "passed":passed,"production_admitted":false,"candidate":selection["native_leaves"][0]});
     }

@@ -78,11 +78,13 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
         previous
     } else {
         // A changed input or damaged artifact requires full semantic validation.
-        let full_index:Value=serde_json::from_slice(&index_bytes)?;
+        let mut parsed=oldframe_tools::ir_generation_cache::parallel_map(&[index_bytes.as_slice(),cache_bytes.as_slice()],workers,|bytes|
+            serde_json::from_slice::<Value>(bytes).map_err(|error|error.to_string()))?.into_iter();
         drop(index_bytes);
-        if full_index["executable_sha256"]!=image_sha{return Err("analysis index belongs to a different executable".into());}
-        let cache:Value=serde_json::from_slice(&cache_bytes)?;
         drop(cache_bytes);
+        let full_index=parsed.next().ok_or("missing analysis index")?;
+        if full_index["executable_sha256"]!=image_sha{return Err("analysis index belongs to a different executable".into());}
+        let cache=parsed.next().ok_or("missing semantic cache")?;
         if !oldframe_tools::bulk_translation::cache_current(&full_index,&cache){
             return Err("stale semantic cache; run oldframe-bulk-translation before frontier selection".into());
         }

@@ -2,9 +2,17 @@ use oldframe_tools::{remill_compile,report_cache,write_compact_report,write_repo
 use serde::Deserialize;
 use serde_json::{json,Value};
 use sha2::{Digest,Sha256};
-use std::{collections::BTreeMap,env,fs,io::Read,path::{Path,PathBuf},sync::atomic::{AtomicUsize,Ordering},time::Instant};
+use std::{collections::HashMap,env,fs,io::Read,path::{Path,PathBuf},sync::atomic::{AtomicUsize,Ordering},time::Instant};
 
 fn digest(bytes:&[u8])->String{format!("{:x}",Sha256::digest(bytes))}
+
+// Compare the canonical lowercase SHA-256 text without allocating a String
+// for every small artifact on the complete report path.
+fn digest_matches(bytes:&[u8],expected:&str)->bool{
+    const HEX:&[u8;16]=b"0123456789abcdef";
+    expected.len()==64&&Sha256::digest(bytes).iter().zip(expected.as_bytes().chunks_exact(2))
+        .all(|(&byte,pair)|pair[0]==HEX[(byte>>4) as usize]&&pair[1]==HEX[(byte&15) as usize])
+}
 
 struct Artifact<'a>{
     bitcode:&'a str,
@@ -69,7 +77,7 @@ struct ObjectEntry{
 fn artifacts<'a>(input:&'a FrontierView,audit:&'a AuditView,report:&'a ObjectView)->Option<Vec<Artifact<'a>>>{
     if input.executable_sha256!=audit.executable_sha256||
         input.executable_sha256!=report.executable_sha256{return None;}
-    let mut paths=BTreeMap::new();
+    let mut paths=HashMap::with_capacity(input.outside_instructions.len()+input.blocks.len());
     for (entries,kind) in [(&input.outside_instructions,"instruction"),(&input.blocks,"block")]{
         for row in entries{
             if row.status=="failed"{continue;}
@@ -78,7 +86,7 @@ fn artifacts<'a>(input:&'a FrontierView,audit:&'a AuditView,report:&'a ObjectVie
             if paths.insert(key,path).is_some_and(|previous|previous!=path){return None;}
         }
     }
-    let mut verified=BTreeMap::new();
+    let mut verified=HashMap::with_capacity(audit.entries.len());
     for row in &audit.entries{
         if row.llvm_status.as_deref()!=Some("verified"){continue;}
         let key=(row.start,row.end,row.bitcode.as_deref()?);
@@ -117,10 +125,10 @@ fn artifacts_match(rows:&[Artifact<'_>],directory:&Path,output:&Path,workers:usi
         fs::File::open(path).and_then(|mut file|file.read_to_end(buffer)).is_ok()
     };
     let check=|row:&Artifact<'_>,buffer:&mut Vec<u8>|{
-        if !read(&directory.join(row.bitcode),buffer)||digest(buffer)!=row.bitcode_sha{return false;}
+        if !read(&directory.join(row.bitcode),buffer)||!digest_matches(buffer,row.bitcode_sha){return false;}
         read(&output.join(row.object),buffer)&&
             buffer.len() as u64==row.object_bytes&&remill_compile::object_format(buffer)=="COFF-x86"&&
-            digest(buffer)==row.object_sha
+            digest_matches(buffer,row.object_sha)
     };
     let workers=workers.max(1).min(rows.len());
     if workers<=1{
@@ -147,7 +155,7 @@ fn artifacts_match(rows:&[Artifact<'_>],directory:&Path,output:&Path,workers:usi
 }
 
 fn receipt_matches(receipt:&Value,key:&str,bytes:&[u8])->bool{
-    receipt["key"]==key&&receipt["report_sha256"]==digest(bytes)
+    receipt["key"]==key&&receipt["report_sha256"].as_str().is_some_and(|hash|digest_matches(bytes,hash))
 }
 
 fn run() -> Result<(),Box<dyn std::error::Error>> {
@@ -273,6 +281,21 @@ fn main() {
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn allocation_free_digest_comparison_checks_every_nibble(){
+        let bytes=b"fixture artifact";
+        let hash=digest(bytes);
+        assert!(digest_matches(bytes,&hash));
+        assert!(!digest_matches(bytes,&hash.to_uppercase()));
+        assert!(!digest_matches(bytes,&hash[..63]));
+        for index in 0..64{
+            let mut changed=hash.as_bytes().to_vec();
+            changed[index]=if changed[index]==b'0'{b'1'}else{b'0'};
+            assert!(!digest_matches(bytes,std::str::from_utf8(&changed).unwrap()));
+        }
+        assert!(!digest_matches(b"changed",&hash));
+    }
+
     #[test]
     fn complete_receipt_binds_report_and_key(){
         let bytes=b"report";
