@@ -30,12 +30,12 @@ fn vector(op:&str)->bool {
         "paddsb"|"paddsw"|"paddusb"|"paddusw"|"psubsb"|"psubsw"|"psubusb"|"psubusw"|
         "pminub"|"pmaxub"|"pminsw"|"pmaxsw"|"pminsb"|"pmaxsb"|"pminsd"|"pmaxsd"|
         "pminuw"|"pmaxuw"|"pminud"|"pmaxud"|"pavgb"|"pavgw"|"pmullw"|"pmulld"|"pmulhw"|"pmulhuw"|"pmuldq"|
-        "pmuludq"|"pmaddwd"|"packsswb"|"packssdw"|"packuswb"|"psadbw"|"pinsrw"|"pextrw"|
-        "pcmpeqb"|"pcmpeqw"|"pcmpeqd"|"pcmpgtb"|"pcmpgtw"|"pcmpgtd"|"movd"|"pmovmskb"|
+        "pmuludq"|"pmaddwd"|"packsswb"|"packssdw"|"packuswb"|"packusdw"|"psadbw"|"pinsrw"|"pextrw"|
+        "pcmpeqb"|"pcmpeqw"|"pcmpeqd"|"pcmpeqq"|"pcmpgtb"|"pcmpgtw"|"pcmpgtd"|"pcmpgtq"|"movd"|"pmovmskb"|
         "psllw"|"pslld"|"psllq"|"psrlw"|"psrld"|"psrlq"|"psraw"|"psrad"|"pslldq"|"psrldq"|
         "pshufd"|"pshuflw"|"pshufhw"|"punpcklbw"|"punpcklwd"|"punpckldq"|"punpcklqdq"|
         "punpckhbw"|"punpckhwd"|"punpckhdq"|"punpckhqdq"|"movmskps"|"movmskpd"|
-        "shufps"|"shufpd"|"unpcklps"|"unpckhps"|"unpcklpd"|"unpckhpd")
+        "pblendw"|"blendps"|"blendpd"|"shufps"|"shufpd"|"unpcklps"|"unpckhps"|"unpcklpd"|"unpckhpd")
 }
 pub(crate) fn gpr(name:&str)->bool {
     REGISTERS.contains(&name) || matches!(name,"ax"|"cx"|"dx"|"bx"|"sp"|"bp"|"si"|"di"|"al"|"cl"|"dl"|"bl"|"ah"|"ch"|"dh"|"bh")
@@ -149,7 +149,7 @@ fn candidate_metadata(insn:&Instruction,body:&[u8],group:&str)->Option<Value> {
     if matches!(op,"psignb"|"psignw"|"psignd"|"phaddw"|"phaddd"|"phaddsw"|"phsubw"|"phsubd"|"phsubsw"|"pmaddubsw"|"pmulhrsw"|"pabsb"|"pabsw"|"pabsd"|"pshufb"|"paddsb"|"paddsw"|"paddusb"|"paddusw"|"psubsb"|"psubsw"|"psubusb"|"psubusw"|
         "pminub"|"pmaxub"|"pminsw"|"pmaxsw"|"pminsb"|"pmaxsb"|"pminsd"|"pmaxsd"|
         "pminuw"|"pmaxuw"|"pminud"|"pmaxud"|"pavgb"|"pavgw"|"pmullw"|"pmulld"|"pmulhw"|"pmulhuw"|"pmuldq"|
-        "pmuludq"|"pmaddwd"|"packsswb"|"packssdw"|"packuswb"){
+        "pmuludq"|"pmaddwd"|"packsswb"|"packssdw"|"packuswb"|"packusdw"|"pcmpeqq"|"pcmpgtq"){
         row["packed_integer_edges"]=json!(true);
     }
     if matches!(op,"psllw"|"pslld"|"psllq"|"psrlw"|"psrld"|"psrlq"|"psraw"|"psrad"){
@@ -172,6 +172,12 @@ fn candidate_metadata(insn:&Instruction,body:&[u8],group:&str)->Option<Value> {
             [lhs, rhs] if matches!((&lhs.kind, &rhs.kind),
                 (OperandKind::Register(a), OperandKind::Register(b)) if a == b)) {
         form.push_str(" alias");
+    }
+    if matches!(op, "pblendw"|"blendps"|"blendpd") {
+        let OperandKind::Immediate(control) = &insn.operands.get(2)?.kind else { return None; };
+        let mask = match op { "pblendw" => 255, "blendps" => 15, _ => 3 };
+        let control = *control as u8 & mask;
+        form.push_str(if control == 0 { " mask=none" } else if control == mask { " mask=all" } else { " mask=mixed" });
     }
     if op=="palignr"{
         let OperandKind::Immediate(count)=&insn.operands.get(2)?.kind else{return None;};
@@ -295,9 +301,11 @@ fn select_groups(image:&[u8],ir:&Path,manifest:&Value,limit:usize,per_form:usize
                 serde_json::from_slice::<Vec<FunctionRow>>(&data).map_err(|error| error.to_string())
             }
         })?;
-        for (_,_,blocks) in parsed.into_iter().flatten(){
+        'functions: for (_,_,blocks) in parsed.into_iter().flatten(){
+            if states.values().all(|state|state.cases.len()>=limit){break;}
             for (_,_,_,_,instructions) in blocks{
                 for (address,size,operation) in instructions{
+                    if states.values().all(|state|state.cases.len()>=limit){break 'functions;}
                     let ProbeOperation::Rust(lines)=operation else{continue;};
                     let (mut xmm,mut x87,mut memory)=(false,false,false);
                     for line in &lines{
@@ -446,6 +454,18 @@ mod tests {
         for body in [&[0x0f,0x12,0xc1][..],&[0x0f,0x16,0xc1],&[0x0f,0x12,0x03],&[0x0f,0x17,0x03],&[0x66,0x0f,0x16,0x03],&[0x66,0x0f,0xc6,0xc1,3]]{
             assert!(classify(body,"sse").is_some(),"{body:02x?}");
         }
+    }
+
+    #[test]
+    fn blend_masks_distinguish_empty_full_and_partial_selections() {
+        for (opcode, mask) in [(0x0c, 15), (0x0d, 3), (0x0e, 255)] {
+            for (control, suffix) in [(0, "mask=none"), (mask, "mask=all"), (1, "mask=mixed")] {
+                let row = classify(&[0x66, 0x0f, 0x3a, opcode, 0xc1, control], "sse").unwrap();
+                assert!(row["form"].as_str().unwrap().ends_with(suffix));
+            }
+        }
+        let alias = classify(&[0x66, 0x0f, 0x38, 1, 0xc0], "sse").unwrap();
+        assert!(alias["form"].as_str().unwrap().ends_with(" alias"));
     }
 
     #[test]
