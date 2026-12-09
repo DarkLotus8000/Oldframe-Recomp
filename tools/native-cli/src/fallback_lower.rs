@@ -129,7 +129,6 @@ pub(crate) fn translate(insn:&Instruction,pc:u64) -> Option<Vec<String>> {
     let one=args.len()==1;
     let two=args.len()==2;
     let all_xmm=||args.iter().all(Operand::xmm);
-    let all_regs=||args.iter().all(|arg|arg.register().is_some());
     let result=match op {
         "bsf"|"bsr" if two && reg(0).is_some() && matches!(size(0),2|4) && size(0)==size(1)=>{
             // The destination is architecturally undefined for a zero source.
@@ -195,6 +194,35 @@ pub(crate) fn translate(insn:&Instruction,pc:u64) -> Option<Vec<String>> {
             lines![format!("m.write128({}, r.{});",m(0)?,reg(1)?)],
         "xorps"|"xorpd"|"pxor" if two && xmm(0) && reg(0)==reg(1)=>lines![format!("r.{} = 0;",reg(0)?)],
         "xorps" if two && xmm(0) && mem(1)=>lines![format!("r.{} ^= m.read128({});",reg(0)?,m(1)?)],
+        "cvttss2si"|"cvttsd2si"|"cvtss2si"|"cvtsd2si"
+            if two && reg(0).is_some_and(|name| register(name).is_some_and(|(_, bits)| bits == 32)) => {
+            let width = if op.contains("sd") { 64 } else { 32 };
+            if !xmm(1) && !(mem(1) && u32::from(size(1)) * 8 == width) { return None; }
+            let rounding = if op.starts_with("cvtt") { "trunc" } else { "round_ties_even" };
+            lines![
+                format!("let value = f{width}::from_bits({}) as f64;", f(1, width)?),
+                format!("let rounded = value.{rounding}();"),
+                "let result = if (-2147483648.0..2147483648.0).contains(&rounded) { rounded as i32 as u32 } else { 0x80000000u32 };",
+                s(0, "result")?
+            ]
+        }
+        "cvttps2dq"|"cvtps2dq"|"cvttpd2dq"|"cvtpd2dq"
+            if two && xmm(0) && (xmm(1) || mem(1) && size(1) == 16) => {
+            let d = reg(0)?;
+            let width = if op.contains("pd") { 64 } else { 32 };
+            let rounding = if op.starts_with("cvtt") { "trunc" } else { "round_ties_even" };
+            lines![
+                format!("let source = {};", f(1, 128)?),
+                "let mut result = 0u128;",
+                format!("for lane in 0..{} {{", 128 / width),
+                format!("    let value = f{width}::from_bits((source >> (lane * {width})) as u{width}) as f64;"),
+                format!("    let rounded = value.{rounding}();"),
+                "    let integer = if (-2147483648.0..2147483648.0).contains(&rounded) { rounded as i32 as u32 } else { 0x80000000u32 };",
+                "    result |= u128::from(integer) << (lane * 32);",
+                "}",
+                format!("r.{d} = result;")
+            ]
+        }
         "cvtsi2ss"|"cvtsi2sd" if two && xmm(0) && size(1) == 4 => {
             let d = reg(0)?;
             let width = if op == "cvtsi2ss" { 32 } else { 64 };
@@ -1453,6 +1481,19 @@ mod tests {
         let ptest = lower(&[0x66, 0x0f, 0x38, 0x17, 0xc1]).unwrap();
         assert!(ptest.iter().any(|line| line.contains("r.carry =")));
         assert!(!ptest.iter().any(|line| line.contains("r.direction")));
+    }
+
+    #[test]
+    fn float_to_integer_conversion_distinguishes_rounding_and_invalid_results() {
+        for (prefix, opcode, truncate) in [(0xf3, 0x2c, true), (0xf2, 0x2c, true),
+            (0xf3, 0x2d, false), (0xf2, 0x2d, false), (0xf3, 0x5b, true),
+            (0x66, 0x5b, false), (0x66, 0xe6, true), (0xf2, 0xe6, false)] {
+            for modrm in [0xc1, 0xc0, 0x03] {
+                let rows = lower(&[prefix, 0x0f, opcode, modrm]).unwrap().join("\n");
+                assert!(rows.contains(if truncate { ".trunc()" } else { ".round_ties_even()" }));
+                assert!(rows.contains("0x80000000u32"));
+            }
+        }
     }
 
     #[test]
