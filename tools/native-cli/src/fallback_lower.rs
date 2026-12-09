@@ -162,8 +162,42 @@ fn string_transfer(insn:&Instruction)->Option<Vec<String>>{
     }else{Some(body)}
 }
 
+fn string_compare(insn:&Instruction)->Option<Vec<String>>{
+    let (repeat,op)=if let Some(op)=insn.mnemonic.strip_prefix("repne "){(2,op)}
+        else if let Some(op)=insn.mnemonic.strip_prefix("repe ").or_else(||insn.mnemonic.strip_prefix("rep ")){(1,op)}
+        else{(0,insn.mnemonic.as_str())};
+    // Preserve the established fixture lowering for this encoding.
+    if insn.mnemonic=="repne scasb"{return None;}
+    let (compare,width)=match op{
+        "cmpsb"=>(true,1),"cmpsw"=>(true,2),"cmpsd"=>(true,4),
+        "scasb"=>(false,1),"scasw"=>(false,2),"scasd"=>(false,4),_=>return None,
+    };
+    if insn.address_size!=4||insn.prefix[1]!=0||
+        insn.size!=1+usize::from(repeat!=0)+usize::from(width==2){return None;}
+    let bits=width*8;
+    let lhs=if compare{format!("m.read{bits}(r.esi)")}else{"r.eax".into()};
+    let mut body=lines![format!("let lhs = {lhs} as u{bits};"),
+        format!("let rhs = m.read{bits}(r.edi) as u{bits};"),
+        "let (result, carry) = lhs.overflowing_sub(rhs);",
+        "r.carry = carry;","r.zero = result == 0;",
+        "r.parity = (result as u8).count_ones() & 1 == 0;",
+        format!("r.sign = result & (1u{bits} << {}) != 0;",bits-1),
+        format!("r.overflow = ((lhs ^ rhs) & (lhs ^ result) & (1u{bits} << {})) != 0;",bits-1)];
+    for reg in ["esi","edi"]{
+        if reg=="edi"||compare{
+            body.push(format!("r.{reg} = if r.direction {{ r.{reg}.wrapping_sub({width}) }} else {{ r.{reg}.wrapping_add({width}) }};"));
+        }
+    }
+    if repeat==0{return Some(body);}
+    let mut rows=lines!["while r.ecx != 0 {"];
+    rows.extend(body.into_iter().map(|line|format!("    {line}")));
+    rows.extend(lines!["    r.ecx = r.ecx.wrapping_sub(1);",
+        if repeat==1{"    if !r.zero { break; }"}else{"    if r.zero { break; }"},"}"]);
+    Some(rows)
+}
+
 pub(crate) fn translate(insn:&Instruction,pc:u64) -> Option<Vec<String>> {
-    if let Some(rows)=string_transfer(insn){return Some(rows);}
+    if let Some(rows)=string_transfer(insn).or_else(||string_compare(insn)){return Some(rows);}
     if insn.address_size!=4 && insn.operands.iter().any(Operand::memory){return None;}
     let op=insn.mnemonic.as_str();
     if insn.address_size!=4 && matches!(op,"repne scasb"|"rep stosd"|"rep movsd"|"stosd"){return None;}
@@ -1659,6 +1693,23 @@ mod tests {
         assert!(rows.iter().any(|row|row.contains("m.write64(address, old)")));
         assert!(rows.iter().any(|row|row.contains("r.edx = (old >> 32) as u32")));
         assert!(lower(&[0xf0,0x0f,0xc7,0x0b]).is_none());
+    }
+
+    #[test]
+    fn string_comparisons_preserve_count_direction_and_flag_width(){
+        for opcode in [0xa6,0xa7,0xae,0xaf]{
+            let rows=lower(&[opcode]).unwrap().join("\n");
+            assert!(rows.contains("result as u8"));
+            assert!(!rows.contains("r.ecx"));
+            assert_eq!(rows.contains("r.esi.wrapping_sub"),opcode==0xa6||opcode==0xa7);
+            let equal=lower(&[0xf3,opcode]).unwrap().join("\n");
+            assert!(equal.contains("if !r.zero { break; }"));
+            let unequal=lower(&[0xf2,opcode]).unwrap().join("\n");
+            assert!(unequal.contains("if r.zero { break; }"));
+        }
+        assert!(lower(&[0x66,0xa7]).unwrap().join("\n").contains("1u16 << 15"));
+        assert!(lower(&[0x64,0xa6]).is_none());
+        assert!(lower(&[0x67,0xae]).is_none());
     }
 
     #[test]
