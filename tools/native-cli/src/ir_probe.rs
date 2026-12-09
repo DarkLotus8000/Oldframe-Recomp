@@ -20,7 +20,7 @@ fn integer(op:&str)->bool {
         "inc"|"dec"|"neg"|"adc"|"sbb"|"and"|"or"|"xor"|"test"|"imul"|"mul"|"seto"|"setno"|"setb"|"setae"|"sete"|"setne"|"setbe"|"seta"|"sets"|"setns"|
         "setp"|"setnp"|"setl"|"setge"|"setle"|"setg"|
         "cmovo"|"cmovno"|"cmovb"|"cmovae"|"cmove"|"cmovne"|"cmovbe"|"cmova"|
-        "cmovs"|"cmovns"|"cmovp"|"cmovnp"|"cmovl"|"cmovge"|"cmovle"|"cmovg"|"bsf"|"bsr"|"popcnt"|"lzcnt"|"tzcnt"|"movbe"|"crc32"|"movnti"|"andn"|"bextr"|"bzhi"|"blsi"|"blsmsk"|"blsr"|"rorx"|"shlx"|"shrx"|"sarx"|"pdep"|"pext"|"mulx"|"adcx"|"adox"|"bt"|"bts"|"btr"|"btc"|"xadd"|"cmpxchg"|"pause")
+        "cmovs"|"cmovns"|"cmovp"|"cmovnp"|"cmovl"|"cmovge"|"cmovle"|"cmovg"|"bsf"|"bsr"|"popcnt"|"lzcnt"|"tzcnt"|"movbe"|"crc32"|"movnti"|"andn"|"bextr"|"bzhi"|"blsi"|"blsmsk"|"blsr"|"rorx"|"shlx"|"shrx"|"sarx"|"pdep"|"pext"|"mulx"|"adcx"|"adox"|"bt"|"bts"|"btr"|"btc"|"xadd"|"cmpxchg"|"cmpxchg8b"|"pause")
 }
 pub(crate) fn shift(op:&str)->bool {matches!(op,"shl"|"shr"|"sar"|"shld"|"shrd"|"rol"|"ror"|"rcl"|"rcr")}
 fn stack(op:&str)->bool {matches!(op,"push"|"pop"|"leave")}
@@ -57,7 +57,7 @@ fn memory_operand(insn:&Instruction,simd:bool)->Option<Value> {
         if insn.address_size!=4 || insn.operands.iter().any(|arg|!matches!(arg.size,1|2|4)) {return None;}
     } else if operand.is_none() && !simd {return None;}
     let Some(operand)=operand else{return Some(json!({"stack":stack}));};
-    if !(if simd {matches!(operand.size,4|8|16)||(operand.size==2&&matches!(insn.mnemonic.as_str(),"pinsrw"|"pextrw"|"pmovsxbq"|"pmovzxbq"))||(operand.size==1&&matches!(insn.mnemonic.as_str(),"pinsrb"|"pextrb"))} else {matches!(operand.size,1|2|4)}) {return None;}
+    if !(if simd {matches!(operand.size,4|8|16)||(operand.size==2&&matches!(insn.mnemonic.as_str(),"pinsrw"|"pextrw"|"pmovsxbq"|"pmovzxbq"))||(operand.size==1&&matches!(insn.mnemonic.as_str(),"pinsrb"|"pextrb"))} else {matches!(operand.size,1|2|4)||(operand.size==8&&insn.mnemonic=="cmpxchg8b")}) {return None;}
     let OperandKind::Memory{segment,base,index,scale,disp}=&operand.kind else {return None;};
     if !segment.is_empty() || (base.is_empty() && index.is_empty()) || insn.address_size!=4 {return None;}
     if [base,index].iter().any(|name|!name.is_empty() && !REGISTERS.contains(&name.as_str())) {return None;}
