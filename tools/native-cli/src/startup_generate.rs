@@ -230,7 +230,7 @@ pub fn generate_from_image(input:Inputs<'_>,image:&[u8])->Result<Value>{
         let manifest:Value=serde_json::from_slice(&fs::read(path)?)?;
         let additional=crate::production_admission::validated_addresses(image,index_digest.as_deref().ok_or("admission requires an index")?,
             Path::new("target/translation-ir"),&manifest)?;
-        if additional.iter().any(|pc|imports.contains(pc)||policy.fixture_imports.contains_key(pc)||policy.special_boundaries.contains(pc)||
+        if additional.iter().any(|pc|production_contracts.contains_key(pc)||policy.fixture_imports.contains_key(pc)||policy.special_boundaries.contains(pc)||
             production_stops.contains(pc)){
             return Err("admitted leaf overlaps a reserved fixture or import boundary".into());
         }
