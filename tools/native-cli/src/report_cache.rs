@@ -15,7 +15,7 @@ fn hash_matches(hash: &[u8;32], expected: &str) -> bool {
 }
 
 pub fn digest_matches(bytes: &[u8], expected: &str) -> bool {
-    hash_matches(&Sha256::digest(bytes).into(), expected)
+    expected.len() == 64 && hash_matches(&Sha256::digest(bytes).into(), expected)
 }
 
 pub fn file_digest_matches(path: &Path, expected: &str) -> bool {
