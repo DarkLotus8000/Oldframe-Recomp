@@ -765,6 +765,21 @@ mod tests {
     }
 
     #[test]
+    fn bmi_bit_operation_execution_regression() {
+        check_family("integer",Some("bmi-bit-operations"),&[
+            "c4e270f2c3","c4e270f2c0","c4e270f2c1",
+            "c4e270f7c3","c4e270f7c0","c4e270f7c1",
+            "c4e270f5c3","c4e270f5c0","c4e270f5c1",
+            "c4e278f3db","c4e278f3d8","c4e278f3d3","c4e278f3d0",
+            "c4e278f3cb","c4e278f3c8"
+        ],80,None);
+        check_family("memory",Some("bmi-bit-operations"),&[
+            "c4e270f203","c4e270f703","c4e270f503",
+            "c4e278f31b","c4e278f313","c4e278f30b"
+        ],40,None);
+    }
+
+    #[test]
     fn bmi2_flag_preserving_shift_execution_regression() {
         check_family("integer",Some("bmi2-shifts"),&[
             "c4e37bf0c100","c4e37bf0c101","c4e37bf0c11f","c4e37bf0c120","c4e37bf0c0ff",
