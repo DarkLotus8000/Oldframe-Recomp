@@ -1,6 +1,61 @@
-use oldframe_tools::{remill_audit, write_compact_report};
-use serde_json::Value;
-use std::{env,fs,path::{Path,PathBuf},time::Instant};
+use oldframe_tools::{remill_audit,report_cache,write_compact_report,write_report};
+use serde::Deserialize;
+use serde_json::{json,Value};
+use sha2::{Digest,Sha256};
+use std::{env,fs,path::{Path,PathBuf},sync::atomic::{AtomicUsize,Ordering},time::Instant};
+
+#[derive(Deserialize)]
+struct CompleteAudit{
+    summary:Value,
+    entries:Vec<AuditArtifact>,
+}
+
+#[derive(Deserialize)]
+struct AuditArtifact{
+    bitcode:String,
+    artifact_sha256:String,
+    artifact_status:String,
+    llvm_status:String,
+    reused_inspection:bool,
+}
+
+fn complete_inventory(report:&CompleteAudit)->bool{
+    let count=report.entries.len() as u64;
+    report.summary["audited_entries"]==count&&report.summary["reused_llvm_inspections"]==count&&
+        report.entries.iter().all(|row|row.artifact_status=="input_key_and_header_match"&&
+            row.llvm_status=="verified"&&row.reused_inspection)
+}
+
+fn artifact_matches(row:&AuditArtifact,directory:&Path)->bool{
+    fs::read(directory.join(&row.bitcode)).is_ok_and(|bytes|
+        (bytes.starts_with(b"BC\xc0\xde")||bytes.starts_with(b"\xde\xc0\x17\x0b"))&&
+        format!("{:x}",Sha256::digest(&bytes))==row.artifact_sha256)
+}
+
+fn complete_summary(report:&[u8],receipt:&Value,key:&str,directory:&Path,workers:usize)->Option<Value>{
+    if receipt["key"]!=key||receipt["report_sha256"]!=format!("{:x}",Sha256::digest(report)){return None;}
+    let report:CompleteAudit=serde_json::from_slice(report).ok()?;
+    if !complete_inventory(&report){return None;}
+    let rows=&report.entries;
+    let workers=workers.max(1).min(rows.len());
+    let valid=if workers<=1{rows.iter().all(|row|artifact_matches(row,directory))}else{
+        let cursor=AtomicUsize::new(0);
+        std::thread::scope(|scope|{
+            let handles:Vec<_>=(0..workers).map(|_|{
+                let cursor=&cursor;
+                scope.spawn(move||loop{
+                    let start=cursor.fetch_add(16,Ordering::Relaxed);
+                    if start>=rows.len(){return true;}
+                    if !rows[start..(start+16).min(rows.len())].iter().all(|row|artifact_matches(row,directory)){return false;}
+                })
+            }).collect();
+            let mut valid=true;
+            for handle in handles{valid&=handle.join().unwrap_or(false);}
+            valid
+        })
+    };
+    if valid{Some(report.summary)}else{None}
+}
 
 fn run() -> Result<(),Box<dyn std::error::Error>> {
     let started = Instant::now();
@@ -10,9 +65,11 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
     let mut output = oldframe_tools::logging::native_path("target/remill-audit.json");
     let mut opt = None;
     let mut compare = None;
+    let mut reuse_report=false;
     let mut limit = 0;
     let mut workers = std::thread::available_parallelism().map_or(1,usize::from).min(12);
     while let Some(flag) = args.next() {
+        if flag=="--reuse-report"{reuse_report=true;continue;}
         let value = args.next().ok_or("missing option value")?;
         match flag.to_str() {
             Some("--manifest") => manifest = value.into(),
@@ -27,8 +84,30 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
     let opt = opt.or_else(remill_audit::find_opt);
     if opt.as_ref().is_some_and(|path| !path.is_file()) { return Err("LLVM opt executable not found".into()); }
     let image = fs::read(installation.join("Warframe.exe"))?;
-    let input: Value = serde_json::from_slice(&fs::read(&manifest)?)?;
-    let mut previous: Value = fs::read(&output).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
+    let input_bytes=fs::read(&manifest)?;
+    let previous_bytes=fs::read(&output).unwrap_or_default();
+    let directory=manifest.parent().unwrap_or(Path::new("."));
+    let receipt_path=output.with_extension("complete-receipt.json");
+    let key=if reuse_report&&compare.is_none(){
+        if let Some(opt)=opt.as_deref(){
+            let options=serde_json::to_vec(&(directory,opt,limit))?;
+            Some(report_cache::key_from_digests([Sha256::digest(&image).into(),
+                Sha256::digest(&input_bytes).into(),Sha256::digest(&options).into(),report_cache::file_digest(opt)?])?)
+        }else{None}
+    }else{None};
+    if let Some(summary)=key.as_deref().and_then(|key|{
+        let receipt:Value=serde_json::from_slice(&fs::read(&receipt_path).ok()?).ok()?;
+        complete_summary(&previous_bytes,&receipt,key,directory,workers)
+    }){
+        println!("LLVM audit: reused complete content-checked report");
+        println!("{}",serde_json::to_string_pretty(&summary)?);
+        println!("Elapsed: {:.3}s",started.elapsed().as_secs_f64());
+        return Ok(());
+    }
+    let input:Value=serde_json::from_slice(&input_bytes)?;
+    drop(input_bytes);
+    let mut previous:Value=serde_json::from_slice(&previous_bytes).unwrap_or_default();
+    drop(previous_bytes);
     let cached=match previous.as_object_mut().and_then(|report|report.remove("inspections")){
         Some(Value::Object(rows))=>rows,
         _=>Default::default(),
@@ -52,6 +131,12 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
         println!("Rust/reference Remill audit: MATCH");
     }
     write_compact_report(&output,&report)?;
+    if let Some(key)=key{
+        let bytes=fs::read(&output)?;
+        if serde_json::from_slice::<CompleteAudit>(&bytes).is_ok_and(|view|complete_inventory(&view)){
+            write_report(&receipt_path,&json!({"key":key,"report_sha256":format!("{:x}",Sha256::digest(&bytes))}))?;
+        }
+    }
     println!("{}",serde_json::to_string_pretty(&report["summary"])?);
     println!("Elapsed: {:.3}s",started.elapsed().as_secs_f64());
     Ok(())
@@ -61,5 +146,48 @@ fn main() {
     if let Err(error) = run() {
         eprintln!("{error}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]
+    fn parallel_audit_checks_all_batches(){
+        let directory=oldframe_tools::test_scratch("parallel-complete-audit");
+        let body=b"BC\xc0\xdebody";
+        let entries:Vec<_>=(0..35).map(|i|{
+            let bitcode=format!("{i}.bc");
+            fs::write(directory.join(&bitcode),body).unwrap();
+            json!({"bitcode":bitcode,"artifact_sha256":format!("{:x}",Sha256::digest(body)),
+                "artifact_status":"input_key_and_header_match","llvm_status":"verified","reused_inspection":true})
+        }).collect();
+        let bytes=serde_json::to_vec(&json!({"summary":{"audited_entries":35,"reused_llvm_inspections":35},"entries":entries})).unwrap();
+        let receipt=json!({"key":"same","report_sha256":format!("{:x}",Sha256::digest(&bytes))});
+        assert_eq!(complete_summary(&bytes,&receipt,"same",&directory,1),
+            complete_summary(&bytes,&receipt,"same",&directory,12));
+        assert!(complete_summary(&bytes,&receipt,"same",&directory,12).is_some());
+        fs::remove_file(directory.join("34.bc")).unwrap();
+        assert!(complete_summary(&bytes,&receipt,"same",&directory,12).is_none());
+    }
+
+    #[test]
+    fn complete_audit_requires_exact_report_and_artifacts(){
+        let directory=oldframe_tools::test_scratch("complete-audit");
+        let body=b"BC\xc0\xdebody";
+        fs::write(directory.join("a.bc"),body).unwrap();
+        let mut report=json!({"summary":{"audited_entries":1,"reused_llvm_inspections":1},"entries":[{
+            "bitcode":"a.bc","artifact_sha256":format!("{:x}",Sha256::digest(body)),
+            "artifact_status":"input_key_and_header_match","llvm_status":"verified","reused_inspection":true}]});
+        let bytes=serde_json::to_vec(&report).unwrap();
+        let receipt=json!({"key":"same","report_sha256":format!("{:x}",Sha256::digest(&bytes))});
+        assert!(complete_summary(&bytes,&receipt,"same",&directory,12).is_some());
+        assert!(complete_summary(&bytes,&receipt,"other",&directory,12).is_none());
+        report["entries"][0]["reused_inspection"]=json!(false);
+        assert!(!complete_inventory(&serde_json::from_value(report).unwrap()));
+        fs::write(directory.join("a.bc"),b"BC\xc0\xdechanged").unwrap();
+        assert!(complete_summary(&bytes,&receipt,"same",&directory,12).is_none());
+        fs::remove_file(directory.join("a.bc")).unwrap();
+        assert!(complete_summary(&bytes,&receipt,"same",&directory,12).is_none());
     }
 }

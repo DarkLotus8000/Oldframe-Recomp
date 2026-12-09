@@ -1,4 +1,5 @@
 use oldframe_tools::{remill_compile,report_cache,write_compact_report,write_report};
+use serde::Deserialize;
 use serde_json::{json,Value};
 use sha2::{Digest,Sha256};
 use std::{collections::BTreeMap,env,fs,path::{Path,PathBuf},sync::atomic::{AtomicUsize,Ordering},time::Instant};
@@ -13,38 +14,93 @@ struct Artifact<'a>{
     object_bytes:u64,
 }
 
+// Deserialize only the fields needed by the complete-hit path. In particular,
+// do not allocate the duplicate object cache or thousands of symbol arrays.
+#[derive(Deserialize)]
+struct AuditView{
+    executable_sha256:String,
+    summary:Value,
+    entries:Vec<AuditEntry>,
+}
+#[derive(Deserialize)]
+struct AuditEntry{
+    start:u64,end:u64,
+    #[serde(default)]
+    llvm_status:Option<String>,
+    #[serde(default)]
+    bitcode:Option<String>,
+    #[serde(default)]
+    artifact_sha256:Option<String>,
+}
+#[derive(Deserialize)]
+struct FrontierView{
+    executable_sha256:String,
+    blocks:Vec<FrontierEntry>,
+    outside_instructions:Vec<FrontierEntry>,
+}
+#[derive(Deserialize)]
+struct FrontierEntry{
+    start:u64,end:u64,status:String,
+    #[serde(default)]
+    bitcode:Option<String>,
+}
+#[derive(Deserialize)]
+struct ObjectView{
+    executable_sha256:String,
+    summary:Value,
+    entries:Vec<ObjectEntry>,
+}
+#[derive(Deserialize)]
+struct ObjectEntry{
+    start:u64,end:u64,kind:String,status:String,
+    #[serde(default)]
+    object_format:Option<String>,
+    #[serde(default)]
+    object:Option<String>,
+    #[serde(default)]
+    object_sha256:Option<String>,
+    #[serde(default)]
+    object_bytes:Option<u64>,
+}
+
 // The complete receipt binds the previous report to the exact compiler,
 // tools, frontier, audit and scope. Check every selected artifact again;
 // the per-object receipts are only needed on the resumable fallback path.
-fn artifacts<'a>(input:&'a Value,audit:&'a Value,report:&'a Value)->Option<Vec<Artifact<'a>>>{
-    if input["executable_sha256"]!=audit["executable_sha256"]||
-        input["executable_sha256"]!=report["executable_sha256"]{return None;}
+fn artifacts<'a>(input:&'a FrontierView,audit:&'a AuditView,report:&'a ObjectView)->Option<Vec<Artifact<'a>>>{
+    if input.executable_sha256!=audit.executable_sha256||
+        input.executable_sha256!=report.executable_sha256{return None;}
     let mut paths=BTreeMap::new();
-    for (field,kind) in [("outside_instructions","instruction"),("blocks","block")]{
-        for row in input[field].as_array()?{
-            if row["status"]=="failed"{continue;}
-            let key=(kind,row["start"].as_u64()?,row["end"].as_u64()?);
-            let path=row["bitcode"].as_str()?;
+    for (entries,kind) in [(&input.outside_instructions,"instruction"),(&input.blocks,"block")]{
+        for row in entries{
+            if row.status=="failed"{continue;}
+            let key=(kind,row.start,row.end);
+            let path=row.bitcode.as_deref()?;
             if paths.insert(key,path).is_some_and(|previous|previous!=path){return None;}
         }
     }
     let mut verified=BTreeMap::new();
-    for row in audit["entries"].as_array()?{
-        if row["llvm_status"]!="verified"{continue;}
-        let key=(row["start"].as_u64()?,row["end"].as_u64()?,row["bitcode"].as_str()?);
-        let hash=row["artifact_sha256"].as_str()?;
+    for row in &audit.entries{
+        if row.llvm_status.as_deref()!=Some("verified"){continue;}
+        let key=(row.start,row.end,row.bitcode.as_deref()?);
+        let hash=row.artifact_sha256.as_deref()?;
         if verified.insert(key,hash).is_some_and(|previous|previous!=hash){return None;}
     }
-    let entries=report["entries"].as_array()?;
-    if report["summary"]["selected_artifacts"].as_u64()?!=entries.len() as u64{return None;}
-    entries.iter().map(|row|{
-        if row["status"]!="reused"||row["object_format"]!="COFF-x86"{return None;}
-        let (start,end)=(row["start"].as_u64()?,row["end"].as_u64()?);
-        let bitcode=*paths.get(&(row["kind"].as_str()?,start,end))?;
-        let bitcode_sha=*verified.get(&(start,end,bitcode))?;
-        Some(Artifact{bitcode,bitcode_sha,object:row["object"].as_str()?,
-            object_sha:row["object_sha256"].as_str()?,object_bytes:row["object_bytes"].as_u64()?})
+    if report.summary["selected_artifacts"].as_u64()?!=report.entries.len() as u64{return None;}
+    report.entries.iter().map(|row|{
+        if row.status!="reused"||row.object_format.as_deref()!=Some("COFF-x86"){return None;}
+        let bitcode=*paths.get(&(row.kind.as_str(),row.start,row.end))?;
+        let bitcode_sha=*verified.get(&(row.start,row.end,bitcode))?;
+        Some(Artifact{bitcode,bitcode_sha,object:row.object.as_deref()?,
+            object_sha:row.object_sha256.as_deref()?,object_bytes:row.object_bytes?})
     }).collect()
+}
+
+fn complete_summary(input:&[u8],audit:&AuditView,report:&[u8],directory:&Path,output:&Path,workers:usize)->Option<Value>{
+    let input:FrontierView=serde_json::from_slice(input).ok()?;
+    let report:ObjectView=serde_json::from_slice(report).ok()?;
+    let rows=artifacts(&input,audit,&report)?;
+    if !artifacts_match(&rows,directory,output,workers){return None;}
+    Some(report.summary)
 }
 
 fn artifacts_match(rows:&[Artifact<'_>],directory:&Path,output:&Path,workers:usize)->bool{
@@ -106,9 +162,8 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
     }
     let input_bytes=fs::read(&manifest)?;
     let audit_bytes=fs::read(audit)?;
-    let input:Value=serde_json::from_slice(&input_bytes)?;
-    let audit:Value=serde_json::from_slice(&audit_bytes)?;
-    let opt = audit["summary"]["llvm_opt"].as_str().map(Path::new);
+    let audit_view:AuditView=serde_json::from_slice(&audit_bytes)?;
+    let opt = audit_view.summary["llvm_opt"].as_str().map(Path::new);
     let llc = llc.or_else(|| remill_compile::find_tool("llc",opt)).filter(|p| p.is_file()).ok_or("LLVM llc not found")?;
     let nm = nm.or_else(|| remill_compile::find_tool("llvm-nm",opt)).filter(|p| p.is_file()).ok_or("llvm-nm not found")?;
     let _writer=oldframe_tools::lock_output(&output)?;
@@ -117,22 +172,32 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
     let stamp=output.join("complete-report.json");
     let key=if reuse_report&&compare.is_none(){
         let options=serde_json::to_vec(&(directory,&output,&llc,&nm,limit))?;
-        Some(report_cache::key(&[&input_bytes,&audit_bytes,&options,&fs::read(&llc)?,&fs::read(&nm)?])?)
+        Some(report_cache::key_from_digests([
+            Sha256::digest(&input_bytes).into(),Sha256::digest(&audit_bytes).into(),
+            Sha256::digest(&options).into(),report_cache::file_digest(&llc)?,report_cache::file_digest(&nm)?
+        ])?)
     }else{None};
-    drop(input_bytes);
-    drop(audit_bytes);
     let previous_bytes=fs::read(&path).unwrap_or_default();
-    let mut previous:Value=serde_json::from_slice(&previous_bytes).unwrap_or_default();
-    let complete=key.as_deref().is_some_and(|key|{
-        let receipt:Value=fs::read(&stamp).ok().and_then(|bytes|serde_json::from_slice(&bytes).ok()).unwrap_or_default();
-        receipt_matches(&receipt,key,&previous_bytes)&&artifacts(&input,&audit,&previous)
-            .is_some_and(|rows|artifacts_match(&rows,directory,&output,workers))
+    let summary=key.as_deref().and_then(|key|{
+        let receipt:Value=serde_json::from_slice(&fs::read(&stamp).ok()?).ok()?;
+        if !receipt_matches(&receipt,key,&previous_bytes){return None;}
+        complete_summary(&input_bytes,&audit_view,&previous_bytes,directory,&output,workers)
     });
-    drop(previous_bytes);
-    let report=if complete{
+    drop(audit_view);
+    let complete=summary.is_some();
+    let report=if let Some(summary)=summary{
+        drop(input_bytes);
+        drop(audit_bytes);
+        drop(previous_bytes);
         println!("LLVM objects: reused complete content-checked report");
-        previous
+        json!({"summary":summary})
     }else{
+        let input:Value=serde_json::from_slice(&input_bytes)?;
+        let audit:Value=serde_json::from_slice(&audit_bytes)?;
+        let mut previous:Value=serde_json::from_slice(&previous_bytes).unwrap_or_default();
+        drop(input_bytes);
+        drop(audit_bytes);
+        drop(previous_bytes);
         let cached=match previous.as_object_mut().and_then(|report|report.remove("objects")){
             Some(Value::Object(rows))=>rows,
             _=>Default::default(),
@@ -156,7 +221,8 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
     }
     if !complete{
         write_compact_report(&path,&report)?;
-        if let Some(key)=key.filter(|_|artifacts(&input,&audit,&report).is_some()){
+        if let Some(key)=key.filter(|_|report["entries"].as_array().is_some_and(|rows|
+            rows.iter().all(|row|row["status"]=="reused"&&row["object_format"]=="COFF-x86"))){
             write_report(&stamp,&json!({"key":key,"report_sha256":digest(&fs::read(&path)?)}))?;
         }
     }
@@ -204,12 +270,18 @@ mod tests{
         fs::write(directory.join("a.obj"),object).unwrap();
         let input=json!({"executable_sha256":"image","outside_instructions":[],"blocks":[
             {"start":1,"end":2,"bitcode":"a.bc","status":"generated"}]});
-        let audit=json!({"executable_sha256":"image","entries":[{"start":1,"end":2,"bitcode":"a.bc",
+        let audit=json!({"executable_sha256":"image","summary":{},"entries":[{"start":1,"end":2,"bitcode":"a.bc",
             "llvm_status":"verified","artifact_sha256":digest(bitcode)}]});
         let report=json!({"executable_sha256":"image","summary":{"selected_artifacts":1},"entries":[
             {"start":1,"end":2,"kind":"block","status":"reused","object":"a.obj","object_format":"COFF-x86",
             "object_sha256":digest(&object),"object_bytes":object.len()}]});
-        let rows=artifacts(&input,&audit,&report).unwrap();
+        let input_view:FrontierView=serde_json::from_value(input.clone()).unwrap();
+        let audit_view:AuditView=serde_json::from_value(audit.clone()).unwrap();
+        let report_view:ObjectView=serde_json::from_value(report.clone()).unwrap();
+        let rows=artifacts(&input_view,&audit_view,&report_view).unwrap();
+        let input_bytes=serde_json::to_vec(&input).unwrap();
+        let report_bytes=serde_json::to_vec(&report).unwrap();
+        assert_eq!(complete_summary(&input_bytes,&audit_view,&report_bytes,&directory,&directory,12),Some(report["summary"].clone()));
         assert!(artifacts_match(&rows,&directory,&directory,1));
         assert!(artifacts_match(&rows,&directory,&directory,12));
         object[19]=1;
@@ -223,12 +295,13 @@ mod tests{
         assert!(!artifacts_match(&rows,&directory,&directory,12));
         let mut damaged=report.clone();
         damaged["entries"][0]["status"]=json!("compiled");
-        assert!(artifacts(&input,&audit,&damaged).is_none());
+        let valid=|value:Value|{let view:ObjectView=serde_json::from_value(value).unwrap();artifacts(&input_view,&audit_view,&view).is_some()};
+        assert!(!valid(damaged));
         damaged=report.clone();
         damaged["entries"][0]["start"]=json!(3);
-        assert!(artifacts(&input,&audit,&damaged).is_none());
+        assert!(!valid(damaged));
         damaged=report.clone();
         damaged["summary"]["selected_artifacts"]=json!(2);
-        assert!(artifacts(&input,&audit,&damaged).is_none());
+        assert!(!valid(damaged));
     }
 }

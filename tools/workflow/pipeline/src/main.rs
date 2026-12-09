@@ -61,6 +61,8 @@ fn plan(game: &Path, reuse: bool, _jobs: usize) -> Vec<Stage<Task>> {
     let mut frontier = game_args();
     frontier.push("--limit".into());
     frontier.push(env::var_os("REMILL_LIMIT").unwrap_or_else(|| "0".into()));
+    let mut audit=game_args();
+    if reuse{audit.push("--reuse-report".into());}
     let mut compile = vec!["--limit".into(), env::var_os("REMILL_COMPILE_LIMIT").unwrap_or_else(|| "0".into())];
     if reuse{compile.push("--reuse-report".into());}
     let mut ir_args=game_args();
@@ -80,7 +82,7 @@ fn plan(game: &Path, reuse: bool, _jobs: usize) -> Vec<Stage<Task>> {
         tool("coverage", &["preflight"], "index-coverage", coverage),
         tool("remill", &["semantic"], "remill-frontier", frontier),
         tool("ir", &["remill"], "translation-ir", ir_args),
-        tool("audit", &["remill"], "remill-audit", game_args()),
+        tool("audit", &["remill"], "remill-audit", audit),
         tool("objects", &["audit"], "remill-compile", compile),
         tool("link", &["objects"], "remill-link-dependencies", vec![]),
         tool("integration", &["link", "ir"], "remill-integration-evidence", vec![]),
@@ -415,7 +417,7 @@ fn run_once(stages:&[Stage<Task>],limits:&[usize],directory:&Path,jobs:usize,cap
     }
     let mut slowest:Vec<_>=stages.iter().zip(&rows).filter(|(_,row)|row.started.is_some()).collect();
     slowest.sort_by_key(|(_,row)|std::cmp::Reverse(row.elapsed));
-    let summary:Vec<_>=slowest.iter().take(3).map(|(stage,row)|format!("{} {:.3}s",stage.name,row.elapsed.as_secs_f64())).collect();
+    let summary:Vec<_>=slowest.iter().take(3).map(|(stage,row)|format!("{} {:.3}s ({}w)",stage.name,row.elapsed.as_secs_f64(),row.workers)).collect();
     println!("Slowest stages: {}",summary.join(", "));
     if passed&&!interrupted_timing(total.as_secs_f64(),work.as_secs_f64()){
         if let Some(&before)=baseline.get("total"){
@@ -568,8 +570,10 @@ mod tests{
         assert!(!generator.task.args.iter().any(|arg|arg=="--reuse-generation"));
         let objects=stages.iter().find(|stage|stage.name=="objects").unwrap();
         assert!(!objects.task.args.iter().any(|arg|arg=="--reuse-report"));
+        assert!(!stages.iter().find(|stage|stage.name=="audit").unwrap().task.args.iter().any(|arg|arg=="--reuse-report"));
         let focused=plan(Path::new("fixture"),true,1);
         assert!(focused.iter().find(|stage|stage.name=="objects").unwrap().task.args.iter().any(|arg|arg=="--reuse-report"));
+        assert!(focused.iter().find(|stage|stage.name=="audit").unwrap().task.args.iter().any(|arg|arg=="--reuse-report"));
         let validation=stages.iter().find(|stage|stage.name=="validation").unwrap();
         assert!(validation.task.environment.iter().any(|(key,value)|key=="OLDFRAME_PIPELINE_REUSE"&&value=="0"));
     }

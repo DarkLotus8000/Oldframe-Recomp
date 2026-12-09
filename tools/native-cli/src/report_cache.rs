@@ -7,7 +7,7 @@ type Result<T>=std::result::Result<T,Box<dyn std::error::Error>>;
 
 fn digest(bytes:&[u8])->String{format!("{:x}",Sha256::digest(bytes))}
 
-pub(crate) fn file_digest(path:&Path)->Result<[u8;32]>{
+pub fn file_digest(path:&Path)->Result<[u8;32]>{
     let mut file=fs::File::open(path)?;
     let mut hash=Sha256::new();
     let mut buffer=[0;65536];
@@ -23,7 +23,7 @@ pub fn key(inputs:&[&[u8]])->Result<String>{
     key_from_digests(inputs.iter().map(|input|<[u8;32]>::from(Sha256::digest(input))))
 }
 
-pub(crate) fn key_from_digests(inputs:impl IntoIterator<Item=[u8;32]>)->Result<String>{
+pub fn key_from_digests(inputs:impl IntoIterator<Item=[u8;32]>)->Result<String>{
     let mut hash=Sha256::new();
     // Stream the executable hash rather than allocating its entire contents.
     hash.update(file_digest(&std::env::current_exe()?)?);
