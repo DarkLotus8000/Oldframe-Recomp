@@ -618,7 +618,11 @@ mod tests {
             "f30f5ac1", "f30f5ac8", "f30f5ac0", "f30f5ad3", "f20f5ac1", "f20f5ac8", "f20f5ac0", "f20f5ad3",
             "660f5ac1", "660f5ac8", "660f5ac0", "660f5ad3", "0f5ac1", "0f5ac8", "0f5ac0", "0f5ad3",
             "f30fe6c1", "f30fe6c8", "f30fe6c0", "f30fe6d3", "0f5bc1", "0f5bc8", "0f5bc0", "0f5bd3",
-            "f20fd0c1", "f20fd0c8", "f20fd0c0", "f20fd0d3", "660fd0c1", "660fd0c8", "660fd0c0", "660fd0d3"],64,Some((0,"xmm0")));
+            "f20fd0c1", "f20fd0c8", "f20fd0c0", "f20fd0d3", "660fd0c1", "660fd0c8", "660fd0c0", "660fd0d3",
+            "f30f2cc1", "f30f2cc8", "f30f2cc0", "f30f2cd3", "f20f2cc1", "f20f2cc8", "f20f2cc0", "f20f2cd3",
+            "f30f2dc1", "f30f2dc8", "f30f2dc0", "f30f2dd3", "f20f2dc1", "f20f2dc8", "f20f2dc0", "f20f2dd3",
+            "f30f5bc1", "f30f5bc8", "f30f5bc0", "f30f5bd3", "660f5bc1", "660f5bc8", "660f5bc0", "660f5bd3",
+            "660fe6c1", "660fe6c8", "660fe6c0", "660fe6d3", "f20fe6c1", "f20fe6c8", "f20fe6c0", "f20fe6d3"],64,Some((0,"xmm0")));
     }
 
     #[test]
