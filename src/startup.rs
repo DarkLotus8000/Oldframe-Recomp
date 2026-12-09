@@ -4489,6 +4489,27 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn production_timer_frequency_matches_host_api_and_preserves_neighbors() {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn QueryPerformanceFrequency(value: *mut i64) -> i32;
+        }
+        let mut expected = 0i64;
+        let result = unsafe { QueryPerformanceFrequency(&mut expected) };
+        let mut m = Memory::new(true);
+        let destination = 0x22000u32;
+        m.write32(INITIAL_STACK, destination);
+        m.write32(destination - 4, 0x11223344);
+        m.write64(destination, u64::MAX);
+        m.write32(destination + 8, 0x55667788);
+        assert_eq!(m.import(0x10a7128, INITIAL_STACK, 0).unwrap(), result as u32);
+        assert_eq!(m.read64(destination), expected as u64);
+        assert_eq!(m.read32(destination - 4), 0x11223344);
+        assert_eq!(m.read32(destination + 8), 0x55667788);
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn production_thread_slots_and_last_error() {
         let mut m = Memory::new(true);
         let stack = INITIAL_STACK;
