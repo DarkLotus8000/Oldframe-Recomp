@@ -765,6 +765,17 @@ mod tests {
     }
 
     #[test]
+    fn crc32c_and_nontemporal_store_execution_regression() {
+        check_family("integer", Some("crc32c"), &[
+            "f20f38f0c1","f20f38f0c0","f20f38f0c4","f20f38f0e3",
+            "66f20f38f1c1","66f20f38f1c0","66f20f38f1d3",
+            "f20f38f1c1","f20f38f1c0","f20f38f1d3"], 80, None);
+        check_family("memory", Some("crc32c-and-movnti"), &[
+            "f20f38f003","f20f38f00b","66f20f38f103","66f20f38f10b",
+            "f20f38f103","f20f38f10b","0fc303","0fc30b","0fc35308"], 40, None);
+    }
+
+    #[test]
     fn bit_count_and_big_endian_execution_regression() {
         // Keep new families independent so an added instruction does not
         // rebuild the large existing integer and memory regression binaries.
