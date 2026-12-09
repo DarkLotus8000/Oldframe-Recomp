@@ -143,6 +143,7 @@ fn candidate_metadata(insn:&Instruction,body:&[u8],group:&str)->Option<Value> {
         if op=="pop" && insn.operands_text=="esp" {form.push_str(" esp");}
         if spec["stack"]==true && base==Some("esp") {form.push_str(" esp-base");}
         row["memory"]=spec;
+        if op=="cmpxchg"{row["memory_operand_bytes"]=json!(insn.operands.first()?.size);}
         if simd {row["sse"]=json!(true);}
         if group == "sse-float" {
             if matches!(op, "cvtdq2ps"|"cvtdq2pd") {
