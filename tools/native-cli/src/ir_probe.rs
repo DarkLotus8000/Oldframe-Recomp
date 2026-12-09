@@ -345,6 +345,13 @@ struct Selection{
     cases:Vec<Value>,
 }
 
+// Bit 0 means the emitted operation uses XMM state, bit 1 memory.
+fn active_operation_classes(states: &BTreeMap<&str, Selection>, limit: usize) -> [bool; 4] {
+    std::array::from_fn(|class| states.iter().any(|(&group, state)|
+        state.cases.len() < limit && (class & 1 == 0 || is_simd(group)) &&
+        (class & 2 == 0 || has_memory(group))))
+}
+
 fn select_groups(image:&[u8],ir:&Path,manifest:&Value,limit:usize,per_form:usize,groups:&[&str])->Result<BTreeMap<String,Vec<Value>>>{
     if groups.is_empty()||groups.iter().any(|group|!valid_group(group))||limit==0||per_form==0{return Err("invalid probe selection options".into());}
     let mapped=FileMappings::new(image)?;
@@ -352,6 +359,7 @@ fn select_groups(image:&[u8],ir:&Path,manifest:&Value,limit:usize,per_form:usize
     let shards=manifest["shard_inputs"].as_object().ok_or("missing IR shard inventory")?;
     let mut examined=HashMap::new();
     let mut states:BTreeMap<_,Selection>=groups.iter().map(|&group|(group,Selection::default())).collect();
+    let mut active = active_operation_classes(&states, limit);
     // Parse and hash a bounded window of shards in parallel. Process their
     // decoded rows in manifest order so the selected cases remain deterministic.
     type InstructionRow=(u64,u64,ProbeOperation);
@@ -360,7 +368,7 @@ fn select_groups(image:&[u8],ir:&Path,manifest:&Value,limit:usize,per_form:usize
     let rows: Vec<_> = shards.iter().collect();
     let workers = crate::available_workers().clamp(1, 4);
     for batch in rows.chunks(workers) {
-        let complete = states.values().all(|state| state.cases.len() >= limit);
+        let complete = !active[0];
         let parsed = crate::ir_generation_cache::parallel_map(batch, workers, |(name, metadata)| {
             if complete {
                 verify_shard(ir, name, metadata).map_err(|error| error.to_string())?;
@@ -371,17 +379,19 @@ fn select_groups(image:&[u8],ir:&Path,manifest:&Value,limit:usize,per_form:usize
             }
         })?;
         'functions: for (_,_,blocks) in parsed.into_iter().flatten(){
-            if states.values().all(|state|state.cases.len()>=limit){break;}
+            if !active[0] { break; }
             for (_,_,_,_,instructions) in blocks{
                 for (address,size,operation) in instructions{
-                    if states.values().all(|state|state.cases.len()>=limit){break 'functions;}
+                    if !active[0] { break 'functions; }
                     let ProbeOperation::Rust(lines)=operation else{continue;};
                     let (mut xmm,mut x87,mut memory)=(false,false,false);
-                    for line in &lines{
-                        xmm|=line.contains("xmm");x87|=line.contains("x87_");memory|=line.contains("m.");
+                    for line in &lines {
+                        if line.contains("x87_") { x87 = true; break; }
+                        xmm = xmm || line.contains("xmm");
+                        memory = memory || line.contains("m.");
+                        if !active[usize::from(xmm) | (usize::from(memory) << 1)] { break; }
                     }
-                    if x87||!states.iter().any(|(&group,state)|state.cases.len()<limit&&
-                        (!xmm||is_simd(group))&&(!memory||has_memory(group))){continue;}
+                    if x87 || !active[usize::from(xmm) | (usize::from(memory) << 1)] { continue; }
                     if size==0||size>15{continue;}
                     let Some(end)=address.checked_add(size)else{continue;};
                     let Some(body)=mapped.exact_body(address,end)else{continue;};
@@ -389,6 +399,7 @@ fn select_groups(image:&[u8],ir:&Path,manifest:&Value,limit:usize,per_form:usize
                     let std::collections::hash_map::Entry::Vacant(entry)=examined.entry((body,lines))else{continue;};
                     let key=entry.key();
                     if let Some(insn)=decoder.decode_detail(body,address)?.filter(|insn|insn.size as u64==size){
+                        let mut filled = false;
                         for (&group,state) in &mut states{
                             if state.cases.len()>=limit||(xmm&&!is_simd(group))||(memory&&!has_memory(group)){continue;}
                             let Some(row)=candidate_metadata(&insn,body,group)else{continue;};
@@ -396,7 +407,9 @@ fn select_groups(image:&[u8],ir:&Path,manifest:&Value,limit:usize,per_form:usize
                             if *count>=per_form{continue;}
                             *count+=1;
                             state.cases.push(complete_candidate(row,&insn,address,body,&key.1));
+                            filled |= state.cases.len() == limit;
                         }
+                        if filled { active = active_operation_classes(&states, limit); }
                     }
                     entry.insert(());
                 }
@@ -438,7 +451,7 @@ pub fn cached_groups(image:&[u8],ir:&Path,index:&Path,limit:usize,per_form:usize
     if reuse{
         if let Ok(bytes)=fs::read(cache){
             if let Ok(mut previous)=serde_json::from_slice::<Value>(&bytes){
-                if previous["key"]==key && previous["cases_sha256"]==format!("{:x}",Sha256::digest(serde_json::to_vec(&previous["cases"])?)){
+                if previous["key"]==key && previous["cases_sha256"]==hex(&crate::report_cache::json_digest(&previous["cases"])?){
                     let payload=previous.as_object_mut().and_then(|row|row.remove("cases")).unwrap_or_default();
                     if let Ok(cases)=serde_json::from_value::<BTreeMap<String,Vec<Value>>>(payload){
                         if cases.len()==groups.len()&&groups.iter().all(|group|cases.get(*group).is_some_and(|rows|!rows.is_empty()&&rows.len()<=limit)){
@@ -451,7 +464,7 @@ pub fn cached_groups(image:&[u8],ir:&Path,index:&Path,limit:usize,per_form:usize
         }
     }
     let cases=select_groups(image,ir,&manifest,limit,per_form,groups)?;
-    crate::write_report(cache,&json!({"key":key,"cases_sha256":format!("{:x}",Sha256::digest(serde_json::to_vec(&cases)?)),"cases":cases}))?;
+    crate::write_report(cache,&json!({"key":key,"cases_sha256":hex(&crate::report_cache::json_digest(&cases)?),"cases":cases}))?;
     Ok((cases,false))
 }
 
@@ -462,6 +475,19 @@ mod tests {
         let mut decoder=Decoder::with_details().unwrap();
         let instruction=decoder.decode_detail(body,0x401000).unwrap()?;
         candidate(&instruction,0x401000,body,&[],group)
+    }
+
+    #[test]
+    fn active_operation_classes_shrink_only_when_groups_fill() {
+        let mut states = BTreeMap::from([("integer", Selection::default()),
+            ("memory", Selection::default()), ("sse", Selection::default())]);
+        assert_eq!(active_operation_classes(&states, 1), [true; 4]);
+        states.get_mut("sse").unwrap().cases.push(Value::Null);
+        assert_eq!(active_operation_classes(&states, 1), [true, false, true, false]);
+        states.get_mut("memory").unwrap().cases.push(Value::Null);
+        assert_eq!(active_operation_classes(&states, 1), [true, false, false, false]);
+        states.get_mut("integer").unwrap().cases.push(Value::Null);
+        assert_eq!(active_operation_classes(&states, 1), [false; 4]);
     }
 
     #[test]
