@@ -125,8 +125,9 @@ fn inventory(output:&Path,manifest:&Value,manifest_hash:String,remill:Option<&Pa
         selected.sort_unstable_by(|a,b| a.bitcode.cmp(&b.bitcode));
     }
     // Hash large IR files and the small artifact tree in separate passes.
-    // Avoid mixing long sequential reads with thousands of small seeks.
-    let rows = parallel_map(&files, workers, |(name, expected)| {
+    // Avoid mixing long sequential reads with thousands of small seeks. Bound
+    // both passes so large shards do not compete for HDD head position.
+    let rows = parallel_map(&files, artifact_io_workers(workers), |(name, expected)| {
         let hash = digest(&output.join(name)).map_err(|error| error.to_string())?;
         if expected.is_some_and(|expected| expected != hash) {
             return Err(format!("IR artifact changed: {name}"));
