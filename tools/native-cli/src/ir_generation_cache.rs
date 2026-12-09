@@ -84,6 +84,7 @@ pub fn key(image:&[u8],inputs:&[&Path],seeds:&[u64],limit:Option<usize>,workers:
     crate::report_cache::key_from_digests([image_hash,Sha256::digest(options).into()])
 }
 
+#[cfg(test)]
 fn digest(path:&Path)->Result<String>{
     use std::fmt::Write;
     let mut text=String::with_capacity(64);
@@ -130,8 +131,15 @@ fn inventory(output:&Path,manifest:&Value,manifest_hash:String,remill:Option<&Pa
     // Hash large IR files and the small artifact tree in separate passes.
     // Avoid mixing long sequential reads with thousands of small seeks. Bound
     // both passes so large shards do not compete for HDD head position.
-    let rows = parallel_map(&files, artifact_io_workers(workers), |(name, expected)| {
-        let hash = digest(&output.join(name)).map_err(|error| error.to_string())?;
+    let rows = parallel_map_with_state(&files,artifact_io_workers(workers),||[0;65536],|buffer,(name,expected)|{
+        let hash = crate::report_cache::file_digest_buffered(&output.join(name),buffer)
+            .map(|hash|{
+                use std::fmt::Write;
+                let mut text=String::with_capacity(64);
+                for byte in hash{write!(text,"{byte:02x}").unwrap();}
+                text
+            })
+            .map_err(|error|error.to_string())?;
         if expected.is_some_and(|expected| expected != hash) {
             return Err(format!("IR artifact changed: {name}"));
         }
