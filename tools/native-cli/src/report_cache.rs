@@ -22,6 +22,10 @@ pub fn file_digest_matches(path: &Path, expected: &str) -> bool {
     expected.len() == 64 && file_digest(path).is_ok_and(|hash| hash_matches(&hash, expected))
 }
 
+pub(crate) fn file_digest_matches_buffered(path:&Path,expected:&str,buffer:&mut [u8;65536])->bool{
+    expected.len()==64&&file_digest_buffered(path,buffer).is_ok_and(|hash|hash_matches(&hash,expected))
+}
+
 // Serialize directly into a buffered digest instead of allocating an entire
 // duplicate JSON document for identity checks.
 pub(crate) fn json_digest(value: &(impl serde::Serialize + ?Sized)) -> std::result::Result<[u8;32], serde_json::Error> {
@@ -59,11 +63,14 @@ pub fn read_artifact_bytes(path: &Path, buffer: &mut Vec<u8>) -> std::io::Result
 }
 
 pub fn file_digest(path:&Path)->Result<[u8;32]>{
+    file_digest_buffered(path,&mut [0;65536])
+}
+
+pub(crate) fn file_digest_buffered(path:&Path,buffer:&mut [u8;65536])->Result<[u8;32]>{
     let mut file=fs::File::open(path)?;
     let mut hash=Sha256::new();
-    let mut buffer=[0;65536];
     loop{
-        let count=match file.read(&mut buffer){
+        let count=match file.read(buffer){
             Err(error) if error.kind()==std::io::ErrorKind::Interrupted=>continue,
             result=>result?,
         };
