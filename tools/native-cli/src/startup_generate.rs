@@ -218,11 +218,13 @@ pub fn generate_from_image(input:Inputs<'_>,image:&[u8])->Result<Value>{
     }
     roots=unique(roots.into_iter().chain(indexed_indirect_roots.iter().copied()));
     let mut observed_calls = Vec::new();
-    if compare.is_none() && compare_stages.is_none() {
+    if compare.is_none() && compare_stages.is_none() &&
+        digest == Policy::builtin().executable_sha256 {
         if let Some(index) = &index {
             for &(site, target) in OBSERVED_PRODUCTION_CALLS {
                 let accepted = !imports.contains(&target) && !policy.fixture_imports.contains_key(&target) &&
-                    !policy.special_boundaries.contains(&target) && !policy.indirect_imports.contains_key(&site) &&
+                    !policy.special_boundaries.contains(&target) && !stops.contains(&target) &&
+                    !policy.indirect_imports.contains_key(&site) &&
                     observed_call_candidate(image, index, site, target)?;
                 if accepted {
                     let entries = targets.entry(site).or_default();
