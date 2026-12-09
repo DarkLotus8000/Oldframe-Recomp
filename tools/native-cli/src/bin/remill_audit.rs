@@ -3,7 +3,7 @@ use oldframe_tools::report_cache::digest_matches;
 use serde::Deserialize;
 use serde_json::{json,Value};
 use sha2::{Digest,Sha256};
-use std::{env,fs,io::Read,path::{Path,PathBuf},sync::atomic::{AtomicBool,AtomicUsize,Ordering},time::Instant};
+use std::{env,fs,path::{Path,PathBuf},sync::atomic::{AtomicBool,AtomicUsize,Ordering},time::Instant};
 
 #[derive(Deserialize)]
 struct CompleteAudit{
@@ -36,8 +36,7 @@ fn complete_report(report:&Value)->bool{
 }
 
 fn artifact_matches(row:&AuditArtifact,directory:&Path,bytes:&mut Vec<u8>)->bool{
-    bytes.clear();
-    fs::File::open(directory.join(&row.bitcode)).and_then(|mut file|file.read_to_end(bytes)).is_ok()&&
+    oldframe_tools::report_cache::read_artifact_bytes(&directory.join(&row.bitcode),bytes).is_ok()&&
         bytes.len()>4&&(bytes.starts_with(b"BC\xc0\xde")||bytes.starts_with(b"\xde\xc0\x17\x0b"))&&
         digest_matches(bytes,&row.artifact_sha256)
 }
