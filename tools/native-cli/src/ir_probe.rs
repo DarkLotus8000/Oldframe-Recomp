@@ -37,6 +37,7 @@ fn vector(op:&str)->bool {
         "punpckhbw"|"punpckhwd"|"punpckhdq"|"punpckhqdq"|"movmskps"|"movmskpd"|
         "pmovsxbw"|"pmovsxbd"|"pmovsxbq"|"pmovsxwd"|"pmovsxwq"|"pmovsxdq"|
         "pmovzxbw"|"pmovzxbd"|"pmovzxbq"|"pmovzxwd"|"pmovzxwq"|"pmovzxdq"|
+        "ptest"|"phminposuw"|"pblendvb"|"blendvps"|"blendvpd"|
         "pblendw"|"blendps"|"blendpd"|"shufps"|"shufpd"|"unpcklps"|"unpckhps"|"unpcklpd"|"unpckhpd")
 }
 pub(crate) fn gpr(name:&str)->bool {
@@ -151,7 +152,7 @@ fn candidate_metadata(insn:&Instruction,body:&[u8],group:&str)->Option<Value> {
     if matches!(op,"psignb"|"psignw"|"psignd"|"phaddw"|"phaddd"|"phaddsw"|"phsubw"|"phsubd"|"phsubsw"|"pmaddubsw"|"pmulhrsw"|"pabsb"|"pabsw"|"pabsd"|"pshufb"|"paddsb"|"paddsw"|"paddusb"|"paddusw"|"psubsb"|"psubsw"|"psubusb"|"psubusw"|
         "pminub"|"pmaxub"|"pminsw"|"pmaxsw"|"pminsb"|"pmaxsb"|"pminsd"|"pmaxsd"|
         "pminuw"|"pmaxuw"|"pminud"|"pmaxud"|"pavgb"|"pavgw"|"pmullw"|"pmulld"|"pmulhw"|"pmulhuw"|"pmuldq"|
-        "pmuludq"|"pmaddwd"|"packsswb"|"packssdw"|"packuswb"|"packusdw"|"pcmpeqq"|"pcmpgtq"|
+        "pmuludq"|"pmaddwd"|"packsswb"|"packssdw"|"packuswb"|"packusdw"|"pcmpeqq"|"pcmpgtq"|"ptest"|"phminposuw"|"pblendvb"|"blendvps"|"blendvpd"|
         "pmovsxbw"|"pmovsxbd"|"pmovsxbq"|"pmovsxwd"|"pmovsxwq"|"pmovsxdq"|
         "pmovzxbw"|"pmovzxbd"|"pmovzxbq"|"pmovzxwd"|"pmovzxwq"|"pmovzxdq"){
         row["packed_integer_edges"]=json!(true);
@@ -457,6 +458,16 @@ mod tests {
         assert!(classify(&[0x0f,0xc4,0x03,3],"sse").is_none());
         for body in [&[0x0f,0x12,0xc1][..],&[0x0f,0x16,0xc1],&[0x0f,0x12,0x03],&[0x0f,0x17,0x03],&[0x66,0x0f,0x16,0x03],&[0x66,0x0f,0xc6,0xc1,3]]{
             assert!(classify(body,"sse").is_some(),"{body:02x?}");
+        }
+    }
+
+    #[test]
+    fn variable_blends_and_bit_tests_are_bounded() {
+        for opcode in [0x10, 0x14, 0x15, 0x17, 0x41] {
+            for modrm in [0xc1, 0xc8, 0xc0, 0x03] {
+                let row = classify(&[0x66, 0x0f, 0x38, opcode, modrm], "sse").unwrap();
+                assert_eq!(row["packed_integer_edges"], true);
+            }
         }
     }
 
