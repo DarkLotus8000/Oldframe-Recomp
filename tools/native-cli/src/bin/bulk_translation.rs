@@ -25,6 +25,14 @@ fn previous_cache(bytes: &[u8], image: &str, translator: &str) -> Value {
     serde_json::from_slice(bytes).unwrap_or_default()
 }
 
+// A small stage receipt can identify a stale cache before opening the large
+// function inventory. This is only a negative reuse hint: a matching or
+// missing hint still requires the normal embedded cache identity checks.
+fn cache_may_match(stamp: &Value, image: &str, translator: &str) -> bool {
+    stamp["executable_sha256"].as_str().is_none_or(|value| value == image) &&
+        stamp["translator_sha256"].as_str().is_none_or(|value| value == translator)
+}
+
 fn file_hash(path:&Path)->Result<String,Box<dyn std::error::Error>>{
     use std::fmt::Write;
     let mut hash=String::with_capacity(64);
@@ -105,8 +113,12 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
     }
     let index:Value=serde_json::from_slice(&index_bytes)?;
     drop(index_bytes);
-    let previous = fs::read(&cache).ok().map_or(Value::Null, |bytes|
-        previous_cache(&bytes, &image_sha, &translator));
+    let prior_stamp = read(&stamp).unwrap_or_default();
+    let previous = if cache_may_match(&prior_stamp, &image_sha, &translator) {
+        fs::read(&cache).ok().map_or(Value::Null, |bytes| previous_cache(&bytes, &image_sha, &translator))
+    } else {
+        Value::Null
+    };
     let (mut result,new_cache)=bulk_translation::census(&image,&index,&previous,workers)?;
     drop(index);
     drop(image);
@@ -151,7 +163,8 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
         file_hash(&cache)?
     };
     write_report(&report,&result)?;
-    write_report(&stamp,&json!({"key":stage_key,"cache_sha256":cache_sha,"report_sha256":file_hash(&report)?}))?;
+    write_report(&stamp,&json!({"key":stage_key,"cache_sha256":cache_sha,"report_sha256":file_hash(&report)?,
+        "executable_sha256":image_sha,"translator_sha256":translator}))?;
     print_summary(result)
 }
 
@@ -165,6 +178,16 @@ fn main() {
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn stale_receipt_skips_large_cache_but_legacy_receipts_remain_usable() {
+        let stamp = json!({"executable_sha256":"image","translator_sha256":"translator"});
+        assert!(cache_may_match(&stamp, "image", "translator"));
+        assert!(!cache_may_match(&stamp, "different", "translator"));
+        assert!(!cache_may_match(&stamp, "image", "different"));
+        assert!(cache_may_match(&Value::Null, "image", "translator"));
+        assert!(cache_may_match(&json!({"key":"old"}), "image", "translator"));
+    }
+
     #[test]
     fn stale_semantic_cache_is_not_materialized() {
         let cache = json!({"executable_sha256":"image","translator_sha256":"translator",
