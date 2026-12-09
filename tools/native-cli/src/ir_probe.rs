@@ -25,7 +25,7 @@ fn integer(op:&str)->bool {
 pub(crate) fn shift(op:&str)->bool {matches!(op,"shl"|"shr"|"sar"|"shld"|"shrd"|"rol"|"ror"|"rcl"|"rcr")}
 fn stack(op:&str)->bool {matches!(op,"push"|"pop"|"leave")}
 fn vector(op:&str)->bool {
-    matches!(op,"movaps"|"movups"|"movapd"|"movupd"|"movdqa"|"movdqu"|"movq"|"movss"|"movsd"|"movlpd"|"movhpd"|"movlps"|"movhps"|"movhlps"|"movlhps"|"movddup"|"movsldup"|"movshdup"|"pabsb"|"pabsw"|"pabsd"|"pshufb"|"palignr"|"pxor"|"xorps"|"xorpd"|"andps"|"andpd"|"pand"|"orps"|"orpd"|"por"|"andnps"|"andnpd"|"pandn"|
+    matches!(op,"movaps"|"movups"|"movapd"|"movupd"|"movdqa"|"movdqu"|"movq"|"movss"|"movsd"|"movlpd"|"movhpd"|"movlps"|"movhps"|"movhlps"|"movlhps"|"movddup"|"movsldup"|"movshdup"|"psignb"|"psignw"|"psignd"|"phaddw"|"phaddd"|"phaddsw"|"phsubw"|"phsubd"|"phsubsw"|"pmaddubsw"|"pmulhrsw"|"pabsb"|"pabsw"|"pabsd"|"pshufb"|"palignr"|"pxor"|"xorps"|"xorpd"|"andps"|"andpd"|"pand"|"orps"|"orpd"|"por"|"andnps"|"andnpd"|"pandn"|
         "paddb"|"paddw"|"paddd"|"paddq"|"psubb"|"psubw"|"psubd"|"psubq"|
         "paddsb"|"paddsw"|"paddusb"|"paddusw"|"psubsb"|"psubsw"|"psubusb"|"psubusw"|
         "pminub"|"pmaxub"|"pminsw"|"pmaxsw"|"pavgb"|"pavgw"|"pmullw"|"pmulhw"|"pmulhuw"|
@@ -142,7 +142,7 @@ fn candidate_metadata(insn:&Instruction,body:&[u8],group:&str)->Option<Value> {
         row["scan_destination"]=json!(register);
         row["operand_bits"]=json!(destination.size*8);
     }
-    if matches!(op,"pabsb"|"pabsw"|"pabsd"|"pshufb"|"paddsb"|"paddsw"|"paddusb"|"paddusw"|"psubsb"|"psubsw"|"psubusb"|"psubusw"|
+    if matches!(op,"psignb"|"psignw"|"psignd"|"phaddw"|"phaddd"|"phaddsw"|"phsubw"|"phsubd"|"phsubsw"|"pmaddubsw"|"pmulhrsw"|"pabsb"|"pabsw"|"pabsd"|"pshufb"|"paddsb"|"paddsw"|"paddusb"|"paddusw"|"psubsb"|"psubsw"|"psubusb"|"psubusw"|
         "pminub"|"pmaxub"|"pminsw"|"pmaxsw"|"pavgb"|"pavgw"|"pmullw"|"pmulhw"|"pmulhuw"|
         "pmuludq"|"pmaddwd"|"packsswb"|"packssdw"|"packuswb"){
         row["packed_integer_edges"]=json!(true);
@@ -425,6 +425,16 @@ mod tests {
         assert!(classify(&[0x0f,0xc4,0x03,3],"sse").is_none());
         for body in [&[0x0f,0x12,0xc1][..],&[0x0f,0x16,0xc1],&[0x0f,0x12,0x03],&[0x0f,0x17,0x03],&[0x66,0x0f,0x16,0x03],&[0x66,0x0f,0xc6,0xc1,3]]{
             assert!(classify(body,"sse").is_some(),"{body:02x?}");
+        }
+    }
+
+    #[test]
+    fn horizontal_packed_forms_receive_edge_vectors(){
+        for opcode in 1..=11{
+            let row=classify(&[0x66,0x0f,0x38,opcode,0xc1],"sse").unwrap();
+            assert_eq!(row["packed_integer_edges"],true);
+            assert!(classify(&[0x66,0x0f,0x38,opcode,0x03],"sse").is_some());
+            assert!(classify(&[0x0f,0x38,opcode,0xc1],"sse").is_none());
         }
     }
 
