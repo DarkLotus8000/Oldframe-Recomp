@@ -385,7 +385,7 @@ fn generate_inner(input:Inputs<'_>,validated_cache:bool) -> Result<Value> {
     // Each shard's key and file hashes are independent. Bound concurrent
     // disk reads separately from CPU-heavy shard rendering.
     let batches:Vec<_>=tasks.iter().collect();
-    let checks=crate::ir_generation_cache::parallel_map(&batches,crate::ir_generation_cache::artifact_io_workers(workers),|&(shard,batch)|{
+    let checks=crate::ir_generation_cache::parallel_map_with_state(&batches,crate::ir_generation_cache::artifact_io_workers(workers),||[0;65536],|buffer,&(shard,batch)|{
         let name=format!("shard_{shard:04x}.json");
         // Both digests were independently verified above. They bind the full
         // function row and its semantic result (including block statuses).
@@ -399,9 +399,9 @@ fn generate_inner(input:Inputs<'_>,validated_cache:bool) -> Result<Value> {
         let old=&previous["shard_inputs"][&name];
         let path=output.join(&name);
         let hit = old["key"] == key &&
-            old["sha256"].as_str().is_some_and(|expected| crate::report_cache::file_digest_matches(&path, expected)) &&
+            old["sha256"].as_str().is_some_and(|expected| crate::report_cache::file_digest_matches_buffered(&path, expected,buffer)) &&
             old["offset_index_sha256"].as_str().is_some_and(|expected|
-                crate::report_cache::file_digest_matches(&path.with_extension("idx"), expected));
+                crate::report_cache::file_digest_matches_buffered(&path.with_extension("idx"), expected,buffer));
         Ok((name,key,batch,hit))
     })?;
     for (name,key,batch,hit) in checks{
