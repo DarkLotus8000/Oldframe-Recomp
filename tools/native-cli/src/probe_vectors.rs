@@ -240,7 +240,9 @@ pub(crate) fn memory_input(case:&Value,input:&Input,i:usize)->Input {
             _=>{}
         }
     }
-    if case["mnemonic"]=="cmpxchg8b"&&i%2==0&&base!=Some(0)&&base!=Some(2)&&index!=Some(0)&&index!=Some(2){
+    let compare8=case["mnemonic"]=="cmpxchg8b";
+    let compare_width=if compare8{8}else{case["memory_operand_bytes"].as_u64().unwrap_or(0) as usize};
+    if matches!(compare_width,1|2|4|8)&&i%2==0&&base!=Some(0)&&index!=Some(0)&&(!compare8||(base!=Some(2)&&index!=Some(2))){
         // Force successful exchanges on half the inputs when changing the
         // comparison pair does not change the effective address.
         let address=base.map_or(0,|slot|values[slot])
@@ -248,9 +250,16 @@ pub(crate) fn memory_input(case:&Value,input:&Input,i:usize)->Input {
             .wrapping_add(spec["disp"].as_i64().unwrap() as u32);
         let offset=address.wrapping_sub(MEMORY_BASE) as usize;
         let bytes=memory_bytes(i);
-        if let Some(old)=offset.checked_add(8).and_then(|end|bytes.get(offset..end)){
-            values[0]=u32::from_le_bytes(old[..4].try_into().unwrap());
-            values[2]=u32::from_le_bytes(old[4..].try_into().unwrap());
+        if let Some(old)=offset.checked_add(compare_width).and_then(|end|bytes.get(offset..end)){
+            match compare_width{
+                1=>values[0]=(values[0]&!0xff)|u32::from(old[0]),
+                2=>values[0]=(values[0]&!0xffff)|u32::from(u16::from_le_bytes(old.try_into().unwrap())),
+                4|8=>{
+                    values[0]=u32::from_le_bytes(old[..4].try_into().unwrap());
+                    if compare8{values[2]=u32::from_le_bytes(old[4..].try_into().unwrap());}
+                }
+                _=>unreachable!(),
+            }
         }
     }
     result
