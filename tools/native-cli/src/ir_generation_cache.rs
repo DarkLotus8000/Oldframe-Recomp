@@ -317,6 +317,15 @@ mod tests{
             "sha256":digest(&shard).unwrap(),"offset_index_sha256":digest(&index).unwrap()}}});
         crate::write_report(&output.join("manifest.json"),&manifest).unwrap();
         save(&output,"key",2).unwrap();
+        let receipt=fs::read(output.join("generation-receipt.json")).unwrap();
+        let mut generated=manifest.clone();
+        generated["changed_shards"]=json!(1);
+        generated["reused_shards"]=json!(0);
+        save_generated(&output,"key",&generated,2).unwrap();
+        assert_eq!(fs::read(output.join("generation-receipt.json")).unwrap(),receipt);
+        generated["shards"]=json!(2);
+        assert!(save_generated(&output,"key",&generated,2).is_err());
+        assert_eq!(fs::read(output.join("generation-receipt.json")).unwrap(),receipt);
         let remill=output.join("missing.json");
         assert_eq!(load(&output,"key",&remill,2).unwrap()["reused_shards"],1);
         assert!(load(&output,"changed",&remill,2).is_none());
