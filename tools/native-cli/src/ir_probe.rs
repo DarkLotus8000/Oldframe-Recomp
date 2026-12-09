@@ -210,7 +210,8 @@ fn candidate_metadata(insn:&Instruction,body:&[u8],group:&str)->Option<Value> {
     }
     if op == "mpsadbw" {
         let OperandKind::Immediate(control) = &insn.operands.get(2)?.kind else { return None; };
-        write!(form, " window={}", control & 7).unwrap();
+        write!(form, " window={}", *control & 7).unwrap();
+        row["packed_integer_edges"] = json!(true);
     }
     if matches!(op, "pblendw"|"blendps"|"blendpd") {
         let OperandKind::Immediate(control) = &insn.operands.get(2)?.kind else { return None; };
