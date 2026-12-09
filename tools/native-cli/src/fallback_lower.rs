@@ -195,20 +195,51 @@ pub(crate) fn translate(insn:&Instruction,pc:u64) -> Option<Vec<String>> {
             lines![format!("m.write128({}, r.{});",m(0)?,reg(1)?)],
         "xorps"|"xorpd"|"pxor" if two && xmm(0) && reg(0)==reg(1)=>lines![format!("r.{} = 0;",reg(0)?)],
         "xorps" if two && xmm(0) && mem(1)=>lines![format!("r.{} ^= m.read128({});",reg(0)?,m(1)?)],
-        "cvtsi2sd" if two && all_regs() && xmm(0)=>{
-            let d=reg(0)?;
-            lines![format!("let value = f64::from(r.{} as i32).to_bits();",reg(1)?),
-                format!("r.{d} = (r.{d} & (!0u128 << 64)) | u128::from(value);")]
+        "cvtsi2ss"|"cvtsi2sd" if two && xmm(0) && size(1) == 4 => {
+            let d = reg(0)?;
+            let width = if op == "cvtsi2ss" { 32 } else { 64 };
+            lines![
+                format!("let value = ({} as i32 as f{width}).to_bits();", v(1)?),
+                format!("r.{d} = (r.{d} & (!0u128 << {width})) | u128::from(value);")
+            ]
         }
         "mulsd" if two && xmm(0) && mem(1)=>{
             let d=reg(0)?;
             lines![format!("let lhs = f64::from_bits(r.{d} as u64);"),format!("let rhs = f64::from_bits(m.read64({}));",m(1)?),
                 "let result = (lhs * rhs).to_bits();",format!("r.{d} = (r.{d} & (!0u128 << 64)) | u128::from(result);")]
         }
-        "cvtpd2ps" if two && all_xmm()=>lines![format!("let source = r.{};",reg(1)?),
+        "cvtpd2ps" if two && xmm(0) && (xmm(1) || mem(1) && size(1) == 16) => lines![
+            format!("let source = {};", f(1, 128)?),
             "let low = (f64::from_bits(source as u64) as f32).to_bits();",
             "let high = (f64::from_bits((source >> 64) as u64) as f32).to_bits();",
-            format!("r.{} = u128::from(low) | (u128::from(high) << 32);",reg(0)?)],
+            format!("r.{} = u128::from(low) | (u128::from(high) << 32);", reg(0)?)
+        ],
+        "cvtps2pd"|"cvtdq2pd" if two && xmm(0) && (xmm(1) || mem(1) && size(1) == 8) => {
+            let d = reg(0)?;
+            let convert = if op == "cvtps2pd" { "f32::from_bits(bits) as f64" } else { "bits as i32 as f64" };
+            lines![
+                format!("let source = {};", f(1, 64)?),
+                "let mut result = 0u128;",
+                "for lane in 0..2 {",
+                "    let bits = (source >> (lane * 32)) as u32;",
+                format!("    let value = ({convert}).to_bits();"),
+                "    result |= u128::from(value) << (lane * 64);",
+                "}",
+                format!("r.{d} = result;")
+            ]
+        }
+        "cvtdq2ps" if two && xmm(0) && (xmm(1) || mem(1) && size(1) == 16) => {
+            let d = reg(0)?;
+            lines![
+                format!("let source = {};", f(1, 128)?),
+                "let mut result = 0u128;",
+                "for lane in 0..4 {",
+                "    let value = ((source >> (lane * 32)) as i32 as f32).to_bits();",
+                "    result |= u128::from(value) << (lane * 32);",
+                "}",
+                format!("r.{d} = result;")
+            ]
+        }
         "movlpd"|"movlps" if two && xmm(0) && mem(1)&&size(1)==8=>{
             let d=reg(0)?;
             lines![format!("r.{d} = (r.{d} & (!0u128 << 64)) | u128::from(m.read64({}));",m(1)?)]
@@ -306,6 +337,23 @@ pub(crate) fn translate(insn:&Instruction,pc:u64) -> Option<Vec<String>> {
             let lane=|i:u32|((control>>i)&3)*32;
             lines![format!("let destination = r.{d};"),format!("let source = {};",f(1,128)?),
                 format!("r.{d} = ((destination >> {}) & 0xffffffff) | (((destination >> {}) & 0xffffffff) << 32) | (((source >> {}) & 0xffffffff) << 64) | (((source >> {}) & 0xffffffff) << 96);",lane(0),lane(2),lane(4),lane(6))]
+        }
+        "addsubps"|"addsubpd" if two && xmm(0) && (xmm(1) || mem(1) && size(1) == 16) => {
+            let d = reg(0)?;
+            let width = if op == "addsubps" { 32 } else { 64 };
+            lines![
+                format!("let destination = r.{d};"),
+                format!("let source = {};", f(1, 128)?),
+                "let mut result = 0u128;",
+                format!("for lane in 0..{} {{", 128 / width),
+                format!("    let shift = lane * {width};"),
+                format!("    let lhs = f{width}::from_bits((destination >> shift) as u{width});"),
+                format!("    let rhs = f{width}::from_bits((source >> shift) as u{width});"),
+                "    let value = if lane & 1 == 0 { lhs - rhs } else { lhs + rhs };",
+                "    result |= u128::from(value.to_bits()) << shift;",
+                "}",
+                format!("r.{d} = result;")
+            ]
         }
         "addps"|"divps"|"mulps"|"subps" if two && xmm(0)=>{
             let d=reg(0)?;
@@ -811,8 +859,15 @@ pub(crate) fn translate(insn:&Instruction,pc:u64) -> Option<Vec<String>> {
             "        r.edi = r.edi.wrapping_add(4);","    }","}","r.ecx = 0;"],
         "stosd"=>lines!["m.write32(r.edi, r.eax);","if r.direction {","    r.edi = r.edi.wrapping_sub(4);",
             "} else {","    r.edi = r.edi.wrapping_add(4);","}"],
-        "cvtsd2ss" if insn.operands_text=="xmm0, xmm0"=>lines!["let value = f64::from_bits(r.xmm0 as u64) as f32;",
-            "r.xmm0 = (r.xmm0 & (!0u128 << 32)) | u128::from(value.to_bits());"],
+        "cvtsd2ss"|"cvtss2sd" if two && xmm(0) => {
+            let d = reg(0)?;
+            let (from, to) = if op == "cvtsd2ss" { (64, 32) } else { (32, 64) };
+            if !xmm(1) && !(mem(1) && u32::from(size(1)) * 8 == from) { return None; }
+            lines![
+                format!("let value = f{from}::from_bits({}) as f{to};", f(1, from)?),
+                format!("r.{d} = (r.{d} & (!0u128 << {to})) | u128::from(value.to_bits());")
+            ]
+        }
         "comisd"|"ucomisd" if two && xmm(0) && (xmm(1) || mem(1) && size(1) == 8) => {
             lines![
                 format!("let lhs = f64::from_bits(r.{} as u64);", reg(0)?),
@@ -1398,6 +1453,21 @@ mod tests {
         let ptest = lower(&[0x66, 0x0f, 0x38, 0x17, 0xc1]).unwrap();
         assert!(ptest.iter().any(|line| line.contains("r.carry =")));
         assert!(!ptest.iter().any(|line| line.contains("r.direction")));
+    }
+
+    #[test]
+    fn floating_conversions_and_alternating_arithmetic_lower() {
+        for (prefix, opcode) in [(0xf3, 0x2a), (0xf2, 0x2a), (0xf3, 0x5a), (0xf2, 0x5a),
+            (0x66, 0x5a), (0xf3, 0xe6), (0xf2, 0xd0), (0x66, 0xd0)] {
+            for modrm in [0xc1, 0xc0, 0x03] {
+                assert!(lower(&[prefix, 0x0f, opcode, modrm]).is_some(), "{prefix:02x} {opcode:02x} {modrm:02x}");
+            }
+        }
+        for opcode in [0x5a, 0x5b] {
+            for modrm in [0xc1, 0xc0, 0x03] {
+                assert!(lower(&[0x0f, opcode, modrm]).is_some());
+            }
+        }
     }
 
     #[test]
