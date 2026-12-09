@@ -186,14 +186,14 @@ pub fn artifact_matches(path: &Path, row: &Value) -> bool {
 
 // A receipt is published only after the bitcode is complete and its digest is known.
 pub(crate) fn read_receipt(path:&Path,key:&str)->Option<Value>{
-    let row:Value=serde_json::from_slice(&fs::read(path).ok()?).ok()?;
-    let payload=&row["payload"];
-    if payload["key"]!=key||row["sha256"]!=hex(&Sha256::digest(serde_json::to_vec(payload).ok()?)){return None;}
-    Some(payload.clone())
+    let mut row:Value=serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+    let payload=row.as_object_mut()?.remove("payload")?;
+    if payload["key"]!=key||row["sha256"]!=hex(&crate::report_cache::json_digest(&payload).ok()?){return None;}
+    Some(payload)
 }
 
 pub(crate) fn write_receipt(path:&Path,payload:Value)->Result<()>{
-    let digest=hex(&Sha256::digest(serde_json::to_vec(&payload).map_err(|e|e.to_string())?));
+    let digest=hex(&crate::report_cache::json_digest(&payload).map_err(|e|e.to_string())?);
     let bytes=serde_json::to_vec(&json!({"payload":payload,"sha256":digest})).map_err(|e|e.to_string())?;
     fs::create_dir_all(path.parent().ok_or("missing receipt directory")?).map_err(|e|e.to_string())?;
     let temporary=path.with_extension(format!("{}.receipt.tmp",std::process::id()));
