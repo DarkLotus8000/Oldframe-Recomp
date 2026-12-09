@@ -182,6 +182,19 @@ fn execute(stage: &Stage<Task>, directory: &Path,workers:usize) -> Result<(), St
 
 // Wake immediately when the tool exits instead of adding a fixed polling delay.
 // Retain partial lines so a concurrent writer cannot lose a progress message.
+// Progress summaries share the test harness's semicolon delimiter. Do not
+// alter diagnostic source snippets, paths, or structured JSON.
+fn progress_text(line: &str) -> std::borrow::Cow<'_, str> {
+    if line.starts_with("LLVM objects: ") || line.starts_with("Remill blocks: ") ||
+        line.starts_with("Remill outside instructions: ") {
+        if line.contains(" | ") {
+            return std::borrow::Cow::Owned(line.replace(" | ", "; ").replace(", unavailable ", "; unavailable ")
+                .replace(", reused ", "; reused ").replace(", failed ", "; failed "));
+        }
+    }
+    std::borrow::Cow::Borrowed(line)
+}
+
 fn wait_with_progress(child:&mut std::process::Child,path:&Path)->std::io::Result<std::process::ExitStatus>{
     let Ok(file)=fs::File::open(path)else{return child.wait();};
     let mut reader=BufReader::new(file);
@@ -215,7 +228,7 @@ fn wait_with_progress(child:&mut std::process::Child,path:&Path)->std::io::Resul
                 }
             }
             if let Some(progress)=latest.filter(|value|value!=&last){
-                println!("{progress}");
+                println!("{}", progress_text(&progress));
                 last=progress;
             }
         }
@@ -296,7 +309,7 @@ fn replay(path: &Path, stage:&str, compact: bool, agent:bool) -> std::io::Result
             // Cargo itself may print a mixture of native and portable path separators.
             println!("{}",line.replace('/',"\\"));
         }
-        else { println!("{line}"); }
+        else { println!("{}", progress_text(line)); }
     }
     Ok(())
 }
@@ -635,6 +648,15 @@ mod tests{
         assert!(!agent_metric("bridge","  \"passed\": \"unknown\","));
         assert!(!agent_metric("bridge","  \"executable_sha256\": \"digest\","));
         assert!(!agent_metric("semantic","  \"passed\": 1536,"));
+    }
+
+    #[test]
+    fn progress_summaries_use_consistent_delimiters() {
+        assert_eq!(progress_text("LLVM objects: 512/10332 | reused 512, unavailable 0 | 2.8s elapsed"),
+            "LLVM objects: 512/10332; reused 512; unavailable 0; 2.8s elapsed");
+        assert_eq!(progress_text("Remill blocks: 1/2 | new 0, reused 1, failed 0 (0 cached) | 1.0s elapsed | ETA 1s"),
+            "Remill blocks: 1/2; new 0; reused 1; failed 0 (0 cached); 1.0s elapsed; ETA 1s");
+        assert_eq!(progress_text("    | compiler source |"), "    | compiler source |");
     }
 
     #[test]
