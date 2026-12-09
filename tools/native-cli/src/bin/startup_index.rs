@@ -71,7 +71,7 @@ fn print_agent_packet(report:&Value,limit:usize,mut out:impl Write)->std::io::Re
 fn worklist_roots(report:&Value,index:&oldframe_tools::coverage::Index,limit:usize)->Result<(Vec<u64>,Vec<u64>),String>{
     if limit==0{return Err("worklist limit must be positive".into());}
     if report["executable_sha256"]!=index.executable_sha256{return Err("worklist belongs to a different executable".into());}
-    let indexed:BTreeSet<_>=index.functions.iter().map(|function|function.start).collect();
+    let indexed:BTreeSet<_>=index.function_starts().collect();
     let mut selected=Vec::with_capacity(limit.min(indexed.len()));
     let mut missing=Vec::new();
     let mut seen=BTreeSet::new();

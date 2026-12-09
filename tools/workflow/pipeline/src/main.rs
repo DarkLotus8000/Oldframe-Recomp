@@ -32,7 +32,7 @@ fn tool(name: &'static str, dependencies: &[&'static str], binary: &str, args: V
 fn plan(game: &Path, reuse: bool, _jobs: usize) -> Vec<Stage<Task>> {
     let mut build = args(&["build", "--release", "--offline", "--locked", "--manifest-path", "tools/native-cli/Cargo.toml",
         "--target-dir", "target/native-cli"]);
-    for name in ["format", "startup-verification", "startup-generate", "log", "bulk-translation",
+    for name in ["format", "startup-verification", "startup-generate", "startup-index", "log", "bulk-translation",
         "index-coverage", "remill-frontier", "translation-ir", "remill-audit", "remill-compile",
         "remill-link-dependencies", "remill-integration-evidence", "ir-probe", "remill-bridge-probe", "discovery-frontier"] {
         build.extend(args(&["--bin", &format!("oldframe-{name}")]));

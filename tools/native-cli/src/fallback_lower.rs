@@ -256,7 +256,14 @@ pub(crate) fn basic(insn:&Instruction) -> Option<Vec<String>> {
         "leave" if insn.prefix.contains(&0x66)=>lines!["r.esp = r.ebp;","let popped = m.read16(r.esp);",
             "r.esp = r.esp.wrapping_add(2);","r.ebp = (r.ebp & !0xffff) | popped;"],
         "leave"=>lines!["r.esp = r.ebp;","r.ebp = m.read32(r.esp);","r.esp += 4;"],
+        "cbw"=>lines!["r.eax = (r.eax & !0xffff) | u32::from(r.eax as u8 as i8 as i16 as u16);"],
+        "cwde"=>lines!["r.eax = r.eax as i16 as i32 as u32;"],
+        "cwd"=>lines!["r.edx = (r.edx & !0xffff) | if r.eax & 0x8000 != 0 { 0xffff } else { 0 };"],
         "cdq"=>lines!["r.edx = if r.eax & 0x80000000 != 0 { u32::MAX } else { 0 };"],
+        "clc"=>lines!["r.carry = false;"],
+        "stc"=>lines!["r.carry = true;"],
+        "cmc"=>lines!["r.carry = !r.carry;"],
+        "bswap" if args.len()==1 && bits()==32 && reg(0).is_some()=>lines![s(0,&format!("{}.swap_bytes()",v(0)?))?],
         "fnclex"=>lines!["r.x87_exception_pending = false;"],
         "pause"=>vec![],
         "xchg" if two && reg(0).is_some() && reg(1).is_some() && arg(0)?.size==arg(1)?.size && matches!(arg(0)?.size,1|2|4)=>
@@ -296,7 +303,27 @@ pub(crate) fn basic(insn:&Instruction) -> Option<Vec<String>> {
                 lines![format!("let popped = m.read{width}(r.esp);"),format!("r.esp = r.esp.wrapping_add({bytes});"),s(0,"popped")?]
             }
         }
-        "cmovae"=>lines![format!("if !r.carry {{ {} }}",s(0,&v(1)?)?)],
+        "cmovo"|"cmovno"|"cmovb"|"cmovae"|"cmove"|"cmovne"|"cmovbe"|"cmova"|
+        "cmovs"|"cmovns"|"cmovp"|"cmovnp"|"cmovl"|"cmovge"|"cmovle"|"cmovg"
+            if two && reg(0).is_some() && matches!(bits(),16|32) && arg(0)?.size==arg(1)?.size=>{
+            let condition=match op{
+                "cmovo"=>"r.overflow","cmovno"=>"!r.overflow",
+                "cmovb"=>"r.carry","cmovae"=>"!r.carry",
+                "cmove"=>"r.zero","cmovne"=>"!r.zero",
+                "cmovbe"=>"r.carry || r.zero","cmova"=>"!r.carry && !r.zero",
+                "cmovs"=>"r.sign","cmovns"=>"!r.sign",
+                "cmovp"=>"r.parity","cmovnp"=>"!r.parity",
+                "cmovl"=>"r.sign != r.overflow","cmovge"=>"r.sign == r.overflow",
+                "cmovle"=>"r.zero || r.sign != r.overflow","cmovg"=>"!r.zero && r.sign == r.overflow",
+                _=>return None,
+            };
+            // CMOV always reads a memory source, even if its condition is false.
+            if arg(1)?.memory(){
+                lines![format!("let source = {};",v(1)?),format!("if {condition} {{ {} }}",s(0,"source")?)]
+            }else{
+                lines![format!("if {condition} {{ {} }}",s(0,&v(1)?)?)]
+            }
+        }
         "seto"|"setno"|"setb"|"setae"|"sete"|"setne"|"setbe"|"seta"|"sets"|"setns"|
         "setp"|"setnp"|"setl"|"setge"|"setle"|"setg" if args.len()==1 && bits()==8=>lines![s(0,match op {
             "seto"=>"u32::from(r.overflow)","setno"=>"u32::from(!r.overflow)",
@@ -321,6 +348,21 @@ pub(crate) fn basic(insn:&Instruction) -> Option<Vec<String>> {
                 "r.carry = r.edx != 0;","r.overflow = r.carry;"],
             _=>return None,
         },
+        "imul" if args.len()==1 && bits()==8=>lines![
+            format!("let product = i16::from(r.eax as u8 as i8) * i16::from({} as u8 as i8);",v(0)?),
+            "r.eax = (r.eax & !0xffff) | u32::from(product as u16);",
+            "r.carry = product != i16::from(product as i8);","r.overflow = r.carry;"],
+        "imul" if args.len()==1 && bits()==16=>lines![
+            format!("let product = i32::from(r.eax as u16 as i16) * i32::from({} as u16 as i16);",v(0)?),
+            "r.eax = (r.eax & !0xffff) | u32::from(product as u16);",
+            "r.edx = (r.edx & !0xffff) | ((product as u32) >> 16);",
+            "r.carry = product != i32::from(product as i16);","r.overflow = r.carry;"],
+        "imul" if matches!(args.len(),2|3) && bits()==16 && reg(0).is_some()=>{
+            let first=args.len()-2;
+            lines![format!("let product = i32::from({} as i16) * i32::from({} as i16);",v(first)?,v(first+1)?),
+                "let result = u32::from(product as u16);",
+                "r.carry = product != i32::from(result as i16);","r.overflow = r.carry;",s(0,"result")?]
+        }
         "inc"|"dec"=>{
             let lhs=v(0)?;
             let bits=bits();
@@ -386,6 +428,24 @@ pub(crate) fn basic(insn:&Instruction) -> Option<Vec<String>> {
                 "r.zero = result == 0;","r.parity = (result as u8).count_ones() & 1 == 0;",
                 format!("r.sign = (result & {sign:#x}) != 0;"),
                 "if count == 1 { r.overflow = false; }",s(0,"result")?,"}"]
+        }
+        "rol"|"ror" if two && bits()==32 && (imm(1).is_some()||reg(1)==Some("cl"))=>{
+            let (method,carry,overflow)=if op=="rol"{
+                ("rotate_left","result & 1 != 0","(result >> 31 != 0) != r.carry")
+            }else{
+                ("rotate_right","result >> 31 != 0","((result ^ (result << 1)) & 0x80000000) != 0")
+            };
+            lines![format!("let count: u32 = {} & 31;",v(1)?),"if count != 0 {",
+                format!("let result = {}.{method}(count);",v(0)?),format!("r.carry = {carry};"),
+                format!("if count == 1 {{ r.overflow = {overflow}; }}"),s(0,"result")?,"}"]
+        }
+        "rcl" if two && bits()==32 && (imm(1).is_some()||reg(1)==Some("cl"))=>{
+            lines![format!("let count: u32 = {} & 31;",v(1)?),
+                "if count != 0 {",format!("let value = u64::from({}) | (u64::from(r.carry) << 32);",v(0)?),
+                "let rotated = (value << count) | (value >> (33 - count));",
+                "r.carry = (rotated & 0x100000000) != 0;","let result = rotated as u32;",
+                "if count == 1 { r.overflow = (result >> 31 != 0) != r.carry; }",
+                s(0,"result")?,"}"]
         }
         "rcr" if two && bits()==32 && (imm(1).is_some()||reg(1)==Some("cl"))=>{
             lines![format!("let count: u32 = {} & 31;",v(1)?),
@@ -583,6 +643,46 @@ mod tests {
         assert!(!rotate.contains("r.zero ="));
         assert!(lower(&[0xd3,0xda]).unwrap().join("\n").contains("u32::from(r.ecx as u8) & 31"));
         assert!(lower(&[0x66,0xd1,0xd8]).is_none());
+    }
+
+    #[test]
+    fn signed_multiply_narrow_and_rotate_forms_lower(){
+        let byte=lower(&[0xf6,0xeb]).unwrap().join("\n");
+        assert!(byte.contains("i16::from(r.eax as u8 as i8)"));
+        assert!(!byte.contains("r.edx ="));
+        let word=lower(&[0x66,0xf7,0xeb]).unwrap().join("\n");
+        assert!(word.contains("r.edx & !0xffff"));
+        assert!(lower(&[0x66,0x0f,0xaf,0xc3]).unwrap().join("\n").contains("r.eax & !0xffff"));
+        let immediate=lower(&[0x66,0x6b,0xc3,0xff]).unwrap().join("\n");
+        assert!(immediate.contains("i32::from(u32::from(r.ebx as u16) as i16)"));
+        assert!(immediate.contains("r.carry = product != i32::from(result as i16);"));
+        for (opcode,operation) in [(0xc0,"rotate_left"),(0xc8,"rotate_right"),(0xd0,"33 - count")]{
+            let code=lower(&[0xd1,opcode]).unwrap().join("\n");
+            assert!(code.contains(operation));
+            assert!(code.contains("if count != 0"));
+            assert!(code.contains("if count == 1"));
+            assert!(!code.contains("r.zero ="));
+        }
+    }
+
+    #[test]
+    fn conditional_moves_read_memory_and_preserve_register_width(){
+        for opcode in 0x40..=0x4f{
+            let reg=lower(&[0x0f,opcode,0xc3]).unwrap();
+            assert!(reg[0].starts_with("if "));
+            let narrow=lower(&[0x66,0x0f,opcode,0xc3]).unwrap();
+            assert!(narrow[0].contains("r.eax & !0xffff"));
+            let memory=lower(&[0x0f,opcode,0x03]).unwrap();
+            assert_eq!(memory[0],"let source = m.read32(r.ebx);");
+            assert!(memory[1].contains("r.eax = source;"));
+        }
+        assert_eq!(lower(&[0xf5]).unwrap(),lines!["r.carry = !r.carry;"]);
+        assert_eq!(lower(&[0xf8]).unwrap(),lines!["r.carry = false;"]);
+        assert_eq!(lower(&[0xf9]).unwrap(),lines!["r.carry = true;"]);
+        assert_eq!(lower(&[0x0f,0xc8]).unwrap(),lines!["r.eax = r.eax.swap_bytes();"]);
+        assert!(lower(&[0x66,0x98]).unwrap()[0].contains("r.eax & !0xffff"));
+        assert!(lower(&[0x98]).unwrap()[0].contains("as i16 as i32"));
+        assert!(lower(&[0x66,0x99]).unwrap()[0].contains("r.edx & !0xffff"));
     }
 
     #[test]

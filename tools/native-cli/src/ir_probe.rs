@@ -16,11 +16,13 @@ pub const MEMORY_BASE:u32=0x20800;
 pub const MEMORY_SIZE:usize=256;
 
 fn integer(op:&str)->bool {
-    matches!(op,"mov"|"movzx"|"movsx"|"not"|"xchg"|"cdq"|"cld"|"std"|"nop"|"add"|"sub"|"cmp"|
+    matches!(op,"mov"|"movzx"|"movsx"|"not"|"xchg"|"cbw"|"cwde"|"cwd"|"cdq"|"clc"|"stc"|"cmc"|"bswap"|"cld"|"std"|"nop"|"add"|"sub"|"cmp"|
         "inc"|"dec"|"neg"|"adc"|"sbb"|"and"|"or"|"xor"|"test"|"imul"|"mul"|"seto"|"setno"|"setb"|"setae"|"sete"|"setne"|"setbe"|"seta"|"sets"|"setns"|
-        "setp"|"setnp"|"setl"|"setge"|"setle"|"setg"|"cmovae"|"pause")
+        "setp"|"setnp"|"setl"|"setge"|"setle"|"setg"|
+        "cmovo"|"cmovno"|"cmovb"|"cmovae"|"cmove"|"cmovne"|"cmovbe"|"cmova"|
+        "cmovs"|"cmovns"|"cmovp"|"cmovnp"|"cmovl"|"cmovge"|"cmovle"|"cmovg"|"pause")
 }
-pub(crate) fn shift(op:&str)->bool {matches!(op,"shl"|"shr"|"sar"|"shld"|"shrd"|"rcr")}
+pub(crate) fn shift(op:&str)->bool {matches!(op,"shl"|"shr"|"sar"|"shld"|"shrd"|"rol"|"ror"|"rcl"|"rcr")}
 fn stack(op:&str)->bool {matches!(op,"push"|"pop"|"leave")}
 fn vector(op:&str)->bool {
     matches!(op,"movaps"|"movups"|"movdqa"|"movq"|"movss"|"movsd"|"movlpd"|"pxor"|"xorps"|"xorpd"|"andps"|"shufps"|"unpcklps")
@@ -365,6 +367,11 @@ mod tests {
         assert!(classify(&[0x66,0xd1,0xe0],"shifts").is_none());
         assert_eq!(classify(&[0x66,0xd1,0xf8],"shifts").unwrap()["shift_count"],1);
         assert_eq!(classify(&[0xd1,0xd8],"shifts").unwrap()["shift_count"],1);
+        for opcode in 0x40..=0x4f{
+            assert!(classify(&[0x0f,opcode,0xc3],"integer").is_some());
+            assert!(classify(&[0x66,0x0f,opcode,0xc3],"integer").is_some());
+            assert!(classify(&[0x0f,opcode,0x03],"memory").is_some());
+        }
         for opcode in 0x90..=0x9f{
             assert!(classify(&[0x0f,opcode,0xc0],"integer").is_some());
             assert!(classify(&[0x0f,opcode,0x03],"memory").is_some());

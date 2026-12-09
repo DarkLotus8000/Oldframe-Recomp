@@ -10,10 +10,7 @@ if /i "%~1"=="--instructions" (
     set "TEST_FILTER=probe_run::tests"
 )
 if not "%~1"=="" if not defined TEST_FILTER exit /b 2
-if "%OLDFRAME_PIPELINE_COMPILE_TESTS%"=="1" (
-    cargo test --no-run --release --offline --locked --manifest-path "%MANIFEST%" --target-dir "%NATIVE_TARGET%" %TEST_TARGETS% || exit /b 1
-    exit /b 0
-)
+if "%OLDFRAME_PIPELINE_COMPILE_TESTS%"=="1" goto compile_tests
 if not "%OLDFRAME_PIPELINE_PREBUILT%"=="1" (
     cargo build --release --offline --locked --manifest-path "%MANIFEST%" --target-dir "%NATIVE_TARGET%" --bin oldframe-startup-verification --bin oldframe-log || exit /b 1
 )
@@ -28,3 +25,8 @@ if defined TEST_FILTER (
 ) else (
     "%NATIVE_TARGET%\release\oldframe-log.exe" "native tooling tests" || exit /b 1
 )
+exit /b 0
+
+:compile_tests
+cargo test --no-run --release --offline --locked --manifest-path "%MANIFEST%" --target-dir "%NATIVE_TARGET%" %TEST_TARGETS%
+exit /b %errorlevel%

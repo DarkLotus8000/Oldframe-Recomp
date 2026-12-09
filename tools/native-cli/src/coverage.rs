@@ -12,6 +12,12 @@ pub struct Index {
     pub(crate) functions: Vec<Function>,
 }
 
+impl Index {
+    pub fn function_starts(&self) -> impl Iterator<Item=u64> + '_ {
+        self.functions.iter().map(|function|function.start)
+    }
+}
+
 #[derive(Deserialize)]
 pub(crate) struct Function {
     pub(crate) start: u64,
