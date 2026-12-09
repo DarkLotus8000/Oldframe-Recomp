@@ -209,6 +209,69 @@ fn section_gaps<'a>(name: &'a str, start: u64, body: &[u8], addresses: &[u64], t
                   overlapping_instruction_starts: overlaps }, gaps, failures))
 }
 
+/// Count decoded instruction forms, including already supported forms, at
+/// every unique indexed address. Raw opcode candidates are intentionally
+/// conservative: a match can be data, but zero excludes that byte sequence.
+pub fn instruction_inventory(image:&[u8],index:&Index)->Result<Value>{
+    use sha2::{Digest,Sha256};
+    let sha=format!("{:x}",Sha256::digest(image));
+    if index.executable_sha256!=sha{return Err("analysis index belongs to a different executable".into());}
+    let mut addresses=Vec::new();
+    for function in &index.functions{
+        addresses.extend(decode(&function.instruction_deltas,function.start)?);
+    }
+    let instances=addresses.len();
+    addresses.sort_unstable();
+    addresses.dedup();
+    let mapped=pe::FileMappings::new(image)?;
+    let batches:Vec<_>=addresses.chunks(8192).collect();
+    let rows=crate::ir_generation_cache::parallel_map_with_state(&batches,crate::available_workers(),
+        ||Decoder::with_details(),|decoder,batch|{
+            let decoder=decoder.as_mut().map_err(|error|error.clone())?;
+            let mut forms=BTreeMap::<String,(u64,u64)>::new();
+            let mut mnemonics=BTreeMap::<String,u64>::new();
+            let mut failures=0usize;
+            for &pc in *batch{
+                if let Some(instruction)=decoder.decode_detail(mapped.address_bytes(pc),pc)?{
+                    *mnemonics.entry(instruction.mnemonic.clone()).or_default()+=1;
+                    let row=forms.entry(instruction.form()).or_insert((0,pc));
+                    row.0+=1;
+                }else{failures+=1;}
+            }
+            Ok((forms,mnemonics,failures))
+        })?;
+    let mut forms=BTreeMap::<String,(u64,u64)>::new();
+    let mut mnemonics=BTreeMap::<String,u64>::new();
+    let mut failures=0;
+    for (batch,names,failed) in rows{
+        for (form,(count,pc)) in batch{
+            let row=forms.entry(form).or_insert((0,pc));
+            row.0+=count;
+            row.1=row.1.min(pc);
+        }
+        for (name,count) in names{*mnemonics.entry(name).or_default()+=count;}
+        failures+=failed;
+    }
+    let mut vex_map2=0usize;
+    let mut adx_opcode=0usize;
+    for window in image.windows(4){
+        if window[0]==0xc4&&window[1]&31==2&&matches!(window[3],0xf2|0xf3|0xf5|0xf6|0xf7){vex_map2+=1;}
+    }
+    for window in image.windows(3){
+        if window==[0x0f,0x38,0xf6]{adx_opcode+=1;}
+    }
+    let candidates=["andn","bextr","bzhi","blsi","blsmsk","blsr","rorx","shlx","shrx","sarx","pdep","pext","mulx","adcx","adox"];
+    let pruning:Vec<_>=candidates.iter().map(|name|json!({"mnemonic":name,
+        "indexed_addresses":mnemonics.get(*name).copied().unwrap_or(0)})).collect();
+    Ok(json!({"executable_sha256":sha,"indexed_instruction_instances":instances,
+        "unique_indexed_addresses":addresses.len(),"decode_failures":failures,
+        "mnemonics":mnemonics,"forms":forms.into_iter().map(|(form,(count,pc))|
+            json!({"form":form,"unique_addresses":count,"sample_address":format!("{pc:#010x}")})).collect::<Vec<_>>(),
+        "modern_instruction_candidates":pruning,
+        "raw_file_opcode_candidates":{"vex_map2_bmi_opcode":vex_map2,"adx_opcode_0f38f6":adx_opcode},
+        "scope":"unique IDA indexed addresses; raw opcode matches are not proof of executable instructions"}))
+}
+
 pub fn inventory(image: &[u8], index: &Index) -> Result<Value> {
     let mut addresses = Vec::new();
     let mut targets = BTreeSet::new();
