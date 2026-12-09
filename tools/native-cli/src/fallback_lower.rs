@@ -415,6 +415,50 @@ pub(crate) fn translate(insn:&Instruction,pc:u64) -> Option<Vec<String>> {
                 format!("r.{d} = result;")
             ]
         }
+        "ptest" if two && xmm(0) && (xmm(1) || mem(1) && size(1) == 16) => {
+            let d = reg(0)?;
+            lines![
+                format!("let source = {};", f(1, 128)?),
+                format!("r.zero = r.{d} & source == 0;"),
+                format!("r.carry = !r.{d} & source == 0;"),
+                "r.overflow = false;",
+                "r.sign = false;",
+                "r.parity = false;"
+            ]
+        }
+        "phminposuw" if two && xmm(0) && (xmm(1) || mem(1) && size(1) == 16) => {
+            let d = reg(0)?;
+            lines![
+                format!("let source = {};", f(1, 128)?),
+                "let mut minimum = source as u16;",
+                "let mut index = 0u128;",
+                "for lane in 1..8 {",
+                "    let value = (source >> (lane * 16)) as u16;",
+                "    if value < minimum {",
+                "        minimum = value;",
+                "        index = lane as u128;",
+                "    }",
+                "}",
+                format!("r.{d} = u128::from(minimum) | (index << 16);")
+            ]
+        }
+        "pblendvb"|"blendvps"|"blendvpd" if (two || args.len() == 3 && reg(2) == Some("xmm0")) &&
+            xmm(0) && (xmm(1) || mem(1) && size(1) == 16) => {
+            let d = reg(0)?;
+            let width = match op { "pblendvb" => 8, "blendvps" => 32, _ => 64 };
+            lines![
+                format!("let source = {};", f(1, 128)?),
+                "let control = r.xmm0;",
+                "let mut mask = 0u128;",
+                format!("for lane in 0..{} {{", 128 / width),
+                format!("    let shift = lane * {width};"),
+                format!("    if (control >> (shift + {})) & 1 != 0 {{", width - 1),
+                format!("        mask |= {:#x}u128 << shift;", (1u128 << width) - 1),
+                "    }",
+                "}",
+                format!("r.{d} = (r.{d} & !mask) | (source & mask);")
+            ]
+        }
         "pblendw"|"blendps"|"blendpd" if args.len() == 3 && xmm(0) &&
             (xmm(1) || mem(1) && size(1) == 16) => {
             let d = reg(0)?;
@@ -1199,6 +1243,19 @@ mod tests {
             assert!(code.contains("if count == 1"));
             assert!(!code.contains("r.zero ="));
         }
+    }
+
+    #[test]
+    fn variable_blends_and_packed_tests_lower() {
+        for opcode in [0x10, 0x14, 0x15, 0x17, 0x41] {
+            for modrm in [0xc1, 0xc8, 0xc0, 0x03] {
+                assert!(lower(&[0x66, 0x0f, 0x38, opcode, modrm]).is_some(),
+                    "{opcode:#x}, {modrm:#x}");
+            }
+        }
+        let ptest = lower(&[0x66, 0x0f, 0x38, 0x17, 0xc1]).unwrap();
+        assert!(ptest.iter().any(|line| line.contains("r.carry =")));
+        assert!(!ptest.iter().any(|line| line.contains("r.direction")));
     }
 
     #[test]
