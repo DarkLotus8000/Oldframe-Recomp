@@ -10,3 +10,7 @@ path = "tools/native_lower.rs"
 # Preserve source locations in backtraces without emitting full variable debug information.
 [profile.dev]
 debug = "line-tables-only"
+
+# Keep optimized checkpoint executables while reusing unchanged code generation.
+[profile.release]
+incremental = true
