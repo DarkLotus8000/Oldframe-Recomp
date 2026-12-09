@@ -68,16 +68,16 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
         let index:Value=serde_json::from_slice(&index_bytes)?;
         drop(index_bytes);
         let previous=read(&cache).unwrap_or_default();
-        let inputs=|semantic|Inputs{image:&image,index:&index,index_sha256:&index_sha256,cache:semantic,output:&output,
+        let inputs=Inputs{image:&image,index:&index,index_sha256:&index_sha256,cache:&previous,output:&output,
             remill_manifest:&remill,donor_matches:&donor,winapi_manifest:&winapi,seeds:&seeds,limit,workers};
-        let report=if let Some(report)=translation_ir::generate_if_current(inputs(&previous))?{
+        let report=if let Some(report)=translation_ir::generate_if_current(Inputs{..inputs})?{
             report
         }else{
             println!("Refreshing stale semantic cache before IR generation");
             let (_,fresh)=bulk_translation::census(&image,&index,&previous,workers)?;
             oldframe_tools::write_compact_report(&cache,&fresh)?;
             if reuse{receipt_key=Some(key()?);}
-            translation_ir::generate(inputs(&fresh))?
+            translation_ir::generate(Inputs{cache:&fresh,..inputs})?
         };
         if let Some(key)=receipt_key.as_deref(){oldframe_tools::ir_generation_cache::save_generated(&output,key,&report,workers)?;}
         report
