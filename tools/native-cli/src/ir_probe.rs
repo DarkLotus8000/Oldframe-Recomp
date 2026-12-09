@@ -20,7 +20,7 @@ fn integer(op:&str)->bool {
         "inc"|"dec"|"neg"|"adc"|"sbb"|"and"|"or"|"xor"|"test"|"imul"|"mul"|"seto"|"setno"|"setb"|"setae"|"sete"|"setne"|"setbe"|"seta"|"sets"|"setns"|
         "setp"|"setnp"|"setl"|"setge"|"setle"|"setg"|
         "cmovo"|"cmovno"|"cmovb"|"cmovae"|"cmove"|"cmovne"|"cmovbe"|"cmova"|
-        "cmovs"|"cmovns"|"cmovp"|"cmovnp"|"cmovl"|"cmovge"|"cmovle"|"cmovg"|"bsf"|"bsr"|"popcnt"|"lzcnt"|"tzcnt"|"movbe"|"bt"|"bts"|"btr"|"btc"|"xadd"|"cmpxchg"|"pause")
+        "cmovs"|"cmovns"|"cmovp"|"cmovnp"|"cmovl"|"cmovge"|"cmovle"|"cmovg"|"bsf"|"bsr"|"popcnt"|"lzcnt"|"tzcnt"|"movbe"|"crc32"|"movnti"|"bt"|"bts"|"btr"|"btc"|"xadd"|"cmpxchg"|"pause")
 }
 pub(crate) fn shift(op:&str)->bool {matches!(op,"shl"|"shr"|"sar"|"shld"|"shrd"|"rol"|"ror"|"rcl"|"rcr")}
 fn stack(op:&str)->bool {matches!(op,"push"|"pop"|"leave")}
