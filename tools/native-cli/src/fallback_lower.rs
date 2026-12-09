@@ -225,6 +225,37 @@ pub(crate) fn translate(insn:&Instruction,pc:u64) -> Option<Vec<String>> {
             if op=="movhlps"{lines![format!("r.{d} = (r.{d} & (!0u128 << 64)) | (r.{source} >> 64);")]}
             else{lines![format!("r.{d} = (r.{d} & 0xffffffffffffffff) | (r.{source} << 64);")]}
         }
+        "minss"|"maxss"|"minsd"|"maxsd" if two && xmm(0) => {
+            let d = reg(0)?;
+            let width = if op.ends_with("sd") { 64 } else { 32 };
+            if !xmm(1) && !(mem(1) && u32::from(size(1)) * 8 == width) { return None; }
+            let compare = if op.starts_with("min") { "<" } else { ">" };
+            // SSE returns the second operand on equality or unordered input.
+            lines![
+                format!("let lhs = r.{d} as u{width};"),
+                format!("let rhs = {};", f(1, width)?),
+                format!("let result = if f{width}::from_bits(lhs) {compare} f{width}::from_bits(rhs) {{ lhs }} else {{ rhs }};"),
+                format!("r.{d} = (r.{d} & (!0u128 << {width})) | u128::from(result);")
+            ]
+        }
+        "minps"|"maxps"|"minpd"|"maxpd" if two && xmm(0) && (xmm(1) || mem(1) && size(1) == 16) => {
+            let d = reg(0)?;
+            let width = if op.ends_with("pd") { 64 } else { 32 };
+            let compare = if op.starts_with("min") { "<" } else { ">" };
+            lines![
+                format!("let destination = r.{d};"),
+                format!("let source = {};", f(1, 128)?),
+                "let mut result = 0u128;",
+                format!("for lane in 0..{} {{", 128 / width),
+                format!("    let shift = lane * {width};"),
+                format!("    let lhs = (destination >> shift) as u{width};"),
+                format!("    let rhs = (source >> shift) as u{width};"),
+                format!("    let value = if f{width}::from_bits(lhs) {compare} f{width}::from_bits(rhs) {{ lhs }} else {{ rhs }};"),
+                "    result |= u128::from(value) << shift;",
+                "}",
+                format!("r.{d} = result;")
+            ]
+        }
         "addsd"|"subsd"|"divsd"|"mulsd" if two && xmm(0) && (xmm(1) || mem(1) && size(1) == 8) => {
             let d = reg(0)?;
             let operator = arithmetic_operator(op);
@@ -1367,6 +1398,21 @@ mod tests {
         let ptest = lower(&[0x66, 0x0f, 0x38, 0x17, 0xc1]).unwrap();
         assert!(ptest.iter().any(|line| line.contains("r.carry =")));
         assert!(!ptest.iter().any(|line| line.contains("r.direction")));
+    }
+
+    #[test]
+    fn floating_min_max_preserve_source_bits_on_ties() {
+        for prefix in [0xf3, 0xf2, 0x66] {
+            for opcode in [0x5d, 0x5f] {
+                for modrm in [0xc1, 0xc0, 0x03] {
+                    let rows = lower(&[prefix, 0x0f, opcode, modrm]).unwrap();
+                    assert!(rows.join("\n").contains("else { rhs }"));
+                }
+            }
+        }
+        for opcode in [0x5d, 0x5f] {
+            assert!(lower(&[0x0f, opcode, 0xc1]).unwrap().join("\n").contains("else { rhs }"));
+        }
     }
 
     #[test]
