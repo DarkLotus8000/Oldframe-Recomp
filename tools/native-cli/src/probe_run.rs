@@ -935,6 +935,17 @@ mod tests {
     }
 
     #[test]
+    fn mulx_and_adx_execution_regression() {
+        check_family("integer", Some("mulx-adx"), &[
+            "c4e273f6c3","c4e273f6c0","c4e273f6d3","c4e27bf6c3","c4e26bf6d2",
+            "660f38f6c3","660f38f6c0","660f38f6d3",
+            "f30f38f6c3","f30f38f6c0","f30f38f6d3"],80,None);
+        check_family("memory", Some("mulx-adx"), &[
+            "c4e273f603","c4e273f60b","c4e27bf64308",
+            "660f38f603","660f38f60b","f30f38f603","f30f38f60b"],40,None);
+    }
+
+    #[test]
     fn parallel_bit_deposit_extract_execution_regression() {
         check_family("integer", Some("bit-deposit-extract"), &[
             "c4e273f5c1","c4e273f5c0","c4e273f5d3","c4e273f5c9",
