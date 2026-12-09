@@ -160,6 +160,18 @@ pub(crate) fn translate(insn:&Instruction,pc:u64) -> Option<Vec<String>> {
         "fdivrp" if insn.operands_text=="st(1)"=>lines!["r.x87_st0 = r.x87_st0 / r.x87_st1;","r.x87_st1 = 0.0;"],
         "fmul" if one && mem(0) && size(0)==4=>lines![format!("r.x87_st0 *= f64::from(f32::from_bits(m.read32({})));",m(0)?)],
         "fmul" if one && mem(0) && size(0)==8=>lines![format!("r.x87_st0 *= f64::from_bits(m.read64({}));",m(0)?)],
+        "movddup" if two && xmm(0) && (xmm(1)||mem(1)&&size(1)==8)=>{
+            let d=reg(0)?;
+            lines![format!("let source = u128::from({});",f(1,64)?),format!("r.{d} = source | (source << 64);")]
+        }
+        "movsldup"|"movshdup" if two && xmm(0) && (xmm(1)||mem(1)&&size(1)==16)=>{
+            let d=reg(0)?;
+            let offset=if op=="movshdup"{32}else{0};
+            lines![format!("let source = {};",f(1,128)?),
+                format!("let low = (source >> {offset}) & 0xffffffff;"),
+                format!("let high = (source >> {}) & 0xffffffff;",offset+64),
+                format!("r.{d} = low | (low << 32) | (high << 64) | (high << 96);")]
+        }
         "movss"|"movsd" if two && all_xmm()=>{
             let d=reg(0)?;
             let width=if op=="movss"{32}else{64};
@@ -171,7 +183,9 @@ pub(crate) fn translate(insn:&Instruction,pc:u64) -> Option<Vec<String>> {
         "movss" if two && mem(0) && xmm(1)=>lines![format!("m.write32({}, r.{} as u32);",m(0)?,reg(1)?)],
         "movq" if two && xmm(0)=>lines![format!("r.{} = u128::from({});",reg(0)?,f(1,64)?)],
         "movq" if two && mem(0) && xmm(1)=>lines![format!("m.write64({}, r.{} as u64);",m(0)?,reg(1)?)],
-        "movaps"|"movups"|"movapd"|"movupd"|"movdqa"|"movdqu" if two && all_xmm()=>lines![format!("r.{} = r.{};",reg(0)?,reg(1)?)],
+        "movaps"|"movups"|"movapd"|"movupd"|"movdqa"|"movdqu" if two && all_xmm()=>{
+            if reg(0)==reg(1){lines!["// register move to itself"]}else{lines![format!("r.{} = r.{};",reg(0)?,reg(1)?)]}
+        }
         "movaps"|"movups"|"movapd"|"movupd"|"movdqa"|"movdqu" if two && xmm(0) && mem(1)&&size(1)==16=>
             lines![format!("r.{} = m.read128({});",reg(0)?,m(1)?)],
         "movaps"|"movups"|"movapd"|"movupd"|"movdqa"|"movdqu" if two && mem(0)&&size(0)==16 && xmm(1)=>
@@ -375,6 +389,32 @@ pub(crate) fn translate(insn:&Instruction,pc:u64) -> Option<Vec<String>> {
             let direction=if op=="pslldq"{"<<"}else{">>"};
             if bytes>=16{lines![format!("r.{d} = 0;")]}
             else{lines![format!("r.{d} = r.{d} {direction} {};",u32::from(bytes)*8)]}
+        }
+        "pabsb"|"pabsw"|"pabsd" if two && xmm(0) && (xmm(1)||mem(1)&&size(1)==16)=>{
+            let d=reg(0)?;
+            let width=match op.as_bytes().last()?{b'b'=>8,b'w'=>16,_=>32};
+            lines![format!("let source = {};",f(1,128)?),"let mut result = 0u128;",
+                format!("for lane in 0..{} {{",128/width),format!("    let shift = lane * {width};"),
+                format!("    result |= u128::from(((source >> shift) as i{width}).unsigned_abs()) << shift;"),"}",format!("r.{d} = result;")]
+        }
+        "pshufb" if two && xmm(0) && (xmm(1)||mem(1)&&size(1)==16)=>{
+            let d=reg(0)?;
+            lines![format!("let destination = r.{d};"),format!("let control = {};",f(1,128)?),"let mut result = 0u128;",
+                "for lane in 0..16 {","    let index = (control >> (lane * 8)) as u8;",
+                "    if index & 0x80 == 0 { result |= ((destination >> (u32::from(index & 15) * 8)) & 255) << (lane * 8); }","}",format!("r.{d} = result;")]
+        }
+        "palignr" if args.len()==3 && xmm(0) && (xmm(1)||mem(1)&&size(1)==16)=>{
+            let d=reg(0)?;
+            let count=u32::from(imm(2)? as u8);
+            let mut rows=lines![format!("let source = {};",f(1,128)?)];
+            match count{
+                0=>rows.push(format!("r.{d} = source;")),
+                1..=15=>rows.push(format!("r.{d} = (source >> {}) | (r.{d} << {});",count*8,128-count*8)),
+                16=>{},
+                17..=31=>rows.push(format!("r.{d} >>= {};",(count-16)*8)),
+                _=>rows.push(format!("r.{d} = 0;")),
+            }
+            rows
         }
         "pshufd"|"pshuflw"|"pshufhw" if args.len()==3 && xmm(0) && imm(2).is_some() &&
             (xmm(1)||mem(1)&&size(1)==16)=>{
@@ -1010,6 +1050,17 @@ mod tests {
             assert!(code.contains("if count == 1"));
             assert!(!code.contains("r.zero ="));
         }
+    }
+
+    #[test]
+    fn duplicate_moves_and_packed_byte_operations_lower(){
+        for body in [&[0xf2,0x0f,0x12,0xc1][..],&[0xf3,0x0f,0x12,0x03],&[0xf3,0x0f,0x16,0xc1],
+            &[0x66,0x0f,0x38,0x1c,0xc1],&[0x66,0x0f,0x38,0x1d,0x03],&[0x66,0x0f,0x38,0x1e,0xc0],
+            &[0x66,0x0f,0x38,0,0x03],&[0x66,0x0f,0x3a,0x0f,0xc1,0xff]]{
+            assert!(lower(body).is_some(),"{body:02x?}");
+        }
+        assert!(lower(&[0x0f,0x38,0x1c,0xc1]).is_none());
+        assert_eq!(lower(&[0x0f,0x28,0xc0]).unwrap(),lines!["// register move to itself"]);
     }
 
     #[test]
