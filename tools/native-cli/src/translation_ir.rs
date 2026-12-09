@@ -24,7 +24,9 @@ fn content(value:&impl Serialize) -> String {
     result
 }
 fn number(row:&Value,key:&str) -> u64 {row[key].as_u64().unwrap_or_default()}
-fn inc(counts:&mut Counts,key:&str,value:usize) {*counts.entry(key.to_owned()).or_default()+=value;}
+fn inc(counts:&mut Counts,key:&str,value:usize) {
+    if let Some(count)=counts.get_mut(key){*count+=value;}else{counts.insert(key.to_owned(),value);}
+}
 
 fn read(path:&Path) -> Result<Value> {Ok(serde_json::from_slice(&fs::read(path)?)?)}
 
@@ -314,7 +316,18 @@ pub fn validate_output_scope(output:&Path,seeds:&[u64],limit:Option<usize>)->Res
     previous_in_scope(output,seeds,limit).map(|_|())
 }
 
+// Validate a complete semantic cache exactly once. Only this wrapper can
+// bypass the redundant per-function hashes in the private generator.
+pub fn generate_if_current(input:Inputs<'_>) -> Result<Option<Value>> {
+    if !bulk_translation::cache_current(input.index,input.cache){return Ok(None);}
+    generate_inner(input,true).map(Some)
+}
+
 pub fn generate(input:Inputs<'_>) -> Result<Value> {
+    generate_inner(input,false)
+}
+
+fn generate_inner(input:Inputs<'_>,validated_cache:bool) -> Result<Value> {
     let Inputs{image,index,index_sha256,cache,output,remill_manifest,donor_matches,winapi_manifest,seeds,limit,workers}=input;
     let previous=previous_in_scope(output,seeds,limit)?;
     let sha=digest(image);
@@ -342,7 +355,7 @@ pub fn generate(input:Inputs<'_>) -> Result<Value> {
             let function=functions[&root];
             let cached=&cache["functions"][root.to_string().as_str()];
             let statuses=cached["result"]["block_statuses"].as_array().ok_or("missing cached block statuses")?;
-            if !bulk_translation::current_function_entry(cached,function,buffer){
+            if !validated_cache && !bulk_translation::current_function_entry(cached,function,buffer){
                 return Err(format!("regenerate semantic cache for {root:#x}"));
             }
             batch.push((root,(function,statuses.as_slice())));
