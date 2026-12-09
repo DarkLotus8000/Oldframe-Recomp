@@ -94,7 +94,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             let log=fs::read_to_string(path)?;
             let (pc,kind)=discovery_frontier::production_blocker(&log).ok_or("no recognized production blocker in runtime log")?;
             blocker=Some(pc);
-            let observation=serde_json::json!({"address":format!("{pc:#010x}"),"kind":kind,
+            let target = discovery_frontier::production_indirect_target(&log).map(|(_,target)| format!("{target:#010x}"));
+            let observation=serde_json::json!({"address":format!("{pc:#010x}"),"kind":kind,"target":target,
                 "binary_sha256":binary_sha,"log_sha256":format!("{:x}",Sha256::digest(log.as_bytes())),
                 "executable_sha256":startup["executable_sha256"],"analysis_index_sha256":startup["analysis_index_sha256"]});
             observed=Some(observation);
@@ -124,7 +125,17 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             drop(evidence_bytes);
             let mut report=discovery_frontier::agent_worklist(&startup,&ida,&cache,&evidence,blocker)?;
             report["analysis_index_sha256"]=serde_json::json!(index_sha);
-            if let Some(observed)=&observed{report["observed_blocker"]=observed.clone();}
+            if let Some(observed)=&observed{
+                report["observed_blocker"]=observed.clone();
+                if let Some(target) = observed["target"].as_str() {
+                    let target = discovery_frontier::address(target)?;
+                    let function = ida["functions"].as_array().into_iter().flatten()
+                        .find(|row| row["start"].as_u64() == Some(target));
+                    report["observed_blocker"]["target_is_indexed_entry"] = serde_json::json!(function.is_some());
+                    report["observed_blocker"]["target_indexed_instructions"] =
+                        function.map(|row| row["instruction_count"].clone()).unwrap_or_default();
+                }
+            }
             if let Some(key)=key{report_cache::save(&output,&key,&report)?;}
             else{write_report(&output,&report)?;}
             report
@@ -139,6 +150,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             if let (Some(total),Some(fixture),Some(production))=(startup["discovered_instructions"].as_u64(),
                 startup["fixture_discovered_instructions"].as_u64(),startup["production_discovered_instructions"].as_u64()){
                 println!("Startup coverage: {total} generated unique addresses; {fixture} fixture discovery, {production} production discovery (overlapping, not execution-verified)");
+            }
+            if let (Some(site), Some(target)) = (report["observed_blocker"]["address"].as_str(),
+                report["observed_blocker"]["target"].as_str()) {
+                println!("Production indirect evidence: {site} -> {target}; indexed target entry: {}",
+                    report["observed_blocker"]["target_is_indexed_entry"]);
+                println!("Inspect both addresses: tools\\function-evidence.cmd \"{site},{target}\" \"D:\\Warframe 2012\" --agent");
             }
             println!("Worklist: {} candidates; {} shown (not execution-verified)",compact["candidate_count"],compact["shown"]);
             for row in compact["next"].as_array().ok_or("missing compact worklist")?{
