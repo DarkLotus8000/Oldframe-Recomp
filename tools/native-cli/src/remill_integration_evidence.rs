@@ -166,8 +166,10 @@ fn directory_entries(path: &Path) -> Vec<PathBuf> {
 fn walk(path: &Path,files: &mut Vec<PathBuf>) {
     if let Ok(entries) = fs::read_dir(path) {
         for entry in entries.flatten() {
-            if entry.file_type().is_ok_and(|ty| ty.is_dir()) { walk(&entry.path(),files); }
-            else if entry.path().is_file() { files.push(entry.path()); }
+            if let Ok(ty)=entry.file_type(){
+                if ty.is_dir(){walk(&entry.path(),files);}
+                else if ty.is_file()||ty.is_symlink()&&entry.path().is_file(){files.push(entry.path());}
+            }
         }
     }
 }
@@ -194,13 +196,14 @@ fn header_evidence(roots: &[PathBuf],names: &Names,workers:usize) -> Result<Evid
             let bytes = fs::read(path).map_err(|error|error.to_string())?;
             let text = String::from_utf8_lossy(&bytes);
             let lines: Vec<_> = text.lines().collect();
+            let mut display_path=None;
             for (i,line) in lines.iter().enumerate() {
                 let words: BTreeSet<_> = line.split(|c: char| !c.is_alphanumeric() && c != '_')
                     .filter(|word| wanted.contains(*word)).collect();
                 for word in words {
                     let rows = results.entry(word.to_owned()).or_default();
                     if rows.len() < 8 {
-                        rows.push(json!({"path":library_name(&path),"line":i+1,
+                        rows.push(json!({"path":display_path.get_or_insert_with(||library_name(path)),"line":i+1,
                             "excerpt":lines[i.saturating_sub(2)..(i+4).min(lines.len())].join("\n")}));
                     }
                 }
@@ -308,7 +311,12 @@ impl<'a> ArchiveQuery<'a>{
     }
 }
 
-fn archive_symbols(path: &Path,query:&ArchiveQuery<'_>) -> Result<Names> {
+#[cfg(test)]
+fn archive_symbols(path:&Path,query:&ArchiveQuery<'_>)->Result<Names>{
+    archive_symbols_buffered(path,query,&mut Vec::new())
+}
+
+fn archive_symbols_buffered(path: &Path,query:&ArchiveQuery<'_>,body:&mut Vec<u8>) -> Result<Names> {
     let mut matches = Names::new();
     let mut stream = fs::File::open(path)?;
     let mut magic = [0;8];
@@ -319,11 +327,11 @@ fn archive_symbols(path: &Path,query:&ArchiveQuery<'_>) -> Result<Names> {
     }
     let size: usize = std::str::from_utf8(&header[48..58])?.trim().parse()?;
     if size < 4 || size as u64 > stream.metadata()?.len().saturating_sub(68) {return Err("invalid archive linker member size".into());}
-    let mut body = vec![0;size];
-    stream.read_exact(&mut body)?;
+    body.resize(size,0);
+    stream.read_exact(body)?;
     let count = u32::from_be_bytes(body[..4].try_into().unwrap()) as usize;
     if count > (size-4)/4 {return Err("invalid archive linker symbol count".into());}
-    let mut machines=BTreeMap::new();
+    let mut candidates=Vec::new();
     let ArchiveQuery{wanted,ascii,exact,min,max}=query;
     let (ascii,min,max)=(*ascii,*min,*max);
     let mut names = body[4+4*count..].splitn(count+1,|&b| b == 0);
@@ -339,19 +347,22 @@ fn archive_symbols(path: &Path,query:&ArchiveQuery<'_>) -> Result<Names> {
         };
         if !ascii&&!wanted.contains(name.as_ref()){continue;}
         let offset = u32::from_be_bytes(body[4+i*4..8+i*4].try_into().unwrap());
-        let x86=if let Some(&known)=machines.get(&offset){known}else{
-            stream.seek(SeekFrom::Start(u64::from(offset)))?;
-            if stream.read_exact(&mut header).is_err() || &header[58..] != b"\x60\n" {continue;}
-            let mut obj = [0;8];
-            if stream.read_exact(&mut obj).is_err() {continue;}
-            let machine = if obj.starts_with(b"\0\0\xff\xff") {6} else {0};
-            let x86=u16::from_le_bytes(obj[machine..machine+2].try_into().unwrap())==0x14c;
-            machines.insert(offset,x86);
-            x86
-        };
-        if x86{matches.insert(name.into_owned());}
+        candidates.push((offset,name));
     }
     if names.next().is_none(){return Err("truncated archive linker names".into());}
+    // Linker names are alphabetically ordered, not physically ordered.
+    // Group matching members by offset to reduce seeks and inspect each once.
+    candidates.sort_unstable_by_key(|row|row.0);
+    for group in candidates.chunk_by(|a,b|a.0==b.0){
+        stream.seek(SeekFrom::Start(u64::from(group[0].0)))?;
+        let mut member=[0;68];
+        if stream.read_exact(&mut member).is_err()||&member[58..60]!=b"\x60\n"{continue;}
+        let obj=&member[60..];
+        let machine=if obj.starts_with(b"\0\0\xff\xff"){6}else{0};
+        if u16::from_le_bytes(obj[machine..machine+2].try_into().unwrap())==0x14c{
+            matches.extend(group.iter().map(|(_,name)|name.as_ref().to_owned()));
+        }
+    }
     Ok(matches)
 }
 
@@ -402,11 +413,18 @@ pub fn report(dependencies: &Value,objects: &Value,audit: &Value,bitcode: &Path,
         }
     }
     let names = helpers.union(&other).map(|s| llvm_name(s).to_owned()).collect();
+    let started=std::time::Instant::now();
     let (signatures,errors,sampled) = inspect_signatures(dis,bitcode,audit,&names,workers,signature_cache)?;
+    let signature_time=started.elapsed();
+    let started=std::time::Instant::now();
     let roots: Vec<_> = ["include","install/include","lib/Arch/Runtime","lib/Arch/X86/Runtime"]
         .into_iter().map(|p| remill_root.join(p)).collect();
     let headers = header_evidence(&roots,&helpers.iter().map(|s| llvm_name(s).to_owned()).collect(),workers)?;
+    let header_time=started.elapsed();
+    let started=std::time::Instant::now();
     let dispatch = dispatch_worklist(dependencies["categories"]["guest_address"].as_array().map(Vec::as_slice).unwrap_or_default(),objects,ir,&manifest,workers)?;
+    let dispatch_time=started.elapsed();
+    let started=std::time::Instant::now();
     let mut providers = BTreeMap::<String,Vec<String>>::new();
     let mut library_errors = Vec::new();
     // Each archive is independent; keep provider ordering identical to the input list.
@@ -419,11 +437,12 @@ pub fn report(dependencies: &Value,objects: &Value,audit: &Value,bitcode: &Path,
                 let (cursor,query)=(&cursor,&query);
                 scope.spawn(move||{
                     let mut rows=Vec::new();
+                    let mut body=Vec::new();
                     loop{
                         let start=cursor.fetch_add(8,Ordering::Relaxed);
                         if start>=libraries.len(){break;}
                         for index in start..(start+8).min(libraries.len()){
-                            rows.push((index,archive_symbols(&libraries[index],query).map_err(|error|error.to_string())));
+                            rows.push((index,archive_symbols_buffered(&libraries[index],query,&mut body).map_err(|error|error.to_string())));
                         }
                     }
                     rows
@@ -442,6 +461,8 @@ pub fn report(dependencies: &Value,objects: &Value,audit: &Value,bitcode: &Path,
             }
         }
     }
+    println!("Integration timing: signatures {:.3}s; headers {:.3}s; dispatch {:.3}s; libraries {:.3}s",
+        signature_time.as_secs_f64(),header_time.as_secs_f64(),dispatch_time.as_secs_f64(),started.elapsed().as_secs_f64());
     let runtime: Vec<_> = helpers.union(&other).map(|symbol| json!({"symbol":symbol,
         "llvm_samples":signatures.get(llvm_name(symbol)).map(Vec::as_slice).unwrap_or_default(),
         "remill_source_evidence":headers.get(llvm_name(symbol)).map(Vec::as_slice).unwrap_or_default(),
