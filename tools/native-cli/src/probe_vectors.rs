@@ -224,6 +224,24 @@ pub(crate) fn memory_input(case:&Value,input:&Input,i:usize)->Input {
             };
             values[0]=(values[0]&!255)|u32::from(needle);
         }
+        let op=case["mnemonic"].as_str().unwrap_or_default();
+        let scalar=op.rsplit(' ').next().unwrap_or_default();
+        if matches!(scalar,"cmpsb"|"cmpsw"|"cmpsd")&&i%3==0{
+            // A shared read-only range forces the equality path throughout REP.
+            values[7]=values[6];
+        }
+        if matches!(scalar,"scasb"|"scasw"|"scasd")&&op!="repne scasb"{
+            let width=match scalar{"scasb"=>1,"scasw"=>2,_=>4};
+            let bytes=memory_bytes(i);
+            let start=(values[7]-MEMORY_BASE) as usize;
+            let steps=if i%3==2{count.saturating_sub(1) as usize}else{0};
+            let pos=if backward{start-steps*width}else{start+steps*width};
+            let mut word=[0;4];
+            word[..width].copy_from_slice(&bytes[pos..pos+width]);
+            let mask=u32::MAX>>(32-width*8);
+            let value=u32::from_le_bytes(word);
+            values[0]=(values[0]&!mask)|if i%3==0{value^1}else{value};
+        }
         return result;
     }
     if let Some(register)=case["bit_index_register"].as_str(){
