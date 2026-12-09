@@ -183,10 +183,16 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
     let stamp=output.join("complete-report.json");
     let key=if reuse_report&&compare.is_none(){
         let options=serde_json::to_vec(&(directory,&output,&llc,&nm,limit))?;
-        Some(report_cache::key_from_digests([
-            Sha256::digest(&input_bytes).into(),Sha256::digest(&audit_bytes).into(),
-            Sha256::digest(&options).into(),report_cache::file_digest(&llc)?,report_cache::file_digest(&nm)?
-        ])?)
+        let digests=oldframe_tools::ir_generation_cache::parallel_map(&[0,1,2,3,4],workers,|kind|{
+            match kind{
+                0=>Ok(Sha256::digest(&input_bytes).into()),
+                1=>Ok(Sha256::digest(&audit_bytes).into()),
+                2=>Ok(Sha256::digest(&options).into()),
+                3=>report_cache::file_digest(&llc).map_err(|error|error.to_string()),
+                _=>report_cache::file_digest(&nm).map_err(|error|error.to_string()),
+            }
+        })?;
+        Some(report_cache::key_from_digests(digests)?)
     }else{None};
     let previous_bytes=fs::read(&path).unwrap_or_default();
     let summary=key.as_deref().and_then(|key|{

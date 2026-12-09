@@ -22,16 +22,21 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             _ => return Err(format!("unknown option: {}", flag.to_string_lossy()).into()),
         }
     }
-    let object_bytes = fs::read(objects)?;
-    let index_bytes = fs::read(index_path)?;
-    let binding_bytes = fs::read(bindings)?;
-    let key=report_cache::key(&[&object_bytes,&index_bytes,&binding_bytes])?;
+    let inputs=oldframe_tools::ir_generation_cache::parallel_map(&[objects,index_path,bindings],
+        oldframe_tools::available_workers(),|path|{
+            let bytes=fs::read(path).map_err(|error|error.to_string())?;
+            let hash=Sha256::digest(&bytes);
+            Ok((bytes,hash))
+        })?;
+    let [(object_bytes,object_sha),(index_bytes,index_sha),(binding_bytes,binding_sha)]=
+        <[_;3]>::try_from(inputs).map_err(|_|"incomplete link input inventory")?;
+    let key=report_cache::key_from_digests([object_sha.into(),index_sha.into(),binding_sha.into()])?;
     let cached=if compare.is_none(){report_cache::load(&output,&key)}else{None};
     let result=if let Some(result)=cached{
         println!("Remill link dependencies: reused content-checked report");
         result
     }else{
-        let report: Value = serde_json::from_slice(&object_bytes)?;
+        let report=oldframe_tools::object_report_view(&object_bytes)?;
         let index: Index = serde_json::from_slice(&index_bytes)?;
         let bindings: Value = serde_json::from_slice(&binding_bytes)?;
         let digest = report["executable_sha256"].as_str().ok_or("missing executable digest")?;
@@ -43,9 +48,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         result["executable_sha256"] = json!(digest);
         result["status"] = json!("symbol_evidence_not_link_or_abi_verification");
         result["source_sha256"] = json!({
-            "objects": format!("{:x}", Sha256::digest(&object_bytes)),
-            "analysis_index": format!("{:x}", Sha256::digest(&index_bytes)),
-            "bindings": format!("{:x}", Sha256::digest(&binding_bytes))
+            "objects": format!("{object_sha:x}"),
+            "analysis_index": format!("{index_sha:x}"),
+            "bindings": format!("{binding_sha:x}")
         });
         if let Some(reference) = compare {
             compare_report(&reference, &result)?;

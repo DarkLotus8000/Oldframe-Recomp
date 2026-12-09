@@ -52,12 +52,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 for byte in digest{write!(text,"{byte:02x}").unwrap();}
                 evidence["source_sha256"][field]==text
             });
-            if evidence["source_sha256"]["analysis_index"]!=index_sha||
-                !matches("target/winapi-bindings.json","bindings")||
-                !matches("target/remill-objects/manifest.json","objects")||
-                !matches("target/remill-link-dependencies.json","dependencies")||
-                !matches("target/remill-audit.json","audit")||
-                !matches("target/translation-ir/manifest.json","ir"){
+            let sources=[("target/winapi-bindings.json","bindings"),
+                ("target/remill-objects/manifest.json","objects"),
+                ("target/remill-link-dependencies.json","dependencies"),
+                ("target/remill-audit.json","audit"),
+                ("target/translation-ir/manifest.json","ir")];
+            let current=evidence["source_sha256"]["analysis_index"]==index_sha&&
+                oldframe_tools::ir_generation_cache::parallel_map(&sources,oldframe_tools::available_workers(),|(path,field)|
+                    Ok(matches(path,field)))?.into_iter().all(|valid|valid);
+            if !current{
                 oldframe_tools::logging::warning("Ignoring stale integration evidence; refresh with tools\\prepare-integration.cmd");
                 evidence=Value::Null;
                 evidence_bytes=b"null".to_vec();
@@ -90,11 +93,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         // is reusable, including the newly observed blocker in the key.
         let key=if reuse_report{
             let options=serde_json::to_vec(&(blocker,&observed))?;
-            Some(report_cache::key_from_digests([
-                Sha256::digest(&startup_bytes).into(),index_digest.into(),
-                Sha256::digest(&cache_bytes).into(),Sha256::digest(&evidence_bytes).into(),
-                Sha256::digest(&options).into()
-            ])?)
+            let mut digests:Vec<[u8;32]>=oldframe_tools::ir_generation_cache::parallel_map(
+                &[startup_bytes.as_slice(),cache_bytes.as_slice(),evidence_bytes.as_slice(),options.as_slice()],
+                oldframe_tools::available_workers(),|bytes|Ok(Sha256::digest(bytes).into()))?;
+            digests.insert(1,index_digest.into());
+            Some(report_cache::key_from_digests(digests)?)
         }else{None};
         let report=if let Some(report)=key.as_deref().and_then(|key|report_cache::load(&output,key)){
             println!("Worklist: reused content-checked ranking");

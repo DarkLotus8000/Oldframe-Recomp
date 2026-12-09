@@ -87,6 +87,19 @@ pub fn object_report_view(bytes:&[u8])->serde_json::Result<Value>{
     ].into_iter().collect()))
 }
 
+/// Bridge selection needs the audited artifact inventory, not the full
+/// inspection cache used by the integration signature sampler.
+pub fn bridge_audit_view(bytes:&[u8])->serde_json::Result<Value>{
+    #[derive(serde::Deserialize)]
+    struct View{
+        executable_sha256:Value,
+        summary:Value,
+        entries:Value,
+    }
+    let View{executable_sha256,summary,entries}=serde_json::from_slice(bytes)?;
+    Ok(serde_json::json!({"executable_sha256":executable_sha256,"summary":summary,"entries":entries}))
+}
+
 /// Hold an OS-backed exclusive lock for the lifetime of an artifact writer.
 pub fn lock_output(directory:&Path)->Result<fs::File,Box<dyn std::error::Error>>{
     fs::create_dir_all(directory)?;
@@ -199,6 +212,18 @@ pub fn test_scratch(name:&str)->std::path::PathBuf{
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bridge_audit_view_skips_only_unused_inspections(){
+        let full=json!({"executable_sha256":"image","summary":{"llvm_opt":"opt"},
+            "entries":[{"start":1,"end":2,"llvm_status":"verified","artifact_sha256":"hash"}],
+            "inspections":{"key":{"unused":[1,2,3]}}});
+        let bytes=serde_json::to_vec(&full).unwrap();
+        let view=bridge_audit_view(&bytes).unwrap();
+        for field in ["executable_sha256","summary","entries"]{assert_eq!(view[field],full[field]);}
+        assert!(view.get("inspections").is_none());
+        assert!(bridge_audit_view(&bytes[..bytes.len()-1]).is_err());
+    }
 
     #[test]
     fn object_report_view_preserves_consumer_fields(){

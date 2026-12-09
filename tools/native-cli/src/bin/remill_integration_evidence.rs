@@ -42,12 +42,16 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
             _ => return Err(format!("unknown option: {}",flag.to_string_lossy()).into()),
         }
     }
-    let (dependencies,dependencies_sha)=read_hashed(&dependencies)?;
-    let (objects,objects_sha)={
-        let bytes=fs::read(&objects)?;
-        (oldframe_tools::object_report_view(&bytes)?,format!("{:x}",Sha256::digest(&bytes)))
-    };
-    let (audit,audit_sha)=read_hashed(&audit)?;
+    let inputs=oldframe_tools::ir_generation_cache::parallel_map(&[(&dependencies,false),(&objects,true),(&audit,false)],workers,|(path,objects)|{
+        if *objects{
+            let bytes=fs::read(path).map_err(|error|error.to_string())?;
+            let hash=format!("{:x}",Sha256::digest(&bytes));
+            let report=oldframe_tools::object_report_view(&bytes).map_err(|error|error.to_string())?;
+            Ok((report,hash))
+        }else{read_hashed(path).map_err(|error|error.to_string())}
+    })?;
+    let [(dependencies,dependencies_sha),(objects,objects_sha),(audit,audit_sha)]:[(Value,String);3]=
+        inputs.try_into().map_err(|_|"incomplete integration input inventory")?;
     if dependencies["executable_sha256"] != objects["executable_sha256"] || dependencies["executable_sha256"] != audit["executable_sha256"] {
         return Err("input reports belong to different executables".into());
     }

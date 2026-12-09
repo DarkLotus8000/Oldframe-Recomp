@@ -56,9 +56,17 @@ fn run()->Result<bool,Box<dyn std::error::Error>>{
     if build_only&&reference.is_some(){return Err("--compare requires execution, not --build-only".into());}
     let expected=reference.as_deref().map(read).transpose()?;
     let image=fs::read(installation.join("Warframe.exe"))?;
-    oldframe_tools::ir_probe::checked_manifest(&image,&ir,&index)?;
-    let object_report=oldframe_tools::object_report_view(&fs::read(&objects)?)?;
-    let audit_report=read(&audit)?;
+    let inputs=oldframe_tools::ir_generation_cache::parallel_map(&[0,1,2],oldframe_tools::available_workers(),|kind|{
+        let result=match kind{
+            0=>oldframe_tools::ir_probe::checked_manifest(&image,&ir,&index).map(|_|Value::Null).map_err(|error|error.to_string()),
+            1=>fs::read(&objects).map_err(|error|error.to_string()).and_then(|bytes|
+                oldframe_tools::object_report_view(&bytes).map_err(|error|error.to_string())),
+            _=>fs::read(&audit).map_err(|error|error.to_string()).and_then(|bytes|
+                oldframe_tools::bridge_audit_view(&bytes).map_err(|error|error.to_string())),
+        };
+        result
+    })?;
+    let [_,object_report,audit_report]:[Value;3]=inputs.try_into().map_err(|_|"incomplete bridge input inventory")?;
     let selection_started=Instant::now();
     let selection=if let Some(root)=leaf{
         if reference.is_some(){return Err("targeted leaf verification does not use a historical report".into());}

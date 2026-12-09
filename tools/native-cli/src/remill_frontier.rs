@@ -342,11 +342,13 @@ fn ordered_toolchain_digest(files:&[std::path::PathBuf],workers:usize)->Result<[
     Ok(hash.finalize().into())
 }
 
-pub fn selection_key(index:&[u8],cache:&[u8],report:&Value,image:&[u8],tool:&[u8],limit:usize) -> String {
+pub fn selection_key(index:[u8;32],cache:[u8;32],report:&Value,image:[u8;32],tool:&[u8],limit:usize) -> String {
     let forms: Vec<_> = report["unsupported_forms"].as_array().into_iter().flatten().map(|row| &row["form"]).collect();
     let mut hash = Sha256::new();
-    for input in [index,cache,serde_json::to_string(&forms).unwrap().as_bytes(),image,
-        include_bytes!("remill_frontier.rs"),include_bytes!("semantic.rs"),include_bytes!("fallback_lower.rs"),include_bytes!("executable_gaps.rs"),
+    for digest in [index,cache,Sha256::digest(serde_json::to_string(&forms).unwrap().as_bytes()).into(),image]{
+        hash.update(digest);
+    }
+    for input in [include_bytes!("remill_frontier.rs").as_slice(),include_bytes!("semantic.rs"),include_bytes!("fallback_lower.rs"),include_bytes!("executable_gaps.rs"),
         include_bytes!("pe.rs"),include_bytes!("coverage.rs"),include_bytes!("remill_audit.rs")] {
         hash.update(Sha256::digest(input));
     }

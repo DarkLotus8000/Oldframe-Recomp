@@ -47,11 +47,15 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
             _=>return Err(format!("unknown option: {}",flag.to_string_lossy()).into()),
         }
     }
-    let image=fs::read(installation.join("Warframe.exe"))?;
-    let index_bytes=fs::read(index)?;
-    let cache_bytes=fs::read(cache)?;
-    let image_sha=format!("{:x}",Sha256::digest(&image));
-    let index_sha=format!("{:x}",Sha256::digest(&index_bytes));
+    let inputs=oldframe_tools::ir_generation_cache::parallel_map(&[installation.join("Warframe.exe"),index,cache],workers,|path|{
+        let bytes=fs::read(path).map_err(|error|error.to_string())?;
+        let hash=Sha256::digest(&bytes);
+        Ok((bytes,hash))
+    })?;
+    let [(image,image_hash),(index_bytes,index_hash),(cache_bytes,cache_hash)]=
+        <[_;3]>::try_from(inputs).map_err(|_|"incomplete frontier input inventory")?;
+    let image_sha=format!("{image_hash:x}");
+    let index_sha=format!("{index_hash:x}");
     let translator=oldframe_tools::bulk_translation::translator_digest();
     let coverage:Value=serde_json::from_slice(&fs::read(coverage)?)?;
     if coverage["executable_sha256"]!=image_sha||coverage["analysis_index_sha256"]!=index_sha||
@@ -60,7 +64,7 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
     }
     eprintln!("Remill: checking installed toolchain and semantic cache");
     let tool=remill_frontier::toolchain_digest(&remill,workers)?;
-    let key=remill_frontier::selection_key(&index_bytes,&cache_bytes,&coverage,&image,&tool,limit);
+    let key=remill_frontier::selection_key(index_hash.into(),cache_hash.into(),&coverage,image_hash.into(),&tool,limit);
     let _writer=oldframe_tools::lock_output(&output)?;
     let manifest=manifest.unwrap_or_else(|| output.join("manifest.json"));
     let previous:Value=fs::read(&manifest).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();

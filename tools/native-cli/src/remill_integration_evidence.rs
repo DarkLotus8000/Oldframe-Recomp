@@ -75,15 +75,15 @@ fn signature_samples(audit: &Value,wanted: &Names,limit: usize) -> BTreeMap<Stri
 }
 
 // The sampled module list and requested symbols are part of the receipt identity.
-fn signature_key(dis:&Path,directory:&Path,selected:&[(String,Names)],expected:&BTreeMap<&str,&str>)->Result<String>{
-    let mut inputs=Vec::with_capacity(selected.len());
-    for (relative,names) in selected{
-        let hash=digest(&fs::read(directory.join(relative))?);
+fn signature_key(dis:&Path,directory:&Path,selected:&[(String,Names)],expected:&BTreeMap<&str,&str>,workers:usize)->Result<String>{
+    let hashes=crate::ir_generation_cache::parallel_map(selected,workers,|(relative,_)|{
+        let hash=digest(&fs::read(directory.join(relative)).map_err(|error|error.to_string())?);
         if expected.get(relative.as_str()).copied()!=Some(hash.as_str()){
             return Err("bitcode changed since audit".into());
         }
-        inputs.push((relative,names,hash));
-    }
+        Ok(hash)
+    })?;
+    let inputs:Vec<_>=selected.iter().zip(hashes).map(|((relative,names),hash)|(relative,names,hash)).collect();
     Ok(digest(&serde_json::to_vec(&(
         digest(&fs::read(dis)?),digest(include_bytes!("remill_integration_evidence.rs")),
         digest(include_bytes!("remill_audit.rs")),digest(include_bytes!("../Cargo.lock")),inputs
@@ -100,7 +100,7 @@ fn inspect_signatures(dis: &Path,directory: &Path,audit: &Value,wanted: &Names,w
     let selected: Vec<_> = signature_samples(audit,wanted,3).into_iter().collect();
     let expected: BTreeMap<_,_> = audit["entries"].as_array().into_iter().flatten()
         .filter_map(|row| Some((row["bitcode"].as_str()?,row["artifact_sha256"].as_str()?))).collect();
-    let key=cache.and_then(|_|signature_key(dis,directory,&selected,&expected).ok());
+    let key=cache.and_then(|_|signature_key(dis,directory,&selected,&expected,workers).ok());
     if let Some(evidence)=cache.zip(key.as_deref()).and_then(|(path,key)|cached_signatures(path,key)){
         println!("LLVM signatures: {} content-checked samples reused",selected.len());
         return Ok((evidence,Vec::new(),selected.len()));
@@ -172,8 +172,8 @@ fn walk(path: &Path,files: &mut Vec<PathBuf>) {
     }
 }
 
-fn header_evidence(roots: &[PathBuf],names: &Names) -> Result<Evidence> {
-    let mut results = Evidence::new();
+fn header_evidence(roots: &[PathBuf],names: &Names,workers:usize) -> Result<Evidence> {
+    let mut paths=Vec::new();
     let mut visited = BTreeSet::new();
     let wanted:HashSet<_>=names.iter().map(String::as_str).collect();
     for root in roots {
@@ -184,7 +184,14 @@ fn header_evidence(roots: &[PathBuf],names: &Names) -> Result<Evidence> {
             if !path.extension().and_then(|s| s.to_str()).is_some_and(|s|
                 matches!(s.to_ascii_lowercase().as_str(),"h"|"hpp"|"inc"|"c"|"cpp")) { continue; }
             if !visited.insert(path_key(&path.canonicalize()?)) { continue; }
-            let bytes = fs::read(&path)?;
+            paths.push(path);
+        }
+    }
+    // Preserve root/file order and the first eight matches per symbol, even
+    // when the individual source files are scanned on different workers.
+    let batches=crate::ir_generation_cache::parallel_map(&paths,workers,|path|{
+            let mut results=Evidence::new();
+            let bytes = fs::read(path).map_err(|error|error.to_string())?;
             let text = String::from_utf8_lossy(&bytes);
             let lines: Vec<_> = text.lines().collect();
             for (i,line) in lines.iter().enumerate() {
@@ -198,6 +205,13 @@ fn header_evidence(roots: &[PathBuf],names: &Names) -> Result<Evidence> {
                     }
                 }
             }
+            Ok(results)
+    })?;
+    let mut results=Evidence::new();
+    for batch in batches{
+        for (name,rows) in batch{
+            let result=results.entry(name).or_default();
+            result.extend(rows.into_iter().take(8usize.saturating_sub(result.len())));
         }
     }
     Ok(results)
@@ -391,7 +405,7 @@ pub fn report(dependencies: &Value,objects: &Value,audit: &Value,bitcode: &Path,
     let (signatures,errors,sampled) = inspect_signatures(dis,bitcode,audit,&names,workers,signature_cache)?;
     let roots: Vec<_> = ["include","install/include","lib/Arch/Runtime","lib/Arch/X86/Runtime"]
         .into_iter().map(|p| remill_root.join(p)).collect();
-    let headers = header_evidence(&roots,&helpers.iter().map(|s| llvm_name(s).to_owned()).collect())?;
+    let headers = header_evidence(&roots,&helpers.iter().map(|s| llvm_name(s).to_owned()).collect(),workers)?;
     let dispatch = dispatch_worklist(dependencies["categories"]["guest_address"].as_array().map(Vec::as_slice).unwrap_or_default(),objects,ir,&manifest,workers)?;
     let mut providers = BTreeMap::<String,Vec<String>>::new();
     let mut library_errors = Vec::new();
@@ -448,6 +462,20 @@ pub fn report(dependencies: &Value,objects: &Value,audit: &Value,bitcode: &Path,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parallel_header_evidence_preserves_first_matches(){
+        let root=crate::test_scratch("parallel-header-evidence");
+        for i in 0..12{
+            fs::write(root.join(format!("{i:02}.h")),format!("// file {i}\nvoid helper();\n")).unwrap();
+        }
+        let names=Names::from(["helper".to_owned()]);
+        let roots=[root.clone(),root];
+        let serial=header_evidence(&roots,&names,1).unwrap();
+        assert_eq!(serial,header_evidence(&roots,&names,12).unwrap());
+        assert_eq!(serial["helper"].len(),8);
+        assert!(serial["helper"][7]["path"].as_str().unwrap().ends_with("07.h"));
+    }
 
     #[test]
     fn signature_receipt_requires_matching_inputs_and_payload(){
