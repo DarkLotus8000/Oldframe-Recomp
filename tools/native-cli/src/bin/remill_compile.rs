@@ -3,7 +3,7 @@ use oldframe_tools::report_cache::digest_matches;
 use serde::Deserialize;
 use serde_json::{json,Value};
 use sha2::{Digest,Sha256};
-use std::{collections::{HashMap,HashSet},env,fs,io::Read,path::{Path,PathBuf},sync::atomic::{AtomicBool,AtomicUsize,Ordering},time::Instant};
+use std::{collections::{HashMap,HashSet},env,fs,io::Read,path::{Path,PathBuf},time::Instant};
 
 fn digest(bytes:&[u8])->String{format!("{:x}",Sha256::digest(bytes))}
 
@@ -117,48 +117,31 @@ fn complete_summary(input:&FrontierView,audit:&AuditView,report:&[u8],directory:
 }
 
 fn artifacts_match(rows:&[Artifact<'_>],directory:&Path,output:&Path,workers:usize)->bool{
-    // Each worker reuses a single buffer across both artifact kinds. Small
-    // files no longer require a new allocation and zeroing on every read.
-    let read=|path:&Path,buffer:&mut Vec<u8>|{
-        buffer.clear();
-        fs::File::open(path).and_then(|mut file|file.read_to_end(buffer)).is_ok()
-    };
-    let check=|row:&Artifact<'_>,buffer:&mut Vec<u8>|{
-        if !read(&directory.join(row.bitcode),buffer)||!digest_matches(buffer,row.bitcode_sha){return false;}
-        read(&output.join(row.object),buffer)&&
-            buffer.len() as u64==row.object_bytes&&remill_compile::object_format(buffer)=="COFF-x86"&&
-            digest_matches(buffer,row.object_sha)
-    };
-    // Keep nearby hash-directory entries together instead of following the
-    // semantic priority order, which scatters reads over the artifact tree.
-    let mut ordered: Vec<_> = rows.iter().collect();
-    ordered.sort_unstable_by_key(|row| row.bitcode);
-    let rows = ordered.as_slice();
-    let workers=workers.max(1).min(rows.len());
-    if workers<=1{
-        let mut buffer=Vec::new();
-        return rows.iter().all(|row|check(row,&mut buffer));
-    }
-    let cursor=AtomicUsize::new(0);
-    let cancelled=AtomicBool::new(false);
-    let verify=||{
-        let mut buffer=Vec::new();
-        while !cancelled.load(Ordering::Relaxed){
-            let start=cursor.fetch_add(16,Ordering::Relaxed);
-            if start>=rows.len(){return true;}
-            if !rows[start..(start+16).min(rows.len())].iter().all(|row|check(row,&mut buffer)){
-                cancelled.store(true,Ordering::Relaxed);
-                return false;
+    // Do not alternate between separate artifact trees for every entry.
+    // On rotating disks these independent passes reduce directory seeks.
+    let workers = std::env::var("OLDFRAME_ARTIFACT_IO_WORKERS").ok()
+        .and_then(|value| value.parse::<usize>().ok()).unwrap_or(2).clamp(1, workers.max(1));
+    let batches: Vec<_> = rows.chunks(32).collect();
+    for objects in [false, true] {
+        let root = if objects { output } else { directory };
+        let checked = oldframe_tools::ir_generation_cache::parallel_map(&batches, workers, |batch| {
+            let mut buffer = Vec::new();
+            for row in *batch {
+                let (name, hash) = if objects { (row.object, row.object_sha) }
+                    else { (row.bitcode, row.bitcode_sha) };
+                buffer.clear();
+                if fs::File::open(root.join(name)).and_then(|mut file| file.read_to_end(&mut buffer)).is_err()
+                    || !digest_matches(&buffer, hash) ||
+                    objects && (buffer.len() as u64 != row.object_bytes ||
+                        remill_compile::object_format(&buffer) != "COFF-x86") {
+                    return Err("LLVM artifact content changed".into());
+                }
             }
-        }
-        false
-    };
-    std::thread::scope(|scope|{
-        let handles:Vec<_>=(1..workers).map(|_|scope.spawn(&verify)).collect();
-        let mut valid=verify();
-        for handle in handles{valid&=handle.join().unwrap_or(false);}
-        valid
-    })
+            Ok(())
+        });
+        if checked.is_err() { return false; }
+    }
+    true
 }
 
 // Bind the object report to the ordered inputs that actually affect compilation.
