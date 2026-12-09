@@ -351,8 +351,10 @@ pub fn generate(input:Inputs<'_>) -> Result<Value> {
         let key=content(&(&identity,batch));
         let old=&previous["shard_inputs"][&name];
         let path=output.join(&name);
-        let hit=old["key"]==key&&fs::read(&path).is_ok_and(|bytes|old["sha256"]==digest(&bytes))
-            &&fs::read(path.with_extension("idx")).is_ok_and(|bytes|old["offset_index_sha256"]==digest(&bytes));
+        let hit = old["key"] == key &&
+            old["sha256"].as_str().is_some_and(|expected| crate::report_cache::file_digest_matches(&path, expected)) &&
+            old["offset_index_sha256"].as_str().is_some_and(|expected|
+                crate::report_cache::file_digest_matches(&path.with_extension("idx"), expected));
         Ok((name,key,batch,hit))
     })?;
     for (name,key,batch,hit) in checks{
