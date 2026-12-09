@@ -33,7 +33,7 @@ fn native_results(cases:&[Value],batches:&[Vec<Input>],output:&Path,memory:bool)
         let Some((old_key,digest))=old.trim().split_once(' ')else{return false;};
         old_key==key&&crate::report_cache::file_digest_matches(&binary,digest)
     });
-    if !valid_stamp || !crate::file_matches(&source, rendered.as_bytes()) {
+    if !crate::file_matches(&source, rendered.as_bytes()) {
         fs::write(&source,&rendered)?;
     }
     // A matching binary is already bound to the exact rendered source and
@@ -46,7 +46,7 @@ fn native_results(cases:&[Value],batches:&[Vec<Input>],output:&Path,memory:bool)
     }
     let simd=cases.iter().any(|case|case["sse"]==true);
     let mut child=Command::new(binary.canonicalize()?).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
-    let mut stdin=BufWriter::new(child.stdin.take().ok_or("missing native probe stdin")?);
+    let mut stdin=BufWriter::with_capacity(65536,child.stdin.take().ok_or("missing native probe stdin")?);
     let (completed,write)=thread::scope(|scope| {
         let writer=scope.spawn(move ||->std::io::Result<()> {
             // All fields have fixed widths. Assemble the frame on the stack
@@ -280,7 +280,7 @@ pub fn run_with_evidence(options:Options<'_>,reuse:bool,identity:&EvidenceIdenti
                         if report["summary"]["executed_cases"]==old.len()*options.count{
                             let failed=report["divergences"].as_array().ok_or("missing cached divergences")?;
                             let addresses=report["selected_addresses"].as_array().ok_or("missing cached addresses")?;
-                            let inventory_hash=format!("{:x}",Sha256::digest(serde_json::to_vec(old)?));
+                            let inventory_hash=hex(&crate::report_cache::json_digest(old)?);
                             let known:std::collections::HashSet<_>=addresses.iter().filter_map(Value::as_u64).collect();
                             let failed_addresses:std::collections::HashSet<_>=failed.iter().filter_map(|row|row["address"].as_u64()).collect();
                             if addresses.len()==old.len()&&stamp["inventory_sha256"]==inventory_hash&&
