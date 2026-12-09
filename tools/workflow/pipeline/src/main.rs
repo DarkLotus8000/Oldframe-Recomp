@@ -70,6 +70,9 @@ fn plan(game: &Path, reuse: bool, _jobs: usize) -> Vec<Stage<Task>> {
     let mut ir_probe = game_args();
     ir_probe.extend(args(&["--group", "all"]));
     if reuse { ir_probe.push("--reuse-evidence".into()); }
+    let mut production=args(&["target/startup-discovery.json", "target/ida-analysis.json", "--agent-limit", "12", "--agent-text",
+        "--probe-production", "target/debug/oldframe-game.exe"]);
+    if reuse{production.push("--reuse-report".into());}
     let stages=vec![
         task("build", &[], "cargo", build),
         tool("preflight", &["build"], "format", vec![]),
@@ -89,8 +92,7 @@ fn plan(game: &Path, reuse: bool, _jobs: usize) -> Vec<Stage<Task>> {
         tool("ir-probe", &["ir"], "ir-probe", ir_probe),
         tool("bridge", &["objects", "ir"], "remill-bridge-probe", game_args()),
         tool("production", &["validation", "tooling-tests", "coverage", "integration", "ir-probe", "bridge"], "discovery-frontier",
-            args(&["target/startup-discovery.json", "target/ida-analysis.json", "--agent-limit", "12", "--agent-text",
-                "--probe-production", "target/debug/oldframe-game.exe"])),
+            production),
     ];
     stages
 }
@@ -574,6 +576,11 @@ mod tests{
         let focused=plan(Path::new("fixture"),true,1);
         assert!(focused.iter().find(|stage|stage.name=="objects").unwrap().task.args.iter().any(|arg|arg=="--reuse-report"));
         assert!(focused.iter().find(|stage|stage.name=="audit").unwrap().task.args.iter().any(|arg|arg=="--reuse-report"));
+        for (plan,reuse) in [(&stages,false),(&focused,true)]{
+            let production=plan.iter().find(|stage|stage.name=="production").unwrap();
+            assert!(production.task.args.iter().any(|arg|arg=="--probe-production"));
+            assert_eq!(production.task.args.iter().any(|arg|arg=="--reuse-report"),reuse);
+        }
         let validation=stages.iter().find(|stage|stage.name=="validation").unwrap();
         assert!(validation.task.environment.iter().any(|(key,value)|key=="OLDFRAME_PIPELINE_REUSE"&&value=="0"));
     }

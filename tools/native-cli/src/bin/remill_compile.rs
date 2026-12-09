@@ -2,7 +2,7 @@ use oldframe_tools::{remill_compile,report_cache,write_compact_report,write_repo
 use serde::Deserialize;
 use serde_json::{json,Value};
 use sha2::{Digest,Sha256};
-use std::{collections::BTreeMap,env,fs,path::{Path,PathBuf},sync::atomic::{AtomicUsize,Ordering},time::Instant};
+use std::{collections::BTreeMap,env,fs,io::Read,path::{Path,PathBuf},sync::atomic::{AtomicUsize,Ordering},time::Instant};
 
 fn digest(bytes:&[u8])->String{format!("{:x}",Sha256::digest(bytes))}
 
@@ -104,23 +104,34 @@ fn complete_summary(input:&[u8],audit:&AuditView,report:&[u8],directory:&Path,ou
 }
 
 fn artifacts_match(rows:&[Artifact<'_>],directory:&Path,output:&Path,workers:usize)->bool{
-    let check=|row:&Artifact<'_>|{
-        let Ok(bitcode)=fs::read(directory.join(row.bitcode))else{return false;};
-        if digest(&bitcode)!=row.bitcode_sha{return false;}
-        fs::read(output.join(row.object)).is_ok_and(|object|
-            object.len() as u64==row.object_bytes&&remill_compile::object_format(&object)=="COFF-x86"&&
-            digest(&object)==row.object_sha)
+    // Each worker reuses a single buffer across both artifact kinds. Small
+    // files no longer require a new allocation and zeroing on every read.
+    let read=|path:&Path,buffer:&mut Vec<u8>|{
+        buffer.clear();
+        fs::File::open(path).and_then(|mut file|file.read_to_end(buffer)).is_ok()
+    };
+    let check=|row:&Artifact<'_>,buffer:&mut Vec<u8>|{
+        if !read(&directory.join(row.bitcode),buffer)||digest(buffer)!=row.bitcode_sha{return false;}
+        read(&output.join(row.object),buffer)&&
+            buffer.len() as u64==row.object_bytes&&remill_compile::object_format(buffer)=="COFF-x86"&&
+            digest(buffer)==row.object_sha
     };
     let workers=workers.max(1).min(rows.len());
-    if workers<=1{return rows.iter().all(check);}
+    if workers<=1{
+        let mut buffer=Vec::new();
+        return rows.iter().all(|row|check(row,&mut buffer));
+    }
     let cursor=AtomicUsize::new(0);
     std::thread::scope(|scope|{
         let handles:Vec<_>=(0..workers).map(|_|{
             let (cursor,check)=(&cursor,&check);
-            scope.spawn(move||loop{
-                let start=cursor.fetch_add(16,Ordering::Relaxed);
-                if start>=rows.len(){return true;}
-                if !rows[start..(start+16).min(rows.len())].iter().all(check){return false;}
+            scope.spawn(move||{
+                let mut buffer=Vec::new();
+                loop{
+                    let start=cursor.fetch_add(16,Ordering::Relaxed);
+                    if start>=rows.len(){return true;}
+                    if !rows[start..(start+16).min(rows.len())].iter().all(|row|check(row,&mut buffer)){return false;}
+                }
             })
         }).collect();
         let mut valid=true;

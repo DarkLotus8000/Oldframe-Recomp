@@ -217,11 +217,13 @@ fn dispatch_worklist(dependencies: &[Value],objects: &Value,ir: &Path,manifest:&
     let mut native = BTreeMap::new();
     let batches:Vec<_>=by_shard.iter().collect();
     if !batches.is_empty(){
+        let cursor=AtomicUsize::new(0);
         thread::scope(|scope|->Result<()>{
-            let size=batches.len().div_ceil(workers.max(1).min(4));
-            let handles:Vec<_>=batches.chunks(size).map(|batch|scope.spawn(move||->std::result::Result<BTreeMap<u64,Value>,String>{
+            let handles:Vec<_>=(0..workers.max(1).min(batches.len())).map(|_|{
+                let (cursor,batches)=(&cursor,&batches);
+                scope.spawn(move||->std::result::Result<BTreeMap<u64,Value>,String>{
                 let mut entries=BTreeMap::new();
-                for &(name,addresses) in batch{
+                while let Some(&(name,addresses))=batches.get(cursor.fetch_add(1,Ordering::Relaxed)){
                     let metadata=&manifest["shard_inputs"][name];
                     if metadata.is_null(){continue;}
                     use serde::de::IgnoredAny;
@@ -238,7 +240,8 @@ fn dispatch_worklist(dependencies: &[Value],objects: &Value,ir: &Path,manifest:&
                     }
                 }
                 Ok(entries)
-            })).collect();
+                })
+            }).collect();
             for handle in handles{
                 native.extend(handle.join().map_err(|_|"dispatch worklist worker panicked")??);
             }
@@ -260,7 +263,7 @@ fn dispatch_worklist(dependencies: &[Value],objects: &Value,ir: &Path,manifest:&
             outside.entry(address).or_default().push(json!({"function":row["function"],"status":row["status"]}));
         }
     }
-    let mut result = Vec::new();
+    let mut result = Vec::with_capacity(wanted.len());
     for (address,dependency) in wanted {
         let providers = remill.remove(&address).unwrap_or_default();
         let native_entry = native.remove(&address);

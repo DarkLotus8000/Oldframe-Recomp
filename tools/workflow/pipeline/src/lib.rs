@@ -85,9 +85,32 @@ pub fn run_estimated<T: Sync>(
 // Allocate one slot to every admitted stage, then distribute the remaining
 // slots by estimated marginal savings under an idealized parallel speedup.
 // Keep a small floor so zero-duration or unmeasured stages still share fairly.
-fn allocate(ready:&[usize],free:usize,limits:&[usize],costs:&[Duration])->Vec<usize>{
-    let mut slots=vec![1;ready.len()];
-    for _ in ready.len()..free{
+fn preferred_workers(index:usize,capacity:usize,limits:&[usize],costs:&[Duration])->usize{
+    if costs[index]>=Duration::from_secs(2){(capacity/3).max(1).min(limits[index])}else{1}
+}
+
+// Do not launch a long parallel stage with just one leftover slot if a
+// running stage will release capacity. The budget remains a hard bound.
+fn ready_batch(order:&[usize],active:&BTreeMap<usize,usize>,edges:&[Vec<usize>],
+    outcomes:&[Option<Outcome>],limits:&[usize],costs:&[Duration],
+    free:usize,capacity:usize,jobs:usize)->Vec<usize>{
+    let mut ready=Vec::new();
+    let mut remaining=free;
+    for &index in order{
+        if outcomes[index].is_some()||active.contains_key(&index)||
+            !edges[index].iter().all(|&dep|outcomes[dep].as_ref().is_some_and(|row|row.state==State::Passed)){continue;}
+        if ready.len()+active.len()>=jobs||remaining==0{break;}
+        let minimum=preferred_workers(index,capacity,limits,costs);
+        if minimum>remaining{break;}
+        ready.push(index);
+        remaining-=minimum;
+    }
+    ready
+}
+
+fn allocate(ready:&[usize],free:usize,limits:&[usize],costs:&[Duration],capacity:usize)->Vec<usize>{
+    let mut slots:Vec<_>=ready.iter().map(|&index|preferred_workers(index,capacity,limits,costs)).collect();
+    for _ in slots.iter().sum::<usize>()..free{
         let best=(0..ready.len()).filter(|&i|slots[i]<limits[ready[i]])
             .max_by(|&a,&b|{
                 let gain=|i:usize|costs[ready[i]].as_secs_f64().max(0.25)/(slots[i] as f64*(slots[i]+1) as f64);
@@ -102,21 +125,27 @@ fn allocate(ready:&[usize],free:usize,limits:&[usize],costs:&[Duration])->Vec<us
 // A newly admitted long-running stage cannot relinquish its worker pool. Leave
 // room for an independent parallel branch whose prerequisites are already running.
 fn admission_budget(ready:&[usize],active:&BTreeMap<usize,usize>,edges:&[Vec<usize>],
-    outcomes:&[Option<Outcome>],limits:&[usize],free:usize,capacity:usize,jobs:usize)->usize{
-    if ready.is_empty()||active.is_empty()||active.len()+ready.len()>=jobs{return free;}
+    outcomes:&[Option<Outcome>],limits:&[usize],costs:&[Duration],free:usize,capacity:usize,jobs:usize)->usize{
+    if ready.is_empty()||active.len()+ready.len()>=jobs{return free;}
     let reserve=(0..edges.len()).filter(|&index|outcomes[index].is_none()&&!active.contains_key(&index)&&
-        !ready.contains(&index)&&limits[index]>1&&edges[index].iter().any(|dep|active.contains_key(dep))&&
-        edges[index].iter().all(|&dep|active.contains_key(&dep)||
+        !ready.contains(&index)&&limits[index]>1&&
+        ready.iter().any(|stage|!edges[index].contains(stage))&&
+        edges[index].iter().any(|dep|active.contains_key(dep)||ready.contains(dep))&&
+        edges[index].iter().all(|&dep|active.contains_key(&dep)||ready.contains(&dep)||
             outcomes[dep].as_ref().is_some_and(|row|row.state==State::Passed)))
         .map(|index|{
-            // These prerequisite pools must already be released before the next
-            // stage can start. Reserve only the shortfall, not a second pool.
-            let released:usize=edges[index].iter().filter_map(|dep|active.get(dep)).sum();
-            // Keep a modest reserve: reserving half the machine for a future
-            // stage can starve a long-running stage which is already ready.
+            // Account for prerequisites in the new batch as well as running
+            // ones. A serial link step can unlock integration while the bridge
+            // is still using its worker pool.
+            let released:usize=edges[index].iter().map(|&dep|{
+                active.get(&dep).copied().unwrap_or_else(||{
+                    if ready.contains(&dep){preferred_workers(dep,capacity,limits,costs)}else{0}
+                })
+            }).sum();
             (capacity/3).min(limits[index]).saturating_sub(released)
         }).max().unwrap_or(0);
-    free-free.saturating_sub(ready.len()).min(reserve)
+    let minimum:usize=ready.iter().map(|&index|preferred_workers(index,capacity,limits,costs)).sum();
+    free-free.saturating_sub(minimum).min(reserve)
 }
 
 /// Share a finite worker budget between ready stages. A lone parallel stage
@@ -144,12 +173,9 @@ pub fn run_budgeted<T:Sync>(
     std::thread::scope(|scope| {
         loop {
             if !failed {
-                let ready:Vec<_>=order.iter().copied().filter(|&index|
-                    outcomes[index].is_none()&&!active.contains_key(&index)&&edges[index].iter().all(|&dep|
-                        outcomes[dep].as_ref().is_some_and(|row:&Outcome|row.state==State::Passed)))
-                    .take((jobs-active.len()).min(free)).collect();
-                let budget=admission_budget(&ready,&active,&edges,&outcomes,limits,free,capacity,jobs);
-                let allocation=allocate(&ready,budget,limits,costs);
+                let ready=ready_batch(&order,&active,&edges,&outcomes,limits,costs,free,capacity,jobs);
+                let budget=admission_budget(&ready,&active,&edges,&outcomes,limits,costs,free,capacity,jobs);
+                let allocation=allocate(&ready,budget,limits,costs,capacity);
                 for (index,workers) in ready.into_iter().zip(allocation){
                     free-=workers;
                     active.insert(index,workers);
@@ -232,15 +258,15 @@ mod tests {
 
     #[test]
     fn measured_expensive_stage_receives_more_workers(){
-        let costs=[76,3,4,1].map(Duration::from_secs);
+        let costs=[76,1,1,1].map(Duration::from_secs);
         let limits=[12,12,12,1];
-        let slots=allocate(&[0,1,2,3],12,&limits,&costs);
+        let slots=allocate(&[0,1,2,3],12,&limits,&costs,12);
         assert_eq!(slots.iter().sum::<usize>(),12);
         assert!(slots[0]>=7);
         assert_eq!(slots[3],1);
         assert!(slots[1]>0&&slots[2]>0);
-        assert_eq!(allocate(&[0],12,&limits,&costs),[12]);
-        assert_eq!(allocate(&[3],12,&limits,&costs),[1]);
+        assert_eq!(allocate(&[0],12,&limits,&costs,12),[12]);
+        assert_eq!(allocate(&[3],12,&limits,&costs,12),[1]);
     }
 
     #[test]
@@ -249,16 +275,43 @@ mod tests {
         let outcomes=vec![None;3];
         let edges=vec![vec![],vec![],vec![0]];
         let limits=[12;3];
-        assert_eq!(admission_budget(&[1],&active,&edges,&outcomes,&limits,10,12,12),8);
+        let costs=[Duration::ZERO;3];
+        assert_eq!(admission_budget(&[1],&active,&edges,&outcomes,&limits,&costs,10,12,12),8);
         let larger_pool=BTreeMap::from([(0,4)]);
-        assert_eq!(admission_budget(&[1],&larger_pool,&edges,&outcomes,&limits,8,12,12),8);
+        assert_eq!(admission_budget(&[1],&larger_pool,&edges,&outcomes,&limits,&costs,8,12,12),8);
         let limited=[12,12,3];
-        assert_eq!(admission_budget(&[1],&active,&edges,&outcomes,&limited,10,12,12),9);
-        assert_eq!(admission_budget(&[1],&active,&edges,&outcomes,&limits,10,12,2),10);
-        assert_eq!(admission_budget(&[1],&active,&edges,&outcomes,&[12,12,1],10,12,12),10);
-        assert_eq!(admission_budget(&[1],&active,&edges,&outcomes,&limits,1,12,12),1);
+        assert_eq!(admission_budget(&[1],&active,&edges,&outcomes,&limited,&costs,10,12,12),9);
+        assert_eq!(admission_budget(&[1],&active,&edges,&outcomes,&limits,&costs,10,12,2),10);
+        assert_eq!(admission_budget(&[1],&active,&edges,&outcomes,&[12,12,1],&costs,10,12,12),10);
+        assert_eq!(admission_budget(&[1],&active,&edges,&outcomes,&limits,&costs,1,12,12),1);
         let joined=vec![vec![],vec![],vec![0,1]];
-        assert_eq!(admission_budget(&[1],&active,&joined,&outcomes,&limits,10,12,12),10);
+        assert_eq!(admission_budget(&[1],&active,&joined,&outcomes,&limits,&costs,10,12,12),10);
+    }
+
+    #[test]
+    fn expensive_parallel_work_waits_for_a_useful_pool(){
+        let active=BTreeMap::from([(0,11)]);
+        let outcomes=vec![None;3];
+        let edges=vec![vec![],vec![],vec![]];
+        let costs=[8,4,1].map(Duration::from_secs);
+        let limits=[12,12,1];
+        assert!(ready_batch(&[0,1,2],&active,&edges,&outcomes,&limits,&costs,1,12,12).is_empty());
+        let active=BTreeMap::from([(0,6)]);
+        assert_eq!(ready_batch(&[0,1,2],&active,&edges,&outcomes,&limits,&costs,6,12,12),[1,2]);
+        assert_eq!(allocate(&[1,2],6,&limits,&costs,12),[5,1]);
+        assert_eq!(ready_batch(&[0,1,2],&BTreeMap::new(),&edges,&outcomes,&limits,&costs,12,12,12),[0,1,2]);
+    }
+
+    #[test]
+    fn serial_prerequisite_reserves_capacity_for_parallel_consumer(){
+        let active=BTreeMap::new();
+        let outcomes=vec![None;3];
+        let edges=vec![vec![],vec![],vec![1]];
+        let limits=[12,1,12];
+        let costs=[4,1,3].map(Duration::from_secs);
+        let budget=admission_budget(&[0,1],&active,&edges,&outcomes,&limits,&costs,12,12,12);
+        assert_eq!(budget,9);
+        assert_eq!(allocate(&[0,1],budget,&limits,&costs,12),[8,1]);
     }
 
     #[test]

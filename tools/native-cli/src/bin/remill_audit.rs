@@ -2,7 +2,7 @@ use oldframe_tools::{remill_audit,report_cache,write_compact_report,write_report
 use serde::Deserialize;
 use serde_json::{json,Value};
 use sha2::{Digest,Sha256};
-use std::{env,fs,path::{Path,PathBuf},sync::atomic::{AtomicUsize,Ordering},time::Instant};
+use std::{env,fs,io::Read,path::{Path,PathBuf},sync::atomic::{AtomicUsize,Ordering},time::Instant};
 
 #[derive(Deserialize)]
 struct CompleteAudit{
@@ -26,10 +26,11 @@ fn complete_inventory(report:&CompleteAudit)->bool{
             row.llvm_status=="verified"&&row.reused_inspection)
 }
 
-fn artifact_matches(row:&AuditArtifact,directory:&Path)->bool{
-    fs::read(directory.join(&row.bitcode)).is_ok_and(|bytes|
+fn artifact_matches(row:&AuditArtifact,directory:&Path,bytes:&mut Vec<u8>)->bool{
+    bytes.clear();
+    fs::File::open(directory.join(&row.bitcode)).and_then(|mut file|file.read_to_end(bytes)).is_ok()&&
         (bytes.starts_with(b"BC\xc0\xde")||bytes.starts_with(b"\xde\xc0\x17\x0b"))&&
-        format!("{:x}",Sha256::digest(&bytes))==row.artifact_sha256)
+        format!("{:x}",Sha256::digest(&*bytes))==row.artifact_sha256
 }
 
 fn complete_summary(report:&[u8],receipt:&Value,key:&str,directory:&Path,workers:usize)->Option<Value>{
@@ -38,15 +39,21 @@ fn complete_summary(report:&[u8],receipt:&Value,key:&str,directory:&Path,workers
     if !complete_inventory(&report){return None;}
     let rows=&report.entries;
     let workers=workers.max(1).min(rows.len());
-    let valid=if workers<=1{rows.iter().all(|row|artifact_matches(row,directory))}else{
+    let valid=if workers<=1{
+        let mut bytes=Vec::new();
+        rows.iter().all(|row|artifact_matches(row,directory,&mut bytes))
+    }else{
         let cursor=AtomicUsize::new(0);
         std::thread::scope(|scope|{
             let handles:Vec<_>=(0..workers).map(|_|{
                 let cursor=&cursor;
-                scope.spawn(move||loop{
-                    let start=cursor.fetch_add(16,Ordering::Relaxed);
-                    if start>=rows.len(){return true;}
-                    if !rows[start..(start+16).min(rows.len())].iter().all(|row|artifact_matches(row,directory)){return false;}
+                scope.spawn(move||{
+                    let mut bytes=Vec::new();
+                    loop{
+                        let start=cursor.fetch_add(16,Ordering::Relaxed);
+                        if start>=rows.len(){return true;}
+                        if !rows[start..(start+16).min(rows.len())].iter().all(|row|artifact_matches(row,directory,&mut bytes)){return false;}
+                    }
                 })
             }).collect();
             let mut valid=true;
