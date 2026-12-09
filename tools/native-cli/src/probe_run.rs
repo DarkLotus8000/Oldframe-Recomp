@@ -633,8 +633,8 @@ enum ExtendedInteger { Mulx, Adcx, Adox }
 
 fn extended_integer(body:&[u8])->Option<(ExtendedInteger,usize,usize,Option<usize>)>{
     let (op,modrm,secondary,tail)=match body {
-        [0xc4,0xe2,vex,0xf6,modrm,tail @ ..] if vex&0x87==3=>{
-            let low=usize::from((!vex>>3)&15);
+        [0xc4,0xe2,vex,0xf6,modrm,tail @ ..] if *vex&0x87==3=>{
+            let low=usize::from((!*vex>>3)&15);
             if low>=8{return None;}
             (ExtendedInteger::Mulx,*modrm,low,tail)
         }
@@ -758,63 +758,49 @@ fn reference_results(cases:&[Value],batches:&[Vec<Input>],unicorn:&Path,memory:b
     let workers=std::env::var("OLDFRAME_IR_JOBS").ok().filter(|v|!v.is_empty()).map(|v|v.parse::<usize>()).transpose()?
         .unwrap_or_else(||crate::available_workers().min(32));
     if workers==0||workers>32{return Err("OLDFRAME_IR_JOBS must be 1..32".into());}
-    let cursor=std::sync::atomic::AtomicUsize::new(0);
-    let rows=thread::scope(|scope|->std::result::Result<Vec<(usize,NativeRows)>,String>{
-        let handles:Vec<_>=(0..workers.min(cases.len())).map(|_|{
-            let cursor=&cursor;
-            scope.spawn(move||->std::result::Result<Vec<(usize,NativeRows)>,String>{
-                let api=Unicorn::load(unicorn).map_err(|e|e.to_string())?;
-                let mut results=Vec::new();
-                loop{
-                    let i=cursor.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
-                    let Some(case)=cases.get(i)else{break;};
-                    let body=unhex(case["bytes"].as_str().ok_or("missing instruction bytes")?).map_err(|e|e.to_string())?;
-                    let mut expected=if let Some(encoding)=extended_integer(&body){
-                        extended_integer_rows(case,encoding,&batches[i],memory)
-                    }else{
-                        api.results(case,&body,&batches[i],memory).map_err(|e|e.to_string())
-                    }.map_err(|e|format!("reference case {} ({} {}): {e}",case["address"],case["mnemonic"],case["bytes"]))?;
-                    // Keep Unicorn's GPR, flags, memory and other XMM observations.
-                    // Only the affected destination is obtained from physical x86.
-                    if let Some(slot) = horizontal_alias(&body) {
-                        for (j, row) in expected.iter_mut().enumerate() {
-                            row[9 + slot] = hardware_horizontal(body[3], probe_vectors::xmm_for(case, j)[slot])?;
-                        }
-                    }
-                    if let Some((destination, source, output)) = dot_product_reference(&body) {
-                        for (j, row) in expected.iter_mut().enumerate() {
-                            let xmm = probe_vectors::xmm_for(case, j);
-                            row[9 + destination] = hardware_dot_product(xmm[destination], xmm[source], output)?;
-                        }
-                    }
-                    if expected.len()!=batches[i].len(){return Err(format!("original-x86 result count mismatch at {}",case["address"]));}
-                    if let Some((op,destination,control,source))=bmi_reference(&body){
-                        for (j,(row,input)) in expected.iter_mut().zip(&batches[i]).enumerate(){
-                            let value=match source{
-                                Some(slot)=>input.registers[slot],
-                                None if memory=>bmi_memory_source(case,input,j)?,
-                                None=>return Err("BMI memory operand without memory probe".into()),
-                            };
-                            let (value,flags)=hardware_bmi(op,value,input.registers[control])?;
-                            let mask=if op==BmiReference::Bextr{0x841}else{0x8c1};
-                            row[destination]=u128::from(value);
-                            row[8]=(row[8]&!mask)|(u128::from(flags)&mask);
-                        }
-                    }
-                    let packed = NativeRows::from_reference(expected, case["sse"] == true, memory)?;
-                    results.push((i,packed));
+    // Reuse the ordered dynamic-worker executor, including the calling
+    // thread. Hardware-only batches do not need to load the Unicorn DLL.
+    let indices:Vec<_>=(0..cases.len()).collect();
+    let rows=crate::ir_generation_cache::parallel_map_with_state(&indices,workers,
+        ||None::<Unicorn>,|api,&i|{
+            let case=&cases[i];
+            let body=unhex(case["bytes"].as_str().ok_or("missing instruction bytes")?).map_err(|e|e.to_string())?;
+            let mut expected=if let Some(encoding)=extended_integer(&body){
+                extended_integer_rows(case,encoding,&batches[i],memory)
+            }else{
+                if api.is_none(){*api=Some(Unicorn::load(unicorn).map_err(|e|e.to_string())?);}
+                api.as_ref().unwrap().results(case,&body,&batches[i],memory).map_err(|e|e.to_string())
+            }.map_err(|e|format!("reference case {} ({} {}): {e}",case["address"],case["mnemonic"],case["bytes"]))?;
+            // Keep Unicorn's GPR, flags, memory and other XMM observations.
+            // Only the affected destination is obtained from physical x86.
+            if let Some(slot) = horizontal_alias(&body) {
+                for (j, row) in expected.iter_mut().enumerate() {
+                    row[9 + slot] = hardware_horizontal(body[3], probe_vectors::xmm_for(case, j)[slot])?;
                 }
-                Ok(results)
-            })
-        }).collect();
-        let mut rows=Vec::with_capacity(cases.len());
-        for handle in handles{rows.extend(handle.join().map_err(|_|"IR reference worker panicked")??);}
-        Ok(rows)
-    })?;
-    let mut ordered=rows;
-    ordered.sort_by_key(|(i,_)|*i);
-    if ordered.len()!=cases.len()||ordered.iter().enumerate().any(|(i,(j,_))|i!=*j){return Err("incomplete IR reference worker inventory".into());}
-    Ok(ordered.into_iter().map(|(_,rows)|rows).collect())
+            }
+            if let Some((destination, source, output)) = dot_product_reference(&body) {
+                for (j, row) in expected.iter_mut().enumerate() {
+                    let xmm = probe_vectors::xmm_for(case, j);
+                    row[9 + destination] = hardware_dot_product(xmm[destination], xmm[source], output)?;
+                }
+            }
+            if expected.len()!=batches[i].len(){return Err(format!("original-x86 result count mismatch at {}",case["address"]));}
+            if let Some((op,destination,control,source))=bmi_reference(&body){
+                for (j,(row,input)) in expected.iter_mut().zip(&batches[i]).enumerate(){
+                    let value=match source{
+                        Some(slot)=>input.registers[slot],
+                        None if memory=>bmi_memory_source(case,input,j)?,
+                        None=>return Err("BMI memory operand without memory probe".into()),
+                    };
+                    let (value,flags)=hardware_bmi(op,value,input.registers[control])?;
+                    let mask=if op==BmiReference::Bextr{0x841}else{0x8c1};
+                    row[destination]=u128::from(value);
+                    row[8]=(row[8]&!mask)|(u128::from(flags)&mask);
+                }
+            }
+            NativeRows::from_reference(expected,case["sse"]==true,memory)
+        })?;
+    Ok(rows)
 }
 
 pub fn run(options:Options<'_>)->Result<Value> {
