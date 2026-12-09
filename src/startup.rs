@@ -428,6 +428,52 @@ impl Memory {
         let range = self.guest_range(addr, 16, true);
         self.bytes[range].copy_from_slice(&value.to_le_bytes());
     }
+    // Existing cdecl concat_two_strings contract (sub_415e10). Use the
+    // production allocator for heap-backed results, retaining fixture layout.
+    fn guest_concat_two_strings(&mut self, stack: u32) -> Result<u32, String> {
+        let object = self.read32(stack);
+        let left = self.read32(stack + 4);
+        let right = self.read32(stack + 8);
+        let left_ptr = self.read32(left);
+        let left_len = self.read32(left + 4);
+        let right_ptr = self.read32(right);
+        let right_len = self.read32(right + 4);
+        let length = left_len.checked_add(right_len).ok_or("combined string length overflow")?;
+        let size = length.checked_add(1).ok_or("combined string allocation overflow")?;
+        let left_range = self.guest_range(left_ptr, left_len as usize, false);
+        let right_range = self.guest_range(right_ptr, right_len as usize, false);
+        self.guest_range(object, 28, true);
+        let destination = if length <= 15 {
+            object + 12
+        } else if self.production {
+            self.production_allocate(size, false)?
+        } else {
+            let ptr = self.heap_next;
+            let end = ptr.checked_add(size).ok_or("combined string allocation overflow")?;
+            if end > 0x100000 { return Err("guest heap arena exhausted during string combination".into()); }
+            self.heap_next = (end + 15) & !15;
+            ptr
+        };
+        let target = self.guest_range(destination, size as usize, true);
+        // The normal constructor uses a distinct result object. Snapshot
+        // source bytes only if the inline destination overlaps either range.
+        let overlap = |range: &std::ops::Range<usize>| target.start < range.end && range.start < target.end;
+        if overlap(&left_range) || overlap(&right_range) {
+            let mut joined = Vec::with_capacity(length as usize);
+            joined.extend_from_slice(&self.bytes[left_range]);
+            joined.extend_from_slice(&self.bytes[right_range]);
+            self.bytes[target.start..target.end - 1].copy_from_slice(&joined);
+        } else {
+            self.bytes.copy_within(left_range, target.start);
+            self.bytes.copy_within(right_range, target.start + left_len as usize);
+        }
+        self.bytes[target.end - 1] = 0;
+        self.write32(object, destination);
+        self.write32(object + 4, length);
+        self.write32(object + 8, length.max(15));
+        Ok(object)
+    }
+
     fn guest_memset(&mut self, stack: u32) -> Result<u32, String> {
         let destination = self.read32(stack);
         let value = self.read32(stack + 4) as u8;
@@ -1074,32 +1120,7 @@ impl Memory {
                 self.write8(destination + length as u32, 0);
                 Ok(destination_object)
             }
-            0x415e10 => {
-                let destination_object = self.read32(stack);
-                let left_object = self.read32(stack + 4);
-                let right_object = self.read32(stack + 8);
-                let left_ptr = self.read32(left_object);
-                let left_len = self.read32(left_object + 4) as usize;
-                let right_ptr = self.read32(right_object);
-                let right_len = self.read32(right_object + 4) as usize;
-                let length = left_len + right_len;
-                let destination = if length > 15 {
-                    let ptr = self.heap_next;
-                    let end = ptr.checked_add(length as u32 + 1).ok_or("combined string allocation overflow")?;
-                    if end > 0x100000 { return Err("guest heap arena exhausted during string combination".into()); }
-                    self.heap_next = (end + 15) & !15;
-                    ptr
-                } else {
-                    destination_object + 12
-                };
-                self.write32(destination_object, destination);
-                self.write32(destination_object + 4, length as u32);
-                self.write32(destination_object + 8, if length > 15 { length as u32 } else { 15 });
-                self.bytes.copy_within(left_ptr as usize..left_ptr as usize + left_len, destination as usize);
-                self.bytes.copy_within(right_ptr as usize..right_ptr as usize + right_len, destination as usize + left_len);
-                self.write8(destination + length as u32, 0);
-                Ok(destination_object)
-            }
+            0x415e10 => self.guest_concat_two_strings(stack),
             0x4137d0 => {
                 if ![0, 0x128cad0, 0x128cd2c].contains(&self.read32(stack)) {
                     return Err("unexpected game-free descriptor".into());
@@ -1519,6 +1540,7 @@ impl Memory {
         match slot {
             0x43fd40 => self.guest_bounded_copy(stack),
             0x4a4ec0 => self.guest_registry_lower_bound(stack),
+            0x415e10 => self.guest_concat_two_strings(stack),
             0x44aae0 => self.production_vector_insert_u32(stack,ecx),
             0x478d10 => self.production_vector_insert_u8(stack,ecx),
             0xf1f0dc => {
@@ -4511,6 +4533,41 @@ mod tests {
             }
             m.write32(stack + 4, u32::MAX - 1);
             assert!(m.import(slot, stack, 0).is_err());
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn production_concat_two_strings_matches_fixture_layout_and_tracks_heap(){
+        for production in [false,true]{
+            let mut m=Memory::new(production);
+            let stack=INITIAL_STACK;
+            let (left,right,dest)=(0x300u32,0x340u32,0x380u32);
+            for (a,b) in [(&b""[..],&b""[..]),(&b"abc"[..],&b"def"[..]),
+                (&b"12345678"[..],&b"1234567"[..]),(&b"12345678"[..],&b"12345678"[..]),
+                (&b"a\0b"[..],&b"c\0d"[..])]{
+                for (object,bytes) in [(left,a),(right,b)]{
+                    m.write32(object,object+12);
+                    m.write32(object+4,bytes.len() as u32);
+                    m.write32(object+8,15);
+                    let start=(object+12) as usize;
+                    m.bytes[start..start+bytes.len()].copy_from_slice(bytes);
+                    m.bytes[start+bytes.len()]=0;
+                }
+                for (i,value) in [dest,left,right].into_iter().enumerate(){m.write32(stack+4*i as u32,value);}
+                assert_eq!(m.import(0x415e10,stack,0).unwrap(),dest);
+                let pointer=m.read32(dest);
+                let length=(a.len()+b.len()) as u32;
+                assert_eq!(m.read32(dest+4),length);
+                assert_eq!(m.read32(dest+8),length.max(15));
+                assert_eq!(pointer==dest+12,length<=15);
+                assert_eq!(&m.bytes[pointer as usize..(pointer+length) as usize], [a,b].concat().as_slice());
+                assert_eq!(m.read8(pointer+length),0);
+                if production&&length>15{
+                    assert!(m.production_allocations.contains_key(&pointer));
+                    assert!(m.production_release(pointer));
+                }
+            }
         }
     }
 
