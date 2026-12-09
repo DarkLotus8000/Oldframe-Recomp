@@ -153,11 +153,11 @@ fn remill(path:&Path,manifest:&Value,field:&str,workers:usize) -> Result<Vec<Val
     if selected.is_empty(){return Ok(vec![]);}
     let directory=path.parent().unwrap_or(Path::new("."));
     let batches:Vec<_>=selected.chunks(32).collect();
-    let results=crate::ir_generation_cache::parallel_map(&batches,workers,|batch|{
+    let results=crate::ir_generation_cache::parallel_map_with_state(&batches,workers,Vec::new,|buffer,batch|{
         let mut rows=Vec::with_capacity(batch.len());
         for row in *batch{
             let bitcode=directory.join(row["bitcode"].as_str().ok_or("missing bitcode path")?);
-            if !crate::remill_frontier::artifact_matches(&bitcode,row){
+            if !crate::remill_frontier::artifact_matches_buffered(&bitcode,row,buffer){
                 return Err(format!("missing Remill bitcode for {:#x}",number(row,"start")));
             }
             rows.push(json!({"start":row["start"],"end":row["end"],"blockers":row["blockers"],
@@ -438,7 +438,8 @@ pub fn validate_manifest(manifest:&Value,sha:&str)->Result<()>{
 }
 
 pub fn validate_index_identity(manifest:&Value,index:&Path)->Result<()>{
-    if manifest["analysis_index_sha256"]!=digest(&fs::read(index)?){
+    if !manifest["analysis_index_sha256"].as_str().is_some_and(|expected|
+        crate::report_cache::file_digest_matches(index, expected)){
         return Err("IR manifest belongs to a different analysis index; regenerate IR".into());
     }
     Ok(())
