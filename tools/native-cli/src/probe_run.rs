@@ -272,6 +272,81 @@ pub fn replay_failures(image:&[u8],previous:&Value,output:&Path,unicorn:&Path)->
     Ok(report)
 }
 
+// Unicorn's legacy horizontal SSSE3 helpers overwrite their source when both
+// operands alias. Match only the exact affected encodings, never other forms.
+fn horizontal_alias(body: &[u8]) -> Option<usize> {
+    match body {
+        [0x66, 0x0f, 0x38, 1..=3 | 5..=7, modrm] if modrm & 0xc0 == 0xc0
+            && (modrm >> 3) & 7 == modrm & 7 => Some(usize::from(modrm & 7)),
+        _ => None,
+    }
+}
+
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+fn hardware_horizontal(opcode: u8, input: u128) -> std::result::Result<u128, String> {
+    if !std::is_x86_feature_detected!("ssse3") {
+        return Err("SSSE3 CPU required for horizontal alias reference".into());
+    }
+    #[cfg(target_arch = "x86")]
+    use std::arch::x86::__m128i;
+    #[cfg(target_arch = "x86_64")]
+    use std::arch::x86_64::__m128i;
+    // Execute the actual legacy same-register instruction, not the Rust lowering.
+    #[target_feature(enable = "ssse3")]
+    unsafe fn execute(opcode: u8, input: u128) -> u128 {
+        let mut value: __m128i = unsafe { std::mem::transmute(input) };
+        macro_rules! instruction {
+            ($name:literal) => {
+                unsafe {
+                    std::arch::asm!(concat!($name, " xmm0, xmm0"),
+                        inout("xmm0") value, options(pure, nomem, nostack, preserves_flags));
+                }
+            };
+        }
+        match opcode {
+            1 => instruction!("phaddw"),
+            2 => instruction!("phaddd"),
+            3 => instruction!("phaddsw"),
+            5 => instruction!("phsubw"),
+            6 => instruction!("phsubd"),
+            7 => instruction!("phsubsw"),
+            _ => unreachable!("not a horizontal SSSE3 opcode"),
+        }
+        unsafe { std::mem::transmute(value) }
+    }
+    Ok(unsafe { execute(opcode, input) })
+}
+
+#[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+fn hardware_horizontal(_: u8, _: u128) -> std::result::Result<u128, String> {
+    Err("x86 SSSE3 hardware required for horizontal alias reference".into())
+}
+
+#[test]
+fn horizontal_alias_reference_is_narrowly_scoped() {
+    for opcode in [1, 2, 3, 5, 6, 7] {
+        for reg in 0..8 {
+            assert_eq!(horizontal_alias(&[0x66, 0x0f, 0x38, opcode, 0xc0 | (reg << 3) | reg]), Some(reg as usize));
+        }
+        assert_eq!(horizontal_alias(&[0x66, 0x0f, 0x38, opcode, 0xc1]), None);
+        assert_eq!(horizontal_alias(&[0x66, 0x0f, 0x38, opcode, 0x03]), None);
+    }
+    assert_eq!(horizontal_alias(&[0x66, 0x0f, 0x38, 4, 0xc0]), None);
+    assert_eq!(horizontal_alias(&[0x0f, 0x38, 1, 0xc0]), None);
+}
+
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[test]
+fn horizontal_hardware_reference_has_known_results() {
+    if !std::is_x86_feature_detected!("ssse3") { return; }
+    assert_eq!(hardware_horizontal(1, u128::MAX).unwrap(), 0xfffefffefffefffefffefffefffefffe);
+    assert_eq!(hardware_horizontal(2, u128::MAX).unwrap(), 0xfffffffefffffffefffffffefffffffe);
+    assert_eq!(hardware_horizontal(3, 0x7fff7fff7fff7fff7fff7fff7fff7fff).unwrap(), 0x7fff7fff7fff7fff7fff7fff7fff7fff);
+    for opcode in [5, 6, 7] {
+        assert_eq!(hardware_horizontal(opcode, u128::MAX).unwrap(), 0);
+    }
+}
+
 fn reference_results(cases:&[Value],batches:&[Vec<Input>],unicorn:&Path,memory:bool)->Result<Vec<Vec<Vec<u128>>>>{
     let workers=std::env::var("OLDFRAME_IR_JOBS").ok().filter(|v|!v.is_empty()).map(|v|v.parse::<usize>()).transpose()?
         .unwrap_or_else(||crate::available_workers().min(32));
@@ -287,7 +362,14 @@ fn reference_results(cases:&[Value],batches:&[Vec<Input>],unicorn:&Path,memory:b
                     let i=cursor.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
                     let Some(case)=cases.get(i)else{break;};
                     let body=unhex(case["bytes"].as_str().ok_or("missing instruction bytes")?).map_err(|e|e.to_string())?;
-                    let expected=api.results(case,&body,&batches[i],memory).map_err(|e|format!("reference case {}: {e}",case["address"]))?;
+                    let mut expected=api.results(case,&body,&batches[i],memory).map_err(|e|format!("reference case {}: {e}",case["address"]))?;
+                    // Keep Unicorn's GPR, flags, memory and other XMM observations.
+                    // Only the affected destination is obtained from physical x86.
+                    if let Some(slot) = horizontal_alias(&body) {
+                        for (j, row) in expected.iter_mut().enumerate() {
+                            row[9 + slot] = hardware_horizontal(body[3], probe_vectors::xmm_for(case, j)[slot])?;
+                        }
+                    }
                     if expected.len()!=batches[i].len(){return Err(format!("original-x86 result count mismatch at {}",case["address"]));}
                     results.push((i,expected));
                 }
@@ -368,11 +450,17 @@ pub fn run(options:Options<'_>)->Result<Value> {
         }
     }
     let total=cases.len()*count;
+    let hardware_cases = cases.iter().filter(|case| {
+        case["bytes"].as_str().and_then(|body| unhex(body).ok()).is_some_and(|body| horizontal_alias(&body).is_some())
+    }).count() * count;
+    if hardware_cases != 0 {
+        println!("Reference: {hardware_cases} horizontal alias destinations checked on x86 hardware; remaining state checked with Unicorn");
+    }
     let summary=json!({"selected_instruction_addresses":cases.len(),"instruction_forms":forms.len(),"executed_cases":total,
         "passed_cases":total-total_failed,"failed_cases":total_failed,"addresses_with_divergences":failures.len(),
         "failing_forms":forms.iter().filter(|(_,stats)|stats["failed_cases"]!=0).map(|(k,v)|(k,v)).collect::<BTreeMap<_,_>>()});
     let report=json!({"status":"bounded_native_ir_differential_probe","executable_sha256":format!("{:x}",Sha256::digest(image)),
-        "group":group,"seed":seed,"modeled_flags":FLAGS.into_iter().collect::<BTreeMap<_,_>>(),"register_order":REGISTERS,
+        "group":group,"seed":seed,"hardware_horizontal_alias_cases":hardware_cases,"modeled_flags":FLAGS.into_iter().collect::<BTreeMap<_,_>>(),"register_order":REGISTERS,
         "memory_base":memory.then_some(MEMORY_BASE),"memory_size":if memory{MEMORY_SIZE}else{0},
         "summary":summary,"forms":forms,"selected_addresses":cases.iter().map(|row|&row["address"]).collect::<Vec<_>>(),"divergences":failures});
     write_report(&output.join("report.json"),&report)?;
