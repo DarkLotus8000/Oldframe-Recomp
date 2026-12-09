@@ -20,7 +20,7 @@ fn integer(op:&str)->bool {
         "inc"|"dec"|"neg"|"adc"|"sbb"|"and"|"or"|"xor"|"test"|"imul"|"mul"|"seto"|"setno"|"setb"|"setae"|"sete"|"setne"|"setbe"|"seta"|"sets"|"setns"|
         "setp"|"setnp"|"setl"|"setge"|"setle"|"setg"|
         "cmovo"|"cmovno"|"cmovb"|"cmovae"|"cmove"|"cmovne"|"cmovbe"|"cmova"|
-        "cmovs"|"cmovns"|"cmovp"|"cmovnp"|"cmovl"|"cmovge"|"cmovle"|"cmovg"|"pause")
+        "cmovs"|"cmovns"|"cmovp"|"cmovnp"|"cmovl"|"cmovge"|"cmovle"|"cmovg"|"bsf"|"bsr"|"pause")
 }
 pub(crate) fn shift(op:&str)->bool {matches!(op,"shl"|"shr"|"sar"|"shld"|"shrd"|"rol"|"ror"|"rcl"|"rcr")}
 fn stack(op:&str)->bool {matches!(op,"push"|"pop"|"leave")}
@@ -120,8 +120,21 @@ fn candidate_metadata(insn:&Instruction,body:&[u8],group:&str)->Option<Value> {
         if simd {row["sse"]=json!(true);}
         if group=="sse-float"{row["finite_float_vectors"]=json!(true);}
     }
+    if matches!(op,"bsf"|"bsr"){
+        let destination=insn.operands.first()?;
+        let OperandKind::Register(name)=&destination.kind else{return None;};
+        let register=match name.as_str(){
+            "ax"=>"eax","cx"=>"ecx","dx"=>"edx","bx"=>"ebx","sp"=>"esp","bp"=>"ebp","si"=>"esi","di"=>"edi",
+            full if REGISTERS.contains(&full)=>full,_=>return None,
+        };
+        if !matches!(destination.size,2|4){return None;}
+        row["scan_destination"]=json!(register);
+        row["operand_bits"]=json!(destination.size*8);
+    }
     if shift(op) {
-        if insn.operands.first()?.size!=4 && !(op=="sar" && matches!(insn.operands.first()?.size,1|2)) {return None;}
+        let size=insn.operands.first()?.size;
+        if size!=4 && !(matches!(op,"shl"|"shr"|"sar") && matches!(size,1|2)) {return None;}
+        if size!=4&&matches!(op,"shl"|"shr"){row["operand_bits"]=json!(size*8);}
         let count=shift_count(insn)?;
         form.push_str(" count=");
         form.push_str(if count=="cl" {"cl"} else if count==0 {"0"} else if count==1 {"1"} else {"2-31"});
@@ -364,7 +377,12 @@ mod tests {
     fn shift_count_classes_and_operand_widths() {
         assert_eq!(classify(&[0xd3,0xe0],"shifts").unwrap()["shift_count"],"cl");
         assert_eq!(classify(&[0xc1,0xe0,0x20],"shifts").unwrap()["form"],"shl reg32,imm8 count=0");
-        assert!(classify(&[0x66,0xd1,0xe0],"shifts").is_none());
+        assert_eq!(classify(&[0x66,0xd1,0xe0],"shifts").unwrap()["operand_bits"],16);
+        assert_eq!(classify(&[0xd2,0xe4],"shifts").unwrap()["operand_bits"],8);
+        assert_eq!(classify(&[0x0f,0xa5,0xd8],"shifts").unwrap()["shift_count"],"cl");
+        let scan=classify(&[0x66,0x0f,0xbc,0xc3],"integer").unwrap();
+        assert_eq!(scan["scan_destination"],"eax");
+        assert_eq!(scan["operand_bits"],16);
         assert_eq!(classify(&[0x66,0xd1,0xf8],"shifts").unwrap()["shift_count"],1);
         assert_eq!(classify(&[0xd1,0xd8],"shifts").unwrap()["shift_count"],1);
         for opcode in 0x40..=0x4f{

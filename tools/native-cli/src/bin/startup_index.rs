@@ -39,8 +39,13 @@ fn print_agent_packet(report:&Value,limit:usize,mut out:impl Write)->std::io::Re
     // and reserve the remaining space for unresolved/control-flow sites.
     let prefix=if rows.len()<=limit{rows.len()}else{limit.div_ceil(2)};
     let mut selected:Vec<_>=(0..prefix).collect();
-    selected.extend((prefix..rows.len()).filter(|&i|matches!(rows[i]["translation_status"].as_str(),
-        Some("unsupported"|"control_requires_cfg"))||rows[i]["status"]=="decode_failure").take(limit-prefix));
+    // Unsupported/decode failures outrank ordinary CFG instructions.
+    selected.extend((prefix..rows.len()).filter(|&i|rows[i]["translation_status"]=="unsupported"||
+        rows[i]["status"]=="decode_failure").take(limit-prefix));
+    let remaining=limit.saturating_sub(selected.len());
+    selected.extend((prefix..rows.len()).filter(|&i|rows[i]["translation_status"]=="control_requires_cfg"&&
+        rows[i]["status"]!="decode_failure").take(remaining));
+    selected.sort_unstable();
     if selected.len()<limit{
         let mut tail=prefix;
         while selected.len()<limit&&tail<rows.len(){
@@ -202,7 +207,7 @@ mod tests{
     #[test]
     fn bounded_packet_retains_unresolved_sites_and_full_count(){
         let instructions:Vec<_>=(0..20).map(|i|json!({"address":format!("{i:#x}"),"bytes":"90",
-            "mnemonic":"nop","operands":"","translation_status":if i==19{"unsupported"}else{"rendered_unverified"}})).collect();
+            "mnemonic":"nop","operands":"","translation_status":if i==19{"unsupported"}else if i>=2{"control_requires_cfg"}else{"rendered_unverified"}})).collect();
         let report=json!({"start":"0x0","end":"0x14","indexed_instruction_count":20,
             "native_lowered_instructions":19,"direct_caller_count":0,"instructions":instructions});
         let mut output=Vec::new();

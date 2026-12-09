@@ -55,6 +55,16 @@ pub(crate) fn value(operand:&Operand) -> Option<String> {
     }
 }
 
+// A direct cast of an unsuffixed hexadecimal literal infers the target's
+// signed type before the cast. Preserve the guest's unsigned immediate bits
+// explicitly when that literal would overflow the signed destination.
+fn signed_value(operand:&Operand,bits:u32)->Option<String>{
+    let value=value(operand)?;
+    if operand.immediate().is_some_and(|immediate|u64::from(immediate as u32)>=(1u64<<(bits-1))){
+        Some(format!("{value}u32"))
+    }else{Some(value)}
+}
+
 fn store(operand:&Operand,expr:&str) -> Option<String> {
     match &operand.kind {
         OperandKind::Register(name)=>{
@@ -118,8 +128,13 @@ pub(crate) fn translate(insn:&Instruction,pc:u64) -> Option<Vec<String>> {
     let all_xmm=||args.iter().all(Operand::xmm);
     let all_regs=||args.iter().all(|arg|arg.register().is_some());
     let result=match op {
-        "bsr" if two && reg(0).is_some()=>lines![format!("let value = {};",v(1)?),"r.zero = value == 0;",
-            "if value != 0 {",s(0,"31 - value.leading_zeros()")?,"}"],
+        "bsf"|"bsr" if two && reg(0).is_some() && matches!(size(0),2|4) && size(0)==size(1)=>{
+            // The destination is architecturally undefined for a zero source.
+            // Retaining its existing value is permitted; only ZF is defined.
+            let index=if op=="bsf"{"value.trailing_zeros()"}else{"31 - value.leading_zeros()"};
+            lines![format!("let value = {};",v(1)?),"r.zero = value == 0;",
+                "if value != 0 {",s(0,index)?,"}"]
+        }
         "fld" if one && mem(0) && size(0)==4=>lines!["r.x87_st1 = r.x87_st0;",
             format!("r.x87_st0 = f64::from(f32::from_bits(m.read32({})));",m(0)?)],
         "fsincos"=>lines!["let (sin, cos) = r.x87_st0.sin_cos();","r.x87_st0 = cos;","r.x87_st1 = sin;"],
@@ -227,7 +242,7 @@ pub(crate) fn translate(insn:&Instruction,pc:u64) -> Option<Vec<String>> {
             "r.eax = quotient as u32;","r.edx = (dividend % divisor) as u32;"],
         "imul" if matches!(args.len(),2|3) && size(0)==4=>{
             let first=args.len()-2;
-            lines![format!("let product = i64::from({} as i32) * i64::from({} as i32);",v(first)?,v(first+1)?),
+            lines![format!("let product = i64::from({} as i32) * i64::from({} as i32);",signed_value(arg(first)?,32)?,signed_value(arg(first+1)?,32)?),
                 "let result = product as u32;","r.overflow = product != i64::from(result as i32);","r.carry = r.overflow;",s(0,"result")?]
         }
         "imul" if one && size(0)==4=>lines![format!("let product = i64::from(r.eax as i32) * i64::from({} as i32);",v(0)?),
@@ -359,7 +374,7 @@ pub(crate) fn basic(insn:&Instruction) -> Option<Vec<String>> {
             "r.carry = product != i32::from(product as i16);","r.overflow = r.carry;"],
         "imul" if matches!(args.len(),2|3) && bits()==16 && reg(0).is_some()=>{
             let first=args.len()-2;
-            lines![format!("let product = i32::from({} as i16) * i32::from({} as i16);",v(first)?,v(first+1)?),
+            lines![format!("let product = i32::from({} as i16) * i32::from({} as i16);",signed_value(arg(first)?,16)?,signed_value(arg(first+1)?,16)?),
                 "let result = u32::from(product as u16);",
                 "r.carry = product != i32::from(result as i16);","r.overflow = r.carry;",s(0,"result")?]
         }
@@ -403,6 +418,16 @@ pub(crate) fn basic(insn:&Instruction) -> Option<Vec<String>> {
             rows.push(s(0,"result")?);
             rows
         }
+        "shrd"|"shld" if args.len()==3 && bits()==32 && reg(2)==Some("cl")=>{
+            let (lhs,rhs,count)=(v(0)?,v(1)?,v(2)?);
+            let (primary,secondary,carry)=if op=="shrd" {(">>","<<","count - 1")} else {("<<",">>","32 - count")};
+            let mut rows=lines![format!("let count = {count} & 31;"),"if count != 0 {",
+                format!("let result = ({lhs} {primary} count) | ({rhs} {secondary} (32 - count));"),
+                format!("r.carry = ({lhs} >> ({carry})) & 1 != 0;")];
+            rows.extend(flags(op,&lhs,None));
+            rows.extend(lines![s(0,"result")?,"}"]);
+            rows
+        }
         "and"|"or"|"xor"|"test" if two=>{
             let (lhs,rhs)=(v(0)?,v(1)?);
             let operator=match op {"or"=>"|","xor"=>"^",_=>"&"};
@@ -417,6 +442,22 @@ pub(crate) fn basic(insn:&Instruction) -> Option<Vec<String>> {
                 "r.parity = (result as u8).count_ones() & 1 == 0;",format!("r.sign = (result & {sign:#x}) != 0;"),"r.overflow = false;"];
             if op!="test" {rows.push(s(0,"result")?);}
             rows
+        }
+        "shl"|"shr" if two && matches!(bits(),8|16) && (imm(1).is_some()||reg(1)==Some("cl"))=>{
+            let bits=bits();
+            let mask=(1u32<<bits)-1;
+            let sign=1u32<<(bits-1);
+            let lhs=v(0)?;
+            let carry=if op=="shl"{format!("(value >> ({bits} - count)) & 1 != 0")}
+                else{"(value >> (count - 1)) & 1 != 0".into()};
+            let result=if op=="shl"{format!("(value << count) & {mask:#x}")}else{"value >> count".into()};
+            let overflow=if op=="shl"{format!("(result & {sign:#x} != 0) != r.carry")}
+                else{format!("value & {sign:#x} != 0")};
+            lines![format!("let count: u32 = {} & 31;",v(1)?),"if count != 0 {",
+                format!("let value = {lhs};"),format!("r.carry = count <= {bits} && ({carry});"),
+                format!("let result = {result};"),"r.zero = result == 0;",
+                "r.parity = (result as u8).count_ones() & 1 == 0;",format!("r.sign = result & {sign:#x} != 0;"),
+                format!("if count == 1 {{ r.overflow = {overflow}; }}"),s(0,"result")?,"}"]
         }
         "sar" if two && matches!(bits(),8|16) && (imm(1).is_some()||reg(1)==Some("cl"))=>{
             let bits=bits();
@@ -655,6 +696,10 @@ mod tests {
         assert!(lower(&[0x66,0x0f,0xaf,0xc3]).unwrap().join("\n").contains("r.eax & !0xffff"));
         let immediate=lower(&[0x66,0x6b,0xc3,0xff]).unwrap().join("\n");
         assert!(immediate.contains("i32::from(u32::from(r.ebx as u16) as i16)"));
+        assert!(immediate.contains("0xffffffffu32 as i16"));
+        assert!(lower(&[0x66,0x69,0xc3,0,0x80]).unwrap().join("\n").contains("0x8000u32 as i16"));
+        assert!(lower(&[0x6b,0xc3,0xff]).unwrap().join("\n").contains("0xffffffffu32 as i32"));
+        assert!(lower(&[0x69,0xc3,0,0,0,0x80]).unwrap().join("\n").contains("0x80000000u32 as i32"));
         assert!(immediate.contains("r.carry = product != i32::from(result as i16);"));
         for (opcode,operation) in [(0xc0,"rotate_left"),(0xc8,"rotate_right"),(0xd0,"33 - count")]{
             let code=lower(&[0xd1,opcode]).unwrap().join("\n");
@@ -663,6 +708,27 @@ mod tests {
             assert!(code.contains("if count == 1"));
             assert!(!code.contains("r.zero ="));
         }
+    }
+
+    #[test]
+    fn bit_scans_and_variable_double_shifts_preserve_width(){
+        let forward=lower(&[0x66,0x0f,0xbc,0xc3]).unwrap().join("\n");
+        assert!(forward.contains("if value != 0"));
+        assert!(forward.contains("value.trailing_zeros()"));
+        assert!(forward.contains("r.eax & !0xffff"));
+        assert!(lower(&[0x0f,0xbd,0xc3]).unwrap().join("\n").contains("31 - value.leading_zeros()"));
+        for bytes in [&[0x0f,0xa5,0xd8][..],&[0x0f,0xad,0xd8]]{
+            let body=lower(bytes).unwrap().join("\n");
+            assert!(body.contains("u32::from(r.ecx as u8) & 31"));
+            assert!(body.contains("if count != 0"));
+            assert!(body.contains("if count == 1"));
+        }
+        let byte=lower(&[0xd2,0xe4]).unwrap().join("\n");
+        assert!(byte.contains("count <= 8 &&"));
+        assert!(byte.contains("r.eax & !0xff00"));
+        let word=lower(&[0x66,0xd3,0xe8]).unwrap().join("\n");
+        assert!(word.contains("count <= 16 &&"));
+        assert!(word.contains("r.eax & !0xffff"));
     }
 
     #[test]

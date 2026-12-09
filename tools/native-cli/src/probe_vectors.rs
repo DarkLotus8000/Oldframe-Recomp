@@ -145,6 +145,7 @@ pub(crate) fn memory_input(case:&Value,input:&Input,i:usize)->Input {
 
 pub(crate) fn flag_mask(op:&str,count:Option<u32>)->u32 {
     if matches!(op,"imul"|"mul") {0xc01}
+    else if matches!(op,"bsf"|"bsr"){0x440}
     else if crate::ir_probe::shift(op) && count.is_some_and(|count|count&31>1) {MODELED_FLAGS&!0x800}
     else {MODELED_FLAGS}
 }
@@ -152,9 +153,18 @@ pub(crate) fn flag_mask(op:&str,count:Option<u32>)->u32 {
 pub(crate) fn differences(case:&Value,expected:&[u128],actual:&[u128],initial:&Input)->Vec<&'static str> {
     let count=if case["shift_count"]=="cl" {Some(initial.registers[1]&31)}
         else {case["shift_count"].as_u64().map(|n|n as u32)};
-    let mask=flag_mask(case["mnemonic"].as_str().unwrap(),count);
+    let op=case["mnemonic"].as_str().unwrap();
+    let mut mask=flag_mask(op,count);
+    let width=case["operand_bits"].as_u64().unwrap_or(32) as u32;
+    // CF is undefined for logical shifts by at least the operand width.
+    if matches!(op,"shl"|"shr")&&count.is_some_and(|count|count&31>=width){mask&=!1;}
     let mut result=Vec::new();
-    for (i,reg) in REGISTERS.into_iter().enumerate() {if expected[i]!=actual[i] {result.push(reg);}}
+    for (i,reg) in REGISTERS.into_iter().enumerate(){
+        let compare_mask=if matches!(op,"bsf"|"bsr")&&expected[8]&0x40!=0&&case["scan_destination"]==reg{
+            if width==16{0xffff0000}else{0}
+        }else{u32::MAX};
+        if (expected[i]^actual[i])&u128::from(compare_mask)!=0{result.push(reg);}
+    }
     for (flag,bit) in FLAGS {if mask&bit!=0 && (expected[8]^actual[8])&u128::from(bit)!=0 {result.push(flag);}}
     let mut offset=9;
     if case["sse"]==true {
@@ -249,6 +259,29 @@ mod tests {
         assert!(differences(&case,&[0;9],&actual,&input).is_empty());
         input.registers[1]=1;
         assert_eq!(differences(&case,&[0;9],&actual,&input),vec!["overflow"]);
+    }
+
+    #[test]
+    fn undefined_bit_scan_destination_and_narrow_shift_carry_are_local(){
+        let input=Input{registers:[0;8],flags:0};
+        let mut expected=[0u128;9];
+        expected[8]=0x40;
+        let mut actual=expected;
+        actual[0]=0xffff;
+        actual[8]|=0x801;
+        let scan=json!({"mnemonic":"bsf","scan_destination":"eax","operand_bits":16});
+        assert!(differences(&scan,&expected,&actual,&input).is_empty());
+        actual[0]|=0x10000;
+        assert_eq!(differences(&scan,&expected,&actual,&input),["eax"]);
+        expected[8]=0;
+        actual[8]=0;
+        assert_eq!(differences(&scan,&expected,&actual,&input),["eax"]);
+        let shift=json!({"mnemonic":"shl","shift_count":8,"operand_bits":8});
+        actual=expected;
+        actual[8]=1;
+        assert!(differences(&shift,&expected,&actual,&input).is_empty());
+        let defined=json!({"mnemonic":"shl","shift_count":7,"operand_bits":8});
+        assert_eq!(differences(&defined,&expected,&actual,&input),["carry"]);
     }
 
     #[test]

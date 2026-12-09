@@ -8,7 +8,10 @@ use std::{collections::BTreeMap,fs,io::{Write,BufWriter},path::Path,process::{Co
 type Result<T>=std::result::Result<T,Box<dyn std::error::Error>>;
 
 fn hex(body:&[u8])->String {
-    body.iter().map(|byte|format!("{byte:02x}")).collect()
+    use std::fmt::Write as _;
+    let mut text=String::with_capacity(body.len()*2);
+    for byte in body{write!(text,"{byte:02x}").unwrap();}
+    text
 }
 
 fn unhex(body:&str)->Result<Vec<u8>> {
@@ -25,7 +28,7 @@ fn native_results(cases:&[Value],batches:&[Vec<Input>],output:&Path,memory:bool)
     let mut hash=Sha256::new();
     hash.update(rendered.as_bytes());hash.update(compiler);hash.update(b"-O");
     let key=format!("{:x}",hash.finalize());
-    let binary_digest=fs::read(&binary).ok().map(|bytes|format!("{:x}",Sha256::digest(bytes)));
+    let binary_digest=crate::report_cache::file_digest(&binary).ok().map(|digest|hex(&digest));
     let valid_stamp=binary_digest.as_ref().is_some_and(|digest|
         fs::read_to_string(&stamp).ok().is_some_and(|old|old.trim()==format!("{key} {digest}")));
     if !valid_stamp ||
@@ -33,13 +36,13 @@ fn native_results(cases:&[Value],batches:&[Vec<Input>],output:&Path,memory:bool)
         fs::write(&source,&rendered)?;
         let status=Command::new("rustc").arg("-O").arg(&source).arg("-o").arg(&binary).status()?;
         if !status.success(){return Err("native probe compilation failed".into());}
-        let digest=format!("{:x}",Sha256::digest(fs::read(&binary)?));
+        let digest=hex(&crate::report_cache::file_digest(&binary)?);
         fs::write(&stamp,format!("{key} {digest}\n"))?;
     }
     let simd=cases.iter().any(|case|case["sse"]==true);
     let mut child=Command::new(binary.canonicalize()?).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
     let mut stdin=BufWriter::new(child.stdin.take().ok_or("missing native probe stdin")?);
-    let completed=thread::scope(|scope| {
+    let (completed,write)=thread::scope(|scope| {
         let writer=scope.spawn(move ||->std::io::Result<()> {
             for (i,batch) in batches.iter().enumerate() {
                 for (j,input) in batch.iter().enumerate() {
@@ -55,11 +58,12 @@ fn native_results(cases:&[Value],batches:&[Vec<Input>],output:&Path,memory:bool)
         });
         let result=child.wait_with_output();
         let write=writer.join().map_err(|_|std::io::Error::other("native probe input worker panicked"))?;
-        let completed=result?;
-        write?;
-        Ok::<_,std::io::Error>(completed)
+        Ok::<_,std::io::Error>((result?,write))
     })?;
+    // A guest-probe panic can close stdin early. Preserve its real stderr
+    // instead of reporting only the resulting writer's broken pipe.
     if !completed.status.success(){return Err(format!("native probe failed: {}",String::from_utf8_lossy(&completed.stderr)).into());}
+    write?;
     let text=String::from_utf8(completed.stdout)?;
     let rows:Vec<Vec<u128>>=text.lines().map(|line|line.split_whitespace().map(str::parse).collect::<std::result::Result<Vec<_>,_>>())
         .collect::<std::result::Result<_,_>>()?;
@@ -360,7 +364,8 @@ mod tests {
             run(Options{image:&[],cases,group,count,seed:81,output:&directory,unicorn:&dll}).unwrap()
         };
         let report=execute(&cases,"positive");
-        assert_eq!(report["summary"]["failed_cases"],0,"{}",report["divergences"]);
+        assert_eq!(report["summary"]["failed_cases"],0,"{}; first divergence: {}; full report: {}",
+            report["summary"],report["divergences"][0],crate::logging::path_text(&output.join("positive/report.json")));
         if let Some((i,difference))=wrong {
             cases[i]["lines"]=json!([]);
             let report=execute(&cases[i..i+1],"negative");
@@ -378,20 +383,24 @@ mod tests {
             "0f40c3","0f41c3","0f42c3","0f43c3","0f44c3","0f45c3","0f46c3","0f47c3",
             "0f48c3","0f49c3","0f4ac3","0f4bc3","0f4cc3","0f4dc3","0f4ec3","0f4fc3",
             "660f43c3","660f44c3","660f4fc3","f6e8","f6ec","f6eb","66f7e8","66f7eb",
-            "660fafc3","666bc3ff","6669c30080"],80,None);
+            "660fafc3","666bc3ff","6669c30080","6bc3ff","69c300000080",
+            "0fbcc3","0fbdc3","660fbcc3","660fbdc3","0fbcc0","660fbdc0"],80,None);
     }
 
     #[test]
     fn shift_execution_regression(){
         check("shifts",&["d1e0","d3e0","c1e020","c1e005","d1e8","d3e8","c1e81f","d1f8","d3f8","c1f801","0fa4d801","0fa4d805","0facd801","0facd81f","0facd820",
             "d1c0","d3c0","c1c020","c1c01f","d1c8","d3c8","c1c802","d1d0","d3d0","c1d020","c1d01f",
-            "d1d8","d3d8","c1d81f"],96,None);
+            "d1d8","d3d8","c1d81f","0fa5d8","0fadd8",
+            "d0e0","d2e4","c0e008","c0e01f","d0e8","d2ec","c0e809","c0e820",
+            "66d1e0","66d3e0","66c1e010","66c1e01f","66d1e8","66d3e8","66c1e811"],96,None);
     }
 
     #[test]
     fn memory_execution_regression(){
         check("memory",&["8b448bf0","88442404","6601442404","50","58","c9","8d448bf0","f623","66f723","f723","0f9303","0f9703","0f9c03","0f9f03","0f4303","0f4403","0f4503","0f4c03","0f4f03","660f4403","f62b","66f72b","660faf03",
-            "d103","d10b","d113","d11b"],40,Some((1,"memory")));
+            "d103","d10b","d113","d11b","0fbc03","0fbd03","660fbc03","660fbd03",
+            "d023","d22b","66d123","66d32b","0fa503","0fad03"],40,Some((1,"memory")));
     }
 
     #[test]
