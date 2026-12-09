@@ -317,10 +317,59 @@ pub(crate) fn translate(insn:&Instruction,pc:u64) -> Option<Vec<String>> {
                 "        sum += u64::from(((destination >> shift) as u8).abs_diff((source >> shift) as u8));","    }",
                 "    result |= u128::from(sum) << (half * 64);","}",format!("r.{d} = result;")]
         }
+        "pinsrb"|"pinsrd" if args.len() == 3 && xmm(0) => {
+            let d = reg(0)?;
+            let width = if op == "pinsrb" { 8 } else { 32 };
+            if !(reg(1).is_some_and(|name| register(name).is_some_and(|(_, bits)| bits == 32)) ||
+                mem(1) && u32::from(size(1)) * 8 == width) {
+                return None;
+            }
+            let shift = (u32::from(imm(2)? as u8) & (128 / width - 1)) * width;
+            let mask = (1u128 << width) - 1;
+            lines![
+                format!("r.{d} = (r.{d} & {:#x}u128) | ((u128::from({}) & {mask:#x}u128) << {shift});",
+                    !(mask << shift), v(1)?)
+            ]
+        }
+        "pextrb"|"pextrd"|"extractps" if args.len() == 3 && xmm(1) => {
+            let width = if op == "pextrb" { 8 } else { 32 };
+            if !(reg(0).is_some_and(|name| register(name).is_some_and(|(_, bits)| bits == 32)) ||
+                mem(0) && u32::from(size(0)) * 8 == width) {
+                return None;
+            }
+            let shift = (u32::from(imm(2)? as u8) & (128 / width - 1)) * width;
+            let mask = (1u128 << width) - 1;
+            lines![s(0, &format!("((r.{} >> {shift}) & {mask:#x}u128) as u32", reg(1)?))?]
+        }
+        "insertps" if args.len() == 3 && xmm(0) && (xmm(1) || mem(1) && size(1) == 4) => {
+            let d = reg(0)?;
+            let control = imm(2)? as u8;
+            let shift = u32::from((control >> 4) & 3) * 32;
+            let source = if xmm(1) {
+                format!("(r.{} >> {}) as u32", reg(1)?, u32::from(control >> 6) * 32)
+            } else {
+                f(1, 32)?
+            };
+            let mut mask = !0u128;
+            for lane in 0..4 {
+                if control & (1 << lane) != 0 {
+                    mask &= !(0xffffffffu128 << (lane * 32));
+                }
+            }
+            lines![
+                format!("let source = u128::from({source});"),
+                format!("r.{d} = ((r.{d} & {:#x}u128) | (source << {shift})) & {mask:#x}u128;",
+                    !(0xffffffffu128 << shift))
+            ]
+        }
         "pinsrw" if args.len()==3 && xmm(0) && imm(2).is_some() && (reg(1).is_some_and(|name|register(name).is_some_and(|(_,bits)|bits==32))||mem(1)&&size(1)==2)=>{
             let d=reg(0)?;
             let shift=(imm(2)? as u8&7)*16;
             lines![format!("r.{d} = (r.{d} & !(0xffffu128 << {shift})) | (u128::from({} & 0xffff) << {shift});",v(1)?)]
+        }
+        "pextrw" if args.len() == 3 && mem(0) && size(0) == 2 && xmm(1) => {
+            let shift = (imm(2)? as u8 & 7) * 16;
+            lines![s(0, &format!("((r.{} >> {shift}) & 0xffff) as u32", reg(1)?))?]
         }
         "pextrw" if args.len()==3 && reg(0).is_some()&&size(0)==4&&xmm(1)&&imm(2).is_some()=>{
             let shift=(imm(2)? as u8&7)*16;
@@ -1256,6 +1305,19 @@ mod tests {
         let ptest = lower(&[0x66, 0x0f, 0x38, 0x17, 0xc1]).unwrap();
         assert!(ptest.iter().any(|line| line.contains("r.carry =")));
         assert!(!ptest.iter().any(|line| line.contains("r.direction")));
+    }
+
+    #[test]
+    fn sse41_lane_insertion_and_extraction_lower() {
+        for opcode in [0x14, 0x15, 0x16, 0x17, 0x20, 0x21, 0x22] {
+            for modrm in [0xc1, 0xc0, 0x03] {
+                assert!(lower(&[0x66, 0x0f, 0x3a, opcode, modrm, 0xff]).is_some(),
+                    "{opcode:#x}, {modrm:#x}");
+            }
+        }
+        assert!(lower(&[0x66, 0x0f, 0x3a, 0x14, 0x03, 0xff]).unwrap()[0].starts_with("m.write8("));
+        assert!(lower(&[0x66, 0x0f, 0x3a, 0x15, 0x03, 0xff]).unwrap()[0].starts_with("m.write16("));
+        assert!(lower(&[0x66, 0x0f, 0x3a, 0x21, 0x03, 0xff]).unwrap()[0].contains("m.read32("));
     }
 
     #[test]
