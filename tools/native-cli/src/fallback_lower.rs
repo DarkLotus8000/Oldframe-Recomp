@@ -160,6 +160,13 @@ pub(crate) fn translate(insn:&Instruction,pc:u64) -> Option<Vec<String>> {
         "fdivrp" if insn.operands_text=="st(1)"=>lines!["r.x87_st0 = r.x87_st0 / r.x87_st1;","r.x87_st1 = 0.0;"],
         "fmul" if one && mem(0) && size(0)==4=>lines![format!("r.x87_st0 *= f64::from(f32::from_bits(m.read32({})));",m(0)?)],
         "fmul" if one && mem(0) && size(0)==8=>lines![format!("r.x87_st0 *= f64::from_bits(m.read64({}));",m(0)?)],
+        "movss"|"movsd" if two && all_xmm()=>{
+            let d=reg(0)?;
+            let width=if op=="movss"{32}else{64};
+            lines![format!("r.{d} = (r.{d} & (!0u128 << {width})) | u128::from(r.{} as u{width});",reg(1)?)]
+        }
+        "movsd" if two && xmm(0) && mem(1)&&size(1)==8=>lines![format!("r.{} = u128::from(m.read64({}));",reg(0)?,m(1)?)],
+        "movsd" if two && mem(0)&&size(0)==8 && xmm(1)=>lines![format!("m.write64({}, r.{} as u64);",m(0)?,reg(1)?)],
         "movss" if two && xmm(0) && mem(1)=>lines![format!("r.{} = u128::from(m.read32({}));",reg(0)?,m(1)?)],
         "movss" if two && mem(0) && xmm(1)=>lines![format!("m.write32({}, r.{} as u32);",m(0)?,reg(1)?)],
         "movq" if two && xmm(0)=>lines![format!("r.{} = u128::from({});",reg(0)?,f(1,64)?)],
@@ -185,7 +192,22 @@ pub(crate) fn translate(insn:&Instruction,pc:u64) -> Option<Vec<String>> {
             "let low = (f64::from_bits(source as u64) as f32).to_bits();",
             "let high = (f64::from_bits((source >> 64) as u64) as f32).to_bits();",
             format!("r.{} = u128::from(low) | (u128::from(high) << 32);",reg(0)?)],
-        "movlpd" if two && mem(0) && xmm(1)=>lines![format!("m.write64({}, r.{} as u64);",m(0)?,reg(1)?)],
+        "movlpd"|"movlps" if two && xmm(0) && mem(1)&&size(1)==8=>{
+            let d=reg(0)?;
+            lines![format!("r.{d} = (r.{d} & (!0u128 << 64)) | u128::from(m.read64({}));",m(1)?)]
+        }
+        "movlpd"|"movlps" if two && mem(0)&&size(0)==8 && xmm(1)=>lines![format!("m.write64({}, r.{} as u64);",m(0)?,reg(1)?)],
+        "movhpd"|"movhps" if two && xmm(0) && mem(1)&&size(1)==8=>{
+            let d=reg(0)?;
+            lines![format!("r.{d} = (r.{d} & 0xffffffffffffffff) | (u128::from(m.read64({})) << 64);",m(1)?)]
+        }
+        "movhpd"|"movhps" if two && mem(0)&&size(0)==8 && xmm(1)=>lines![format!("m.write64({}, (r.{} >> 64) as u64);",m(0)?,reg(1)?)],
+        "movhlps"|"movlhps" if two && all_xmm()=>{
+            let d=reg(0)?;
+            let source=reg(1)?;
+            if op=="movhlps"{lines![format!("r.{d} = (r.{d} & (!0u128 << 64)) | (r.{source} >> 64);")]}
+            else{lines![format!("r.{d} = (r.{d} & 0xffffffffffffffff) | (r.{source} << 64);")]}
+        }
         "addss"|"subss"|"divss"|"mulss" if two && xmm(0)=>{
             let d=reg(0)?;
             let operator=arithmetic_operator(op);
@@ -198,11 +220,17 @@ pub(crate) fn translate(insn:&Instruction,pc:u64) -> Option<Vec<String>> {
             lines![format!("let destination = r.{d};"),format!("let source = r.{};",reg(1)?),
                 format!("r.{d} = (destination & 0xffffffff) | ((source & 0xffffffff) << 32) | (((destination >> 32) & 0xffffffff) << 64) | (((source >> 32) & 0xffffffff) << 96);")]
         }
-        "shufps" if args.len()==3 && xmm(0) && xmm(1)=>{
+        "shufpd" if args.len()==3 && xmm(0) && (xmm(1)||mem(1)&&size(1)==16)=>{
+            let d=reg(0)?;
+            let control=imm(2)? as u8;
+            lines![format!("let destination = r.{d};"),format!("let source = {};",f(1,128)?),
+                format!("r.{d} = ((destination >> {}) & 0xffffffffffffffff) | (((source >> {}) & 0xffffffffffffffff) << 64);",u32::from(control&1)*64,u32::from((control>>1)&1)*64)]
+        }
+        "shufps" if args.len()==3 && xmm(0) && (xmm(1)||mem(1)&&size(1)==16)=>{
             let d=reg(0)?;
             let control=imm(2)?;
             let lane=|i:u32|((control>>i)&3)*32;
-            lines![format!("let destination = r.{d};"),format!("let source = r.{};",reg(1)?),
+            lines![format!("let destination = r.{d};"),format!("let source = {};",f(1,128)?),
                 format!("r.{d} = ((destination >> {}) & 0xffffffff) | (((destination >> {}) & 0xffffffff) << 32) | (((source >> {}) & 0xffffffff) << 64) | (((source >> {}) & 0xffffffff) << 96);",lane(0),lane(2),lane(4),lane(6))]
         }
         "addps"|"divps"|"mulps"|"subps" if two && xmm(0)=>{
@@ -982,6 +1010,17 @@ mod tests {
             assert!(code.contains("if count == 1"));
             assert!(!code.contains("r.zero ="));
         }
+    }
+
+    #[test]
+    fn scalar_and_half_vector_moves_preserve_unwritten_bits(){
+        assert_eq!(lower(&[0xf3,0x0f,0x10,0xc1]).unwrap(),lines!["r.xmm0 = (r.xmm0 & (!0u128 << 32)) | u128::from(r.xmm1 as u32);"]);
+        assert_eq!(lower(&[0xf2,0x0f,0x10,0xd1]).unwrap(),lines!["r.xmm2 = (r.xmm2 & (!0u128 << 64)) | u128::from(r.xmm1 as u64);"]);
+        assert_eq!(lower(&[0x0f,0x12,0xc1]).unwrap(),lines!["r.xmm0 = (r.xmm0 & (!0u128 << 64)) | (r.xmm1 >> 64);"]);
+        assert_eq!(lower(&[0x0f,0x16,0xc0]).unwrap(),lines!["r.xmm0 = (r.xmm0 & 0xffffffffffffffff) | (r.xmm0 << 64);"]);
+        assert!(lower(&[0x66,0x0f,0x17,0x03]).unwrap().join("\n").contains("m.write64(r.ebx, (r.xmm0 >> 64) as u64)"));
+        assert!(lower(&[0x66,0x0f,0xc6,0xc1,0xff]).is_some());
+        assert!(lower(&[0x0f,0xc6,0x03,0x1b]).is_some());
     }
 
     #[test]
