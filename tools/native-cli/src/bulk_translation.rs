@@ -197,7 +197,13 @@ fn summarize(index:&Value,functions:&[Value],results:&[&Value],imports:BTreeMap<
     let (mut forms,mut form_functions,mut potential,mut unlock_functions,mut unlock_blocks,mut unresolved,mut blocks)=
         (Counts::new(),Counts::new(),Counts::new(),Counts::new(),Counts::new(),Counts::new(),Counts::new());
     let mut samples=BTreeMap::<String,Vec<u64>>::new();
+    let (mut decoded,mut supported,mut native,mut complete,mut decode_failures)=(0u64,0u64,0u64,0usize,0i64);
     for row in results {
+        decoded+=number(row,"decoded");
+        supported+=number(row,"supported");
+        native+=number(row,"native_lowered");
+        complete+=usize::from(row["decoded"]==row["supported"]&&row["supported"]==row["expected"]);
+        decode_failures+=row["decode_failures"].as_i64().unwrap_or_default();
         merge(&mut forms,&row["unsupported"]);
         merge(&mut unresolved,&row["unresolved_control"]);
         merge(&mut unlock_blocks,&row["unlockable_blocks"]);
@@ -225,17 +231,16 @@ fn summarize(index:&Value,functions:&[Value],results:&[&Value],imports:BTreeMap<
         "sample_addresses":samples[form].iter().map(|pc|format!("{pc:#010x}")).collect::<Vec<_>>()})).collect();
     let mut unresolved_forms:Vec<_>=unresolved.iter().collect();
     unresolved_forms.sort_by(|a,b|b.1.cmp(a.1).then(a.0.cmp(b.0)));
-    let sum=|key:&str|results.iter().map(|row|number(row,key)).sum::<u64>();
     Ok(json!({"executable_sha256":index["executable_sha256"],"recognized_functions":functions.len(),
         "recognized_instruction_instances":index["recognized_function_instructions"],
-        "decoded_instruction_instances":sum("decoded"),"translator_supported_instruction_instances":sum("supported"),
-        "rust_fast_path_instruction_instances":sum("native_lowered"),"execution_verified_instructions":null,
+        "decoded_instruction_instances":decoded,"translator_supported_instruction_instances":supported,
+        "rust_fast_path_instruction_instances":native,"execution_verified_instructions":null,
         "pe_import_error":import_error,"pe_imports":inventory(imports,functions,results)?,
-        "fully_supported_functions":results.iter().filter(|row|row["decoded"]==row["supported"] && row["supported"]==row["expected"]).count(),
+        "fully_supported_functions":complete,
         "recognized_basic_blocks":blocks.values().sum::<u64>(),"fully_supported_basic_blocks":n(&blocks,"fully_supported"),
         "supported_blocks_with_unresolved_exit":n(&blocks,"supported_with_unresolved_exit"),
         "translated_trap_blocks":n(&blocks,"translated_trap"),"blocked_basic_blocks":n(&blocks,"blocked"),
-        "decode_failures":results.iter().map(|row|row["decode_failures"].as_i64().unwrap_or_default()).sum::<i64>(),
+        "decode_failures":decode_failures,
         "cache_hits":hits,"cache_misses":functions.len()-hits,"unresolved_indirect_control_transfers":unresolved.values().sum::<u64>(),
         "unresolved_indirect_forms":unresolved_forms.into_iter().map(|(form,count)|json!({"form":form,"instances":count})).collect::<Vec<_>>(),
         "unsupported_forms":unsupported}))
