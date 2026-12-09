@@ -96,12 +96,19 @@ fn ready_batch(order:&[usize],active:&BTreeMap<usize,usize>,edges:&[Vec<usize>],
     free:usize,capacity:usize,jobs:usize)->Vec<usize>{
     let mut ready=Vec::new();
     let mut remaining=free;
+    let mut waiting=false;
     for &index in order{
         if outcomes[index].is_some()||active.contains_key(&index)||
             !edges[index].iter().all(|&dep|outcomes[dep].as_ref().is_some_and(|row|row.state==State::Passed)){continue;}
         if ready.len()+active.len()>=jobs||remaining==0{break;}
         let minimum=preferred_workers(index,capacity,limits,costs);
-        if minimum>remaining{break;}
+        if minimum>remaining{
+            waiting=true;
+            continue;
+        }
+        // Backfill only short, single-slot work while a higher-ranked
+        // parallel stage waits for a useful pool.
+        if waiting&&(limits[index]!=1||costs[index]>=Duration::from_millis(500)){continue;}
         ready.push(index);
         remaining-=minimum;
     }
@@ -142,7 +149,7 @@ fn admission_budget(ready:&[usize],active:&BTreeMap<usize,usize>,edges:&[Vec<usi
                     if ready.contains(&dep){preferred_workers(dep,capacity,limits,costs)}else{0}
                 })
             }).sum();
-            (capacity/3).min(limits[index]).saturating_sub(released)
+            preferred_workers(index,capacity,limits,costs).saturating_sub(released)
         }).max().unwrap_or(0);
     let minimum:usize=ready.iter().map(|&index|preferred_workers(index,capacity,limits,costs)).sum();
     free-free.saturating_sub(minimum).min(reserve)
@@ -275,8 +282,9 @@ mod tests {
         let outcomes=vec![None;3];
         let edges=vec![vec![],vec![],vec![0]];
         let limits=[12;3];
-        let costs=[Duration::ZERO;3];
+        let costs=[Duration::ZERO,Duration::ZERO,Duration::from_secs(3)];
         assert_eq!(admission_budget(&[1],&active,&edges,&outcomes,&limits,&costs,10,12,12),8);
+        assert_eq!(admission_budget(&[1],&active,&edges,&outcomes,&limits,&[Duration::ZERO;3],10,12,12),10);
         let larger_pool=BTreeMap::from([(0,4)]);
         assert_eq!(admission_budget(&[1],&larger_pool,&edges,&outcomes,&limits,&costs,8,12,12),8);
         let limited=[12,12,3];
@@ -296,6 +304,8 @@ mod tests {
         let costs=[8,4,1].map(Duration::from_secs);
         let limits=[12,12,1];
         assert!(ready_batch(&[0,1,2],&active,&edges,&outcomes,&limits,&costs,1,12,12).is_empty());
+        let short=[Duration::from_secs(8),Duration::from_secs(4),Duration::from_millis(100)];
+        assert_eq!(ready_batch(&[0,1,2],&active,&edges,&outcomes,&limits,&short,1,12,12),[2]);
         let active=BTreeMap::from([(0,6)]);
         assert_eq!(ready_batch(&[0,1,2],&active,&edges,&outcomes,&limits,&costs,6,12,12),[1,2]);
         assert_eq!(allocate(&[1,2],6,&limits,&costs,12),[5,1]);

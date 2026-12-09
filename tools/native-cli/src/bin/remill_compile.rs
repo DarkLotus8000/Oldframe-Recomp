@@ -211,15 +211,14 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
     }else{
         let input:Value=serde_json::from_slice(&input_bytes)?;
         let audit:Value=serde_json::from_slice(&audit_bytes)?;
-        let mut previous:Value=serde_json::from_slice(&previous_bytes).unwrap_or_default();
+        #[derive(Deserialize)]
+        struct Previous{
+            objects:serde_json::Map<String,Value>,
+        }
+        let cached=serde_json::from_slice::<Previous>(&previous_bytes).map(|report|report.objects).unwrap_or_default();
         drop(input_bytes);
         drop(audit_bytes);
         drop(previous_bytes);
-        let cached=match previous.as_object_mut().and_then(|report|report.remove("objects")){
-            Some(Value::Object(rows))=>rows,
-            _=>Default::default(),
-        };
-        drop(previous);
         remill_compile::compile(&input,&audit,directory,&output,&llc,&nm,cached,limit,workers)?
     };
     if let Some(reference) = compare {

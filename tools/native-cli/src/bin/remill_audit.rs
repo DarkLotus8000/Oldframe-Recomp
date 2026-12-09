@@ -98,8 +98,15 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
     let key=if reuse_report&&compare.is_none(){
         if let Some(opt)=opt.as_deref(){
             let options=serde_json::to_vec(&(directory,opt,limit))?;
-            Some(report_cache::key_from_digests([Sha256::digest(&image).into(),
-                Sha256::digest(&input_bytes).into(),Sha256::digest(&options).into(),report_cache::file_digest(opt)?])?)
+            let digests=oldframe_tools::ir_generation_cache::parallel_map(&[0,1,2,3],workers,|kind|{
+                match kind{
+                    0=>Ok(Sha256::digest(&image).into()),
+                    1=>Ok(Sha256::digest(&input_bytes).into()),
+                    2=>Ok(Sha256::digest(&options).into()),
+                    _=>report_cache::file_digest(opt).map_err(|error|error.to_string()),
+                }
+            })?;
+            Some(report_cache::key_from_digests(digests)?)
         }else{None}
     }else{None};
     if let Some(summary)=key.as_deref().and_then(|key|{
@@ -113,13 +120,12 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
     }
     let input:Value=serde_json::from_slice(&input_bytes)?;
     drop(input_bytes);
-    let mut previous:Value=serde_json::from_slice(&previous_bytes).unwrap_or_default();
+    #[derive(Deserialize)]
+    struct Previous{
+        inspections:serde_json::Map<String,Value>,
+    }
+    let cached=serde_json::from_slice::<Previous>(&previous_bytes).map(|report|report.inspections).unwrap_or_default();
     drop(previous_bytes);
-    let cached=match previous.as_object_mut().and_then(|report|report.remove("inspections")){
-        Some(Value::Object(rows))=>rows,
-        _=>Default::default(),
-    };
-    drop(previous);
     let report = remill_audit::audit(&image,&input,manifest.parent().unwrap_or(Path::new(".")),
         opt.as_deref(),cached,limit,workers)?;
     if let Some(reference) = compare {

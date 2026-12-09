@@ -93,13 +93,37 @@ fn inventory(output:&Path,manifest:&Value,workers:usize)->Result<BTreeMap<String
 
 fn check_bitcode(path:&Path,workers:usize)->Result<()>{
     if !path.is_file(){return Ok(());}
-    let manifest:Value=serde_json::from_slice(&fs::read(path)?)?;
+    #[derive(serde::Deserialize)]
+    struct Inventory{
+        blocks:Vec<Artifact>,
+        outside_instructions:Vec<Artifact>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Artifact{
+        status:String,
+        bitcode:Option<String>,
+        artifact_sha256:Option<String>,
+    }
+    let manifest:Inventory=serde_json::from_slice(&fs::read(path)?)?;
     let directory=path.parent().unwrap_or(Path::new("."));
-    let selected:Vec<_>=["blocks","outside_instructions"].into_iter().flat_map(|field|
-        manifest[field].as_array().into_iter().flatten()).filter(|row|row["status"]!="failed").collect();
-    parallel_map(&selected,workers,|row|{
-        let artifact=directory.join(row["bitcode"].as_str().ok_or("missing bitcode path")?);
-        if !crate::remill_frontier::artifact_matches(&artifact,row){return Err("Remill bitcode changed".into());}
+    let selected:Vec<_>=manifest.blocks.iter().chain(&manifest.outside_instructions)
+        .filter(|row|row.status!="failed").collect();
+    // Batch small files to reduce atomic work allocation and reuse a buffer
+    // per batch instead of allocating once per bitcode artifact.
+    let batches:Vec<_>=selected.chunks(32).collect();
+    parallel_map(&batches,workers,|batch|{
+        use std::io::Read;
+        let mut bytes=Vec::new();
+        for row in *batch{
+            let artifact=directory.join(row.bitcode.as_deref().ok_or("missing bitcode path")?);
+            bytes.clear();
+            fs::File::open(artifact).and_then(|mut file|file.read_to_end(&mut bytes))
+                .map_err(|error|error.to_string())?;
+            if bytes.len()<=4||(!bytes.starts_with(b"BC\xc0\xde")&&!bytes.starts_with(b"\xde\xc0\x17\x0b"))||
+                row.artifact_sha256.as_deref()!=Some(format!("{:x}",Sha256::digest(&bytes)).as_str()){
+                return Err("Remill bitcode changed".into());
+            }
+        }
         Ok(())
     })?;
     Ok(())
@@ -160,10 +184,32 @@ mod tests{
         crate::write_report(&manifest,&json!({"blocks":[{"status":"generated","bitcode":"one.bc",
             "artifact_sha256":digest(&bitcode).unwrap()}],"outside_instructions":[]})).unwrap();
         for workers in [1,2]{assert!(check_bitcode(&manifest,workers).is_ok());}
+        crate::write_report(&manifest,&json!({"blocks":[]})).unwrap();
+        assert!(check_bitcode(&manifest,2).is_err());
+        crate::write_report(&manifest,&json!({"blocks":[{"status":"generated","bitcode":"one.bc",
+            "artifact_sha256":digest(&bitcode).unwrap()}],"outside_instructions":[]})).unwrap();
         fs::write(&bitcode,b"BC\xc0\xdechanged").unwrap();
         assert!(check_bitcode(&manifest,2).is_err());
         fs::remove_file(&bitcode).unwrap();
         assert!(check_bitcode(&manifest,2).is_err());
+    }
+
+    #[test]
+    fn parallel_bitcode_batches_check_last_artifact(){
+        let output=crate::test_scratch("ir-generation-bitcode-batches");
+        let body=b"BC\xc0\xdeexample";
+        let hash=format!("{:x}",Sha256::digest(body));
+        let blocks:Vec<_>=(0..70).map(|i|{
+            let name=format!("{i}.bc");
+            fs::write(output.join(&name),body).unwrap();
+            json!({"status":"generated","bitcode":name,"artifact_sha256":hash})
+        }).collect();
+        let manifest=output.join("manifest.json");
+        crate::write_report(&manifest,&json!({"blocks":blocks,"outside_instructions":[]})).unwrap();
+        assert!(check_bitcode(&manifest,1).is_ok());
+        assert!(check_bitcode(&manifest,12).is_ok());
+        fs::write(output.join("69.bc"),b"BC\xc0\xdeother").unwrap();
+        assert!(check_bitcode(&manifest,12).is_err());
     }
 
     #[test]

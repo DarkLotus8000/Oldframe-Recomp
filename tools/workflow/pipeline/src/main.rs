@@ -195,16 +195,33 @@ fn wait_with_progress(child:&mut std::process::Child,path:&Path)->std::io::Resul
     })
 }
 
-fn replay(path: &Path, compact: bool) -> std::io::Result<()> {
+// Keep actionable diagnostics and verification results, not full successful
+// inventories or Cargo harness chatter. Failed stages always replay in full.
+fn agent_line(line:&str)->bool{
+    let line=line.trim_start();
+    ["ERROR:","WARNING:","error:","error[","warning:","PASS:","INFO:",
+        "Timing:","Bridge timing:","IR case selection:","Worklist:","0x",
+        "Shared failure ","Oldframe production startup:","Full worklist:",
+        "Rust original-x86 ","Dispatch observations:","Native checkpoint plans:",
+        "test result:","LLVM audit: reused","LLVM objects: reused complete",
+        "Remill: reused","Translation IR: reused","Semantic census: reused",
+        "Remill link dependencies: reused","Index coverage: reused",
+        "LLVM signatures:","Bridge ABI inspections:","Remill bridge executable:"]
+        .into_iter().any(|prefix|line.starts_with(prefix))||
+        line.contains(" passed, 0 failed, ")
+}
+
+fn replay(path: &Path, compact: bool, agent:bool) -> std::io::Result<()> {
     for line in BufReader::new(fs::File::open(path)?).split(b'\n') {
         let bytes = line?;
         let line = String::from_utf8_lossy(&bytes);
         let line = line.trim_end_matches('\r');
         if compact && line.starts_with("LLVM objects: ") && !line.starts_with("LLVM objects: reused complete") { continue; }
+        if compact&&agent&&!agent_line(line){continue;}
         if let Some(message) = line.strip_prefix("ERROR: ") { logging::error(message); }
         else if let Some(message) = line.strip_prefix("WARNING: ") { logging::warning(message); }
         else if let Some(message) = line.strip_prefix("PASS: ") { logging::pass(message); }
-        else if cfg!(windows)&&line.trim_start().starts_with("Running unittests "){
+        else if cfg!(windows)&&["Running unittests ","Executable unittests "].into_iter().any(|prefix|line.trim_start().starts_with(prefix)){
             // Cargo itself may print a mixture of native and portable path separators.
             println!("{}",line.replace('/',"\\"));
         }
@@ -326,6 +343,7 @@ fn main_result() -> Result<(), Box<dyn std::error::Error>> {
     let mut repeat=1usize;
     let mut reuse = true;
     let mut show_plan = false;
+    let mut agent=false;
     while let Some(arg) = input.next() {
         match arg.to_str() {
             Some("--jobs") => jobs = input.next().ok_or("missing job count")?.to_str().ok_or("invalid job count")?.parse()?,
@@ -333,6 +351,7 @@ fn main_result() -> Result<(), Box<dyn std::error::Error>> {
             Some("--repeat")=>repeat=input.next().ok_or("missing repeat count")?.to_str().ok_or("invalid repeat count")?.parse()?,
             Some("--fresh") => reuse = false,
             Some("--plan") => show_plan = true,
+            Some("--agent")=>agent=true,
             Some(value) if !value.starts_with("--") && !explicit_game => { game = arg.into(); explicit_game = true; }
             _ => return Err(format!("unknown option: {}", arg.to_string_lossy()).into()),
         }
@@ -360,7 +379,7 @@ fn main_result() -> Result<(), Box<dyn std::error::Error>> {
     let mut elapsed=Vec::with_capacity(repeat);
     for pass in 1..=repeat{
         if repeat>1{println!("=== Pipeline run {pass}/{repeat} ===");}
-        elapsed.push(run_once(&stages,&limits,directory,jobs,capacity,reuse)?);
+        elapsed.push(run_once(&stages,&limits,directory,jobs,capacity,reuse,agent)?);
     }
     if repeat>1{
         println!("Repeated pipeline timings (seconds): {}",elapsed.iter().map(|time|format!("{:.3}",time.as_secs_f64())).collect::<Vec<_>>().join(", "));
@@ -369,7 +388,7 @@ fn main_result() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-fn run_once(stages:&[Stage<Task>],limits:&[usize],directory:&Path,jobs:usize,capacity:usize,reuse:bool)
+fn run_once(stages:&[Stage<Task>],limits:&[usize],directory:&Path,jobs:usize,capacity:usize,reuse:bool,agent:bool)
     ->Result<Duration,Box<dyn std::error::Error>>{
     let previous=fs::read_to_string(directory.join("timings.tsv")).unwrap_or_default();
     let mut costs=estimates(stages,&previous);
@@ -386,8 +405,8 @@ fn run_once(stages:&[Stage<Task>],limits:&[usize],directory:&Path,jobs:usize,cap
     let started = Instant::now();
     let rows=run_budgeted(stages,jobs,capacity,limits,&costs,|stage,workers|execute(stage,directory,workers),|stage,row|{
         let log = directory.join(format!("{}.log", stage.name));
-        println!("--- {}: {} ({:.3}s) ---", stage.name, row.state.label(), row.elapsed.as_secs_f64());
-        if let Err(error) = replay(&log, row.state == State::Passed) { logging::warning(error); }
+        println!("--- {}: {} ({:.3}s, {}w) ---", stage.name, row.state.label(), row.elapsed.as_secs_f64(),row.workers);
+        if let Err(error) = replay(&log, row.state == State::Passed,agent) { logging::warning(error); }
         if let Some(error) = &row.error {
             logging::error(error);
             println!("Stage log: {}",logging::path_text(&log));
@@ -457,6 +476,21 @@ fn main() {
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn agent_output_retains_diagnostics_and_verification(){
+        for line in ["ERROR: unresolved startup address 0x44a690","  warning: unused import",
+            "PASS: runtime validation","INFO: 606 translated instructions are explicitly not execution-verified",
+            "Timing: native startup checkpoints 1.417s (4 worker(s))",
+            "0x0044a690 | 66 instructions | unresolved call","integer: 10240 passed, 0 failed, 76 forms",
+            "test result: ok. 193 passed; 0 failed","LLVM objects: reused complete content-checked report"]{
+            assert!(agent_line(line),"{line}");
+        }
+        for line in ["{","  \"executable_sha256\": \"digest\",","    Finished release profile",
+            "running 193 tests",".......................................",""]{
+            assert!(!agent_line(line),"{line}");
+        }
+    }
+
     #[test]
     fn focused_checkpoints_default_to_optimized_execution(){
         assert_eq!(verification_profile(true,None),"release");
