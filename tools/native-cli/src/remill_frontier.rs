@@ -305,7 +305,8 @@ fn lift_batch(remill:&Path,output:&Path,tool_digest:&[u8],candidates:&[Candidate
         (i, key, expected)
     }).collect();
     if inventory.iter().all(|(_, _, expected)| expected.is_some()) {
-        let io_workers = workers.min(2);
+        let io_workers = std::env::var("OLDFRAME_ARTIFACT_IO_WORKERS").ok()
+            .and_then(|value| value.parse::<usize>().ok()).unwrap_or(2).clamp(1, workers);
         let batch_size = total.div_ceil(io_workers * 4).clamp(16, 256);
         let batches: Vec<_> = inventory.chunks(batch_size).collect();
         let checked = crate::ir_generation_cache::parallel_map_with_state(&batches, io_workers, Vec::new, |buffer, batch| {
@@ -460,9 +461,9 @@ pub fn selection_key(index:[u8;32],cache:[u8;32],report:&Value,image:[u8;32],too
 }
 
 pub fn inventory_digest(report:&Value)->String{
-    hex(&Sha256::digest(serde_json::to_vec(&(&report["selection_key"],&report["eligible_block_ranges"],
+    hex(&crate::report_cache::json_digest(&(&report["selection_key"],&report["eligible_block_ranges"],
         &report["selected_blocks"],&report["selected_outside_instructions"],&report["excluded_block_ranges"],
-        &report["blocks"],&report["outside_instructions"],&report["excluded_ranges"])).unwrap()))
+        &report["blocks"],&report["outside_instructions"],&report["excluded_ranges"])).unwrap())
 }
 
 pub fn reusable(previous:&Value,key:&str,output:&Path,workers:usize) -> bool {
