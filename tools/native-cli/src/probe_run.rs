@@ -231,7 +231,7 @@ impl EvidenceIdentity{
     }
 }
 
-fn case_key(case:&Value)->Result<String>{Ok(format!("{:x}",Sha256::digest(serde_json::to_vec(case)?)))}
+fn case_key(case:&Value)->Result<String>{Ok(hex(&crate::report_cache::json_digest(case)?))}
 
 fn summarize_cases(report:&mut Value,cases:&[Value],count:usize)->Result<()>{
     let failures=report["divergences"].as_array().ok_or("missing probe divergences")?;
@@ -318,10 +318,10 @@ pub fn run_with_evidence(options:Options<'_>,reuse:bool,identity:&EvidenceIdenti
     let bytes = crate::report_bytes(&report)?;
     crate::write_report_bytes(&report_path, &bytes)?;
     write_report(&stamp_path,&json!({"key":key,"case_keys":keys,
-        "inventory_sha256":format!("{:x}",Sha256::digest(serde_json::to_vec(&keys)?)),
+        "inventory_sha256":hex(&crate::report_cache::json_digest(&keys)?),
         "report_sha256":format!("{:x}",Sha256::digest(&bytes))}))?;
     if report["summary"]["failed_cases"]!=0{
-        let fingerprint=format!("{:x}",Sha256::digest(serde_json::to_vec(&report)?));
+        let fingerprint=hex(&crate::report_cache::json_digest(&report)?);
         let regression=options.output.join("regressions").join(format!("{fingerprint}.json"));
         write_report(&regression,&report)?;
         println!("Saved reproducible divergence: {}",crate::logging::path_text(&regression));
