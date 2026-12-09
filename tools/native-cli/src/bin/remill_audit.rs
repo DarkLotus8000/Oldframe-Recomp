@@ -79,6 +79,45 @@ fn complete_summary(report:&[u8],receipt:&Value,key:&str,directory:&Path,workers
     Some(summary)
 }
 
+// Audit output depends on the executable and ordered artifact inputs, not
+// on selection keys, elapsed time, reuse counters or blocker descriptions.
+fn audit_inputs(manifest: &Value) -> Result<[u8;32], Box<dyn std::error::Error>> {
+    let mut hash = Sha256::new();
+    for field in ["executable_sha256", "remill_sha256"] {
+        hash.update(Sha256::digest(serde_json::to_vec(&manifest[field])?));
+    }
+    for field in ["blocks", "outside_instructions"] {
+        let rows = manifest[field].as_array().ok_or("missing audit artifact inventory")?;
+        let inputs: Vec<_> = rows.iter().map(|row|
+            (&row["start"], &row["end"], row["status"] == "failed",
+                &row["sha256"], &row["bitcode"], &row["artifact_sha256"])).collect();
+        hash.update(Sha256::digest(serde_json::to_vec(&inputs)?));
+    }
+    Ok(hash.finalize().into())
+}
+
+fn audit_key(digests: impl IntoIterator<Item = [u8;32]>) -> String {
+    let mut hash = Sha256::new();
+    // Unrelated changes to the linked translator must not force another
+    // audit report rebuild. Bind the actual audit and mapping implementation.
+    for source in [
+        env!("OLDFRAME_REFERENCE_BUILD").as_bytes(),
+        include_bytes!("remill_audit.rs").as_slice(),
+        include_bytes!("../remill_audit.rs"),
+        include_bytes!("../pe.rs"),
+        include_bytes!("../llvm_cache_identity.rs"),
+        include_bytes!("../report_cache.rs"),
+        include_bytes!("../lib.rs"),
+        include_bytes!("../../build.rs"),
+        include_bytes!("../../Cargo.toml"),
+        include_bytes!("../../Cargo.lock"),
+    ] {
+        hash.update(Sha256::digest(source));
+    }
+    for digest in digests { hash.update(digest); }
+    format!("{:x}", hash.finalize())
+}
+
 fn run() -> Result<(),Box<dyn std::error::Error>> {
     let started = Instant::now();
     let mut args = env::args_os().skip(1);
@@ -114,6 +153,8 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
         }
     })?;
     let [image,input_bytes,previous_bytes]:[Vec<u8>;3]=inputs.try_into().map_err(|_|"incomplete audit inputs")?;
+    let input: Value = serde_json::from_slice(&input_bytes)?;
+    drop(input_bytes);
     let directory=manifest.parent().unwrap_or(Path::new("."));
     let receipt_path=output.with_extension("complete-receipt.json");
     let key=if reuse_report&&compare.is_none(){
@@ -122,12 +163,12 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
             let digests=oldframe_tools::ir_generation_cache::parallel_map(&[0,1,2,3],workers,|kind|{
                 match kind{
                     0=>Ok(Sha256::digest(&image).into()),
-                    1=>Ok(Sha256::digest(&input_bytes).into()),
+                    1=>audit_inputs(&input).map_err(|error| error.to_string()),
                     2=>Ok(Sha256::digest(&options).into()),
                     _=>report_cache::file_digest(opt).map_err(|error|error.to_string()),
                 }
             })?;
-            Some(report_cache::key_from_digests(digests)?)
+            Some(audit_key(digests))
         }else{None}
     }else{None};
     if let Some(summary)=key.as_deref().and_then(|key|{
@@ -135,7 +176,7 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
         complete_summary(&previous_bytes,&receipt,key,directory,workers)
     }){
         drop(image);
-        drop(input_bytes);
+        drop(input);
         drop(previous_bytes);
         println!("LLVM audit: reused complete content-checked report");
         println!("{}",serde_json::to_string_pretty(&summary)?);
@@ -147,18 +188,7 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
         inspections:serde_json::Map<String,Value>,
     }
     let parse_cached=|bytes:Vec<u8>|serde_json::from_slice::<Previous>(&bytes).map(|report|report.inspections).unwrap_or_default();
-    let (input,cached):(Value,_)=if workers>=2{
-        std::thread::scope(|scope|->Result<_,serde_json::Error>{
-            let cached=scope.spawn(move||parse_cached(previous_bytes));
-            let input=serde_json::from_slice(&input_bytes)?;
-            drop(input_bytes);
-            Ok((input,cached.join().unwrap()))
-        })?
-    }else{
-        let input=serde_json::from_slice(&input_bytes)?;
-        drop(input_bytes);
-        (input,parse_cached(previous_bytes))
-    };
+    let cached = parse_cached(previous_bytes);
     let report = remill_audit::audit(&image,&input,manifest.parent().unwrap_or(Path::new(".")),
         opt.as_deref(),cached,limit,workers)?;
     if let Some(reference) = compare {
@@ -208,6 +238,28 @@ mod tests{
         assert!(!digest_matches(bytes,&hash.to_uppercase()));
         assert!(!digest_matches(bytes,&hash[..63]));
         assert!(!digest_matches(b"changed",&hash));
+    }
+
+    #[test]
+    fn audit_identity_ignores_only_unrelated_frontier_metadata() {
+        let mut input = json!({"executable_sha256":"image","remill_sha256":"tool",
+            "blocks":[{"start":1,"end":2,"status":"generated","sha256":"key",
+                "bitcode":"a.bc","artifact_sha256":"body","blockers":["fld"]}],
+            "outside_instructions":[]});
+        let original = audit_inputs(&input).unwrap();
+        input["selection_key"] = json!("changed");
+        input["blocks"][0]["status"] = json!("reused");
+        input["blocks"][0]["blockers"] = json!(["call"]);
+        assert_eq!(audit_inputs(&input).unwrap(), original);
+        for (field, replacement) in [("start",json!(3)),("end",json!(4)),
+            ("status",json!("failed")),("sha256",json!("changed")),
+            ("bitcode",json!("b.bc")),("artifact_sha256",json!("changed"))] {
+            let mut changed = input.clone();
+            changed["blocks"][0][field] = replacement;
+            assert_ne!(audit_inputs(&changed).unwrap(), original, "{field}");
+        }
+        input["outside_instructions"] = json!([input["blocks"][0].clone()]);
+        assert_ne!(audit_inputs(&input).unwrap(), original);
     }
 
     #[test]
