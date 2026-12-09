@@ -15,7 +15,14 @@ type Tasks<'a> = BTreeMap<u64,Vec<Task<'a>>>;
 type Counts = BTreeMap<String,usize>;
 
 fn digest(data:&[u8]) -> String {format!("{:x}",Sha256::digest(data))}
-fn content(value:&impl Serialize) -> String {digest(&serde_json::to_vec(value).unwrap())}
+fn content(value:&impl Serialize) -> String {
+    use std::fmt::Write;
+    let mut result = String::with_capacity(64);
+    for byte in crate::report_cache::json_digest(value).unwrap() {
+        write!(result, "{byte:02x}").unwrap();
+    }
+    result
+}
 fn number(row:&Value,key:&str) -> u64 {row[key].as_u64().unwrap_or_default()}
 fn inc(counts:&mut Counts,key:&str,value:usize) {*counts.entry(key.to_owned()).or_default()+=value;}
 
