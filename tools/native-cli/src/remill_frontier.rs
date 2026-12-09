@@ -543,6 +543,11 @@ pub fn report(image:&[u8],index:Index,cache:Value,coverage:Value,remill:&Path,ou
     drop(coverage);
     drop(index.functions);
     eprintln!("Remill selection: {:.3}s; {} workers", started.elapsed().as_secs_f64(), workers);
+    let mut reasons = BTreeMap::<&str,usize>::new();
+    for row in &selection.exclusions {
+        let names:BTreeSet<_> = row["owners"].as_array().unwrap().iter().filter_map(|row| row["reason"].as_str()).collect();
+        for name in names {*reasons.entry(name).or_default()+=1;}
+    }
     let mut previous = previous;
     if !retry_failed && previous["executable_sha256"] == executable_sha256 &&
         previous["remill_sha256"] == hex(tool) && same_selection(&previous, &selection, tool) {
@@ -551,6 +556,10 @@ pub fn report(image:&[u8],index:Index,cache:Value,coverage:Value,remill:&Path,ou
         if reusable(&previous, old_key, output, workers) {
             eprintln!("Remill timing: unchanged selection; complete artifact check {:.3}s; {workers} workers", checked.elapsed().as_secs_f64());
             previous["selection_key"] = json!(selection_key);
+            previous["deferred_block_ranges"] = json!(selection.eligible - selection.blocks.len());
+            previous["excluded_block_reasons"] = json!(reasons);
+            previous["failed_blocks"] = json!(0);
+            previous["failed_outside_instructions"] = json!(0);
             previous["reused_failures"] = json!(0);
             for (field, generated, reused, selected) in [
                 ("blocks", "generated_blocks", "reused_blocks", "selected_blocks"),
@@ -563,11 +572,6 @@ pub fn report(image:&[u8],index:Index,cache:Value,coverage:Value,remill:&Path,ou
             previous["inventory_sha256"] = json!(inventory_digest(&previous));
             return Ok(previous);
         }
-    }
-    let mut reasons = BTreeMap::<&str,usize>::new();
-    for row in &selection.exclusions {
-        let names:BTreeSet<_> = row["owners"].as_array().unwrap().iter().filter_map(|row| row["reason"].as_str()).collect();
-        for name in names {*reasons.entry(name).or_default()+=1;}
     }
     let valid_inventory=previous["inventory_sha256"]==inventory_digest(&previous);
     let known:BTreeMap<String,String>=if valid_inventory{
