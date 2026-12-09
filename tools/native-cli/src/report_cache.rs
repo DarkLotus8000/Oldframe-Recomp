@@ -147,6 +147,21 @@ mod tests{
     }
 
     #[test]
+    fn reused_hash_scratch_matches_each_file_across_size_boundaries(){
+        let directory=crate::test_scratch("reused-hash-scratch");
+        let path=directory.join("artifact.bin");
+        let mut buffer=[0xff;65536];
+        for length in [0,1,65535,65536,65537,131091,7,0]{
+            let bytes:Vec<_>=(0..length).map(|i|(i%251) as u8).collect();
+            fs::write(&path,&bytes).unwrap();
+            let expected=format!("{:x}",Sha256::digest(&bytes));
+            assert!(file_digest_matches_buffered(&path,&expected,&mut buffer));
+            assert_eq!(file_digest_buffered(&path,&mut buffer).unwrap(),file_digest(&path).unwrap());
+            assert!(!file_digest_matches_buffered(&path,"invalid",&mut buffer));
+        }
+    }
+
+    #[test]
     fn streaming_and_in_memory_input_keys_are_identical(){
         let directory=crate::test_scratch("streaming-report-key");
         let path=directory.join("index.json");
