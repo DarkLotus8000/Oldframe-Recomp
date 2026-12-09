@@ -277,15 +277,24 @@ fn select_groups(image:&[u8],ir:&Path,manifest:&Value,limit:usize,per_form:usize
     let shards=manifest["shard_inputs"].as_object().ok_or("missing IR shard inventory")?;
     let mut examined=HashMap::new();
     let mut states:BTreeMap<_,Selection>=groups.iter().map(|&group|(group,Selection::default())).collect();
-    for (name,metadata) in shards{
-        let data=shard_bytes(ir,name,metadata)?;
-        if states.values().all(|state|state.cases.len()>=limit){continue;}
-        // The probe needs instruction rows, not function/CFG metadata.
-        type InstructionRow=(u64,u64,ProbeOperation);
-        type BlockRow=(IgnoredAny,IgnoredAny,IgnoredAny,IgnoredAny,Vec<InstructionRow>);
-        type FunctionRow=(IgnoredAny,IgnoredAny,Vec<BlockRow>);
-        let functions:Vec<FunctionRow>=serde_json::from_slice(&data)?;
-        for (_,_,blocks) in functions{
+    // Parse and hash a bounded window of shards in parallel. Process their
+    // decoded rows in manifest order so the selected cases remain deterministic.
+    type InstructionRow=(u64,u64,ProbeOperation);
+    type BlockRow=(IgnoredAny,IgnoredAny,IgnoredAny,IgnoredAny,Vec<InstructionRow>);
+    type FunctionRow=(IgnoredAny,IgnoredAny,Vec<BlockRow>);
+    let rows: Vec<_> = shards.iter().collect();
+    let workers = crate::available_workers().clamp(1, 4);
+    for batch in rows.chunks(workers) {
+        let complete = states.values().all(|state| state.cases.len() >= limit);
+        let parsed = crate::ir_generation_cache::parallel_map(batch, workers, |(name, metadata)| {
+            let data = shard_bytes(ir, name, metadata).map_err(|error| error.to_string())?;
+            if complete {
+                Ok(Vec::new())
+            } else {
+                serde_json::from_slice::<Vec<FunctionRow>>(&data).map_err(|error| error.to_string())
+            }
+        })?;
+        for (_,_,blocks) in parsed.into_iter().flatten(){
             for (_,_,_,_,instructions) in blocks{
                 for (address,size,operation) in instructions{
                     let ProbeOperation::Rust(lines)=operation else{continue;};
