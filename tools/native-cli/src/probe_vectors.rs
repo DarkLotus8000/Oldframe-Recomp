@@ -69,9 +69,21 @@ pub(crate) fn inputs(count:usize,seed:u64,shifts:bool)->Vec<Input> {
     }).collect()
 }
 
-pub(crate) fn xmm_inputs(index:usize)->[u128;8] {
-    let mut random=Random::new(0x51+index as u64);
-    std::array::from_fn(|_|random.wide())
+fn generate_xmm_inputs(index: usize) -> [u128; 8] {
+    let mut random = Random::new(0x51 + index as u64);
+    std::array::from_fn(|_| random.wide())
+}
+
+pub(crate) fn xmm_inputs(index: usize) -> [u128; 8] {
+    // All instruction cases share the same index-seeded base vectors. Cache
+    // the common regression/default indices in a fixed 8 KiB table rather
+    // than initializing MT19937 for every native and reference execution.
+    static COMMON: std::sync::OnceLock<[[u128; 8]; 64]> = std::sync::OnceLock::new();
+    if index < 64 {
+        COMMON.get_or_init(|| std::array::from_fn(generate_xmm_inputs))[index]
+    } else {
+        generate_xmm_inputs(index)
+    }
 }
 
 fn repeat_edge(word:u32)->u128{u128::from(word)*0x1000000010000000100000001u128}
@@ -397,6 +409,9 @@ mod tests {
 
     #[test]
     fn seeded_vectors_match_reference_random_word_order() {
+        for index in 0..80 {
+            assert_eq!(xmm_inputs(index), generate_xmm_inputs(index));
+        }
         let data=inputs(40,81,false);
         assert_eq!(data[..5].iter().map(|row|row.flags).collect::<Vec<_>>(),[0x800,0xc45,0x440,0x440,0x8c5]);
         assert_eq!(data[26].registers,[567958590,2591013689,323561766,909282916,2207307976,3222715813,1279504969,3759047201]);
