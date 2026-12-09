@@ -35,6 +35,10 @@ fn native_results(cases:&[Value],batches:&[Vec<Input>],output:&Path,memory:bool)
     });
     if !valid_stamp || !crate::file_matches(&source, rendered.as_bytes()) {
         fs::write(&source,&rendered)?;
+    }
+    // A matching binary is already bound to the exact rendered source and
+    // compiler. Restoring a missing or edited inspection copy needs no rebuild.
+    if !valid_stamp {
         let status=Command::new("rustc").arg("-O").arg(&source).arg("-o").arg(&binary).status()?;
         if !status.success(){return Err("native probe compilation failed".into());}
         let digest=hex(&crate::report_cache::file_digest(&binary)?);
@@ -45,17 +49,29 @@ fn native_results(cases:&[Value],batches:&[Vec<Input>],output:&Path,memory:bool)
     let mut stdin=BufWriter::new(child.stdin.take().ok_or("missing native probe stdin")?);
     let (completed,write)=thread::scope(|scope| {
         let writer=scope.spawn(move ||->std::io::Result<()> {
+            // All fields have fixed widths. Assemble the frame on the stack
+            // and make one buffered write per input instead of up to 19.
+            let mut frame = [0u8; 172];
+            let base = if memory { 44 } else { 40 };
+            let length = base + if simd { 128 } else { 0 };
             for (i,batch) in batches.iter().enumerate() {
+                let id = u32::try_from(i).map_err(std::io::Error::other)?;
+                frame[..4].copy_from_slice(&id.to_le_bytes());
                 for (j,input) in batch.iter().enumerate() {
-                    let id=u32::try_from(i).map_err(std::io::Error::other)?;
-                    stdin.write_all(&id.to_le_bytes())?;
-                    for value in input.registers {stdin.write_all(&value.to_le_bytes())?;}
-                    stdin.write_all(&input.flags.to_le_bytes())?;
-                    if memory {
-                        let seed=u32::try_from(j).map_err(std::io::Error::other)?;
-                        stdin.write_all(&seed.to_le_bytes())?;
+                    for (word, value) in frame[4..36].chunks_exact_mut(4).zip(input.registers) {
+                        word.copy_from_slice(&value.to_le_bytes());
                     }
-                    if simd {for value in probe_vectors::xmm_for(&cases[i],j){stdin.write_all(&value.to_le_bytes())?;}}
+                    frame[36..40].copy_from_slice(&input.flags.to_le_bytes());
+                    if memory {
+                        let seed = u32::try_from(j).map_err(std::io::Error::other)?;
+                        frame[40..44].copy_from_slice(&seed.to_le_bytes());
+                    }
+                    if simd {
+                        for (word, value) in frame[base..length].chunks_exact_mut(16).zip(probe_vectors::xmm_for(&cases[i],j)) {
+                            word.copy_from_slice(&value.to_le_bytes());
+                        }
+                    }
+                    stdin.write_all(&frame[..length])?;
                 }
             }
             stdin.flush()
