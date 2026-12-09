@@ -160,10 +160,12 @@ pub fn file_matches(path:&Path,bytes:&[u8])->bool{
 }
 
 fn write_report_bytes(path:&Path,rendered:&[u8])->Result<(),Box<dyn std::error::Error>>{
-    if let Some(parent) = path.parent().filter(|path| !path.as_os_str().is_empty()) {
-        fs::create_dir_all(parent)?;
-    }
     if !file_matches(path,rendered) {
+        // Most reports already exist on warm runs. Avoid a directory-tree
+        // operation unless a write is actually needed.
+        if let Some(parent) = path.parent().filter(|path| !path.as_os_str().is_empty()) {
+            fs::create_dir_all(parent)?;
+        }
         fs::write(path, rendered)?;
     }
     Ok(())
