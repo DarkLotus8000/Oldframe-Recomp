@@ -295,47 +295,54 @@ fn lift_batch(remill:&Path,output:&Path,tool_digest:&[u8],candidates:&[Candidate
     eprintln!("Remill {label}: {total} candidates, {workers} workers (resumable)");
     if total == 0 { return Ok(Vec::new()); }
 
-    // Most translator updates change only a subset of the frontier. If every
-    // selected candidate has prior evidence, validate in hash-directory order
-    // with batched workers rather than sending one channel message per file.
-    let mut inventory = Vec::with_capacity(total);
-    for (i, candidate) in candidates.iter().enumerate() {
+    // Preserve candidate order: hash-directory sorting can scatter reads on
+    // disks whose artifacts were originally written in semantic order.
+    // Use bounded I/O concurrency on the all-cached path, leaving the full
+    // worker budget available for genuine lifting and recovery.
+    let inventory: Vec<_> = candidates.iter().enumerate().map(|(i, candidate)| {
         let key = candidate_key(tool_digest, candidate);
-        let Some(expected) = known.get(&key) else { break; };
-        inventory.push((i, key, expected));
-    }
-    if inventory.len() == total {
-        inventory.sort_unstable_by(|a, b| a.1.cmp(&b.1));
-        let batch_size = total.div_ceil(workers * 4).clamp(16, 256);
+        let expected = known.get(&key);
+        (i, key, expected)
+    }).collect();
+    if inventory.iter().all(|(_, _, expected)| expected.is_some()) {
+        let io_workers = workers.min(2);
+        let batch_size = total.div_ceil(io_workers * 4).clamp(16, 256);
         let batches: Vec<_> = inventory.chunks(batch_size).collect();
-        let checked = crate::ir_generation_cache::parallel_map_with_state(&batches, workers, Vec::new, |buffer, batch| {
+        let checked = crate::ir_generation_cache::parallel_map_with_state(&batches, io_workers, Vec::new, |buffer, batch| {
             let mut rows = Vec::with_capacity(batch.len());
             for (i, key, expected) in *batch {
                 let relative = Path::new(&key[..2]).join(format!("{key}.bc"));
                 let candidate = &candidates[*i];
-                if !read_artifact(&output.join(&relative), buffer) ||
-                    !crate::report_cache::digest_matches(buffer, expected) {
-                    return Err("frontier artifact needs recovery".into());
-                }
-                rows.push((*i, json!({"start":candidate.start,"end":candidate.end,
-                    "blockers":candidate.blockers,"status":"reused","bitcode":library_name(&relative),
-                    "sha256":key,"artifact_sha256":expected})));
+                let expected = expected.unwrap();
+                let row = if read_artifact(&output.join(&relative), buffer) &&
+                    crate::report_cache::digest_matches(buffer, expected) {
+                    json!({"start":candidate.start,"end":candidate.end,
+                        "blockers":candidate.blockers,"status":"reused","bitcode":library_name(&relative),
+                        "sha256":key,"artifact_sha256":expected})
+                } else {
+                    // Recover only this artifact, not the entire inventory.
+                    lift_one(remill,output,tool_digest,candidate,known,failures,retry_failed,buffer)?
+                };
+                rows.push(row);
             }
             Ok(rows)
-        });
-        if let Ok(batches) = checked {
-            let mut rows: Vec<_> = batches.into_iter().flatten().collect();
-            rows.sort_unstable_by_key(|(i, _)| *i);
-            let elapsed = started.elapsed().as_secs_f64();
-            eprintln!("Remill {label}: {total}/{total}; new 0; reused {total}; failed 0; {elapsed:.1}s elapsed");
-            crate::write_report(&output.join("progress.json"), &json!({"phase":label,
-                "completed":total,"total":total,"generated":0,"reused":total,"failed":0,
-                "cached_failures":0,"elapsed_seconds":elapsed,"estimated_remaining_seconds":null,
-                "complete":true})).map_err(|e|e.to_string())?;
-            return Ok(rows.into_iter().map(|(_, row)| row).collect());
-        }
-        // A missing or corrupt artifact falls through to the resumable path.
+        })?;
+        let rows: Vec<_> = checked.into_iter().flatten().collect();
+        let generated = rows.iter().filter(|row| row["status"] == "generated").count();
+        let reused = rows.iter().filter(|row| row["status"] == "reused").count();
+        let failed = total - generated - reused;
+        let cached_failures = rows.iter().filter(|row| row["failure_reused"] == true).count();
+        let elapsed = started.elapsed().as_secs_f64();
+        eprintln!("Remill {label}: {total}/{total}; new {generated}; reused {reused}; failed {failed}; {elapsed:.1}s elapsed");
+        eprintln!("Remill timing: {label} cached path; {io_workers} I/O workers; {elapsed:.3}s");
+        crate::write_report(&output.join("progress.json"), &json!({"phase":label,
+            "completed":total,"total":total,"generated":generated,"reused":reused,"failed":failed,
+            "cached_failures":cached_failures,"elapsed_seconds":elapsed,"estimated_remaining_seconds":null,
+            "complete":true})).map_err(|e|e.to_string())?;
+        return Ok(rows);
     }
+    drop(inventory);
+    eprintln!("Remill timing: {label} resumable path; {workers} workers");
     let mut rows = thread::scope(|scope| -> Result<Vec<(usize,Value)>> {
         let (sender,receiver)=mpsc::channel();
         let mut handles=Vec::new();
@@ -472,7 +479,6 @@ pub fn reusable(previous:&Value,key:&str,output:&Path,workers:usize) -> bool {
             artifacts.push((path,row));
         }
     }
-    artifacts.sort_unstable_by_key(|(path, _)| *path);
     if workers <= 1 {
         let mut buffer = Vec::new();
         return artifacts.iter().all(|(path,row)|artifact_matches_buffered(&output.join(path),row,&mut buffer));
@@ -517,6 +523,7 @@ pub fn report(image:&[u8],index:&Index,cache:&Value,coverage:&Value,remill:&Path
             .filter(|row|matches!(row["status"].as_str(),Some("generated"|"reused")))
             .filter_map(|row|Some((row["sha256"].as_str()?.to_owned(),row["artifact_sha256"].as_str()?.to_owned()))).collect()
     }else{BTreeMap::new()};
+    eprintln!("Remill timing: previous inventory valid {valid_inventory}; {} known artifacts", known.len());
     let failures:BTreeMap<String,String>=if !retry_failed&&valid_inventory&&previous["selection_key"]==selection_key{
         ["blocks","outside_instructions"].iter().flat_map(|field|previous[*field].as_array().into_iter().flatten())
             .filter(|row|row["status"]=="failed"&&row["failure_cacheable"]==true)
