@@ -335,6 +335,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn instruction_inventory_counts_supported_and_duplicate_addresses_separately(){
+        use sha2::{Digest,Sha256};
+        let mut image=crate::pe::tests::fixture();
+        image[0x200..0x202].copy_from_slice(&[0x90,0xc3]);
+        image[0x210..0x215].copy_from_slice(&[0xc4,0xe2,0x73,0xf6,0xc3]);
+        let index:Index=serde_json::from_value(json!({
+            "executable_sha256":format!("{:x}",Sha256::digest(&image)),
+            "functions":[
+                {"start":0x401000,"instruction_deltas":"AAI=","basic_blocks":[]},
+                {"start":0x401001,"instruction_deltas":"AA==","basic_blocks":[]}
+            ]
+        })).unwrap();
+        let report=instruction_inventory(&image,&index).unwrap();
+        assert_eq!(report["indexed_instruction_instances"],3);
+        assert_eq!(report["unique_indexed_addresses"],2);
+        assert_eq!(report["decode_failures"],0);
+        assert_eq!(report["mnemonics"],json!({"nop":1,"ret":1}));
+        assert_eq!(report["raw_file_opcode_candidates"]["vex_map2_bmi_opcode"],1);
+        assert!(report["modern_instruction_candidates"].as_array().unwrap().iter().all(|row|row["indexed_addresses"]==0));
+    }
+
+    #[test]
     fn gap_union_and_categories() {
         let start = 0x401000;
         let body = [0xb8, 1, 0, 0, 0, 0x90, 0x90, 0xc3, 0xc3];
