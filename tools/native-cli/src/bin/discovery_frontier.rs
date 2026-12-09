@@ -147,6 +147,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         let compact=discovery_frontier::compact_worklist(&report,limit)?;
         if agent_text{
+            if let Some(confirmed) = startup["timer_frequency_import"]["contract_confirmed"].as_bool() {
+                let import = &startup["timer_frequency_import"]["pe_import"];
+                println!("Timer import slot 0x10a7128: {} / {}; contract {}",
+                    import["dll"].as_str().unwrap_or("unknown"),import["name"].as_str().unwrap_or("unknown"),
+                    if confirmed { "confirmed" } else { "not confirmed" });
+            }
             if let (Some(total),Some(fixture),Some(production))=(startup["discovered_instructions"].as_u64(),
                 startup["fixture_discovered_instructions"].as_u64(),startup["production_discovered_instructions"].as_u64()){
                 println!("Startup coverage: {total} generated unique addresses; {fixture} fixture discovery, {production} production discovery (overlapping, not execution-verified)");
