@@ -436,7 +436,7 @@ pub fn generate(input:Inputs<'_>) -> Result<Value> {
     for (name,rows,optional) in [
         ("remill_blocks.json",&remill_blocks,true),("cross_version_contracts.json",&contracts,true),
         ("winapi_bindings.json",&bindings,true),("blocked_blocks.json",&blocked,false)
-    ] {sidecar(&output.join(name),rows,optional)?;}
+    ] {let _ = sidecar(&output.join(name),rows,optional)?;}
     let outside_sha256 = if outside_reused {
         // The existing file was already fully hashed and parsed above.
         previous["outside_cache"]["sha256"].as_str().unwrap().to_owned()
