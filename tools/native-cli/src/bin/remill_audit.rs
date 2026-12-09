@@ -46,7 +46,10 @@ fn complete_summary(report:&[u8],receipt:&Value,key:&str,directory:&Path,workers
     if receipt["key"]!=key||!receipt["report_sha256"].as_str().is_some_and(|hash|digest_matches(report,hash)){return None;}
     let report:CompleteAudit=serde_json::from_slice(report).ok()?;
     if !complete_inventory(&report){return None;}
-    let rows=&report.entries;
+    let mut rows: Vec<_> = report.entries.iter().collect();
+    if std::env::var("OLDFRAME_ARTIFACT_READ_ORDER").as_deref() != Ok("candidate") {
+        rows.sort_unstable_by(|a,b| a.bitcode.cmp(&b.bitcode));
+    }
     let workers=oldframe_tools::ir_generation_cache::artifact_io_workers(workers).min(rows.len());
     let valid=if workers<=1{
         let mut bytes=Vec::new();
@@ -57,9 +60,9 @@ fn complete_summary(report:&[u8],receipt:&Value,key:&str,directory:&Path,workers
         let verify=||{
             let mut bytes=Vec::new();
             while !cancelled.load(Ordering::Relaxed){
-                let start=cursor.fetch_add(16,Ordering::Relaxed);
+                let start=cursor.fetch_add(64,Ordering::Relaxed);
                 if start>=rows.len(){return true;}
-                if !rows[start..(start+16).min(rows.len())].iter().all(|row|artifact_matches(row,directory,&mut bytes)){
+                if !rows[start..(start+64).min(rows.len())].iter().all(|row|artifact_matches(row,directory,&mut bytes)){
                     cancelled.store(true,Ordering::Relaxed);
                     return false;
                 }
