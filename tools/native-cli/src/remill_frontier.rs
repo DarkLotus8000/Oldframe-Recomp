@@ -305,8 +305,7 @@ fn lift_batch(remill:&Path,output:&Path,tool_digest:&[u8],candidates:&[Candidate
         (i, key, expected)
     }).collect();
     if inventory.iter().all(|(_, _, expected)| expected.is_some()) {
-        let io_workers = std::env::var("OLDFRAME_ARTIFACT_IO_WORKERS").ok()
-            .and_then(|value| value.parse::<usize>().ok()).unwrap_or(2).clamp(1, workers);
+        let io_workers = crate::ir_generation_cache::artifact_io_workers(workers);
         let batch_size = total.div_ceil(io_workers * 4).clamp(16, 256);
         let batches: Vec<_> = inventory.chunks(batch_size).collect();
         let checked = crate::ir_generation_cache::parallel_map_with_state(&batches, io_workers, Vec::new, |buffer, batch| {
@@ -480,29 +479,15 @@ pub fn reusable(previous:&Value,key:&str,output:&Path,workers:usize) -> bool {
             artifacts.push((path,row));
         }
     }
-    if workers <= 1 {
-        let mut buffer = Vec::new();
-        return artifacts.iter().all(|(path,row)|artifact_matches_buffered(&output.join(path),row,&mut buffer));
-    }
-    let cursor=AtomicUsize::new(0);
-    thread::scope(|scope|{
-        let handles:Vec<_>=(0..workers.min(artifacts.len())).map(|_|{
-            let cursor=&cursor;
-            let artifacts=&artifacts;
-            scope.spawn(move || {
-                let mut buffer = Vec::new();
-                loop {
-                    let start = cursor.fetch_add(16,Ordering::Relaxed);
-                    if start >= artifacts.len() { return true; }
-                    if !artifacts[start..(start+16).min(artifacts.len())].iter().all(|(path,row)|
-                        artifact_matches_buffered(&output.join(path),row,&mut buffer)) { return false; }
-                }
-            })
-        }).collect();
-        let mut valid=true;
-        for handle in handles{valid&=handle.join().unwrap_or(false);}
-        valid
-    })
+    let batches: Vec<_> = artifacts.chunks(32).collect();
+    crate::ir_generation_cache::parallel_map_with_state(&batches,
+        crate::ir_generation_cache::artifact_io_workers(workers), Vec::new, |buffer, batch| {
+            if batch.iter().all(|(path,row)| artifact_matches_buffered(&output.join(path),row,buffer)) {
+                Ok(())
+            } else {
+                Err("frontier artifact changed".into())
+            }
+        }).is_ok()
 }
 
 // A translator revision may change its identity without changing a single
