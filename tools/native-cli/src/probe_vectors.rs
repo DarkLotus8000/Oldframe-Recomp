@@ -176,6 +176,9 @@ pub(crate) fn flag_mask(op:&str,count:Option<u32>)->u32 {
 }
 
 pub(crate) fn differences(case:&Value,expected:&[u128],actual:&[u128],initial:&Input)->Vec<&'static str> {
+    // Successful probes overwhelmingly match every field exactly. Only decode
+    // the flag/operand masks when a difference actually needs classification.
+    if expected == actual { return Vec::new(); }
     let count=if case["shift_count"]=="cl" {Some(initial.registers[1]&31)}
         else {case["shift_count"].as_u64().map(|n|n as u32)};
     let op=case["mnemonic"].as_str().unwrap();
