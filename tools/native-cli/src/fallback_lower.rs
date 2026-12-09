@@ -382,6 +382,39 @@ pub(crate) fn translate(insn:&Instruction,pc:u64) -> Option<Vec<String>> {
                 format!("    if lhs {operator} rhs {{ result |= u128::from(u{width}::MAX) << shift; }}"),"}",
                 format!("r.{d} = result;")]
         }
+        "pmovsxbw"|"pmovsxbd"|"pmovsxbq"|"pmovsxwd"|"pmovsxwq"|"pmovsxdq"|
+        "pmovzxbw"|"pmovzxbd"|"pmovzxbq"|"pmovzxwd"|"pmovzxwq"|"pmovzxdq"
+            if two && xmm(0) => {
+            let d = reg(0)?;
+            let (from, to) = match &op[6..] {
+                "bw" => (8, 16),
+                "bd" => (8, 32),
+                "bq" => (8, 64),
+                "wd" => (16, 32),
+                "wq" => (16, 64),
+                "dq" => (32, 64),
+                _ => return None,
+            };
+            let bits = 128 / to * from;
+            if !xmm(1) && !(mem(1) && u32::from(size(1)) * 8 == bits) {
+                return None;
+            }
+            let source = if xmm(1) {
+                format!("r.{}", reg(1)?)
+            } else {
+                format!("u128::from(m.read{bits}({}))", m(1)?)
+            };
+            let ty = if op.starts_with("pmovsx") { "i" } else { "u" };
+            lines![
+                format!("let source = {source};"),
+                "let mut result = 0u128;",
+                format!("for lane in 0..{} {{", 128 / to),
+                format!("    let value = (source >> (lane * {from})) as {ty}{from};"),
+                format!("    result |= u128::from(value as u{to}) << (lane * {to});"),
+                "}",
+                format!("r.{d} = result;")
+            ]
+        }
         "pblendw"|"blendps"|"blendpd" if args.len() == 3 && xmm(0) &&
             (xmm(1) || mem(1) && size(1) == 16) => {
             let d = reg(0)?;
@@ -1165,6 +1198,18 @@ mod tests {
             assert!(code.contains("if count != 0"));
             assert!(code.contains("if count == 1"));
             assert!(!code.contains("r.zero ="));
+        }
+    }
+
+    #[test]
+    fn packed_widening_uses_exact_memory_widths() {
+        for base in [0x20, 0x30] {
+            for (offset, bits) in [64, 32, 16, 64, 32, 64].into_iter().enumerate() {
+                let opcode = base + offset as u8;
+                let rows = lower(&[0x66, 0x0f, 0x38, opcode, 0x03]).unwrap();
+                assert!(rows[0].contains(&format!("read{bits}(")), "{opcode:#x}");
+                assert!(lower(&[0x66, 0x0f, 0x38, opcode, 0xc0]).is_some());
+            }
         }
     }
 
