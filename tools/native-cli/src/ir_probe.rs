@@ -100,7 +100,7 @@ fn candidate_metadata(insn:&Instruction,body:&[u8],group:&str)->Option<Value> {
     if !match group {
         "integer"=>integer(op),"shifts"=>shift(op),"memory"=>integer(op)||shift(op)||stack(op)||op=="lea",
         "stack"=>stack(op),"sse"=>vector(op),
-        "sse-float"=>matches!(op,"addss"|"subss"|"mulss"|"divss"|"addps"|"subps"|"mulps"|"divps"|"sqrtss"|"comiss")&&
+        "sse-float"=>matches!(op,"addss"|"subss"|"mulss"|"divss"|"addps"|"subps"|"mulps"|"divps"|"sqrtss"|"sqrtps"|"comiss"|"ucomiss"|"addsd"|"subsd"|"mulsd"|"divsd"|"addpd"|"subpd"|"mulpd"|"divpd"|"sqrtsd"|"sqrtpd"|"comisd"|"ucomisd")&&
             insn.operands.iter().all(|arg|matches!(&arg.kind,OperandKind::Register(name) if XMM_REGISTERS.contains(&name.as_str()))),_=>false,
     } {return None;}
     use std::fmt::Write;
@@ -136,7 +136,12 @@ fn candidate_metadata(insn:&Instruction,body:&[u8],group:&str)->Option<Value> {
         if spec["stack"]==true && base==Some("esp") {form.push_str(" esp-base");}
         row["memory"]=spec;
         if simd {row["sse"]=json!(true);}
-        if group=="sse-float"{row["finite_float_vectors"]=json!(true);}
+        if group == "sse-float" {
+            row["finite_float_vectors"] = json!(true);
+            if op.ends_with("sd") || op.ends_with("pd") {
+                row["finite_double_vectors"] = json!(true);
+            }
+        }
     }
     if matches!(op,"bsf"|"bsr"){
         let destination=insn.operands.first()?;
@@ -576,6 +581,8 @@ mod tests {
 
     #[test]
     fn arithmetic_sse_uses_a_separate_bounded_vector_group(){
+        let double = classify(&[0xf2, 0x0f, 0x58, 0xc1], "sse-float").unwrap();
+        assert_eq!(double["finite_double_vectors"], true);
         let row=classify(&[0xf3,0x0f,0x58,0xc1],"sse-float").unwrap();
         assert_eq!(row["finite_float_vectors"],true);
         assert!(classify(&[0xf3,0x0f,0x58,0x01],"sse-float").is_none());
