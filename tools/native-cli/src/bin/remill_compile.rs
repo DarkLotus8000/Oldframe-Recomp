@@ -119,21 +119,19 @@ fn complete_summary(input:&FrontierView,audit:&AuditView,report:&[u8],directory:
 fn artifacts_match(rows:&[Artifact<'_>],directory:&Path,output:&Path,workers:usize)->bool{
     // Do not alternate between separate artifact trees for every entry.
     // On rotating disks these independent passes reduce directory seeks.
-    let workers = std::env::var("OLDFRAME_ARTIFACT_IO_WORKERS").ok()
-        .and_then(|value| value.parse::<usize>().ok()).unwrap_or(2).clamp(1, workers.max(1));
+    let workers = oldframe_tools::ir_generation_cache::artifact_io_workers(workers);
     let batches: Vec<_> = rows.chunks(32).collect();
     for objects in [false, true] {
         let root = if objects { output } else { directory };
-        let checked = oldframe_tools::ir_generation_cache::parallel_map(&batches, workers, |batch| {
-            let mut buffer = Vec::new();
+        let checked = oldframe_tools::ir_generation_cache::parallel_map_with_state(&batches, workers, Vec::new, |buffer, batch| {
             for row in *batch {
                 let (name, hash) = if objects { (row.object, row.object_sha) }
                     else { (row.bitcode, row.bitcode_sha) };
                 buffer.clear();
-                if fs::File::open(root.join(name)).and_then(|mut file| file.read_to_end(&mut buffer)).is_err()
-                    || !digest_matches(&buffer, hash) ||
+                if fs::File::open(root.join(name)).and_then(|mut file| file.read_to_end(buffer)).is_err()
+                    || !digest_matches(buffer, hash) ||
                     objects && (buffer.len() as u64 != row.object_bytes ||
-                        remill_compile::object_format(&buffer) != "COFF-x86") {
+                        remill_compile::object_format(buffer) != "COFF-x86") {
                     return Err("LLVM artifact content changed".into());
                 }
             }
