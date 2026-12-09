@@ -442,6 +442,39 @@ impl Memory {
 
     // Existing fixture contract for sub_43fd40: cdecl(dst, capacity, src),
     // returning the number of bytes copied, with a trailing NUL.
+    fn guest_registry_lower_bound(&mut self, stack: u32) -> Result<u32, String> {
+        let output = self.read32(stack);
+        let begin = self.read32(stack + 4);
+        let end = self.read32(stack + 8);
+        let key = self.read32(self.read32(stack + 12));
+        let span = end.checked_sub(begin).ok_or("reversed registry range")?;
+        if span % 4 != 0 || end as usize > self.bytes.len() {
+            return Err("invalid registry pointer range".into());
+        }
+        let string = |address: u32| -> Result<&[u8], String> {
+            let bytes = self.bytes.get(address as usize..).ok_or("registry string outside memory")?;
+            let length = bytes.iter().position(|byte| *byte == 0).ok_or("unterminated registry string")?;
+            Ok(&bytes[..length])
+        };
+        let mut low = 0;
+        let mut high = span / 4;
+        if high != 0 {
+            let first = string(self.read32(key + 4))?;
+            let second = string(self.read32(key + 8))?;
+            while low < high {
+                let mid = low + (high - low) / 2;
+                let candidate = self.read32(begin + mid * 4);
+                let mut ordering = string(self.read32(candidate + 4))?.cmp(first);
+                if ordering.is_eq() {
+                    ordering = string(self.read32(candidate + 8))?.cmp(second);
+                }
+                if ordering.is_lt() { low = mid + 1; } else { high = mid; }
+            }
+        }
+        self.write32(output, begin + low * 4);
+        Ok(output)
+    }
+
     fn guest_bounded_copy(&mut self, stack: u32) -> Result<u32, String> {
         let destination = self.read32(stack);
         let capacity = self.read32(stack + 4) as usize;
@@ -833,32 +866,7 @@ impl Memory {
                 Ok(0x90000)
             }
             0x43fd40 => self.guest_bounded_copy(stack),
-            0x4a4ec0 => {
-                let output = self.read32(stack);
-                let begin = self.read32(stack + 4);
-                let end = self.read32(stack + 8);
-                let key = self.read32(self.read32(stack + 12));
-                let mut low = 0;
-                let mut high = end.wrapping_sub(begin) / 4;
-                while low < high {
-                    let mid = low + (high - low) / 2;
-                    let candidate = self.read32(begin + mid * 4);
-                    let compare = |left: u32, right: u32, bytes: &[u8]| {
-                        let left_start = left as usize;
-                        let right_start = right as usize;
-                        let left_len = bytes[left_start..].iter().position(|byte| *byte == 0).unwrap();
-                        let right_len = bytes[right_start..].iter().position(|byte| *byte == 0).unwrap();
-                        bytes[left_start..left_start + left_len].cmp(&bytes[right_start..right_start + right_len])
-                    };
-                    let first = compare(self.read32(candidate + 4), self.read32(key + 4), &self.bytes);
-                    let ordering = if first == std::cmp::Ordering::Equal {
-                        compare(self.read32(candidate + 8), self.read32(key + 8), &self.bytes)
-                    } else { first };
-                    if ordering == std::cmp::Ordering::Less { low = mid + 1; } else { high = mid; }
-                }
-                self.write32(output, begin + low * 4);
-                Ok(output)
-            }
+            0x4a4ec0 => self.guest_registry_lower_bound(stack),
             0x460ac0 => {
                 let position = self.read32(stack);
                 let count = self.read32(stack + 4);
@@ -1498,6 +1506,7 @@ impl Memory {
         }
         match slot {
             0x43fd40 => self.guest_bounded_copy(stack),
+            0x4a4ec0 => self.guest_registry_lower_bound(stack),
             0x44aae0 => self.production_vector_insert_u32(stack,ecx),
             0x478d10 => self.production_vector_insert_u8(stack,ecx),
             0xf1f0dc => {
@@ -4490,6 +4499,43 @@ mod tests {
             }
             m.write32(stack + 4, u32::MAX - 1);
             assert!(m.import(slot, stack, 0).is_err());
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn production_registry_lower_bound_preserves_fixture_ordering() {
+        for production in [false,true] {
+            let mut m = Memory::new(production);
+            let stack = INITIAL_STACK;
+            let begin = 0x300u32;
+            let output = 0x350u32;
+            let key_ref = 0x360u32;
+            let key = 0x400u32;
+            m.write32(key_ref,key);
+            for (i,(a,b)) in [(b'a',b'a'),(b'a',b'c'),(b'c',b'a'),(b'c',b'a')].into_iter().enumerate() {
+                let entry=0x500+i as u32*16;
+                let text=0x600+i as u32*4;
+                m.write32(begin+i as u32*4,entry);
+                m.write32(entry+4,text);
+                m.write32(entry+8,text+2);
+                m.write8(text,a); m.write8(text+1,0);
+                m.write8(text+2,b); m.write8(text+3,0);
+            }
+            m.write32(key+4,0x700); m.write32(key+8,0x702);
+            m.write32(stack,output); m.write32(stack+4,begin);
+            m.write32(stack+12,key_ref);
+            m.write32(output+4,0x12345678);
+            for (count,a,b,expected) in [(0,b'z',b'z',0),(4,b'a',b'a',0),
+                (4,b'a',b'b',1),(4,b'a',b'c',1),(4,b'b',b'a',2),
+                (4,b'c',b'a',2),(4,b'z',b'z',4)] {
+                m.write32(stack+8,begin+count*4);
+                m.write8(0x700,a); m.write8(0x701,0);
+                m.write8(0x702,b); m.write8(0x703,0);
+                assert_eq!(m.import(0x4a4ec0,stack,0).unwrap(),output);
+                assert_eq!(m.read32(output),begin+expected*4);
+                assert_eq!(m.read32(output+4),0x12345678);
+            }
         }
     }
 
