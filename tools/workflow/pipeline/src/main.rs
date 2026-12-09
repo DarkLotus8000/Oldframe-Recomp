@@ -261,7 +261,7 @@ fn slow_artifact_history(history: &str, jobs: usize, reuse: bool, capacity: usiz
 fn runtime_generation_inputs_changed() -> bool {
     let Ok(saved) = fs::metadata("target/startup-discovery.generation.json").and_then(|row| row.modified()) else { return true; };
     ["tools/native-cli/src/fallback_lower.rs", "tools/native-cli/src/semantic.rs",
-        "tools/native-cli/src/native_lower.rs", "tools/native-cli/src/startup_generate.rs",
+        "tools/native_lower.rs", "tools/native-cli/src/startup_generate.rs",
         "tools/native-cli/src/startup_emit.rs", "tools/native-cli/src/startup_scan.rs",
         "tools/native-cli/src/startup_index.rs", "tools/native-cli/src/startup_policy.rs",
         "tools/fixture_imports.json", "target/ida-analysis.json"]
@@ -704,7 +704,7 @@ fn main_result() -> Result<(), Box<dyn std::error::Error>> {
         // stronger scheduling signal than the median of mixed cache hits.
         let runtime_source_changed = fs::metadata("target/debug/oldframe-game.exe")
             .and_then(|row| row.modified()).map_or(true, |built|
-                ["src/startup.rs","src/lib.rs","src/main.rs","src/dirty_pages.rs","Cargo.toml","Cargo.lock"]
+                ["src/startup.rs","src/lib.rs","src/main.rs","src/runtime.rs","src/guest.rs","src/bin/oldframe-game.rs","src/dirty_pages.rs","Cargo.toml","Cargo.lock"]
                     .iter().any(|path| fs::metadata(path).and_then(|row| row.modified())
                         .is_ok_and(|modified| modified > built)));
         let runtime_rebuild = runtime_source_changed || runtime_generation_inputs_changed();
