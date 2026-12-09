@@ -446,7 +446,7 @@ fn main_result() -> Result<(), Box<dyn std::error::Error>> {
     let make_plan=||{
         let mut stages=plan(&game,reuse,jobs);
         let reference=native_path("target/startup-verification");
-        if !reuse||!reference_available(&reference)||
+        if !reuse||!reference_available(&reference)||reference_sources_changed(&reference)||
             env::var("OLDFRAME_VERIFY_TRACE_DETAIL").ok().as_deref()==Some("1"){
             defer_validation(&mut stages);
         }
@@ -507,7 +507,7 @@ fn run_once(stages:&[Stage<Task>],limits:&[usize],directory:&Path,jobs:usize,cap
             if let Some(index)=stages.iter().position(|stage|stage.name=="validation"){
                 if estimate>costs[index]{
                     costs[index]=estimate;
-                    println!("Scheduling: reference inputs changed; prioritizing fresh checkpoint work");
+                    println!("Scheduling: reference inputs changed; using fresh checkpoint estimates");
                 }
             }
         }
