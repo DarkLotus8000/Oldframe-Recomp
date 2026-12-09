@@ -150,24 +150,44 @@ pub fn classify_production(success:bool,output:&str)->ProductionOutcome{
 pub fn production_outcome(binary:&std::path::Path,log:&std::path::Path)->std::result::Result<ProductionOutcome,Box<dyn std::error::Error>>{
     let binary=binary.canonicalize()?;
     if let Some(parent)=log.parent().filter(|p|!p.as_os_str().is_empty()){std::fs::create_dir_all(parent)?;}
-    let (success,stdout,stderr)=match crate::remill_audit::execute_input(
+    let (status,stdout,stderr)=match crate::remill_audit::execute_input_status(
         std::process::Command::new(&binary).current_dir(binary.parent().ok_or("missing runtime directory")?),None,30){
         Ok(result)=>result,
         Err(error) if error.kind()==std::io::ErrorKind::TimedOut=>{
             std::fs::write(log,"Production probe timed out; no blocker established\n")?;
             return Ok(ProductionOutcome::TimedOut);
         }
-        Err(error)=>return Err(format!("production probe failed: {error}").into()),
+        Err(error)=>{
+            std::fs::write(log,format!("Production probe failed: {error}\n"))?;
+            return Err(format!("production probe failed: {error}; see {}",crate::logging::path_text(log)).into());
+        }
     };
     let mut output=String::from_utf8_lossy(&stdout).into_owned();
-    output.push('\n');
+    if !output.is_empty()&&!output.ends_with('\n')&&!stderr.is_empty(){output.push('\n');}
     output.push_str(&String::from_utf8_lossy(&stderr));
+    let outcome=classify_production(status.success(),&output);
+    if !status.success()&&matches!(outcome,ProductionOutcome::UnrecognizedFailure){
+        if !output.ends_with('\n'){output.push('\n');}
+        output.push_str(&format!("Production process exit: {status}\n"));
+    }
     std::fs::write(log,&output)?;
-    Ok(classify_production(success,&output))
+    Ok(outcome)
 }
 
 pub fn probe_production(binary:&std::path::Path,log:&std::path::Path)->std::result::Result<(),Box<dyn std::error::Error>>{
-    match production_outcome(binary,log)?{
+    let log=std::path::absolute(log)?;
+    let outcome=production_outcome(binary,&log)?;
+    if !matches!(outcome,ProductionOutcome::Blocked{..}){
+        let output=std::fs::read_to_string(&log)?;
+        let mut blank=false;
+        for line in output.lines(){
+            let empty=line.trim().is_empty();
+            if !empty||!blank{println!("{line}");}
+            blank=empty;
+        }
+        println!("Production probe log: {}",crate::logging::path_text(&log));
+    }
+    match outcome{
         ProductionOutcome::Blocked{..}=>Ok(()),
         ProductionOutcome::ExitedSuccessfully=>Err("production exited successfully; no unresolved startup blocker established".into()),
         ProductionOutcome::TimedOut=>Err("production probe timed out; no blocker established".into()),
