@@ -384,7 +384,44 @@ mod tests {
             "0f48c3","0f49c3","0f4ac3","0f4bc3","0f4cc3","0f4dc3","0f4ec3","0f4fc3",
             "660f43c3","660f44c3","660f4fc3","f6e8","f6ec","f6eb","66f7e8","66f7eb",
             "660fafc3","666bc3ff","6669c30080","6bc3ff","69c300000080",
-            "0fbcc3","0fbdc3","660fbcc3","660fbdc3","0fbcc0","660fbdc0"],80,None);
+            "0fbcc3","0fbdc3","660fbcc3","660fbdc3","0fbcc0","660fbdc0",
+            "0fa3d8","0fabd8","0fb3d8","0fbbd8","660fa3d8","660fabd8","660fb3d8","660fbbd8",
+            "0fbae0ff","0fbae81f","0fbaf000","0fbaf820","660fbaf80f","660fbaf810","0fbbc0"],80,None);
+    }
+
+    #[test]
+    fn bounded_x87_timer_sequences_match_original_execution(){
+        // Use exact finite binary fractions and at most two occupied slots.
+        // Compare both stored doubles, registers and memory; no extended-
+        // precision, exception-state or arbitrary-depth claim is implied.
+        let Some(dll)=std::env::var_os("UNICORN_DLL")else{return;};
+        let dll=PathBuf::from(dll);
+        let mut decoder=Decoder::with_details().unwrap();
+        let mut cases=Vec::new();
+        for denominator in [1i64,2,4,8,16,-2,-8,1024,1<<30]{
+            let bits=denominator.to_le_bytes();
+            let mut body=vec![0xdb,0xe3]; // FNINIT, reset reference FPU for each input.
+            let mut first=vec![0xc7,0x03];
+            first.extend_from_slice(&bits[..4]);
+            let mut second=vec![0xc7,0x43,4];
+            second.extend_from_slice(&bits[4..]);
+            let instructions:Vec<&[u8]>=vec![&first,&second,&[0xdf,0x2b],&[0xd9,0xe8],&[0xde,0xf1],
+                &[0xdd,0x5b,8],&[0xdf,0x2b],&[0xdc,0x4b,8],&[0xdd,0x5b,16]];
+            let mut lines=Vec::new();
+            for bytes in instructions{
+                let pc=0x401000+body.len() as u64;
+                let insn=decoder.decode_detail(bytes,pc).unwrap().unwrap();
+                lines.extend(semantic::translate(&insn,pc).unwrap_or_else(||panic!("missing x87 sequence instruction {bytes:02x?}")));
+                body.extend_from_slice(bytes);
+            }
+            cases.push(json!({"address":0x401000,"bytes":hex(&body),"form":"bounded x87 timer sequence",
+                "mnemonic":"x87_sequence","x87_sequence":true,"memory":{"base":"ebx","index":null,"scale":1,
+                    "disp":0,"stack":false,"aligned":false},"lines":lines}));
+        }
+        let output=PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/test-probe-cache/x87-timer");
+        let _writer=crate::lock_output(&output).unwrap();
+        let report=run(Options{image:&[],cases:&cases,group:"memory",count:16,seed:81,output:&output,unicorn:&dll}).unwrap();
+        assert_eq!(report["summary"]["failed_cases"],0,"first divergence: {}",report["divergences"][0]);
     }
 
     #[test]

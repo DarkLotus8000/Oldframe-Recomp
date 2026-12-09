@@ -136,6 +136,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         let compact=discovery_frontier::compact_worklist(&report,limit)?;
         if agent_text{
+            if let (Some(total),Some(fixture),Some(production))=(startup["discovered_instructions"].as_u64(),
+                startup["fixture_discovered_instructions"].as_u64(),startup["production_discovered_instructions"].as_u64()){
+                println!("Startup coverage: {total} generated unique addresses; {fixture} fixture discovery, {production} production discovery (overlapping, not execution-verified)");
+            }
             println!("Worklist: {} candidates; {} shown (not execution-verified)",compact["candidate_count"],compact["shown"]);
             for row in compact["next"].as_array().ok_or("missing compact worklist")?{
                 let address=row["address"].as_str().ok_or("missing candidate address")?;

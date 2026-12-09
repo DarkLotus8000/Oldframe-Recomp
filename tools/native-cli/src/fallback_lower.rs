@@ -135,10 +135,15 @@ pub(crate) fn translate(insn:&Instruction,pc:u64) -> Option<Vec<String>> {
             lines![format!("let value = {};",v(1)?),"r.zero = value == 0;",
                 "if value != 0 {",s(0,index)?,"}"]
         }
+        // These forms extend the existing bounded ST0/ST1 binary64 model.
+        // They do not model arbitrary x87 stack depth or extended precision.
         "fld" if one && mem(0) && size(0)==4=>lines!["r.x87_st1 = r.x87_st0;",
             format!("r.x87_st0 = f64::from(f32::from_bits(m.read32({})));",m(0)?)],
+        "fld1" if args.is_empty()=>lines!["r.x87_st1 = r.x87_st0;","r.x87_st0 = 1.0;"],
         "fsincos"=>lines!["let (sin, cos) = r.x87_st0.sin_cos();","r.x87_st0 = cos;","r.x87_st1 = sin;"],
         "fstp" if one && mem(0) && size(0)==4=>lines![format!("m.write32({}, (r.x87_st0 as f32).to_bits());",m(0)?),
+            "r.x87_st0 = r.x87_st1;","r.x87_st1 = 0.0;"],
+        "fstp" if one && mem(0) && size(0)==8=>lines![format!("m.write64({}, r.x87_st0.to_bits());",m(0)?),
             "r.x87_st0 = r.x87_st1;","r.x87_st1 = 0.0;"],
         "fild" if one && mem(0) && size(0)==8=>lines!["r.x87_st1 = r.x87_st0;",
             format!("r.x87_st0 = m.read64({}) as i64 as f64;",m(0)?)],
@@ -152,7 +157,9 @@ pub(crate) fn translate(insn:&Instruction,pc:u64) -> Option<Vec<String>> {
             format!("if mxcsr & 0xffff0000 != 0 {{ return Err(\"unsupported MXCSR reserved bits at {pc:#x}\".into()); }}"),
             "r.mxcsr = mxcsr;"],
         "faddp" if insn.operands_text=="st(1)"=>lines!["r.x87_st0 = r.x87_st1 + r.x87_st0;","r.x87_st1 = 0.0;"],
+        "fdivrp" if insn.operands_text=="st(1)"=>lines!["r.x87_st0 = r.x87_st0 / r.x87_st1;","r.x87_st1 = 0.0;"],
         "fmul" if one && mem(0) && size(0)==4=>lines![format!("r.x87_st0 *= f64::from(f32::from_bits(m.read32({})));",m(0)?)],
+        "fmul" if one && mem(0) && size(0)==8=>lines![format!("r.x87_st0 *= f64::from_bits(m.read64({}));",m(0)?)],
         "movss" if two && xmm(0) && mem(1)=>lines![format!("r.{} = u128::from(m.read32({}));",reg(0)?,m(1)?)],
         "movss" if two && mem(0) && xmm(1)=>lines![format!("m.write32({}, r.{} as u32);",m(0)?,reg(1)?)],
         "movq" if two && xmm(0)=>lines![format!("r.{} = u128::from({});",reg(0)?,f(1,64)?)],
@@ -279,6 +286,18 @@ pub(crate) fn basic(insn:&Instruction) -> Option<Vec<String>> {
         "stc"=>lines!["r.carry = true;"],
         "cmc"=>lines!["r.carry = !r.carry;"],
         "bswap" if args.len()==1 && bits()==32 && reg(0).is_some()=>lines![s(0,&format!("{}.swap_bytes()",v(0)?))?],
+        "bt"|"bts"|"btr"|"btc" if two && reg(0).is_some() && matches!(bits(),16|32) &&
+            (imm(1).is_some()||reg(1).is_some()&&arg(0)?.size==arg(1)?.size)=>{
+            // Register operands wrap the bit index at operand width. Memory
+            // bit strings use different addressing and are not admitted here.
+            let mut rows=lines![format!("let value = {};",v(0)?),
+                format!("let mask = 1u32 << ({} & {});",v(1)?,bits()-1),"r.carry = value & mask != 0;"];
+            if op!="bt"{
+                let expr=match op{"bts"=>"value | mask","btr"=>"value & !mask","btc"=>"value ^ mask",_=>return None};
+                rows.push(s(0,expr)?);
+            }
+            rows
+        }
         "fnclex"=>lines!["r.x87_exception_pending = false;"],
         "pause"=>vec![],
         "xchg" if two && reg(0).is_some() && reg(1).is_some() && arg(0)?.size==arg(1)?.size && matches!(arg(0)?.size,1|2|4)=>
@@ -619,6 +638,16 @@ mod tests {
     }
 
     #[test]
+    fn bounded_timer_x87_forms_lower_with_reverse_division_and_pop(){
+        assert_eq!(lower(&[0xd9,0xe8]).unwrap(),lines!["r.x87_st1 = r.x87_st0;","r.x87_st0 = 1.0;"]);
+        assert_eq!(lower(&[0xde,0xf1]).unwrap(),lines!["r.x87_st0 = r.x87_st0 / r.x87_st1;","r.x87_st1 = 0.0;"]);
+        assert_eq!(lower(&[0xdc,0x4b,8]).unwrap(),lines!["r.x87_st0 *= f64::from_bits(m.read64(r.ebx.wrapping_add(0x8u32)));"]);
+        assert_eq!(lower(&[0xdd,0x1c,0x24]).unwrap(),lines!["m.write64(r.esp, r.x87_st0.to_bits());",
+            "r.x87_st0 = r.x87_st1;","r.x87_st1 = 0.0;"]);
+        assert!(lower(&[0xde,0xf2]).is_none());
+    }
+
+    #[test]
     fn startup_x87_and_sse_regression_forms(){
         let cases: &[(&[u8],&[&str])]=&[
             (&[0xd9,0x44,0x24,0x18],&["f32::from_bits"]),
@@ -708,6 +737,22 @@ mod tests {
             assert!(code.contains("if count == 1"));
             assert!(!code.contains("r.zero ="));
         }
+    }
+
+    #[test]
+    fn register_bit_tests_wrap_indices_and_preserve_unmodified_flags(){
+        for opcode in [0xa3,0xab,0xb3,0xbb]{
+            let body=lower(&[0x0f,opcode,0xd8]).unwrap().join("\n");
+            assert!(body.contains("1u32 << (r.ebx & 31)"));
+            assert!(body.contains("r.carry = value & mask != 0;"));
+            assert_eq!(body.contains("r.eax ="),opcode!=0xa3);
+            assert!(!body.contains("r.zero ="));
+            let narrow=lower(&[0x66,0x0f,opcode,0xd8]).unwrap().join("\n");
+            assert!(narrow.contains(" & 15)"));
+            assert_eq!(narrow.contains("r.eax & !0xffff"),opcode!=0xa3);
+            assert!(lower(&[0x0f,opcode,0x03]).is_none());
+        }
+        assert!(lower(&[0x0f,0xba,0xf8,0xff]).unwrap().join("\n").contains("0xff & 31"));
     }
 
     #[test]

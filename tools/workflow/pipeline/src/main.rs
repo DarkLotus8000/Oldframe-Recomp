@@ -216,7 +216,7 @@ fn agent_line(line:&str)->bool{
         "Shared failure ","Oldframe production startup:","Full worklist:",
         "Rust original-x86 ","Dispatch observations:","Native checkpoint plans:",
         "test result:","LLVM audit: reused","LLVM objects: reused complete",
-        "Remill: reused","Translation IR: reused","Semantic census: reused","Startup generation: reused",
+        "Remill: reused","Translation IR: reused","Semantic census: reused","Startup generation: reused","Startup coverage:",
         "Remill link dependencies: reused","Index coverage: reused",
         "LLVM signatures:","Bridge ABI inspections:","Remill bridge executable:"]
         .into_iter().any(|prefix|line.starts_with(prefix))||
@@ -228,6 +228,7 @@ fn agent_line(line:&str)->bool{
 fn agent_metric(stage:&str,line:&str)->bool{
     let keys:&[&str]=match stage{
         "semantic"=>&["recognized_functions","cache_hits","cache_misses","blocked_basic_blocks"],
+        "coverage"=>&["indexed_instruction_instances","unique_indexed_instruction_addresses","duplicate_instruction_instances"],
         "remill"=>&["generated_blocks","reused_blocks","failed_blocks","failed_outside_instructions"],
         "audit"=>&["audited_entries","reused_llvm_inspections"],
         "ir"=>&["generated_functions","generated_instruction_instances","remaining_nonempty_blocked_ranges","changed_shards","reused_shards"],
@@ -559,6 +560,8 @@ mod tests{
     #[test]
     fn agent_metrics_keep_counts_without_full_inventories(){
         assert!(agent_metric("bridge","  \"passed\": 1536,"));
+        assert!(agent_metric("coverage","  \"unique_indexed_instruction_addresses\": 100,"));
+        assert!(agent_line("Startup coverage: 100 generated unique addresses"));
         assert!(agent_metric("ir","  \"remaining_nonempty_blocked_ranges\": 0,"));
         assert!(agent_metric("objects","{\"distinct_undefined_symbols\":1565}"));
         assert!(!agent_metric("bridge","  \"passed\": \"unknown\","));

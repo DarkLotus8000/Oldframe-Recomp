@@ -146,6 +146,7 @@ pub(crate) fn memory_input(case:&Value,input:&Input,i:usize)->Input {
 pub(crate) fn flag_mask(op:&str,count:Option<u32>)->u32 {
     if matches!(op,"imul"|"mul") {0xc01}
     else if matches!(op,"bsf"|"bsr"){0x440}
+    else if matches!(op,"bt"|"bts"|"btr"|"btc"){0x441}
     else if crate::ir_probe::shift(op) && count.is_some_and(|count|count&31>1) {MODELED_FLAGS&!0x800}
     else {MODELED_FLAGS}
 }
@@ -177,8 +178,11 @@ pub(crate) fn differences(case:&Value,expected:&[u128],actual:&[u128],initial:&I
 
 pub(crate) fn rust_source(cases:&[Value],memory:bool)->String {
     let simd=cases.iter().any(|case|case["sse"]==true);
+    // x87 sequences are explicit test fixtures, not a generic IR probe group.
+    let x87=cfg!(test)&&cases.iter().any(|case|case["x87_sequence"]==true);
     let mut fields=REGISTERS.iter().map(|reg|format!("{reg}: u32")).collect::<Vec<_>>();
     if simd {fields.extend(XMM_REGISTERS.iter().map(|reg|format!("{reg}: u128")));}
+    if x87{fields.extend(["x87_st0: f64".to_owned(),"x87_st1: f64".to_owned()]);}
     fields.extend(FLAGS.iter().map(|(flag,_)|format!("{flag}: bool")));
     let mut lines=vec!["// Generated from local native IR; do not edit.".to_owned(),"use std::io::{self, BufRead, Write};".to_owned(),
         format!("struct Registers {{ {} }}",fields.join(", "))];
@@ -187,7 +191,7 @@ pub(crate) fn rust_source(cases:&[Value],memory:bool)->String {
         add!("use std::convert::TryInto;",format!("struct Memory {{ bytes: [u8; {MEMORY_SIZE}] }}"),"#[allow(dead_code)]","impl Memory {","fn new(seed: u32) -> Self {",
             "Self { bytes: std::array::from_fn(|i| if seed < 2 { (seed * 255) as u8 } else { (i as u32 * 37 + seed * 53) as u8 }) }","}",
             format!("fn offset(address: u32) -> usize {{ address.checked_sub({MEMORY_BASE:#x}).unwrap() as usize }}"));
-        let widths:&[u32]=if simd {&[8,16,32,64,128]}else{&[8,16,32]};
+        let widths:&[u32]=if simd {&[8,16,32,64,128]}else if x87{&[8,16,32,64]}else{&[8,16,32]};
         for &width in widths {
             let size=width/8;
             let ty=format!("u{}",width.max(32));
@@ -211,6 +215,7 @@ pub(crate) fn rust_source(cases:&[Value],memory:bool)->String {
     for (i,reg) in REGISTERS.iter().enumerate() {add!(format!("{reg}: values[{}] as u32,",i+1));}
     for (flag,mask) in FLAGS {add!(format!("{flag}: flags & {mask:#x} != 0,"));}
     if simd {for (i,reg) in XMM_REGISTERS.iter().enumerate() {add!(format!("{reg}: values[{}],",i+11));}}
+    if x87{add!("x87_st0: 0.0,","x87_st1: 0.0,");}
     add!("};");
     if memory {add!("let mut m = Memory::new(values[10] as u32);","execute(&mut r, &mut m, values[0] as usize);");}
     else {add!("execute(&mut r, values[0] as usize);");}
@@ -249,6 +254,7 @@ mod tests {
         assert!((MEMORY_BASE..MEMORY_BASE+252).contains(&addr));
         assert_eq!(memory_bytes(1),[255;256]);
         assert_eq!(flag_mask("imul",None),0xc01);
+        assert_eq!(flag_mask("btc",None),0x441);
         assert_eq!(flag_mask("shl",Some(2))&0x800,0);
         assert_ne!(flag_mask("shl",Some(1))&0x800,0);
         let case=json!({"mnemonic":"shl","shift_count":"cl"});

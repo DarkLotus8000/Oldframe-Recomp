@@ -264,6 +264,16 @@ mod tests{
     }
 
     #[test]
+    fn production_allocator_release_retains_fixture_abi(){
+        let policy=Policy::builtin();
+        assert!(policy.production_roots.contains(&0x4137d0));
+        assert_eq!(policy.imports.get(&0x4137d0),Some(&2));
+        assert!(policy.cdecl.contains(&0x4137d0));
+        let fixture:Vec<(u64,String,usize,bool)>=serde_json::from_str(include_str!("../../fixture_imports.json")).unwrap();
+        assert!(fixture.iter().any(|row|row.0==0x4137d0&&row.1=="game_free"&&row.2==2&&row.3));
+    }
+
+    #[test]
     fn root_union_preserves_explicit_then_indexed_order(){
         assert_eq!(unique([8,3,8,2,3,5]),[8,3,2,5]);
     }
