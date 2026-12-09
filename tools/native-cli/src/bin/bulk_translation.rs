@@ -9,6 +9,22 @@ fn read(path:&Path) -> Result<Value,Box<dyn std::error::Error>> {
 
 fn digest(bytes:&[u8])->String{format!("{:x}",Sha256::digest(bytes))}
 
+#[derive(serde::Deserialize)]
+struct CacheIdentity<'a> {
+    executable_sha256: &'a str,
+    translator_sha256: &'a str,
+}
+
+fn previous_cache(bytes: &[u8], image: &str, translator: &str) -> Value {
+    // When the translator changes, the full function inventory is stale.
+    // Skip its payload instead of allocating thousands of obsolete JSON rows.
+    let Ok(identity) = serde_json::from_slice::<CacheIdentity<'_>>(bytes) else { return Value::Null; };
+    if identity.executable_sha256 != image || identity.translator_sha256 != translator {
+        return Value::Null;
+    }
+    serde_json::from_slice(bytes).unwrap_or_default()
+}
+
 fn file_hash(path:&Path)->Result<String,Box<dyn std::error::Error>>{
     use std::fmt::Write;
     let mut hash=String::with_capacity(64);
@@ -71,7 +87,8 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
     })?;
     let [(image,image_sha),(index_bytes,index_sha)]=
         <[_;2]>::try_from(inputs).map_err(|_|"incomplete semantic inputs")?;
-    let stage_key=digest(&serde_json::to_vec(&(&image_sha,&index_sha,bulk_translation::translator_digest(),
+    let translator = bulk_translation::translator_digest();
+    let stage_key=digest(&serde_json::to_vec(&(&image_sha,&index_sha,&translator,
         digest(include_bytes!("bulk_translation.rs"))))?);
     let stamp=report.with_extension("stage.json");
     if compare_cache.is_none()&&compare_report.is_none(){
@@ -88,7 +105,8 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
     }
     let index:Value=serde_json::from_slice(&index_bytes)?;
     drop(index_bytes);
-    let previous=read(&cache).unwrap_or_default();
+    let previous = fs::read(&cache).ok().map_or(Value::Null, |bytes|
+        previous_cache(&bytes, &image_sha, &translator));
     let (mut result,new_cache)=bulk_translation::census(&image,&index,&previous,workers)?;
     drop(index);
     drop(image);
@@ -147,6 +165,17 @@ fn main() {
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn stale_semantic_cache_is_not_materialized() {
+        let cache = json!({"executable_sha256":"image","translator_sha256":"translator",
+            "functions":{"fixture":{"result":[1,2,3]}}});
+        let bytes = serde_json::to_vec(&cache).unwrap();
+        assert_eq!(previous_cache(&bytes, "image", "translator"), cache);
+        assert!(previous_cache(&bytes, "other", "translator").is_null());
+        assert!(previous_cache(&bytes, "image", "changed").is_null());
+        assert!(previous_cache(&bytes[..bytes.len()-1], "image", "translator").is_null());
+    }
+
     #[test]
     fn semantic_receipt_checks_both_files_in_serial_and_parallel(){
         let root=oldframe_tools::test_scratch("semantic-stage-receipt");
