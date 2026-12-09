@@ -421,6 +421,14 @@ fn active_operation_classes(states: &BTreeMap<&str, Selection>, limit: usize) ->
         (class & 2 == 0 || has_memory(group))))
 }
 
+// When only strings are requested, their exact admitted encodings use
+// a single scalar opcode after optional repeat and operand-size prefixes.
+// This filter is deliberately broader than candidate_metadata.
+fn possible_string_bytes(body:&[u8])->bool{
+    let opcode=body.iter().copied().find(|byte|!matches!(byte,0x66|0xf2|0xf3));
+    body.len()<=3&&opcode.is_some_and(|byte|matches!(byte,0xa4..=0xa7|0xaa..=0xaf))
+}
+
 fn select_groups(image:&[u8],ir:&Path,manifest:&Value,limit:usize,per_form:usize,groups:&[&str])->Result<BTreeMap<String,Vec<Value>>>{
     if groups.is_empty()||groups.iter().any(|group|!valid_group(group))||limit==0||per_form==0{return Err("invalid probe selection options".into());}
     let mapped=FileMappings::new(image)?;
@@ -429,6 +437,7 @@ fn select_groups(image:&[u8],ir:&Path,manifest:&Value,limit:usize,per_form:usize
     let mut examined=HashMap::new();
     let mut states:BTreeMap<_,Selection>=groups.iter().map(|&group|(group,Selection::default())).collect();
     let mut active = active_operation_classes(&states, limit);
+    let mut strings_only=groups==["strings"];
     // Parse and hash a bounded window of shards in parallel. Process their
     // decoded rows in manifest order so the selected cases remain deterministic.
     type InstructionRow=(u64,u64,ProbeOperation);
@@ -436,16 +445,22 @@ fn select_groups(image:&[u8],ir:&Path,manifest:&Value,limit:usize,per_form:usize
     type FunctionRow=(IgnoredAny,IgnoredAny,Vec<BlockRow>);
     let rows: Vec<_> = shards.iter().collect();
     let workers = crate::available_workers().clamp(1, 4);
-    for batch in rows.chunks(workers) {
-        let complete = !active[0];
-        let parsed = crate::ir_generation_cache::parallel_map_with_state(batch, workers, ||[0;65536],|buffer,(name, metadata)| {
-            if complete {
-                verify_shard(ir, name, metadata,buffer).map_err(|error| error.to_string())?;
-                Ok(Vec::new())
-            } else {
-                let data = shard_bytes(ir, name, metadata).map_err(|error| error.to_string())?;
-                serde_json::from_slice::<Vec<FunctionRow>>(&data).map_err(|error| error.to_string())
+    for (batch_index,batch) in rows.chunks(workers).enumerate() {
+        if !active[0]{
+            // Once all quotas are filled, hash the remaining shards in one
+            // worker pool instead of spawning a pool for each small window.
+            crate::ir_generation_cache::parallel_map_with_state(&rows[batch_index*workers..],
+                crate::ir_generation_cache::artifact_io_workers(workers),||[0;65536],|buffer,(name,metadata)|
+                    verify_shard(ir,name,metadata,buffer).map_err(|error|error.to_string()))?;
+            break;
+        }
+        let parsed = crate::ir_generation_cache::parallel_map_with_state(batch, workers, Vec::new,|buffer,(name, metadata)| {
+            crate::report_cache::read_artifact_bytes(&shard_path(ir,name).map_err(|error|error.to_string())?,buffer)
+                .map_err(|error|error.to_string())?;
+            if !metadata["sha256"].as_str().is_some_and(|expected|crate::report_cache::digest_matches(buffer,expected)){
+                return Err(format!("IR shard content mismatch: {name}"));
             }
+            serde_json::from_slice::<Vec<FunctionRow>>(buffer).map_err(|error|error.to_string())
         })?;
         'functions: for (_,_,blocks) in parsed.into_iter().flatten(){
             if !active[0] { break; }
@@ -453,6 +468,10 @@ fn select_groups(image:&[u8],ir:&Path,manifest:&Value,limit:usize,per_form:usize
                 for (address,size,operation) in instructions{
                     if !active[0] { break 'functions; }
                     let ProbeOperation::Rust(lines)=operation else{continue;};
+                    if size==0||size>15{continue;}
+                    let Some(end)=address.checked_add(size)else{continue;};
+                    let Some(body)=mapped.exact_body(address,end)else{continue;};
+                    if strings_only&&!possible_string_bytes(body){continue;}
                     let (mut xmm,mut x87,mut memory)=(false,false,false);
                     for line in &lines {
                         if line.contains("x87_") { x87 = true; break; }
@@ -461,9 +480,6 @@ fn select_groups(image:&[u8],ir:&Path,manifest:&Value,limit:usize,per_form:usize
                         if !active[usize::from(xmm) | (usize::from(memory) << 1)] { break; }
                     }
                     if x87 || !active[usize::from(xmm) | (usize::from(memory) << 1)] { continue; }
-                    if size==0||size>15{continue;}
-                    let Some(end)=address.checked_add(size)else{continue;};
-                    let Some(body)=mapped.exact_body(address,end)else{continue;};
                     // Exact string-vector equality replaces redundant JSON encoding of every candidate.
                     let std::collections::hash_map::Entry::Vacant(entry)=examined.entry((body,lines))else{continue;};
                     let key=entry.key();
@@ -478,7 +494,10 @@ fn select_groups(image:&[u8],ir:&Path,manifest:&Value,limit:usize,per_form:usize
                             state.cases.push(complete_candidate(row,&insn,address,body,&key.1));
                             filled |= state.cases.len() == limit;
                         }
-                        if filled { active = active_operation_classes(&states, limit); }
+                        if filled {
+                            active = active_operation_classes(&states, limit);
+                            strings_only=states.iter().all(|(&group,state)|group=="strings"||state.cases.len()>=limit);
+                        }
                     }
                     entry.insert(());
                 }
@@ -544,6 +563,19 @@ mod tests {
         let mut decoder=Decoder::with_details().unwrap();
         let instruction=decoder.decode_detail(body,0x401000).unwrap()?;
         candidate(&instruction,0x401000,body,&[],group)
+    }
+
+    #[test]
+    fn string_opcode_prefilter_keeps_all_scalar_transfer_and_comparison_forms(){
+        for opcode in [0xa4,0xa5,0xa6,0xa7,0xaa,0xab,0xac,0xad,0xae,0xaf]{
+            assert!(possible_string_bytes(&[opcode]));
+            assert!(possible_string_bytes(&[0x66,opcode]));
+            assert!(possible_string_bytes(&[0xf2,0x66,opcode]));
+            assert!(possible_string_bytes(&[0x66,0xf3,opcode]));
+        }
+        assert!(!possible_string_bytes(&[0xf2,0x0f,0x10,0xc0]));
+        assert!(!possible_string_bytes(&[0x0f,0xa5,0xc0]));
+        assert!(!possible_string_bytes(&[]));
     }
 
     #[test]
