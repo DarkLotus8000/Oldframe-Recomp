@@ -295,53 +295,34 @@ pub fn census(image:&[u8],index:&Value,previous:&Value,workers:usize) -> Result<
     } else {None};
     let functions=index["functions"].as_array().ok_or("missing functions")?;
     let mut entries=Map::new();
-    let mut tasks=Vec::new();
     let mut hits=0;
-    // Hash and validate the index rows in parallel as well as translating
-    // misses. Each worker retains its own JSON scratch allocation.
-    let batches:Vec<_>=functions.chunks(128).enumerate().collect();
-    let prepared=crate::ir_generation_cache::parallel_map_with_state(&batches,workers,Vec::new,
-        |buffer,(batch,functions)|{
-            let mut rows=Vec::with_capacity(functions.len());
-            for (offset,function) in functions.iter().enumerate(){
+    // Keep each worker's decoder and serialization buffer alive across both
+    // cache validation and translation, instead of materializing a second
+    // inventory of all misses before starting decoding.
+    let batches:Vec<_>=functions.chunks(32).collect();
+    let rows=crate::ir_generation_cache::parallel_map_with_state(&batches,workers,
+        ||(None::<Decoder>,Vec::new()),|(decoder,buffer),batch|{
+            let mut rows=Vec::with_capacity(batch.len());
+            for function in *batch{
                 let root=function["start"].as_u64().ok_or("missing function start")?.to_string();
                 let hash=content_buffered(function,buffer);
                 let cached=previous.and_then(|rows|rows.get(&root))
                     .filter(|row|current_entry_buffered(row,function,&hash,buffer));
-                rows.push((*batch*128+offset,root,hash,cached.cloned()));
+                if let Some(row)=cached{
+                    rows.push((root,row.clone(),true));
+                }else{
+                    if decoder.is_none(){*decoder=Some(Decoder::with_details().map_err(|error|error.to_string())?);}
+                    let result=classify(function,&mapped,&slots,decoder.as_mut().unwrap())?;
+                    let result_hash=content_buffered(&result,buffer);
+                    rows.push((root,json!({"content_sha256":hash,"result_sha256":result_hash,"result":result}),false));
+                }
             }
             Ok(rows)
         })?;
-    for (i,root,hash,cached) in prepared.into_iter().flatten(){
-        if let Some(row)=cached{
-            entries.insert(root,row);
-            hits+=1;
-        }else{tasks.push((i,root,hash));}
+    for (root,row,hit) in rows.into_iter().flatten(){
+        hits+=usize::from(hit);
+        entries.insert(root,row);
     }
-    let cursor=AtomicUsize::new(0);
-    let rows=thread::scope(|scope| {
-        let mut handles=Vec::new();
-        for _ in 0..workers.max(1).min(tasks.len()) {
-            let (cursor,tasks,mapped,slots)=(&cursor,&tasks,&mapped,&slots);
-            handles.push(scope.spawn(move || -> Result<Vec<(String,Value)>> {
-                let mut decoder=Decoder::with_details()?;
-                let mut rows=Vec::new();
-                let mut buffer = Vec::new();
-                loop {
-                    let i=cursor.fetch_add(1,Ordering::Relaxed);
-                    let Some((i,root,hash))=tasks.get(i) else {break;};
-                    let result=classify(&functions[*i],mapped,slots,&mut decoder)?;
-                    let result_hash = content_buffered(&result, &mut buffer);
-                    rows.push((root.clone(),json!({"content_sha256":hash,"result_sha256":result_hash,"result":result})));
-                }
-                Ok(rows)
-            }));
-        }
-        let mut rows=Vec::new();
-        for handle in handles {rows.extend(handle.join().map_err(|_|"semantic census worker panicked")??);}
-        Ok::<_,String>(rows)
-    })?;
-    entries.extend(rows);
     // Aggregate in index order, independent of which entries were cached.
     let results:Vec<_>=functions.iter().map(|function|&entries[&number(function,"start").to_string()]["result"]).collect();
     let report=summarize(index,functions,&results,imports,import_error,hits)?;
