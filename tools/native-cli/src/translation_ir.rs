@@ -153,24 +153,30 @@ fn emit_shard(batch:&[Task<'_>],mapped:&FileMappings<'_>,imports:&[u32],path:&Pa
 }
 
 fn remill(path:&Path,manifest:&Value,field:&str,workers:usize) -> Result<Vec<Value>> {
-    let selected:Vec<_>=manifest[field].as_array().into_iter().flatten().filter(|row|row["status"]!="failed").collect();
+    let mut selected:Vec<_>=manifest[field].as_array().into_iter().flatten()
+        .filter(|row|row["status"]!="failed").enumerate().collect();
     if selected.is_empty(){return Ok(vec![]);}
+    if std::env::var("OLDFRAME_ARTIFACT_READ_ORDER").as_deref()!=Ok("candidate") {
+        selected.sort_unstable_by(|a,b| a.1["bitcode"].as_str().cmp(&b.1["bitcode"].as_str()));
+    }
     let directory=path.parent().unwrap_or(Path::new("."));
-    let batches:Vec<_>=selected.chunks(32).collect();
+    let batches:Vec<_>=selected.chunks(64).collect();
     let results=crate::ir_generation_cache::parallel_map_with_state(&batches,
         crate::ir_generation_cache::artifact_io_workers(workers),Vec::new,|buffer,batch|{
         let mut rows=Vec::with_capacity(batch.len());
-        for row in *batch{
+        for &(position,row) in *batch{
             let bitcode=directory.join(row["bitcode"].as_str().ok_or("missing bitcode path")?);
             if !crate::remill_frontier::artifact_matches_buffered(&bitcode,row,buffer){
                 return Err(format!("missing Remill bitcode for {:#x}",number(row,"start")));
             }
-            rows.push(json!({"start":row["start"],"end":row["end"],"blockers":row["blockers"],
-                "status":"remill_generated_unverified","bitcode":library_name(&bitcode),"cache_key":row["sha256"]}));
+            rows.push((position,json!({"start":row["start"],"end":row["end"],"blockers":row["blockers"],
+                "status":"remill_generated_unverified","bitcode":library_name(&bitcode),"cache_key":row["sha256"]})));
         }
         Ok(rows)
     })?;
-    Ok(results.into_iter().flatten().collect())
+    let mut rows:Vec<_>=results.into_iter().flatten().collect();
+    rows.sort_unstable_by_key(|(position,_)|*position);
+    Ok(rows.into_iter().map(|(_,row)|row).collect())
 }
 
 fn contracts(path:&Path,sha:&str) -> Result<Vec<Value>> {
@@ -285,13 +291,14 @@ pub fn default_output(seeds:&[u64],limit:Option<usize>)->std::path::PathBuf{
     crate::logging::native_path("target/translation-ir-focused").join(&key[..16])
 }
 
-pub fn validate_output_scope(output:&Path,seeds:&[u64],limit:Option<usize>)->Result<()>{
+fn previous_in_scope(output:&Path,seeds:&[u64],limit:Option<usize>)->Result<Value>{
     let manifest=output.join("manifest.json");
     if manifest.exists(){
         let previous=read(&manifest)?;
         if previous["seeds"]!=json!(seeds)||previous["function_limit"]!=json!(limit){
             return Err(format!("IR output {} belongs to a different generation scope; use a separate --output",output.display()).into());
         }
+        return Ok(previous);
     }else if (!seeds.is_empty()||limit.is_some())&&output.is_dir(){
         for entry in fs::read_dir(output)?{
             let name=entry?.file_name();
@@ -300,12 +307,16 @@ pub fn validate_output_scope(output:&Path,seeds:&[u64],limit:Option<usize>)->Res
             }
         }
     }
-    Ok(())
+    Ok(Value::Null)
+}
+
+pub fn validate_output_scope(output:&Path,seeds:&[u64],limit:Option<usize>)->Result<()>{
+    previous_in_scope(output,seeds,limit).map(|_|())
 }
 
 pub fn generate(input:Inputs<'_>) -> Result<Value> {
     let Inputs{image,index,index_sha256,cache,output,remill_manifest,donor_matches,winapi_manifest,seeds,limit,workers}=input;
-    validate_output_scope(output,seeds,limit)?;
+    let previous=previous_in_scope(output,seeds,limit)?;
     let sha=digest(image);
     let translator=bulk_translation::translator_digest();
     if index["executable_sha256"]!=sha {return Err("analysis index belongs to a different executable".into());}
@@ -355,7 +366,6 @@ pub fn generate(input:Inputs<'_>) -> Result<Value> {
     let mapped=FileMappings::new(image)?;
     let identity=content(&json!([sha,translator,include_str!("translation_ir.rs")]));
     fs::create_dir_all(output)?;
-    let previous=read(&output.join("manifest.json")).unwrap_or_default();
     let mut shard_inputs=Map::new();
     let mut jobs=Vec::new();
     let mut expected=BTreeSet::new();
