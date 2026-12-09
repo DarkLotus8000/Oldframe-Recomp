@@ -366,6 +366,41 @@ pub(crate) fn translate(insn:&Instruction,pc:u64) -> Option<Vec<String>> {
             lines![format!("let destination = r.{d};"),format!("let source = {};",f(1,128)?),
                 format!("r.{d} = ((destination >> {}) & 0xffffffff) | (((destination >> {}) & 0xffffffff) << 32) | (((source >> {}) & 0xffffffff) << 64) | (((source >> {}) & 0xffffffff) << 96);",lane(0),lane(2),lane(4),lane(6))]
         }
+        "roundps"|"roundpd"|"roundss"|"roundsd" if args.len() == 3 && xmm(0) => {
+            let d = reg(0)?;
+            let width = if op.ends_with("pd") || op.ends_with("sd") { 64 } else { 32 };
+            let scalar = op.ends_with("ss") || op.ends_with("sd");
+            let control = imm(2)? as u8;
+            // Bit 2 selects the guest MXCSR rounding mode, which is not yet
+            // modeled. Admit only explicit rounding directions.
+            if control & 4 != 0 { return None; }
+            let rounding = match control & 3 {
+                0 => "round_ties_even",
+                1 => "floor",
+                2 => "ceil",
+                _ => "trunc",
+            };
+            let source_bits = if scalar { width } else { 128 };
+            if !xmm(1) && !(mem(1) && u32::from(size(1)) * 8 == source_bits) { return None; }
+            if scalar {
+                lines![
+                    format!("let value = f{width}::from_bits({});", f(1, width)?),
+                    format!("let result = value.{rounding}().to_bits();"),
+                    format!("r.{d} = (r.{d} & (!0u128 << {width})) | u128::from(result);")
+                ]
+            } else {
+                lines![
+                    format!("let source = {};", f(1, 128)?),
+                    "let mut result = 0u128;",
+                    format!("for lane in 0..{} {{", 128 / width),
+                    format!("    let shift = lane * {width};"),
+                    format!("    let value = f{width}::from_bits((source >> shift) as u{width});"),
+                    format!("    result |= u128::from(value.{rounding}().to_bits()) << shift;"),
+                    "}",
+                    format!("r.{d} = result;")
+                ]
+            }
+        }
         "haddps"|"haddpd"|"hsubps"|"hsubpd" if two && xmm(0) && (xmm(1) || mem(1) && size(1) == 16) => {
             let d = reg(0)?;
             let width = if op.ends_with("pd") { 64 } else { 32 };
@@ -1521,6 +1556,25 @@ mod tests {
         let ptest = lower(&[0x66, 0x0f, 0x38, 0x17, 0xc1]).unwrap();
         assert!(ptest.iter().any(|line| line.contains("r.carry =")));
         assert!(!ptest.iter().any(|line| line.contains("r.direction")));
+    }
+
+    #[test]
+    fn explicit_float_rounding_uses_correct_lane_width_and_mode() {
+        for opcode in 0x08..=0x0b {
+            for (mode, method) in ["round_ties_even", "floor", "ceil", "trunc"].into_iter().enumerate() {
+                for modrm in [0xc1, 0xc0, 0x03] {
+                    let body = [0x66, 0x0f, 0x3a, opcode, modrm, mode as u8];
+                    let rows = lower(&body).unwrap().join("\n");
+                    assert!(rows.contains(&format!(".{method}()")));
+                    let mut quiet = body;
+                    quiet[5] |= 8;
+                    assert_eq!(lower(&body), lower(&quiet));
+                    let mut mxcsr = body;
+                    mxcsr[5] |= 4;
+                    assert!(lower(&mxcsr).is_none());
+                }
+            }
+        }
     }
 
     #[test]
