@@ -34,15 +34,16 @@ fn write_bytes(path:&Path,bytes:&[u8]) -> std::io::Result<bool> {
     Ok(true)
 }
 
-fn sidecar(path:&Path,rows:&[Value],optional:bool) -> Result<()> {
+fn sidecar(path:&Path,rows:&[Value],optional:bool) -> Result<Option<String>> {
     if optional && rows.is_empty() {
         if path.exists() {fs::remove_file(path)?;}
+        Ok(None)
     } else {
         let mut bytes=serde_json::to_vec(rows)?;
         bytes.push(b'\n');
         write_bytes(path,&bytes)?;
+        Ok(Some(digest(&bytes)))
     }
-    Ok(())
 }
 
 fn lower_instruction(instruction:&Instruction,pc:u64,imports:&[u32]) -> Option<Value> {
@@ -156,7 +157,8 @@ fn remill(path:&Path,manifest:&Value,field:&str,workers:usize) -> Result<Vec<Val
     if selected.is_empty(){return Ok(vec![]);}
     let directory=path.parent().unwrap_or(Path::new("."));
     let batches:Vec<_>=selected.chunks(32).collect();
-    let results=crate::ir_generation_cache::parallel_map_with_state(&batches,workers,Vec::new,|buffer,batch|{
+    let results=crate::ir_generation_cache::parallel_map_with_state(&batches,
+        crate::ir_generation_cache::artifact_io_workers(workers),Vec::new,|buffer,batch|{
         let mut rows=Vec::with_capacity(batch.len());
         for row in *batch{
             let bitcode=directory.join(row["bitcode"].as_str().ok_or("missing bitcode path")?);
@@ -425,6 +427,7 @@ pub fn generate(input:Inputs<'_>) -> Result<Value> {
         .filter(|bytes| previous["outside_cache"]["sha256"].as_str().is_some_and(|expected|
             crate::report_cache::digest_matches(bytes, expected)))
         .and_then(|bytes| serde_json::from_slice::<Vec<Value>>(&bytes).ok());
+    let outside_reused = cached_outside.is_some();
     let (outside,outside_counts)=if let Some(rows)=cached_outside{
         let mut counts=Counts::new();
         for row in &rows{inc(&mut counts,row["status"].as_str().ok_or("missing outside instruction status")?,1);}
@@ -432,8 +435,14 @@ pub fn generate(input:Inputs<'_>) -> Result<Value> {
     }else{outside(&tasks,&mapped,&imports,&remill_instructions)?};
     for (name,rows,optional) in [
         ("remill_blocks.json",&remill_blocks,true),("cross_version_contracts.json",&contracts,true),
-        ("winapi_bindings.json",&bindings,true),("blocked_blocks.json",&blocked,false),("outside_flowchart.json",&outside,false)
+        ("winapi_bindings.json",&bindings,true),("blocked_blocks.json",&blocked,false)
     ] {sidecar(&output.join(name),rows,optional)?;}
+    let outside_sha256 = if outside_reused {
+        // The existing file was already fully hashed and parsed above.
+        previous["outside_cache"]["sha256"].as_str().unwrap().to_owned()
+    } else {
+        sidecar(&outside_path, &outside, false)?.ok_or("missing outside sidecar digest")?
+    };
     let sum=|key:&str|shard_inputs.values().map(|row|number(row,key)).sum::<u64>();
     let mut manifest=json!({"executable_sha256":sha,"analysis_index_sha256":index_sha256,"translator_sha256":translator,"ir_generator_sha256":digest(include_bytes!("translation_ir.rs")),"seeds":seeds,"function_limit":limit,"planned_functions":plan.work.len(),
         "generated_functions":sum("functions"),"native_rendered_functions":sum("native_functions"),"generated_blocks":sum("blocks"),
@@ -444,9 +453,6 @@ pub fn generate(input:Inputs<'_>) -> Result<Value> {
         "remill_manifest":if remill_blocks.is_empty(){None}else{Some(library_name(remill_manifest))},
         "exact_cross_version_contracts":contracts.len(),"winapi_binding_records":bindings.len(),"dependency_cycles":plan.cycles,
         "missing_dependencies":missing_dependencies,"import_dependencies":import_dependencies,"shards":shard_inputs.len(),"shard_inputs":shard_inputs});
-    let outside_hash = crate::report_cache::file_digest(&outside_path)?;
-    let mut outside_sha256 = String::with_capacity(64);
-    for byte in outside_hash { write!(outside_sha256, "{byte:02x}").unwrap(); }
     manifest["outside_cache"]=json!({"key":outside_key,"sha256":outside_sha256});
     manifest.as_object_mut().unwrap().extend(blocked_summary.as_object().unwrap().clone());
     write_report(&output.join("manifest.json"),&manifest)?;
