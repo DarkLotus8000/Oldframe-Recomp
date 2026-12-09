@@ -186,6 +186,19 @@ pub(crate) fn translate(insn:&Instruction,pc:u64) -> Option<Vec<String>> {
             };
             lines![s(0,&result)?]
         }
+        "mulx" if args.len()==3 && reg(0).is_some() && reg(1).is_some() &&
+            size(0)==4 && size(1)==4 && size(2)==4 => {
+            // MULX reads implicit EDX and its explicit source before either
+            // destination changes. When destinations alias, the high half wins.
+            lines![format!("let product = u64::from(r.edx) * u64::from({});",v(2)?),
+                s(1,"product as u32")?,s(0,"(product >> 32) as u32")?]
+        }
+        "adcx"|"adox" if two && reg(0).is_some() && size(0)==4 && size(1)==4 => {
+            // Independent carry chains: only CF (ADCX) or OF (ADOX) changes.
+            let flag=if op=="adcx"{"carry"}else{"overflow"};
+            lines![format!("let sum = u64::from({}) + u64::from({}) + u64::from(r.{flag});",v(0)?,v(1)?),
+                format!("r.{flag} = sum >> 32 != 0;"),s(0,"sum as u32")?]
+        }
         "pdep"|"pext" if args.len()==3 && reg(0).is_some() && reg(1).is_some() &&
             size(0)==4 && size(1)==4 && size(2)==4 => {
             // Snapshot both inputs before the destination is modified. Walk
@@ -1799,6 +1812,25 @@ mod tests {
                 assert!(rows.join("\n").contains("remaining.trailing_zeros()"));
             }
         }
+    }
+
+    #[test]
+    fn mulx_and_independent_carry_chains_lower() {
+        for modrm in [0xc1,0xc0,0xd3,0x03,0x0b] {
+            let rows=lower(&[0xc4,0xe2,0x73,0xf6,modrm]).unwrap();
+            assert!(rows[0].contains("u64::from(r.edx)"));
+            assert!(rows[1].contains("product as u32"));
+            assert!(rows[2].contains("(product >> 32) as u32"));
+            for (prefix,flag,other) in [(0x66,"carry","overflow"),(0xf3,"overflow","carry")] {
+                let rows=lower(&[prefix,0x0f,0x38,0xf6,modrm]).unwrap().join("\n");
+                assert!(rows.contains(&format!("u64::from(r.{flag})")));
+                assert!(rows.contains(&format!("r.{flag} = sum >> 32 != 0;")));
+                assert!(!rows.contains(&format!("r.{other}")));
+            }
+        }
+        let alias=lower(&[0xc4,0xe2,0x7b,0xf6,0xc3]).unwrap();
+        assert_eq!(alias[1],"r.eax = product as u32;");
+        assert_eq!(alias[2],"r.eax = (product >> 32) as u32;");
     }
 
     #[test]
