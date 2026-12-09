@@ -47,7 +47,7 @@ fn complete_summary(report:&[u8],receipt:&Value,key:&str,directory:&Path,workers
     let report:CompleteAudit=serde_json::from_slice(report).ok()?;
     if !complete_inventory(&report){return None;}
     let rows=&report.entries;
-    let workers=workers.max(1).min(rows.len());
+    let workers=oldframe_tools::ir_generation_cache::artifact_io_workers(workers).min(rows.len());
     let valid=if workers<=1{
         let mut bytes=Vec::new();
         rows.iter().all(|row|artifact_matches(row,directory,&mut bytes))
