@@ -199,6 +199,11 @@ pub fn run_with_evidence(options:Options<'_>,reuse:bool,identity:&EvidenceIdenti
                             let failed_addresses:std::collections::HashSet<_>=failed.iter().filter_map(|row|row["address"].as_u64()).collect();
                             if addresses.len()==old.len()&&stamp["inventory_sha256"]==inventory_hash&&
                                 addresses.iter().all(|address|address.as_u64().is_some())&&failed.iter().all(|row|row["address"].as_u64().is_some_and(|address|known.contains(&address))){
+                                // A fully matching successful inventory needs no report rewrite.
+                                if failed.is_empty()&&report["summary"]["failed_cases"]==0&&
+                                    old.iter().map(Value::as_str).eq(keys.iter().map(|key|Some(key.as_str()))){
+                                    return Ok((report,true));
+                                }
                                 for (address,key) in addresses.iter().zip(old){
                                     if !failed_addresses.contains(&address.as_u64().unwrap()){
                                         if let Some(key)=key.as_str(){verified.insert(key.to_owned());}
@@ -528,6 +533,9 @@ mod tests {
             "660f381cc1","660f381dc1","660f381ec1","660f381c03","660f381d03","660f381e03",
             "660f381cc0","660f381dc0","660f381ec0","660f3800c1","660f380003","660f3800c0",
             "660f3a0fc100","660f3a0fc101","660f3a0fc10f","660f3a0fc110","660f3a0fc111","660f3a0fc11f","660f3a0fc120","660f3a0fc1ff",
-            "660f3a0fc008","660f3a0f0308","660f3a0f0310","660f3a0f0320"],64,Some((0,"xmm0")));
+            "660f3a0fc008","660f3a0f0308","660f3a0f0310","660f3a0f0320",
+            "660f3801c1","660f380103","660f3801c0","660f3802c1","660f380203","660f3802c0","660f3803c1","660f380303","660f3803c0","660f3804c1","660f380403","660f3804c0",
+            "660f3805c1","660f380503","660f3805c0","660f3806c1","660f380603","660f3806c0","660f3807c1","660f380703","660f3807c0","660f3808c1","660f380803","660f3808c0",
+            "660f3809c1","660f380903","660f3809c0","660f380ac1","660f380a03","660f380ac0","660f380bc1","660f380b03","660f380bc0"],64,Some((0,"xmm0")));
     }
 }
