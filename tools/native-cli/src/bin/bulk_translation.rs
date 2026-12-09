@@ -40,8 +40,7 @@ fn file_hash(path:&Path)->Result<String,Box<dyn std::error::Error>>{
     Ok(hash)
 }
 
-fn stage_report(cache:&Path,report:&Path,stamp:&Path,key:&str,workers:usize)->Option<Value>{
-    let stamp:Value=read(stamp).ok()?;
+fn stage_report(cache:&Path,report:&Path,stamp:&Value,key:&str,workers:usize)->Option<Value>{
     if stamp["key"]!=key{return None;}
     // The function cache is not parsed on a complete hit. Stream its digest
     // while reading and checking the smaller report on another available worker.
@@ -99,8 +98,9 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
     let stage_key=digest(&serde_json::to_vec(&(&image_sha,&index_sha,&translator,
         digest(include_bytes!("bulk_translation.rs"))))?);
     let stamp=report.with_extension("stage.json");
+    let prior_stamp = read(&stamp).unwrap_or_default();
     if compare_cache.is_none()&&compare_report.is_none(){
-        if let Some(mut result)=stage_report(&cache,&report,&stamp,&stage_key,workers){
+        if let Some(mut result)=stage_report(&cache,&report,&prior_stamp,&stage_key,workers){
             drop(image);
             drop(index_bytes);
             result["cache_hits"]=result["recognized_functions"].clone();
@@ -113,7 +113,6 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
     }
     let index:Value=serde_json::from_slice(&index_bytes)?;
     drop(index_bytes);
-    let prior_stamp = read(&stamp).unwrap_or_default();
     let previous = if cache_may_match(&prior_stamp, &image_sha, &translator) {
         fs::read(&cache).ok().map_or(Value::Null, |bytes| previous_cache(&bytes, &image_sha, &translator))
     } else {
@@ -162,8 +161,8 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
         drop(new_cache);
         file_hash(&cache)?
     };
-    write_report(&report,&result)?;
-    write_report(&stamp,&json!({"key":stage_key,"cache_sha256":cache_sha,"report_sha256":file_hash(&report)?,
+    let report_sha = oldframe_tools::write_report_digest(&report, &result)?;
+    write_report(&stamp,&json!({"key":stage_key,"cache_sha256":cache_sha,"report_sha256":report_sha,
         "executable_sha256":image_sha,"translator_sha256":translator}))?;
     print_summary(result)
 }
@@ -178,6 +177,19 @@ fn main() {
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn report_digest_matches_actual_pretty_serialization() {
+        let root = oldframe_tools::test_scratch("semantic-report-digest");
+        let path = root.join("report.json");
+        let report = json!({"functions":[1,2,3],"text":"line\nnext"});
+        let digest = oldframe_tools::write_report_digest(&path, &report).unwrap();
+        assert_eq!(digest, file_hash(&path).unwrap());
+        assert_eq!(oldframe_tools::write_report_digest(&path, &report).unwrap(), digest);
+        fs::write(&path, b"damaged").unwrap();
+        assert_eq!(oldframe_tools::write_report_digest(&path, &report).unwrap(), digest);
+        assert_eq!(file_hash(&path).unwrap(), digest);
+    }
+
     #[test]
     fn stale_receipt_skips_large_cache_but_legacy_receipts_remain_usable() {
         let stamp = json!({"executable_sha256":"image","translator_sha256":"translator"});
@@ -209,6 +221,7 @@ mod tests{
         fs::write(&report,b"{\"recognized_functions\":42}").unwrap();
         write_report(&stamp,&json!({"key":"same","cache_sha256":file_hash(&cache).unwrap(),
             "report_sha256":file_hash(&report).unwrap()})).unwrap();
+        let stamp = read(&stamp).unwrap();
         let expected=Some(json!({"recognized_functions":42}));
         assert_eq!(stage_report(&cache,&report,&stamp,"same",1),expected);
         assert_eq!(stage_report(&cache,&report,&stamp,"same",12),expected);
