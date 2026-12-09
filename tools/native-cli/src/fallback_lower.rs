@@ -1370,13 +1370,16 @@ pub(crate) fn basic(insn:&Instruction) -> Option<Vec<String>> {
                 "} else {", "    m.write64(address, old);",
                 "    r.eax = old as u32;", "    r.edx = (old >> 32) as u32;", "}"]
         }
-        "xadd"|"cmpxchg" if two && reg(0).is_some() && reg(1).is_some() &&
-            matches!(bits(),8|16|32) && arg(0)?.size==arg(1)?.size=>{
+        "xadd"|"cmpxchg" if two && (reg(0).is_some()||arg(0)?.memory()) && reg(1).is_some() &&
+            matches!(bits(),8|16|32) && arg(0)?.size==arg(1)?.size && !insn.prefix.contains(&0xf0)=>{
             let bits=bits();
+            let memory=arg(0)?.memory();
+            let operand=if memory{format!("m.read{bits}(address)")}else{v(0)?};
+            let destination=|value:&str|if memory{Some(format!("m.write{bits}(address, {value});"))}else{s(0,value)};
             let width=format!("u{bits}");
             let sign=1u64<<(bits-1);
             let accumulator=match bits{8=>"u32::from(r.eax as u8)",16=>"u32::from(r.eax as u16)",_=>"r.eax"};
-            let (lhs,rhs)=if op=="xadd"{(v(0)?,v(1)?)}else{(accumulator.to_owned(),v(0)?)};
+            let (lhs,rhs)=if op=="xadd"{(operand,v(1)?)}else{(accumulator.to_owned(),operand)};
             let method=if op=="xadd"{"overflowing_add"}else{"overflowing_sub"};
             let overflow=if op=="xadd"{"!(lhs ^ rhs)"}else{"(lhs ^ rhs)"};
             let mut rows=lines![format!("let lhs: u32 = {lhs};"),format!("let rhs: u32 = {rhs};"),
@@ -1385,17 +1388,20 @@ pub(crate) fn basic(insn:&Instruction) -> Option<Vec<String>> {
                 "r.parity = (result as u8).count_ones() & 1 == 0;",
                 format!("r.sign = (result & {sign:#x}) != 0;"),
                 format!("r.overflow = ({overflow} & (lhs ^ result) & {sign:#x}) != 0;")];
+            if memory{rows.insert(0,format!("let address = {};",m(0)?));}
             if op=="xadd"{
                 // Source first, destination last: identical registers and
                 // disjoint byte halves of the same register both work.
-                rows.extend(lines![s(1,"lhs")?,s(0,"result")?]);
+                rows.extend(lines![s(1,"lhs")?,destination("result")?]);
             }else{
                 let accumulator_store=match bits{
                     8=>"r.eax = (r.eax & !0xff) | rhs;",
                     16=>"r.eax = (r.eax & !0xffff) | rhs;",
                     _=>"r.eax = rhs;",
                 };
-                rows.extend(lines!["if r.zero {",s(0,&v(1)?)?,"} else {",accumulator_store,"}"]);
+                rows.extend(lines!["if r.zero {",destination(&v(1)?)?,"} else {"]);
+                if memory{rows.push(destination("rhs")?);}
+                rows.extend(lines![accumulator_store,"}"]);
             }
             rows
         }
@@ -1573,6 +1579,23 @@ mod tests {
     fn lower(bytes:&[u8]) -> Option<Vec<String>> {
         let mut decoder=Decoder::with_details().unwrap();
         translate(&decoder.decode_detail(bytes,0x401000).unwrap()?,0x401000)
+    }
+
+    #[test]
+    fn memory_exchange_operations_snapshot_address_before_register_writes(){
+        for (prefix,opcode,bits) in [(None,0xc0,8),(Some(0x66),0xc1,16),(None,0xc1,32)]{
+            let mut body=Vec::new();
+            if let Some(prefix)=prefix{body.push(prefix);}
+            body.extend([0x0f,opcode,0x1b]); // xadd [ebx], bl/bx/ebx
+            let rows=lower(&body).unwrap();
+            assert_eq!(rows[0],"let address = r.ebx;");
+            assert_eq!(rows.last().unwrap(),&format!("m.write{bits}(address, result);"));
+            let opcode_index=body.len()-2;
+            body[opcode_index]=opcode-0x10;
+            let rows=lower(&body).unwrap();
+            assert!(rows.iter().any(|line|line==&format!("m.write{bits}(address, rhs);")));
+        }
+        assert!(lower(&[0xf0,0x0f,0xc1,0x1b]).is_none());
     }
 
     #[test]
