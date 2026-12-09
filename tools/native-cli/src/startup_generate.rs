@@ -361,6 +361,7 @@ mod tests{
     #[test]
     fn observed_call_requires_exact_indexed_entry_and_indirect_opcode() {
         let mut image = crate::pe::tests::fixture();
+        image[0x19c..0x1a0].copy_from_slice(&0x60000020u32.to_le_bytes());
         image[0x200..0x204].copy_from_slice(&[0xff,0xd0,0x90,0xc3]);
         let index: Index = serde_json::from_value(json!({"executable_sha256":"fixture","functions":[
             {"start":0x401000,"end":0x401002,"instruction_deltas":"AA==","basic_blocks":[]},
