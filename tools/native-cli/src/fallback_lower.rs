@@ -613,6 +613,29 @@ pub(crate) fn translate(insn:&Instruction,pc:u64) -> Option<Vec<String>> {
                 format!("    result |= u128::from({operation} as u{width}) << shift;"),"}",
                 format!("r.{d} = result;")]
         }
+        "pclmulqdq"|"pclmullqlqdq"|"pclmulhqlqdq"|"pclmullqhqdq"|"pclmulhqhqdq"
+            if xmm(0) && (xmm(1) || mem(1) && size(1)==16) => {
+            let control = if args.len()==3 { imm(2)? as u8 } else if two {
+                match op {
+                    "pclmullqlqdq"=>0, "pclmulhqlqdq"=>1,
+                    "pclmullqhqdq"=>16, "pclmulhqhqdq"=>17, _=>return None,
+                }
+            } else { return None; };
+            let d=reg(0)?;
+            let lhs=(control & 1)*64;
+            let rhs=((control >> 4)&1)*64;
+            lines![
+                format!("let lhs = (r.{d} >> {lhs}) as u64;"),
+                format!("let rhs = ({} >> {rhs}) as u64;", f(1,128)?),
+                "let mut result = 0u128;",
+                "let mut remaining = rhs;",
+                "while remaining != 0 {",
+                "    result ^= u128::from(lhs) << remaining.trailing_zeros();",
+                "    remaining &= remaining - 1;",
+                "}",
+                format!("r.{d} = result;")
+            ]
+        }
         "mpsadbw" if args.len() == 3 && xmm(0) && (xmm(1) || mem(1) && size(1) == 16) => {
             let d = reg(0)?;
             let control = imm(2)? as u8;
@@ -1684,6 +1707,18 @@ mod tests {
         let ptest = lower(&[0x66, 0x0f, 0x38, 0x17, 0xc1]).unwrap();
         assert!(ptest.iter().any(|line| line.contains("r.carry =")));
         assert!(!ptest.iter().any(|line| line.contains("r.direction")));
+    }
+
+    #[test]
+    fn carryless_multiply_selects_both_qword_lanes() {
+        for control in [0,1,16,17,0xff] {
+            for modrm in [0xc1,0xc0,0x03] {
+                let rows=lower(&[0x66,0x0f,0x3a,0x44,modrm,control]).unwrap();
+                assert!(rows[0].contains(&format!(">> {}", (control&1)*64)));
+                assert!(rows[1].contains(&format!(">> {}", ((control>>4)&1)*64)));
+                assert!(rows.join("\n").contains("remaining.trailing_zeros()"));
+            }
+        }
     }
 
     #[test]
