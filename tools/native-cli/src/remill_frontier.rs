@@ -308,14 +308,13 @@ fn lift_batch(remill:&Path,output:&Path,tool_digest:&[u8],candidates:&[Candidate
         inventory.sort_unstable_by(|a, b| a.1.cmp(&b.1));
         let batch_size = total.div_ceil(workers * 4).clamp(16, 256);
         let batches: Vec<_> = inventory.chunks(batch_size).collect();
-        let checked = crate::ir_generation_cache::parallel_map(&batches, workers, |batch| {
-            let mut buffer = Vec::new();
+        let checked = crate::ir_generation_cache::parallel_map_with_state(&batches, workers, Vec::new, |buffer, batch| {
             let mut rows = Vec::with_capacity(batch.len());
             for (i, key, expected) in *batch {
                 let relative = Path::new(&key[..2]).join(format!("{key}.bc"));
                 let candidate = &candidates[*i];
-                if !read_artifact(&output.join(&relative), &mut buffer) ||
-                    !crate::report_cache::digest_matches(&buffer, expected) {
+                if !read_artifact(&output.join(&relative), buffer) ||
+                    !crate::report_cache::digest_matches(buffer, expected) {
                     return Err("frontier artifact needs recovery".into());
                 }
                 rows.push((*i, json!({"start":candidate.start,"end":candidate.end,
@@ -473,6 +472,7 @@ pub fn reusable(previous:&Value,key:&str,output:&Path,workers:usize) -> bool {
             artifacts.push((path,row));
         }
     }
+    artifacts.sort_unstable_by_key(|(path, _)| *path);
     if workers <= 1 {
         let mut buffer = Vec::new();
         return artifacts.iter().all(|(path,row)|artifact_matches_buffered(&output.join(path),row,&mut buffer));
