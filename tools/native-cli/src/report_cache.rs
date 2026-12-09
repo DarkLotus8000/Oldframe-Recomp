@@ -39,6 +39,25 @@ pub(crate) fn json_digest(value: &(impl serde::Serialize + ?Sized)) -> std::resu
     Ok(writer.0.finalize().into())
 }
 
+/// Small artifact reads do not need a separate file-length query. Read
+/// until EOF, retaining the per-worker allocation for the next artifact.
+pub fn read_artifact_bytes(path: &Path, buffer: &mut Vec<u8>) -> std::io::Result<()> {
+    let mut file = fs::File::open(path)?;
+    buffer.clear();
+    let mut used = 0;
+    loop {
+        if used == buffer.len() {
+            buffer.resize(used + 8192, 0);
+        }
+        match file.read(&mut buffer[used..]) {
+            Ok(0) => { buffer.truncate(used); return Ok(()); }
+            Ok(count) => used += count,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => { buffer.clear(); return Err(error); }
+        }
+    }
+}
+
 pub fn file_digest(path:&Path)->Result<[u8;32]>{
     let mut file=fs::File::open(path)?;
     let mut hash=Sha256::new();
@@ -146,4 +165,19 @@ mod tests{
         assert!(load(&output,"input").is_none());
 
     }
+}
+
+#[cfg(test)]
+#[test]
+fn small_artifact_reader_matches_full_bytes_across_boundaries() {
+    let root = crate::test_scratch("small-artifact-reader");
+    let path = root.join("artifact.bin");
+    let mut buffer = Vec::new();
+    for length in [0,1,4095,8191,8192,8193,32768,17,0] {
+        let bytes: Vec<_> = (0..length).map(|i| (i % 251) as u8).collect();
+        fs::write(&path,&bytes).unwrap();
+        read_artifact_bytes(&path,&mut buffer).unwrap();
+        assert_eq!(buffer,bytes);
+    }
+    assert!(read_artifact_bytes(&root.join("missing"),&mut buffer).is_err());
 }
