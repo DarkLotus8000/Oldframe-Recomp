@@ -243,6 +243,8 @@ fn evidence_digest(bytes:&[u8])->String{format!("{:x}",Sha256::digest(bytes))}
 // Fingerprint the reference executor, checkpoint planning and their transitive
 // fixture/ABI inputs rather than unrelated code linked into the tooling crate.
 // The build identity includes the actual compiler, target, profile and flags.
+// IR probe selection and randomized instruction vectors are not used by the
+// startup reference executor. They retain their separate evidence identity.
 fn reference_implementation()->String{
     let mut hash=Sha256::new();
     for source in [
@@ -253,7 +255,6 @@ fn reference_implementation()->String{
         include_bytes!("startup_constructor_evidence.rs"),include_bytes!("startup_trace.rs"),
         include_bytes!("startup_checkpoints.rs"),include_bytes!("startup_verification.rs"),
         include_bytes!("unicorn_probe.rs"),include_bytes!("pe.rs"),
-        include_bytes!("ir_probe.rs"),include_bytes!("probe_vectors.rs"),
         include_bytes!("../../../src/dirty_pages.rs"),
         include_bytes!("../../fixture_imports.json"),include_bytes!("../../startup_checkpoints.json"),
         include_bytes!("../../startup_specialized.json"),include_bytes!("../../startup_fixture_inputs.json"),
