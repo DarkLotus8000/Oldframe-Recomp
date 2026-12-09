@@ -240,6 +240,19 @@ pub(crate) fn memory_input(case:&Value,input:&Input,i:usize)->Input {
             _=>{}
         }
     }
+    if case["mnemonic"]=="cmpxchg8b"&&i%2==0&&base!=Some(0)&&base!=Some(2)&&index!=Some(0)&&index!=Some(2){
+        // Force successful exchanges on half the inputs when changing the
+        // comparison pair does not change the effective address.
+        let address=base.map_or(0,|slot|values[slot])
+            .wrapping_add(index.map_or(0,|slot|values[slot]).wrapping_mul(spec["scale"].as_u64().unwrap() as u32))
+            .wrapping_add(spec["disp"].as_i64().unwrap() as u32);
+        let offset=address.wrapping_sub(MEMORY_BASE) as usize;
+        let bytes=memory_bytes(i);
+        if let Some(old)=offset.checked_add(8).and_then(|end|bytes.get(offset..end)){
+            values[0]=u32::from_le_bytes(old[..4].try_into().unwrap());
+            values[2]=u32::from_le_bytes(old[4..].try_into().unwrap());
+        }
+    }
     result
 }
 
@@ -247,6 +260,7 @@ pub(crate) fn flag_mask(op:&str,count:Option<u32>)->u32 {
     if matches!(op,"imul"|"mul") {0xc01}
     else if matches!(op,"bsf"|"bsr"){0x440}
     else if matches!(op,"lzcnt"|"tzcnt"){0x441}
+    else if op=="cmpxchg8b"{0x440}
     else if op=="bextr"{0xc41}
     else if matches!(op,"andn"|"bzhi"|"blsi"|"blsmsk"|"blsr"){0xcc1}
     else if matches!(op,"bt"|"bts"|"btr"|"btc"){0x441}
@@ -298,7 +312,7 @@ pub(crate) fn rust_source(cases:&[Value],memory:bool)->String {
         add!(format!("struct Memory {{ bytes: [u8; {MEMORY_SIZE}] }}"),"#[allow(dead_code)]","impl Memory {","fn new(seed: u32) -> Self {",
             "Self { bytes: std::array::from_fn(|i| if seed < 2 { (seed * 255) as u8 } else { (i as u32 * 37 + seed * 53) as u8 }) }","}",
             format!("fn offset(address: u32) -> usize {{ address.checked_sub({MEMORY_BASE:#x}).unwrap() as usize }}"));
-        let widths:&[u32]=if simd {&[8,16,32,64,128]}else if x87{&[8,16,32,64]}else{&[8,16,32]};
+        let widths:&[u32]=if simd {&[8,16,32,64,128]}else if x87||cases.iter().any(|case|case["mnemonic"]=="cmpxchg8b"){&[8,16,32,64]}else{&[8,16,32]};
         for &width in widths {
             let size=width/8;
             let ty=format!("u{}",width.max(32));
