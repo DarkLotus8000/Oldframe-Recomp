@@ -18,13 +18,19 @@ fn print_agent_packet(report:&Value,limit:usize,mut out:impl Write)->std::io::Re
     }
     writeln!(out,"CFG: {} basic blocks, {} indirect sites",count("basic_blocks"),count("indirect_sites"))?;
     if let Some(sites)=report["indirect_sites"].as_array(){
-        for site in sites.iter().take(16){
-            let targets=site["resolved_targets"].as_array().map(Vec::as_slice).unwrap_or_default();
-            let shown=targets.iter().take(16).filter_map(Value::as_str).collect::<Vec<_>>().join(", ");
-            writeln!(out,"Indirect {}: {}{}",site["address"].as_str().unwrap_or("?"),
+        let mut groups=std::collections::BTreeMap::<Vec<&str>,Vec<&str>>::new();
+        for site in sites{
+            let targets=site["resolved_targets"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+            groups.entry(targets).or_default().push(site["address"].as_str().unwrap_or("?"));
+        }
+        // Group repeated destinations, retaining unresolved sites first.
+        for (targets,addresses) in groups.iter().take(16){
+            let sources=addresses.iter().take(8).copied().collect::<Vec<_>>().join(", ");
+            let shown=targets.iter().take(16).copied().collect::<Vec<_>>().join(", ");
+            writeln!(out,"Indirect {sources}{}: {}{}",if addresses.len()>8{" ... (see packet)"}else{""},
                 if targets.is_empty(){"unresolved"}else{&shown},if targets.len()>16{" ... (see packet)"}else{""})?;
         }
-        if sites.len()>16{writeln!(out,"{} more indirect sites in packet",sites.len()-16)?;}
+        if groups.len()>16{writeln!(out,"{} more indirect target groups in packet",groups.len()-16)?;}
     }
     if let Some(forms)=report["unsupported_forms"].as_object(){
         let mut forms:Vec<_>=forms.iter().collect();
@@ -202,6 +208,19 @@ mod tests{
         assert!(worklist_roots(&report,&index,0).is_err());
         report["executable_sha256"]=json!("other");
         assert!(worklist_roots(&report,&index,2).is_err());
+    }
+
+    #[test]
+    fn repeated_indirect_destinations_are_grouped_without_losing_unresolved_sites(){
+        let report=json!({"start":"0x10","end":"0x30","indirect_sites":[
+            {"address":"0x10","resolved_targets":["0x40"]},{"address":"0x20","resolved_targets":["0x40"]},
+            {"address":"0x18","resolved_targets":[]}],"instructions":[]});
+        let mut output=Vec::new();
+        print_agent_packet(&report,4,&mut output).unwrap();
+        let output=String::from_utf8(output).unwrap();
+        assert!(output.contains("Indirect 0x18: unresolved"));
+        assert!(output.contains("Indirect 0x10, 0x20: 0x40"));
+        assert_eq!(output.matches("Indirect ").count(),2);
     }
 
     #[test]

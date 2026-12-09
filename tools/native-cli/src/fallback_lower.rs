@@ -286,10 +286,11 @@ pub(crate) fn basic(insn:&Instruction) -> Option<Vec<String>> {
         "stc"=>lines!["r.carry = true;"],
         "cmc"=>lines!["r.carry = !r.carry;"],
         "bswap" if args.len()==1 && bits()==32 && reg(0).is_some()=>lines![s(0,&format!("{}.swap_bytes()",v(0)?))?],
-        "bt"|"bts"|"btr"|"btc" if two && reg(0).is_some() && matches!(bits(),16|32) &&
-            (imm(1).is_some()||reg(1).is_some()&&arg(0)?.size==arg(1)?.size)=>{
-            // Register operands wrap the bit index at operand width. Memory
-            // bit strings use different addressing and are not admitted here.
+        "bt"|"bts"|"btr"|"btc" if two && matches!(bits(),16|32) &&
+            (imm(1).is_some()&&(reg(0).is_some()||arg(0)?.memory()&&!insn.prefix.contains(&0xf0))||
+                reg(0).is_some()&&reg(1).is_some()&&arg(0)?.size==arg(1)?.size)=>{
+            // Immediate memory bit indices wrap within the addressed operand.
+            // Register-indexed memory bit strings and LOCK remain unsupported.
             let mut rows=lines![format!("let value = {};",v(0)?),
                 format!("let mask = 1u32 << ({} & {});",v(1)?,bits()-1),"r.carry = value & mask != 0;"];
             if op!="bt"{
@@ -408,6 +409,35 @@ pub(crate) fn basic(insn:&Instruction) -> Option<Vec<String>> {
                 "r.parity = (result as u8).count_ones() & 1 == 0;",format!("r.sign = (result & {sign:#x}) != 0;"),
                 format!("r.overflow = ({lhs} & {mask:#x}) == {overflow:#x};"),s(0,"result")?]
         }
+        "xadd"|"cmpxchg" if two && reg(0).is_some() && reg(1).is_some() &&
+            matches!(bits(),8|16|32) && arg(0)?.size==arg(1)?.size=>{
+            let bits=bits();
+            let width=format!("u{bits}");
+            let sign=1u64<<(bits-1);
+            let accumulator=match bits{8=>"u32::from(r.eax as u8)",16=>"u32::from(r.eax as u16)",_=>"r.eax"};
+            let (lhs,rhs)=if op=="xadd"{(v(0)?,v(1)?)}else{(accumulator.to_owned(),v(0)?)};
+            let method=if op=="xadd"{"overflowing_add"}else{"overflowing_sub"};
+            let overflow=if op=="xadd"{"!(lhs ^ rhs)"}else{"(lhs ^ rhs)"};
+            let mut rows=lines![format!("let lhs: u32 = {lhs};"),format!("let rhs: u32 = {rhs};"),
+                format!("let (result, carry) = (lhs as {width}).{method}(rhs as {width});"),
+                "let result = u32::from(result);","r.carry = carry;","r.zero = result == 0;",
+                "r.parity = (result as u8).count_ones() & 1 == 0;",
+                format!("r.sign = (result & {sign:#x}) != 0;"),
+                format!("r.overflow = ({overflow} & (lhs ^ result) & {sign:#x}) != 0;")];
+            if op=="xadd"{
+                // Source first, destination last: identical registers and
+                // disjoint byte halves of the same register both work.
+                rows.extend(lines![s(1,"lhs")?,s(0,"result")?]);
+            }else{
+                let accumulator_store=match bits{
+                    8=>"r.eax = (r.eax & !0xff) | rhs;",
+                    16=>"r.eax = (r.eax & !0xffff) | rhs;",
+                    _=>"r.eax = rhs;",
+                };
+                rows.extend(lines!["if r.zero {",s(0,&v(1)?)?,"} else {",accumulator_store,"}"]);
+            }
+            rows
+        }
         "add"|"sub"|"cmp"|"adc"|"sbb"|"neg"=>{
             let bits=bits();
             if !matches!(bits,8|16|32) {return None;}
@@ -488,6 +518,35 @@ pub(crate) fn basic(insn:&Instruction) -> Option<Vec<String>> {
                 "r.zero = result == 0;","r.parity = (result as u8).count_ones() & 1 == 0;",
                 format!("r.sign = (result & {sign:#x}) != 0;"),
                 "if count == 1 { r.overflow = false; }",s(0,"result")?,"}"]
+        }
+        "rol"|"ror" if two && matches!(bits(),8|16) && (imm(1).is_some()||reg(1)==Some("cl"))=>{
+            let bits=bits();
+            let sign=1u32<<(bits-1);
+            let (method,carry,overflow)=if op=="rol"{
+                ("rotate_left","result & 1 != 0".to_owned(),format!("(result & {sign:#x} != 0) != r.carry"))
+            }else{
+                ("rotate_right",format!("result & {sign:#x} != 0"),format!("((result ^ (result << 1)) & {sign:#x}) != 0"))
+            };
+            lines![format!("let count: u32 = {} & 31;",v(1)?),"if count != 0 {",
+                format!("let result = u32::from(({} as u{bits}).{method}(count));",v(0)?),
+                format!("r.carry = {carry};"),format!("if count == 1 {{ r.overflow = {overflow}; }}"),
+                s(0,"result")?,"}"]
+        }
+        "rcl"|"rcr" if two && matches!(bits(),8|16) && (imm(1).is_some()||reg(1)==Some("cl"))=>{
+            let bits=bits();
+            let ring=bits+1;
+            let sign=1u32<<(bits-1);
+            let mask=(1u32<<bits)-1;
+            let (primary,secondary,overflow)=if op=="rcl"{
+                ("<<",">>",format!("(result & {sign:#x} != 0) != r.carry"))
+            }else{
+                (">>","<<",format!("((result ^ (result << 1)) & {sign:#x}) != 0"))
+            };
+            lines![format!("let count: u32 = {} & 31;",v(1)?),format!("let effective = count % {ring};"),
+                "if effective != 0 {",format!("let value = {} | (u32::from(r.carry) << {bits});",v(0)?),
+                format!("let rotated = (value {primary} effective) | (value {secondary} ({ring} - effective));"),
+                format!("r.carry = (rotated >> {bits}) & 1 != 0;"),format!("let result = rotated & {mask:#x};"),
+                format!("if count == 1 {{ r.overflow = {overflow}; }}"),s(0,"result")?,"}"]
         }
         "rol"|"ror" if two && bits()==32 && (imm(1).is_some()||reg(1)==Some("cl"))=>{
             let (method,carry,overflow)=if op=="rol"{
@@ -740,6 +799,26 @@ mod tests {
     }
 
     #[test]
+    fn exchange_arithmetic_and_narrow_rotates_lower(){
+        for opcode in [0xc0,0xc1,0xb0,0xb1]{
+            let body=lower(&[0x0f,opcode,0xc0]).unwrap().join("\n");
+            assert!(body.contains("r.carry = carry;"));
+            assert!(body.contains("r.overflow ="));
+            assert!(lower(&[0x0f,opcode,0x03]).is_none());
+        }
+        let xadd=lower(&[0x0f,0xc0,0xc4]).unwrap().join("\n");
+        assert!(xadd.find(" | ((lhs)").unwrap()<xadd.find(" | (((result)").unwrap());
+        for opcode in [0xc0,0xc8,0xd0,0xd8]{
+            let code=lower(&[0xd2,opcode]).unwrap().join("\n");
+            assert!(code.contains("if count == 1"));
+            assert!(code.contains("r.eax & !0xff"));
+            assert!(lower(&[0x66,0xd3,opcode]).is_some());
+        }
+        assert!(lower(&[0xc0,0xd0,9]).unwrap().join("\n").contains("count % 9"));
+        assert!(lower(&[0x66,0xc1,0xd8,17]).unwrap().join("\n").contains("count % 17"));
+    }
+
+    #[test]
     fn register_bit_tests_wrap_indices_and_preserve_unmodified_flags(){
         for opcode in [0xa3,0xab,0xb3,0xbb]{
             let body=lower(&[0x0f,opcode,0xd8]).unwrap().join("\n");
@@ -753,6 +832,14 @@ mod tests {
             assert!(lower(&[0x0f,opcode,0x03]).is_none());
         }
         assert!(lower(&[0x0f,0xba,0xf8,0xff]).unwrap().join("\n").contains("0xff & 31"));
+        for opcode in [0x23,0x2b,0x33,0x3b]{
+            let body=lower(&[0x0f,0xba,opcode,0xff]).unwrap().join("\n");
+            assert!(body.contains("m.read32(r.ebx)"));
+            assert!(body.contains("0xff & 31"));
+            assert_eq!(body.contains("m.write32"),opcode!=0x23);
+            assert!(lower(&[0x66,0x0f,0xba,opcode,0xff]).is_some());
+        }
+        assert!(lower(&[0xf0,0x0f,0xba,0x2b,1]).is_none());
     }
 
     #[test]

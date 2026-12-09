@@ -20,7 +20,7 @@ fn integer(op:&str)->bool {
         "inc"|"dec"|"neg"|"adc"|"sbb"|"and"|"or"|"xor"|"test"|"imul"|"mul"|"seto"|"setno"|"setb"|"setae"|"sete"|"setne"|"setbe"|"seta"|"sets"|"setns"|
         "setp"|"setnp"|"setl"|"setge"|"setle"|"setg"|
         "cmovo"|"cmovno"|"cmovb"|"cmovae"|"cmove"|"cmovne"|"cmovbe"|"cmova"|
-        "cmovs"|"cmovns"|"cmovp"|"cmovnp"|"cmovl"|"cmovge"|"cmovle"|"cmovg"|"bsf"|"bsr"|"bt"|"bts"|"btr"|"btc"|"pause")
+        "cmovs"|"cmovns"|"cmovp"|"cmovnp"|"cmovl"|"cmovge"|"cmovle"|"cmovg"|"bsf"|"bsr"|"bt"|"bts"|"btr"|"btc"|"xadd"|"cmpxchg"|"pause")
 }
 pub(crate) fn shift(op:&str)->bool {matches!(op,"shl"|"shr"|"sar"|"shld"|"shrd"|"rol"|"ror"|"rcl"|"rcr")}
 fn stack(op:&str)->bool {matches!(op,"push"|"pop"|"leave")}
@@ -133,7 +133,7 @@ fn candidate_metadata(insn:&Instruction,body:&[u8],group:&str)->Option<Value> {
     }
     if shift(op) {
         let size=insn.operands.first()?.size;
-        if size!=4 && !(matches!(op,"shl"|"shr"|"sar") && matches!(size,1|2)) {return None;}
+        if size!=4 && !(matches!(op,"shl"|"shr"|"sar"|"rol"|"ror"|"rcl"|"rcr") && matches!(size,1|2)) {return None;}
         if size!=4&&matches!(op,"shl"|"shr"){row["operand_bits"]=json!(size*8);}
         let count=shift_count(insn)?;
         form.push_str(" count=");
@@ -375,6 +375,14 @@ mod tests {
 
     #[test]
     fn shift_count_classes_and_operand_widths() {
+        for opcode in [0xc0,0xc8,0xd0,0xd8]{
+            assert!(classify(&[0xd2,opcode],"shifts").is_some());
+            assert!(classify(&[0x66,0xd3,opcode],"shifts").is_some());
+        }
+        for opcode in [0xc0,0xc1,0xb0,0xb1]{
+            assert!(classify(&[0x0f,opcode,0xc3],"integer").is_some());
+        }
+        assert!(classify(&[0x0f,0xba,0x2b,0xff],"memory").is_some());
         assert_eq!(classify(&[0xd3,0xe0],"shifts").unwrap()["shift_count"],"cl");
         assert_eq!(classify(&[0xc1,0xe0,0x20],"shifts").unwrap()["form"],"shl reg32,imm8 count=0");
         assert_eq!(classify(&[0x66,0xd1,0xe0],"shifts").unwrap()["operand_bits"],16);
