@@ -204,7 +204,15 @@ pub fn load(output:&Path,key:&str,remill:&Path,workers:usize)->Option<Value>{
 // and parsing the identical file again. The on-disk manifest is still
 // hashed, and every shard and sidecar is independently content-checked.
 pub fn save_generated(output:&Path,key:&str,manifest:&Value,workers:usize)->Result<()> {
-    let manifest_hash = digest(&output.join("manifest.json"))?;
+    let mut persisted = manifest.clone();
+    let fields = persisted.as_object_mut().ok_or("missing generated manifest")?;
+    fields.remove("changed_shards");
+    fields.remove("reused_shards");
+    let bytes = crate::report_bytes(&persisted)?;
+    if !crate::file_matches(&output.join("manifest.json"), &bytes) {
+        return Err("generated IR manifest changed before receipt publication".into());
+    }
+    let manifest_hash = format!("{:x}", Sha256::digest(&bytes));
     crate::write_report(&output.join("generation-receipt.json"), &json!({
         "key":key,"files":inventory(output,manifest,manifest_hash,None,workers)?
     }))
