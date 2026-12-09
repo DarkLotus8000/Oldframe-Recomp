@@ -1,7 +1,7 @@
 use oldframe_pipeline::{run_budgeted_adaptive, Stage, State};
 #[cfg(test)]
 use oldframe_pipeline::{run,run_budgeted};
-use std::{env, ffi::OsString, fs, io::{BufRead, BufReader, Write}, path::{Path, PathBuf},
+use std::{env, ffi::OsString, fs, io::{BufRead, BufReader, BufWriter, Write}, path::{Path, PathBuf},
     process::{Command, Stdio}, time::{Duration,Instant,SystemTime,UNIX_EPOCH}};
 
 #[path = "../../../../src/logging.rs"]
@@ -450,7 +450,7 @@ fn diagnostic(line: &str) -> Option<(&'static str, String)> {
 }
 
 fn replay(path: &Path, stage:&str, compact: bool, agent:bool) -> std::io::Result<()> {
-    let mut reader=BufReader::new(fs::File::open(path)?);
+    let mut reader=BufReader::with_capacity(65536,fs::File::open(path)?);
     let mut bytes=Vec::new();
     loop {
         bytes.clear();
@@ -817,7 +817,7 @@ fn run_once(stages:&[Stage<Task>],limits:&[usize],directory:&Path,jobs:usize,cap
     let total=started.elapsed();
     let memory = memory.and_then(MemoryMonitor::finish);
     let passed=rows.iter().all(|row|row.state==State::Passed);
-    let mut report=fs::File::create(directory.join("timings.tsv"))?;
+    let mut report=BufWriter::new(fs::File::create(directory.join("timings.tsv"))?);
     writeln!(report,"stage\tstatus\twall_seconds\tstart_seconds\tworkers\testimated_work_seconds")?;
     const HISTORY_HEADER: &str = "run_id\tjobs\treuse\tstage\tstatus\twall_seconds\tstart_seconds\tworkers\tcpu_budget";
     if previous_history.starts_with(&format!("{HISTORY_HEADER}\n")) {
@@ -825,8 +825,10 @@ fn run_once(stages:&[Stage<Task>],limits:&[usize],directory:&Path,jobs:usize,cap
         fs::write(&history_path, previous_history.replacen(&format!("{HISTORY_HEADER}\n"),
             &format!("{HISTORY_HEADER}\testimated_work_seconds\n"), 1))?;
     }
-    let mut history=fs::OpenOptions::new().create(true).append(true).open(&history_path)?;
-    if history.metadata()?.len()==0{
+    let history_file=fs::OpenOptions::new().create(true).append(true).open(&history_path)?;
+    let empty=history_file.metadata()?.len()==0;
+    let mut history=BufWriter::new(history_file);
+    if empty{
         writeln!(history,"{HISTORY_HEADER}\testimated_work_seconds")?;
     }
     for (stage,row) in stages.iter().zip(&rows){
