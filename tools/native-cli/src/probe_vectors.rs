@@ -173,6 +173,21 @@ pub(crate) fn xmm_for(case:&Value,index:usize)->[u128;8]{
             }
         }
     }
+    if case["float_comparison_edges"] == true && (8..16).contains(&index) {
+        let double = case["finite_double_vectors"] == true;
+        let width = if double { 64 } else { 32 };
+        let edges: [u64; 4] = if double {
+            [0x7ff8_0000_0000_0001, 0x3ff0_0000_0000_0000, 0xfff8_0000_0000_0001, 0]
+        } else {
+            [0x7fc0_0001, 0x3f80_0000, 0xffc0_0001, 0]
+        };
+        for (slot,value) in values.iter_mut().enumerate() {
+            *value = 0;
+            for lane in 0..128 / width {
+                *value |= u128::from(edges[(index + slot + lane) % edges.len()]) << (lane * width);
+            }
+        }
+    }
     values
 }
 
