@@ -123,6 +123,15 @@ pub fn write_report(path: &Path, report: &Value) -> Result<(), Box<dyn std::erro
     write_report_bytes(path,&report_bytes(report)?)
 }
 
+// A completed receipt can use the bytes just written/compared instead of
+// reopening a potentially large report on the same disk.
+pub fn write_report_digest(path: &Path, report: &Value) -> Result<String, Box<dyn std::error::Error>> {
+    use sha2::{Digest, Sha256};
+    let bytes = report_bytes(report)?;
+    write_report_bytes(path, &bytes)?;
+    Ok(format!("{:x}", Sha256::digest(&bytes)))
+}
+
 /// Large machine-consumed inventories need no indentation; keep their JSON schema intact.
 pub fn write_compact_report(path:&Path,report:&Value)->Result<Vec<u8>,Box<dyn std::error::Error>>{
     let mut rendered=serde_json::to_vec(report)?;
