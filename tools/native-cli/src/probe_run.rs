@@ -234,7 +234,7 @@ impl EvidenceIdentity{
 fn case_key(case:&Value,buffer:&mut Vec<u8>)->Result<String>{
     buffer.clear();
     serde_json::to_writer(&mut *buffer,case)?;
-    Ok(format!("{:x}",Sha256::digest(buffer)))
+    Ok(format!("{:x}",Sha256::digest(buffer.as_slice())))
 }
 
 fn summarize_cases(report:&mut Value,cases:&[Value],count:usize)->Result<()>{
