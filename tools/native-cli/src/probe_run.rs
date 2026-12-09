@@ -164,10 +164,12 @@ pub fn run_with_evidence(options:Options<'_>,reuse:bool,identity:&EvidenceIdenti
                             let failed=report["divergences"].as_array().ok_or("missing cached divergences")?;
                             let addresses=report["selected_addresses"].as_array().ok_or("missing cached addresses")?;
                             let inventory_hash=format!("{:x}",Sha256::digest(serde_json::to_vec(old)?));
+                            let known:std::collections::HashSet<_>=addresses.iter().filter_map(Value::as_u64).collect();
+                            let failed_addresses:std::collections::HashSet<_>=failed.iter().filter_map(|row|row["address"].as_u64()).collect();
                             if addresses.len()==old.len()&&stamp["inventory_sha256"]==inventory_hash&&
-                                failed.iter().all(|row|addresses.contains(&row["address"])){
+                                addresses.iter().all(|address|address.as_u64().is_some())&&failed.iter().all(|row|row["address"].as_u64().is_some_and(|address|known.contains(&address))){
                                 for (address,key) in addresses.iter().zip(old){
-                                    if !failed.iter().any(|row|row["address"]==*address){
+                                    if !failed_addresses.contains(&address.as_u64().unwrap()){
                                         if let Some(key)=key.as_str(){verified.insert(key.to_owned());}
                                     }
                                 }
@@ -179,11 +181,13 @@ pub fn run_with_evidence(options:Options<'_>,reuse:bool,identity:&EvidenceIdenti
             }
         }
     }
-    let missing:Vec<_>=options.cases.iter().zip(&keys).filter(|(_,key)|!verified.contains(*key)).map(|(case,_)|case.clone()).collect();
-    let reused=options.cases.len()-missing.len();
+    // The usual cold path can borrow the complete case inventory without cloning its IR.
+    let missing:Vec<_>=if verified.is_empty(){Vec::new()}else{options.cases.iter().zip(&keys).filter(|(_,key)|!verified.contains(*key)).map(|(case,_)|case.clone()).collect()};
+    let selected=if verified.is_empty(){options.cases}else{missing.as_slice()};
+    let reused=options.cases.len()-selected.len();
     let count=options.count;
-    let mut report=if missing.is_empty(){let mut report=previous.ok_or("missing cached probe report")?;report["divergences"]=json!([]);report}
-        else{run(Options{cases:&missing,..options})?};
+    let mut report=if selected.is_empty(){let mut report=previous.ok_or("missing cached probe report")?;report["divergences"]=json!([]);report}
+        else{run(Options{cases:selected,..options})?};
     summarize_cases(&mut report,options.cases,count)?;
     write_report(&report_path,&report)?;
     write_report(&stamp_path,&json!({"key":key,"case_keys":keys,
@@ -195,8 +199,8 @@ pub fn run_with_evidence(options:Options<'_>,reuse:bool,identity:&EvidenceIdenti
         write_report(&regression,&report)?;
         println!("Saved reproducible divergence: {}",crate::logging::path_text(&regression));
     }
-    if reused!=0&& !missing.is_empty(){println!("IR differential evidence: reused {reused} instruction cases, freshly executed {}",missing.len());}
-    Ok((report,missing.is_empty()))
+    if reused!=0&& !selected.is_empty(){println!("IR differential evidence: reused {reused} instruction cases, freshly executed {}",selected.len());}
+    Ok((report,selected.is_empty()))
 }
 
 pub fn replay_failures(image:&[u8],previous:&Value,output:&Path,unicorn:&Path)->Result<Value>{
@@ -343,10 +347,10 @@ mod tests {
     fn case(body:&str,group:&str)->Value {
         let bytes=unhex(body).unwrap();
         let mut decoder=Decoder::with_details().unwrap();
-        let insn=decoder.decode_detail(&bytes,0x401000).unwrap().unwrap();
-        let lines=semantic::translate(&insn,0x401000).unwrap();
+        let insn=decoder.decode_detail(&bytes,0x401000).unwrap().unwrap_or_else(||panic!("cannot decode {body}"));
+        let lines=semantic::translate(&insn,0x401000).unwrap_or_else(||panic!("missing translation for {group}: {body} ({})",insn.mnemonic));
         let lines:Vec<_>=lines.into_iter().map(Value::String).collect();
-        ir_probe::candidate(&insn,0x401000,&bytes,&lines,group).unwrap()
+        ir_probe::candidate(&insn,0x401000,&bytes,&lines,group).unwrap_or_else(||panic!("probe rejected {group}: {body} ({} {})",insn.mnemonic,insn.operands_text))
     }
 
     fn check(group:&str,bodies:&[&str],count:usize,wrong:Option<(usize,&str)>){
@@ -485,6 +489,9 @@ mod tests {
             "660fecc0","660ff5c0","660f6bc0",
             "660ff6c1","660ff603","660ff6c0","660fc4c0ff","660fc4c003","660fc40303",
             "660fc5c108","660fc5c107","660f6fd1","f30f6fd1","f30f6f13","f30f7f13","660f7f13",
-            "660f10d1","660f1013","660f1113","660f28d1","660f2913","0f10d1","0f1113"],64,Some((0,"xmm0")));
+            "660f10d1","660f1013","660f1113","660f28d1","660f2913","0f10d1","0f1113",
+            "f30f10c1","f30f11d1","f30f10c0","f20f10d1","f20f11d1","f20f10c0","f20f1013","f20f1113",
+            "660f1213","660f1313","0f1203","0f1303","0f1603","0f1703","660f1603","660f1703",
+            "0f12c1","0f12c0","0f16c1","0f16c0","660fc6c100","660fc6c101","660fc6c102","660fc6c1ff","660fc6c003","660fc60302","0fc6031b"],64,Some((0,"xmm0")));
     }
 }
