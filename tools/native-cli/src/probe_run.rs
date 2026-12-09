@@ -255,6 +255,7 @@ fn summarize_cases(report:&mut Value,cases:&[Value],count:usize)->Result<()>{
         "passed_cases":total-failed,"failed_cases":failed,"addresses_with_divergences":failures.len(),
         "failing_forms":forms.iter().filter(|(_,stats)|stats["failed_cases"]!=0).collect::<BTreeMap<_,_>>()});
     report["hardware_horizontal_alias_cases"]=json!(hardware_alias_count(cases,count));
+    report["hardware_dot_product_cases"]=json!(hardware_dot_count(cases,count));
     report["forms"]=json!(forms);
     report["selected_addresses"]=json!(cases.iter().map(|row|&row["address"]).collect::<Vec<_>>());
     Ok(())
@@ -365,6 +366,75 @@ fn horizontal_alias(body: &[u8]) -> Option<usize> {
     }
 }
 
+// Unicorn accumulates all four DPPS products sequentially rather than
+// using the pairwise reduction observed on x86. Scope the independent
+// hardware oracle to register forms with all four products enabled.
+fn dot_product_reference(body: &[u8]) -> Option<(usize, usize, u8)> {
+    match body {
+        [0x66, 0x0f, 0x3a, 0x40, modrm, control]
+            if modrm & 0xc0 == 0xc0 && control & 0xf0 == 0xf0 =>
+            Some((usize::from((modrm >> 3) & 7), usize::from(modrm & 7), control & 15)),
+        _ => None,
+    }
+}
+
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+fn hardware_dot_product(lhs: u128, rhs: u128, output: u8) -> std::result::Result<u128, String> {
+    if !std::is_x86_feature_detected!("sse4.1") {
+        return Err("SSE4.1 CPU required for DPPS reference".into());
+    }
+    #[cfg(target_arch = "x86")]
+    use std::arch::x86::__m128;
+    #[cfg(target_arch = "x86_64")]
+    use std::arch::x86_64::__m128;
+    #[target_feature(enable = "sse4.1")]
+    unsafe fn execute(lhs: u128, rhs: u128) -> u128 {
+        let mut destination: __m128 = unsafe { std::mem::transmute(lhs) };
+        let source: __m128 = unsafe { std::mem::transmute(rhs) };
+        unsafe {
+            std::arch::asm!("dpps xmm0, xmm1, 255", inout("xmm0") destination,
+                in("xmm1") source, options(nomem, nostack, preserves_flags));
+            std::mem::transmute(destination)
+        }
+    }
+    let full = unsafe { execute(lhs, rhs) };
+    let mut mask = 0u128;
+    for lane in 0..4 {
+        if output & (1 << lane) != 0 { mask |= u128::from(u32::MAX) << (lane * 32); }
+    }
+    Ok(full & mask)
+}
+
+#[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+fn hardware_dot_product(_: u128, _: u128, _: u8) -> std::result::Result<u128, String> {
+    Err("x86 SSE4.1 hardware required for DPPS reference".into())
+}
+
+fn hardware_dot_count(cases: &[Value], count: usize) -> usize {
+    cases.iter().filter(|case| case["bytes"].as_str().and_then(|body| unhex(body).ok())
+        .is_some_and(|body| dot_product_reference(&body).is_some())).count() * count
+}
+
+#[test]
+fn dot_product_reference_is_limited_to_four_enabled_register_products() {
+    assert_eq!(dot_product_reference(&[0x66,0x0f,0x3a,0x40,0xd3,0xff]), Some((2,3,15)));
+    assert_eq!(dot_product_reference(&[0x66,0x0f,0x3a,0x40,0xc0,0xf1]), Some((0,0,1)));
+    assert!(dot_product_reference(&[0x66,0x0f,0x3a,0x40,0x03,0xff]).is_none());
+    assert!(dot_product_reference(&[0x66,0x0f,0x3a,0x40,0xc1,0x71]).is_none());
+    assert!(dot_product_reference(&[0x66,0x0f,0x3a,0x41,0xc1,0xff]).is_none());
+}
+
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[test]
+fn dot_product_hardware_reproduces_reported_rounding_disagreement() {
+    if !std::is_x86_feature_detected!("sse4.1") { return; }
+    let lhs = 0x3ba3c5713c7618993da3adb33d4a9493u128;
+    let rhs = 0x3c9dda6e3c9c83dc44bc408c3d521660u128;
+    assert_eq!(hardware_dot_product(lhs, rhs, 15).unwrap(), 0x42f0bb2742f0bb2742f0bb2742f0bb27);
+    assert_eq!(hardware_dot_product(lhs, rhs, 1).unwrap(), 0x42f0bb27);
+    assert_eq!(hardware_dot_product(lhs, rhs, 0).unwrap(), 0);
+}
+
 fn hardware_alias_count(cases: &[Value], count: usize) -> usize {
     cases.iter().filter(|case| {
         case["bytes"].as_str().and_then(|body| unhex(body).ok()).is_some_and(|body| horizontal_alias(&body).is_some())
@@ -457,6 +527,12 @@ fn reference_results(cases:&[Value],batches:&[Vec<Input>],unicorn:&Path,memory:b
                     if let Some(slot) = horizontal_alias(&body) {
                         for (j, row) in expected.iter_mut().enumerate() {
                             row[9 + slot] = hardware_horizontal(body[3], probe_vectors::xmm_for(case, j)[slot])?;
+                        }
+                    }
+                    if let Some((destination, source, output)) = dot_product_reference(&body) {
+                        for (j, row) in expected.iter_mut().enumerate() {
+                            let xmm = probe_vectors::xmm_for(case, j);
+                            row[9 + destination] = hardware_dot_product(xmm[destination], xmm[source], output)?;
                         }
                     }
                     if expected.len()!=batches[i].len(){return Err(format!("original-x86 result count mismatch at {}",case["address"]));}
@@ -563,7 +639,7 @@ fn run_inner(options:Options<'_>,persist:bool)->Result<Value> {
         "passed_cases":total-total_failed,"failed_cases":total_failed,"addresses_with_divergences":failures.len(),
         "failing_forms":forms.iter().filter(|(_,stats)|stats["failed_cases"]!=0).map(|(k,v)|(k,v)).collect::<BTreeMap<_,_>>()});
     let report=json!({"status":"bounded_native_ir_differential_probe","executable_sha256":format!("{:x}",Sha256::digest(image)),
-        "group":group,"seed":seed,"hardware_horizontal_alias_cases":hardware_cases,"modeled_flags":FLAGS.into_iter().collect::<BTreeMap<_,_>>(),"register_order":REGISTERS,
+        "group":group,"seed":seed,"hardware_horizontal_alias_cases":hardware_cases,"hardware_dot_product_cases":hardware_dot_count(cases,count),"modeled_flags":FLAGS.into_iter().collect::<BTreeMap<_,_>>(),"register_order":REGISTERS,
         "memory_base":memory.then_some(MEMORY_BASE),"memory_size":if memory{MEMORY_SIZE}else{0},
         "summary":summary,"forms":forms,"selected_addresses":cases.iter().map(|row|&row["address"]).collect::<Vec<_>>(),"divergences":failures});
     if persist { write_report(&output.join("report.json"),&report)?; }
