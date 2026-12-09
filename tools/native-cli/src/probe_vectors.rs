@@ -76,6 +76,16 @@ pub(crate) fn xmm_inputs(index:usize)->[u128;8] {
 
 pub(crate) fn xmm_for(case:&Value,index:usize)->[u128;8]{
     let mut values=xmm_inputs(index);
+    if let Some(register)=case["packed_shift_count_register"].as_str(){
+        if let Some(slot)=XMM_REGISTERS.iter().position(|&name|name==register){
+            let width=case["packed_shift_lane_bits"].as_u64().unwrap_or(64);
+            let edges=[0,1,2,width-1,width,width+1,255,256,u32::MAX as u64,u64::MAX];
+            let count=edges[index%edges.len()];
+            // The high qword is irrelevant to the SSE2 count. Retain its
+            // randomized contents so an accidental 128-bit count is caught.
+            values[slot]=(values[slot]&(!0u128<<64))|u128::from(count);
+        }
+    }
     if case["finite_float_vectors"]==true{
         for value in &mut values{
             let original=*value;
@@ -234,6 +244,18 @@ pub(crate) fn rust_source(cases:&[Value],memory:bool)->String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn packed_shift_counts_cover_width_and_ignore_upper_qword(){
+        let case=json!({"packed_shift_count_register":"xmm1","packed_shift_lane_bits":16});
+        let counts:Vec<_>=(0..10).map(|i|{
+            let values=xmm_for(&case,i);
+            assert_eq!(values[1]>>64,xmm_inputs(i)[1]>>64);
+            assert_eq!(values[0],xmm_inputs(i)[0]);
+            values[1] as u64
+        }).collect();
+        assert_eq!(counts,[0,1,2,15,16,17,255,256,u32::MAX as u64,u64::MAX]);
+    }
 
     #[test]
     fn seeded_vectors_match_reference_random_word_order() {

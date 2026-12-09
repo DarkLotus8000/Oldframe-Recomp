@@ -250,6 +250,75 @@ pub(crate) fn translate(insn:&Instruction,pc:u64) -> Option<Vec<String>> {
                 format!("    if lhs {operator} rhs {{ result |= u128::from(u{width}::MAX) << shift; }}"),"}",
                 format!("r.{d} = result;")]
         }
+        "psllw"|"pslld"|"psllq"|"psrlw"|"psrld"|"psrlq"|"psraw"|"psrad"
+            if two && xmm(0) && (imm(1).is_some()||xmm(1)||mem(1)&&size(1)==16)=>{
+            let d=reg(0)?;
+            let width=match op.as_bytes().last()?{b'w'=>16,b'd'=>32,_=>64};
+            let count=if let Some(count)=imm(1){format!("{}u64",count as u8)}else{format!("({}) as u64",f(1,128)?)};
+            let arithmetic=op.starts_with("psra");
+            let direction=if op.starts_with("psll"){"<<"}else{">>"};
+            let expr=if arithmetic{
+                format!("((value as i{width}) >> count.min({}) as u32) as u{width}",width-1)
+            }else{
+                format!("if count >= {width} {{ 0 }} else {{ value {direction} count as u32 }}")
+            };
+            lines![format!("let count = {count};"),format!("let source = r.{d};"),
+                "let mut result = 0u128;",format!("for lane in 0..{} {{",128/width),
+                format!("    let shift = lane * {width};"),format!("    let value = (source >> shift) as u{width};"),
+                format!("    let value = {expr};"),"    result |= u128::from(value) << shift;","}",
+                format!("r.{d} = result;")]
+        }
+        "pslldq"|"psrldq" if two && xmm(0) && imm(1).is_some()=>{
+            let d=reg(0)?;
+            let bytes=imm(1)? as u8;
+            let direction=if op=="pslldq"{"<<"}else{">>"};
+            if bytes>=16{lines![format!("r.{d} = 0;")]}
+            else{lines![format!("r.{d} = r.{d} {direction} {};",u32::from(bytes)*8)]}
+        }
+        "pshufd"|"pshuflw"|"pshufhw" if args.len()==3 && xmm(0) && imm(2).is_some() &&
+            (xmm(1)||mem(1)&&size(1)==16)=>{
+            let d=reg(0)?;
+            let control=imm(2)? as u8;
+            let (width,offset,preserved)=match op{
+                "pshufd"=>(32,0,"0u128"),
+                "pshuflw"=>(16,0,"source & (!0u128 << 64)"),
+                _=>(16,64,"source & 0xffffffffffffffff"),
+            };
+            let mask=(1u128<<width)-1;
+            let mut rows=lines![format!("let source = {};",f(1,128)?),format!("let mut result = {preserved};")];
+            for lane in 0..4{
+                let from=offset+u32::from((control>>(lane*2))&3)*width;
+                let to=offset+lane*width;
+                rows.push(format!("result |= ((source >> {from}) & {mask:#x}) << {to};"));
+            }
+            rows.push(format!("r.{d} = result;"));
+            rows
+        }
+        "punpcklbw"|"punpcklwd"|"punpckldq"|"punpcklqdq"|
+        "punpckhbw"|"punpckhwd"|"punpckhdq"|"punpckhqdq"|
+        "unpckhps"|"unpcklpd"|"unpckhpd"|"unpcklps"
+            if two && xmm(0) && (xmm(1)||mem(1)&&size(1)==16)=>{
+            let d=reg(0)?;
+            let width=match op{
+                "punpcklbw"|"punpckhbw"=>8,"punpcklwd"|"punpckhwd"=>16,
+                "punpckldq"|"punpckhdq"|"unpcklps"|"unpckhps"=>32,_=>64,
+            };
+            let offset=if op.starts_with("punpckh")||op.starts_with("unpckh"){64}else{0};
+            let mask=(1u128<<width)-1;
+            lines![format!("let destination = r.{d};"),format!("let source = {};",f(1,128)?),
+                "let mut result = 0u128;",format!("for lane in 0..{} {{",64/width),
+                format!("    let from = {offset} + lane * {width};"),format!("    let to = lane * {};",width*2),
+                format!("    result |= ((destination >> from) & {mask:#x}) << to;"),
+                format!("    result |= ((source >> from) & {mask:#x}) << (to + {width});"),"}",
+                format!("r.{d} = result;")]
+        }
+        "movmskps"|"movmskpd" if two && size(0)==4 && xmm(1)=>{
+            let width=if op=="movmskps"{32}else{64};
+            lines![format!("let source = r.{};",reg(1)?),"let mut result = 0u32;",
+                format!("for lane in 0..{} {{",128/width),
+                format!("    result |= (((source >> (lane * {width} + {})) & 1) as u32) << lane;",width-1),
+                "}",s(0,"result")?]
+        }
         "movd" if two && xmm(0) && size(1)==4=>lines![format!("r.{} = u128::from({});",reg(0)?,v(1)?)],
         "movd" if two && xmm(1) && size(0)==4=>lines![s(0,&format!("r.{} as u32",reg(1)?))?],
         "pmovmskb" if two && size(0)==4 && xmm(1)=>{
@@ -842,6 +911,30 @@ mod tests {
             assert!(code.contains("if count == 1"));
             assert!(!code.contains("r.zero ="));
         }
+    }
+
+    #[test]
+    fn packed_shifts_and_shuffles_preserve_lane_boundaries(){
+        for opcode in [0xf1,0xf2,0xf3,0xd1,0xd2,0xd3,0xe1,0xe2]{
+            let code=lower(&[0x66,0x0f,opcode,0xc1]).unwrap().join("\n");
+            assert!(code.contains("let count = (r.xmm1) as u64;"));
+            assert!(code.contains("u128::from(value) << shift"));
+            assert!(lower(&[0x66,0x0f,opcode,0x03]).is_some());
+        }
+        assert!(lower(&[0x66,0x0f,0x71,0xf0,0xff]).unwrap().join("\n").contains("count >= 16"));
+        assert_eq!(lower(&[0x66,0x0f,0x73,0xf8,16]).unwrap(),lines!["r.xmm0 = 0;"]);
+        assert_eq!(lower(&[0x66,0x0f,0x73,0xd8,15]).unwrap(),lines!["r.xmm0 = r.xmm0 >> 120;"]);
+        for prefix in [0x66,0xf2,0xf3]{
+            let code=lower(&[prefix,0x0f,0x70,0xc1,0x1b]).unwrap().join("\n");
+            assert!(code.contains("let source = r.xmm1;"));
+            assert!(lower(&[prefix,0x0f,0x70,0x03,0xff]).is_some());
+        }
+        for opcode in [0x60,0x61,0x62,0x6c,0x68,0x69,0x6a,0x6d]{
+            assert!(lower(&[0x66,0x0f,opcode,0xc1]).unwrap().join("\n").contains("let from ="));
+            assert!(lower(&[0x66,0x0f,opcode,0x03]).is_some());
+        }
+        assert!(lower(&[0x0f,0x50,0xc0]).unwrap().join("\n").contains("lane * 32 + 31"));
+        assert!(lower(&[0x66,0x0f,0x50,0xc0]).unwrap().join("\n").contains("lane * 64 + 63"));
     }
 
     #[test]

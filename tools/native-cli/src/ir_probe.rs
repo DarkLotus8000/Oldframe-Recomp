@@ -27,7 +27,11 @@ fn stack(op:&str)->bool {matches!(op,"push"|"pop"|"leave")}
 fn vector(op:&str)->bool {
     matches!(op,"movaps"|"movups"|"movdqa"|"movq"|"movss"|"movsd"|"movlpd"|"pxor"|"xorps"|"xorpd"|"andps"|"andpd"|"pand"|"orps"|"orpd"|"por"|"andnps"|"andnpd"|"pandn"|
         "paddb"|"paddw"|"paddd"|"paddq"|"psubb"|"psubw"|"psubd"|"psubq"|
-        "pcmpeqb"|"pcmpeqw"|"pcmpeqd"|"pcmpgtb"|"pcmpgtw"|"pcmpgtd"|"movd"|"pmovmskb"|"shufps"|"unpcklps")
+        "pcmpeqb"|"pcmpeqw"|"pcmpeqd"|"pcmpgtb"|"pcmpgtw"|"pcmpgtd"|"movd"|"pmovmskb"|
+        "psllw"|"pslld"|"psllq"|"psrlw"|"psrld"|"psrlq"|"psraw"|"psrad"|"pslldq"|"psrldq"|
+        "pshufd"|"pshuflw"|"pshufhw"|"punpcklbw"|"punpcklwd"|"punpckldq"|"punpcklqdq"|
+        "punpckhbw"|"punpckhwd"|"punpckhdq"|"punpckhqdq"|"movmskps"|"movmskpd"|
+        "shufps"|"unpcklps"|"unpckhps"|"unpcklpd"|"unpckhpd")
 }
 pub(crate) fn gpr(name:&str)->bool {
     REGISTERS.contains(&name) || matches!(name,"ax"|"cx"|"dx"|"bx"|"sp"|"bp"|"si"|"di"|"al"|"cl"|"dl"|"bl"|"ah"|"ch"|"dh"|"bh")
@@ -132,6 +136,21 @@ fn candidate_metadata(insn:&Instruction,body:&[u8],group:&str)->Option<Value> {
         if !matches!(destination.size,2|4){return None;}
         row["scan_destination"]=json!(register);
         row["operand_bits"]=json!(destination.size*8);
+    }
+    if matches!(op,"psllw"|"pslld"|"psllq"|"psrlw"|"psrld"|"psrlq"|"psraw"|"psrad"){
+        let width=match op.as_bytes().last()?{b'w'=>16,b'd'=>32,_=>64};
+        match &insn.operands.get(1)?.kind{
+            OperandKind::Register(name) if XMM_REGISTERS.contains(&name.as_str())=>{
+                row["packed_shift_count_register"]=json!(name);
+                row["packed_shift_lane_bits"]=json!(width);
+            }
+            OperandKind::Immediate(count)=>{
+                let count=*count as u8;
+                form.push_str(if count==0{" count=0"}else if count==1{" count=1"}
+                    else if count<width{" count=in-range"}else{" count=oversized"});
+            }
+            _=>{}
+        }
     }
     if shift(op) {
         let size=insn.operands.first()?.size;
@@ -377,6 +396,12 @@ mod tests {
 
     #[test]
     fn shift_count_classes_and_operand_widths() {
+        let packed=classify(&[0x66,0x0f,0xf1,0xc1],"sse").unwrap();
+        assert_eq!(packed["packed_shift_count_register"],"xmm1");
+        assert_eq!(packed["packed_shift_lane_bits"],16);
+        let small=classify(&[0x66,0x0f,0x71,0xf0,15],"sse").unwrap();
+        let large=classify(&[0x66,0x0f,0x71,0xf0,16],"sse").unwrap();
+        assert_ne!(small["form"],large["form"]);
         for opcode in [0xc0,0xc8,0xd0,0xd8]{
             assert!(classify(&[0xd2,opcode],"shifts").is_some());
             assert!(classify(&[0x66,0xd3,opcode],"shifts").is_some());
