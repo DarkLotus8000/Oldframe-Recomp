@@ -164,7 +164,9 @@ fn report_bytes(report:&Value)->Result<Vec<u8>,serde_json::Error>{
 pub fn file_matches(path:&Path,bytes:&[u8])->bool{
     use std::io::Read;
     let Ok(mut file)=fs::File::open(path)else{return false;};
-    if !file.metadata().is_ok_and(|metadata|metadata.len()==bytes.len() as u64){return false;}
+    // For small receipts the exact read and EOF check are cheaper than an
+    // additional metadata query. Large mismatches can still reject by size.
+    if bytes.len()>65536 && !file.metadata().is_ok_and(|metadata|metadata.len()==bytes.len() as u64){return false;}
     let mut buffer=[0;65536];
     for expected in bytes.chunks(buffer.len()){
         let part=&mut buffer[..expected.len()];
@@ -286,6 +288,10 @@ mod tests {
         assert!(!file_matches(&path,&bytes[..131072]));
         fs::write(&path,[]).unwrap();
         assert!(file_matches(&path,&[]));
+        fs::write(&path,b"small receipt").unwrap();
+        assert!(file_matches(&path,b"small receipt"));
+        assert!(!file_matches(&path,b"small"));
+        assert!(!file_matches(&path,b"small receipt!"));
     }
 
     #[test]
