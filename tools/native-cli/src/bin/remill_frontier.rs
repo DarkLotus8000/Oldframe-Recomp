@@ -102,7 +102,7 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
         drop(full_index);
         eprintln!("Remill timing: input parsing {:.3}s; semantic validation and index conversion {:.3}s",
             parse_elapsed.as_secs_f64(), validation_started.elapsed().as_secs_f64());
-        remill_frontier::report(&image,&index,&cache,&coverage,&remill,&output,&tool,&key,limit,workers,&previous,retry_failed)?
+        remill_frontier::report(&image,index,cache,coverage,&remill,&output,&tool,&key,limit,workers,previous,retry_failed)?
     };
     if let Some(reference)=compare {
         let expected:Value=serde_json::from_slice(&fs::read(&reference)?)?;
