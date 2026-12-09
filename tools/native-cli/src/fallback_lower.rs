@@ -1239,10 +1239,28 @@ pub(crate) fn basic(insn:&Instruction) -> Option<Vec<String>> {
         "cmc"=>lines!["r.carry = !r.carry;"],
         "bswap" if args.len()==1 && bits()==32 && reg(0).is_some()=>lines![s(0,&format!("{}.swap_bytes()",v(0)?))?],
         "bt"|"bts"|"btr"|"btc" if two && matches!(bits(),16|32) &&
+            arg(0)?.memory() && reg(1).is_some() && arg(0)?.size==arg(1)?.size &&
+            !insn.prefix.contains(&0xf0)=>{
+            // Register offsets select a signed bit within a memory bit string.
+            let width=bits();
+            let shift=if width==16{4}else{5};
+            let index=if width==16{format!("{} as i16 as i32",v(1)?)}else{format!("{} as i32",v(1)?)};
+            let mut rows=lines![format!("let bit_index = {index};"),
+                format!("let address = ({}).wrapping_add(((bit_index >> {shift}) * {}) as u32);",m(0)?,width/8),
+                format!("let value = m.read{width}(address);"),
+                format!("let mask = 1u32 << (bit_index as u32 & {});",width-1),
+                "r.carry = value & mask != 0;"];
+            if op!="bt"{
+                let expr=match op{"bts"=>"value | mask","btr"=>"value & !mask","btc"=>"value ^ mask",_=>return None};
+                rows.push(format!("m.write{width}(address, {expr});"));
+            }
+            rows
+        }
+        "bt"|"bts"|"btr"|"btc" if two && matches!(bits(),16|32) &&
             (imm(1).is_some()&&(reg(0).is_some()||arg(0)?.memory()&&!insn.prefix.contains(&0xf0))||
                 reg(0).is_some()&&reg(1).is_some()&&arg(0)?.size==arg(1)?.size)=>{
             // Immediate memory bit indices wrap within the addressed operand.
-            // Register-indexed memory bit strings and LOCK remain unsupported.
+            // LOCK remains unsupported.
             let mut rows=lines![format!("let value = {};",v(0)?),
                 format!("let mask = 1u32 << ({} & {});",v(1)?,bits()-1),"r.carry = value & mask != 0;"];
             if op!="bt"{
@@ -2238,7 +2256,14 @@ mod tests {
             let narrow=lower(&[0x66,0x0f,opcode,0xd8]).unwrap().join("\n");
             assert!(narrow.contains(" & 15)"));
             assert_eq!(narrow.contains("r.eax & !0xffff"),opcode!=0xa3);
-            assert!(lower(&[0x0f,opcode,0x03]).is_none());
+            let memory=lower(&[0x0f,opcode,0x03]).unwrap().join("\n");
+            assert!(memory.contains("bit_index >> 5"));
+            assert!(memory.contains("m.read32(address)"));
+            assert_eq!(memory.contains("m.write32(address"),opcode!=0xa3);
+            let narrow_memory=lower(&[0x66,0x0f,opcode,0x03]).unwrap().join("\n");
+            assert!(narrow_memory.contains("as i16 as i32"));
+            assert!(narrow_memory.contains("bit_index >> 4"));
+            assert!(lower(&[0xf0,0x0f,opcode,0x03]).is_none());
         }
         assert!(lower(&[0x0f,0xba,0xf8,0xff]).unwrap().join("\n").contains("0xff & 31"));
         for opcode in [0x23,0x2b,0x33,0x3b]{
