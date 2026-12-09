@@ -390,6 +390,46 @@ pub(crate) fn translate(insn:&Instruction,pc:u64) -> Option<Vec<String>> {
             if bytes>=16{lines![format!("r.{d} = 0;")]}
             else{lines![format!("r.{d} = r.{d} {direction} {};",u32::from(bytes)*8)]}
         }
+        "psignb"|"psignw"|"psignd" if two && xmm(0) && (xmm(1)||mem(1)&&size(1)==16)=>{
+            let d=reg(0)?;
+            let width=match op.as_bytes().last()?{b'b'=>8,b'w'=>16,_=>32};
+            lines![format!("let destination = r.{d};"),format!("let source = {};",f(1,128)?),"let mut result = 0u128;",
+                format!("for lane in 0..{} {{",128/width),format!("    let shift = lane * {width};"),
+                format!("    let value = (destination >> shift) as i{width};"),
+                format!("    let sign = (source >> shift) as i{width};"),
+                "    let value = if sign < 0 { value.wrapping_neg() } else if sign == 0 { 0 } else { value };",
+                format!("    result |= u128::from(value as u{width}) << shift;"),"}",format!("r.{d} = result;")]
+        }
+        "phaddw"|"phaddd"|"phaddsw"|"phsubw"|"phsubd"|"phsubsw"
+            if two && xmm(0) && (xmm(1)||mem(1)&&size(1)==16)=>{
+            let d=reg(0)?;
+            let width=if op.ends_with('d'){32}else{16};
+            let method=match op{"phaddsw"=>"saturating_add","phsubsw"=>"saturating_sub",
+                _ if op.starts_with("phadd")=>"wrapping_add",_=>"wrapping_sub"};
+            lines![format!("let destination = r.{d};"),format!("let source = {};",f(1,128)?),"let mut result = 0u128;",
+                "for (half, input) in [destination, source].iter().copied().enumerate() {",
+                format!("    for lane in 0..{} {{",64/width),
+                format!("        let shift = lane * {};",width*2),
+                format!("        let lhs = (input >> shift) as i{width};"),
+                format!("        let rhs = (input >> (shift + {width})) as i{width};"),
+                format!("        result |= u128::from(lhs.{method}(rhs) as u{width}) << (half * 64 + lane * {width});"),
+                "    }","}",format!("r.{d} = result;")]
+        }
+        "pmaddubsw" if two && xmm(0) && (xmm(1)||mem(1)&&size(1)==16)=>{
+            let d=reg(0)?;
+            lines![format!("let destination = r.{d};"),format!("let source = {};",f(1,128)?),"let mut result = 0u128;",
+                "for lane in 0..8 {","    let shift = lane * 16;",
+                "    let lhs = i32::from((destination >> shift) as u8) * i32::from((source >> shift) as i8);",
+                "    let rhs = i32::from((destination >> (shift + 8)) as u8) * i32::from((source >> (shift + 8)) as i8);",
+                "    result |= u128::from((lhs + rhs).clamp(-32768, 32767) as u16) << shift;","}",format!("r.{d} = result;")]
+        }
+        "pmulhrsw" if two && xmm(0) && (xmm(1)||mem(1)&&size(1)==16)=>{
+            let d=reg(0)?;
+            lines![format!("let destination = r.{d};"),format!("let source = {};",f(1,128)?),"let mut result = 0u128;",
+                "for lane in 0..8 {","    let shift = lane * 16;",
+                "    let product = i32::from((destination >> shift) as i16) * i32::from((source >> shift) as i16);",
+                "    result |= u128::from(((product + 0x4000) >> 15) as u16) << shift;","}",format!("r.{d} = result;")]
+        }
         "pabsb"|"pabsw"|"pabsd" if two && xmm(0) && (xmm(1)||mem(1)&&size(1)==16)=>{
             let d=reg(0)?;
             let width=match op.as_bytes().last()?{b'b'=>8,b'w'=>16,_=>32};
@@ -1050,6 +1090,17 @@ mod tests {
             assert!(code.contains("if count == 1"));
             assert!(!code.contains("r.zero ="));
         }
+    }
+
+    #[test]
+    fn horizontal_and_signed_packed_operations_lower(){
+        for opcode in [1,2,3,4,5,6,7,8,9,10,11]{
+            assert!(lower(&[0x66,0x0f,0x38,opcode,0xc1]).is_some(),"{opcode:#x}");
+            assert!(lower(&[0x66,0x0f,0x38,opcode,0x03]).is_some(),"{opcode:#x}");
+            assert!(lower(&[0x0f,0x38,opcode,0xc1]).is_none(),"{opcode:#x}");
+        }
+        assert!(lower(&[0x66,0x0f,0x38,4,0xc1]).unwrap().join("\n").contains("clamp(-32768, 32767)"));
+        assert!(lower(&[0x66,0x0f,0x38,11,0xc1]).unwrap().join("\n").contains("product + 0x4000"));
     }
 
     #[test]
