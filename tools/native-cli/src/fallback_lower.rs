@@ -186,6 +186,21 @@ pub(crate) fn translate(insn:&Instruction,pc:u64) -> Option<Vec<String>> {
             };
             lines![s(0,&result)?]
         }
+        "pdep"|"pext" if args.len()==3 && reg(0).is_some() && reg(1).is_some() &&
+            size(0)==4 && size(1)==4 && size(2)==4 => {
+            // Snapshot both inputs before the destination is modified. Walk
+            // only selected mask bits, in ascending order; flags are unchanged.
+            let (source_bit, destination_bit) = if op=="pdep" {
+                ("packed_bit", "mask_bit")
+            } else { ("mask_bit", "packed_bit") };
+            lines![format!("let source = {};",v(1)?),
+                format!("let mut mask = {};",v(2)?),
+                "let mut result = 0u32;", "let mut packed_bit = 1u32;",
+                "while mask != 0 {", "    let mask_bit = mask & mask.wrapping_neg();",
+                format!("    if source & {source_bit} != 0 {{ result |= {destination_bit}; }}"),
+                "    mask &= mask - 1;", "    packed_bit <<= 1;", "}",
+                s(0,"result")?]
+        }
         "crc32" if two && reg(0).is_some() && size(0)==4 && matches!(size(1),1|2|4) => {
             // CRC32C uses the reflected Castagnoli polynomial, no initial
             // complement or final XOR. Read the source before writing dest.
@@ -1782,6 +1797,24 @@ mod tests {
                 assert!(rows[0].contains(&format!(">> {}", (control&1)*64)));
                 assert!(rows[1].contains(&format!(">> {}", ((control>>4)&1)*64)));
                 assert!(rows.join("\n").contains("remaining.trailing_zeros()"));
+            }
+        }
+    }
+
+    #[test]
+    fn parallel_bit_deposit_extract_snapshot_inputs_and_preserve_flags() {
+        for prefix in [0x73,0x72] {
+            for modrm in [0xc1,0xc0,0xd3,0x03,0x0b,0x43] {
+                let mut bytes=vec![0xc4,0xe2,prefix,0xf5,modrm];
+                if modrm==0x43 {bytes.push(8);}
+                let rows=lower(&bytes).unwrap().join("\n");
+                let mapping=if prefix==0x73 {
+                    "source & packed_bit != 0 { result |= mask_bit; }"
+                } else { "source & mask_bit != 0 { result |= packed_bit; }" };
+                assert!(rows.contains(mapping));
+                assert!(rows.contains("mask &= mask - 1;"));
+                assert!(!rows.contains("r.carry"));
+                assert!(!rows.contains("r.zero"));
             }
         }
     }
