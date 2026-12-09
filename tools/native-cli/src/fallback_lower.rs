@@ -146,6 +146,32 @@ pub(crate) fn translate(insn:&Instruction,pc:u64) -> Option<Vec<String>> {
     let two=args.len()==2;
     let all_xmm=||args.iter().all(Operand::xmm);
     let result=match op {
+        "andn"|"bextr"|"bzhi" if args.len()==3 && reg(0).is_some() && size(0)==4 &&
+            size(1)==4 && size(2)==4 => {
+            let mut rows = lines![format!("let lhs = {};",v(1)?),format!("let rhs = {};",v(2)?)];
+            match op {
+                "andn" => rows.extend(lines!["let result = !lhs & rhs;", "r.carry = false;"]),
+                "bextr" => rows.extend(lines!["let start = rhs & 255;",
+                    "let length = ((rhs >> 8) & 255).min(32u32.saturating_sub(start));",
+                    "let result = if length == 0 { 0 } else { (lhs >> start) & (u32::MAX >> (32 - length)) };",
+                    "r.carry = false;"]),
+                _ => rows.extend(lines!["let index = rhs & 255;",
+                    "let result = if index >= 32 { lhs } else { lhs & ((1u32 << index) - 1) };",
+                    "r.carry = index >= 32;"]),
+            }
+            rows.extend(lines!["r.zero = result == 0;", "r.overflow = false;"]);
+            if op!="bextr" { rows.push("r.sign = (result & 0x80000000) != 0;".into()); }
+            rows.push(s(0,"result")?);
+            rows
+        }
+        "blsi"|"blsmsk"|"blsr" if two && reg(0).is_some() && size(0)==4 && size(1)==4 => {
+            let operation = match op { "blsi"=>"value & value.wrapping_neg()",
+                "blsmsk"=>"value ^ value.wrapping_sub(1)", _=>"value & value.wrapping_sub(1)" };
+            lines![format!("let value = {};",v(1)?),format!("let result = {operation};"),
+                if op=="blsi" { "r.carry = value != 0;" } else { "r.carry = value == 0;" },
+                "r.zero = result == 0;", "r.overflow = false;", "r.sign = (result & 0x80000000) != 0;",
+                s(0,"result")?]
+        }
         "rorx"|"shlx"|"shrx"|"sarx" if args.len()==3 && reg(0).is_some() &&
             size(0)==4 && size(1)==4 => {
             let count = if op=="rorx" { format!("{}",imm(2)? as u32 & 31) }
@@ -1721,6 +1747,18 @@ mod tests {
         let ptest = lower(&[0x66, 0x0f, 0x38, 0x17, 0xc1]).unwrap();
         assert!(ptest.iter().any(|line| line.contains("r.carry =")));
         assert!(!ptest.iter().any(|line| line.contains("r.direction")));
+    }
+
+    #[test]
+    fn bmi_bit_operations_preserve_defined_flag_contracts() {
+        for body in [&[0xc4,0xe2,0x70,0xf2,0xc3][..], &[0xc4,0xe2,0x70,0xf7,0xc3],
+            &[0xc4,0xe2,0x70,0xf5,0xc3], &[0xc4,0xe2,0x78,0xf3,0xdb],
+            &[0xc4,0xe2,0x78,0xf3,0xd3], &[0xc4,0xe2,0x78,0xf3,0xcb]] {
+            let rows=lower(body).unwrap().join("\n");
+            assert!(rows.contains("r.zero = result == 0;"));
+            assert!(rows.contains("r.overflow = false;"));
+            assert!(!rows.contains("r.parity"));
+        }
     }
 
     #[test]
