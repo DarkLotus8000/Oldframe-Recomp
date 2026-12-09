@@ -25,7 +25,9 @@ fn integer(op:&str)->bool {
 pub(crate) fn shift(op:&str)->bool {matches!(op,"shl"|"shr"|"sar"|"shld"|"shrd"|"rol"|"ror"|"rcl"|"rcr")}
 fn stack(op:&str)->bool {matches!(op,"push"|"pop"|"leave")}
 fn vector(op:&str)->bool {
-    matches!(op,"movaps"|"movups"|"movdqa"|"movq"|"movss"|"movsd"|"movlpd"|"pxor"|"xorps"|"xorpd"|"andps"|"shufps"|"unpcklps")
+    matches!(op,"movaps"|"movups"|"movdqa"|"movq"|"movss"|"movsd"|"movlpd"|"pxor"|"xorps"|"xorpd"|"andps"|"andpd"|"pand"|"orps"|"orpd"|"por"|"andnps"|"andnpd"|"pandn"|
+        "paddb"|"paddw"|"paddd"|"paddq"|"psubb"|"psubw"|"psubd"|"psubq"|
+        "pcmpeqb"|"pcmpeqw"|"pcmpeqd"|"pcmpgtb"|"pcmpgtw"|"pcmpgtd"|"movd"|"pmovmskb"|"shufps"|"unpcklps")
 }
 pub(crate) fn gpr(name:&str)->bool {
     REGISTERS.contains(&name) || matches!(name,"ax"|"cx"|"dx"|"bx"|"sp"|"bp"|"si"|"di"|"al"|"cl"|"dl"|"bl"|"ah"|"ch"|"dh"|"bh")

@@ -167,7 +167,7 @@ pub(crate) fn translate(insn:&Instruction,pc:u64) -> Option<Vec<String>> {
         "movaps" if two && all_xmm()=>lines![format!("r.{} = r.{};",reg(0)?,reg(1)?)],
         "movaps" if two && xmm(0) && mem(1)=>lines![format!("r.{} = m.read128({});",reg(0)?,m(1)?)],
         "movaps" if two && mem(0) && xmm(1)=>lines![format!("m.write128({}, r.{});",m(0)?,reg(1)?)],
-        "xorps"|"xorpd" if two && xmm(0) && reg(0)==reg(1)=>lines![format!("r.{} = 0;",reg(0)?)],
+        "xorps"|"xorpd"|"pxor" if two && xmm(0) && reg(0)==reg(1)=>lines![format!("r.{} = 0;",reg(0)?)],
         "xorps" if two && xmm(0) && mem(1)=>lines![format!("r.{} ^= m.read128({});",reg(0)?,m(1)?)],
         "cvtsi2sd" if two && all_regs() && xmm(0)=>{
             let d=reg(0)?;
@@ -212,6 +212,50 @@ pub(crate) fn translate(insn:&Instruction,pc:u64) -> Option<Vec<String>> {
                 "}",format!("r.{d} = result;")]
         }
         "andps" if two && xmm(0)=>lines![format!("r.{} &= {};",reg(0)?,f(1,128)?)],
+        "andpd"|"pand"|"orps"|"orpd"|"por"|"xorps"|"xorpd"|"pxor"|
+        "andnps"|"andnpd"|"pandn" if two && xmm(0) && (xmm(1)||mem(1)&&size(1)==16)=>{
+            let d=reg(0)?;
+            let source=f(1,128)?;
+            let expr=match op{
+                "andpd"|"pand"=>format!("r.{d} & {source}"),
+                "orps"|"orpd"|"por"=>format!("r.{d} | {source}"),
+                "xorps"|"xorpd"|"pxor"=>format!("r.{d} ^ {source}"),
+                _=>format!("!r.{d} & {source}"),
+            };
+            lines![format!("r.{d} = {expr};")]
+        }
+        "paddb"|"paddw"|"paddd"|"paddq"|"psubb"|"psubw"|"psubd"|"psubq"
+            if two && xmm(0) && (xmm(1)||mem(1)&&size(1)==16)=>{
+            let d=reg(0)?;
+            let width=match op.as_bytes().last()?{b'b'=>8,b'w'=>16,b'd'=>32,_=>64};
+            let method=if op.starts_with("padd"){"wrapping_add"}else{"wrapping_sub"};
+            lines![format!("let destination = r.{d};"),format!("let source = {};",f(1,128)?),
+                "let mut result = 0u128;",format!("for lane in 0..{} {{",128/width),
+                format!("    let shift = lane * {width};"),
+                format!("    let lhs = (destination >> shift) as u{width};"),
+                format!("    let rhs = (source >> shift) as u{width};"),
+                format!("    result |= u128::from(lhs.{method}(rhs)) << shift;"),"}",
+                format!("r.{d} = result;")]
+        }
+        "pcmpeqb"|"pcmpeqw"|"pcmpeqd"|"pcmpgtb"|"pcmpgtw"|"pcmpgtd"
+            if two && xmm(0) && (xmm(1)||mem(1)&&size(1)==16)=>{
+            let d=reg(0)?;
+            let width=match op.as_bytes().last()?{b'b'=>8,b'w'=>16,_=>32};
+            let (ty,operator)=if op.starts_with("pcmpeq"){("u","==")}else{("i",">")};
+            lines![format!("let destination = r.{d};"),format!("let source = {};",f(1,128)?),
+                "let mut result = 0u128;",format!("for lane in 0..{} {{",128/width),
+                format!("    let shift = lane * {width};"),
+                format!("    let lhs = (destination >> shift) as {ty}{width};"),
+                format!("    let rhs = (source >> shift) as {ty}{width};"),
+                format!("    if lhs {operator} rhs {{ result |= u128::from(u{width}::MAX) << shift; }}"),"}",
+                format!("r.{d} = result;")]
+        }
+        "movd" if two && xmm(0) && size(1)==4=>lines![format!("r.{} = u128::from({});",reg(0)?,v(1)?)],
+        "movd" if two && xmm(1) && size(0)==4=>lines![s(0,&format!("r.{} as u32",reg(1)?))?],
+        "pmovmskb" if two && size(0)==4 && xmm(1)=>{
+            lines![format!("let source = r.{};",reg(1)?),"let mut result = 0u32;",
+                "for lane in 0..16 {","    result |= (((source >> (lane * 8 + 7)) & 1) as u32) << lane;","}",s(0,"result")?]
+        }
         "sqrtss" if two && all_xmm()=>{
             let d=reg(0)?;
             lines![format!("let result = f32::from_bits(r.{} as u32).sqrt().to_bits();",reg(1)?),
@@ -771,7 +815,9 @@ mod tests {
         assert!(rotate.contains("r.carry = (rotated & 0x100000000) != 0;"));
         assert!(!rotate.contains("r.zero ="));
         assert!(lower(&[0xd3,0xda]).unwrap().join("\n").contains("u32::from(r.ecx as u8) & 31"));
-        assert!(lower(&[0x66,0xd1,0xd8]).is_none());
+        let narrow_rotate=lower(&[0x66,0xd1,0xd8]).unwrap().join("\n");
+        assert!(narrow_rotate.contains("count % 17"));
+        assert!(narrow_rotate.contains("r.eax & !0xffff"));
     }
 
     #[test]
@@ -796,6 +842,24 @@ mod tests {
             assert!(code.contains("if count == 1"));
             assert!(!code.contains("r.zero ="));
         }
+    }
+
+    #[test]
+    fn packed_integer_operations_keep_lanes_independent(){
+        assert_eq!(lower(&[0x66,0x0f,0xdb,0xc1]).unwrap(),lines!["r.xmm0 = r.xmm0 & r.xmm1;"]);
+        assert_eq!(lower(&[0x66,0x0f,0xdf,0xc1]).unwrap(),lines!["r.xmm0 = !r.xmm0 & r.xmm1;"]);
+        for (opcode,width) in [(0xfc,8),(0xfd,16),(0xfe,32),(0xd4,64),(0xf8,8),(0xf9,16),(0xfa,32),(0xfb,64)]{
+            let code=lower(&[0x66,0x0f,opcode,0xc1]).unwrap().join("\n");
+            assert!(code.contains(&format!("as u{width};")));
+            assert!(code.contains("wrapping_"));
+            assert!(lower(&[0x66,0x0f,opcode,0x03]).is_some());
+        }
+        assert!(lower(&[0x66,0x0f,0x64,0xc1]).unwrap().join("\n").contains("as i8;"));
+        assert!(lower(&[0x66,0x0f,0x76,0xc1]).unwrap().join("\n").contains("u32::MAX"));
+        assert_eq!(lower(&[0x66,0x0f,0x6e,0xc0]).unwrap(),lines!["r.xmm0 = u128::from(r.eax);"]);
+        assert_eq!(lower(&[0x66,0x0f,0x7e,0xc0]).unwrap(),lines!["r.eax = r.xmm0 as u32;"]);
+        assert!(lower(&[0x66,0x0f,0xd7,0xc0]).unwrap().join("\n").contains("lane * 8 + 7"));
+        assert!(lower(&[0x0f,0xfc,0xc1]).is_none()); // MMX is a different register file.
     }
 
     #[test]

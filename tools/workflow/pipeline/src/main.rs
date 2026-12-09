@@ -317,6 +317,7 @@ fn recent_work_mode(history:&str,jobs:usize,reuse:bool,capacity:usize,cold_only:
     use std::collections::{BTreeMap,VecDeque};
     let mut runs=VecDeque::new();
     let mut latest_cold=None;
+    let mut runtime_rebuilds=VecDeque::new();
     let mut current=BTreeMap::new();
     let mut summed=0.0;
     let mut cold=false;
@@ -332,6 +333,14 @@ fn recent_work_mode(history:&str,jobs:usize,reuse:bool,capacity:usize,cold_only:
         let (Ok(seconds),Ok(workers))=(seconds.parse::<f64>(),workers.parse::<usize>())else{continue;};
         if !seconds.is_finite()||!(0.0..=86400.0).contains(&seconds)||!(1..=capacity).contains(&workers){continue;}
         if stage=="total"{
+            // A completed runtime rebuild remains a useful scheduling sample
+            // even if an independent tooling test failed later in that run.
+            if cold&&!interrupted_timing(seconds,summed){
+                if let Some(&work)=current.get("runtime-build"){
+                    runtime_rebuilds.push_back(work);
+                    if runtime_rebuilds.len()>5{runtime_rebuilds.pop_front();}
+                }
+            }
             if status=="passed"&&!interrupted_timing(seconds,summed){
                 let completed=std::mem::take(&mut current);
                 if cold{latest_cold=Some(completed);}
@@ -349,7 +358,17 @@ fn recent_work_mode(history:&str,jobs:usize,reuse:bool,capacity:usize,cold_only:
     }
     // Cold and warm samples have different work profiles. Do not mix
     // them merely because they share the same command-line settings.
-    if cold_only||runs.is_empty(){return latest_cold.unwrap_or_default();}
+    if cold_only||runs.is_empty(){
+        let mut estimates=latest_cold.unwrap_or_default();
+        if cold_only&&!runtime_rebuilds.is_empty(){
+            let samples=runtime_rebuilds.make_contiguous();
+            samples.sort_unstable();
+            // The median resists unusually slow, interrupted or cached builds.
+            let estimate=samples[samples.len()/2];
+            estimates.entry("runtime-build").and_modify(|previous|*previous=(*previous).max(estimate)).or_insert(estimate);
+        }
+        return estimates;
+    }
     let mut costs=BTreeMap::<&str,Duration>::new();
     for run in runs{
         for (stage,work) in run{
@@ -484,7 +503,7 @@ fn run_once(stages:&[Stage<Task>],limits:&[usize],directory:&Path,jobs:usize,cap
         // Adjust the report-producing stages whose receipts may need refreshing.
         let mut changed=false;
         for (stage,cost) in stages.iter().zip(costs){
-            if matches!(stage.name,"coverage"|"semantic"|"ir"|"audit"|"objects"|"link"|"production"){
+            if matches!(stage.name,"runtime-build"|"coverage"|"semantic"|"ir"|"audit"|"objects"|"link"|"production"){
                 if let Some(&estimate)=cold.get(stage.name){
                     if estimate>*cost{*cost=estimate;changed=true;}
                 }
@@ -674,6 +693,11 @@ mod tests{
         assert_eq!(recent_work(history,12,true,12)["objects"],Duration::from_secs(8));
         assert_eq!(recent_work_mode(history,12,true,12,true)["objects"],Duration::from_secs(72));
         assert!(recent_work_mode(history,12,false,12,true).is_empty());
+        let runtime=history.replace("1\t12\ttrue\ttotal\tpassed\t40",
+            "1\t12\ttrue\truntime-build\tpassed\t1\t20\t4\t12\n1\t12\ttrue\ttotal\tpassed\t40")
+            .replace("3\t12\ttrue\ttotal\tfailed\t22",
+            "3\t12\ttrue\truntime-build\tpassed\t20\t20\t4\t12\n3\t12\ttrue\ttotal\tfailed\t42");
+        assert_eq!(recent_work_mode(&runtime,12,true,12,true)["runtime-build"],Duration::from_secs(80));
         // A cheap cold sample must not replace the actual warm estimate.
         let faster_cold=history.replace("objects\tpassed\t18\t20\t4","objects\tpassed\t0.5\t20\t4");
         assert_eq!(recent_work(&faster_cold,12,true,12)["objects"],Duration::from_secs(8));
