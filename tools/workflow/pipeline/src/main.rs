@@ -82,10 +82,10 @@ fn plan(game: &Path, reuse: bool, _jobs: usize) -> Vec<Stage<Task>> {
         runtime_build,
         validation,
         tooling_tests,
-        // Analysis reads the original executable and index, not generated runtime code.
-        // Overlap it with runtime validation; production still requires both branches.
-        tool("semantic", &["test-build"], "bulk-translation", game_args()),
-        tool("coverage", &["test-build"], "index-coverage", coverage),
+        // Analysis uses the already-built tools and immutable executable/index inputs.
+        // Do not wait for unrelated test harness compilation; production still requires tests.
+        tool("semantic", &["preflight"], "bulk-translation", game_args()),
+        tool("coverage", &["preflight"], "index-coverage", coverage),
         tool("remill", &["semantic"], "remill-frontier", frontier),
         tool("ir", &["remill"], "translation-ir", ir_args),
         tool("audit", &["remill"], "remill-audit", audit),
@@ -664,7 +664,8 @@ mod tests{
         assert_eq!(production.dependencies,["validation","tooling-tests","coverage","integration","ir-probe","bridge"]);
         let semantic=stages.iter().find(|stage|stage.name=="semantic").unwrap();
         let validation=stages.iter().find(|stage|stage.name=="validation").unwrap();
-        assert_eq!(semantic.dependencies,["test-build"]);
+        assert_eq!(semantic.dependencies,["preflight"]);
+        assert_eq!(stages.iter().find(|stage|stage.name=="coverage").unwrap().dependencies,["preflight"]);
         assert_eq!(validation.dependencies,["runtime-build"]);
         let runtime=stages.iter().find(|stage|stage.name=="runtime-build").unwrap();
         assert_eq!(runtime.dependencies,["test-build"]);
