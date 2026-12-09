@@ -2210,7 +2210,10 @@ mod tests {
             let body=lower(&[0x0f,opcode,0xc0]).unwrap().join("\n");
             assert!(body.contains("r.carry = carry;"));
             assert!(body.contains("r.overflow ="));
-            assert!(lower(&[0x0f,opcode,0x03]).is_none());
+            let memory=lower(&[0x0f,opcode,0x03]).unwrap().join("\n");
+            assert!(memory.contains("let address = r.ebx;"));
+            assert!(memory.contains("m.write"));
+            assert!(lower(&[0xf0,0x0f,opcode,0x03]).is_none());
         }
         let xadd=lower(&[0x0f,0xc0,0xc4]).unwrap().join("\n");
         assert!(xadd.find(" | ((lhs)").unwrap()<xadd.find(" | (((result)").unwrap());
