@@ -130,6 +130,30 @@ pub(crate) fn translate(insn:&Instruction,pc:u64) -> Option<Vec<String>> {
     let two=args.len()==2;
     let all_xmm=||args.iter().all(Operand::xmm);
     let result=match op {
+        "popcnt"|"lzcnt"|"tzcnt" if two && reg(0).is_some() && matches!(size(0),2|4) && size(0)==size(1) => {
+            let width = size(0) * 8;
+            let method = match op { "popcnt" => "count_ones", "lzcnt" => "leading_zeros", _ => "trailing_zeros" };
+            let mut rows = lines![
+                format!("let value = {} as u{width};", v(1)?),
+                format!("let result = value.{method}();")
+            ];
+            if op == "popcnt" {
+                rows.extend(lines!["r.zero = value == 0;", "r.carry = false;",
+                    "r.overflow = false;", "r.sign = false;", "r.parity = false;"]);
+            } else {
+                // CF and ZF are defined; remaining arithmetic flags are not.
+                rows.extend(lines!["r.carry = value == 0;", "r.zero = result == 0;"]);
+            }
+            rows.push(s(0, "result")?);
+            rows
+        }
+        "movbe" if two && matches!(size(0),2|4) && size(0)==size(1) &&
+            (reg(0).is_some() && mem(1) || mem(0) && reg(1).is_some()) => {
+            let source = v(1)?;
+            let swapped = if size(0)==2 { format!("u32::from(({source} as u16).swap_bytes())") }
+                else { format!("({source}).swap_bytes()") };
+            lines![s(0, &swapped)?]
+        }
         "bsf"|"bsr" if two && reg(0).is_some() && matches!(size(0),2|4) && size(0)==size(1)=>{
             // The destination is architecturally undefined for a zero source.
             // Retaining its existing value is permitted; only ZF is defined.
@@ -1390,6 +1414,20 @@ mod tests {
     fn lower(bytes:&[u8]) -> Option<Vec<String>> {
         let mut decoder=Decoder::with_details().unwrap();
         translate(&decoder.decode_detail(bytes,0x401000).unwrap()?,0x401000)
+    }
+
+    #[test]
+    fn bit_counts_and_big_endian_transfers_use_exact_operand_widths() {
+        for (opcode, method) in [(0xb8,"count_ones"),(0xbd,"leading_zeros"),(0xbc,"trailing_zeros")] {
+            for modrm in [0xc1,0xc0,0x03] {
+                assert!(lower(&[0xf3,0x0f,opcode,modrm]).unwrap().join("\n").contains(&format!(".{method}()")));
+                assert!(lower(&[0x66,0xf3,0x0f,opcode,modrm]).unwrap().join("\n").contains("as u16"));
+            }
+        }
+        for opcode in [0xf0,0xf1] {
+            assert!(lower(&[0x0f,0x38,opcode,0x03]).unwrap().join("\n").contains("swap_bytes()"));
+            assert!(lower(&[0x66,0x0f,0x38,opcode,0x03]).unwrap().join("\n").contains("as u16"));
+        }
     }
 
     #[test]
