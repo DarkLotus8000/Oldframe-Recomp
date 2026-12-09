@@ -32,7 +32,10 @@ pub(crate) fn current_function_entry(row: &Value, function: &Value, buffer: &mut
         current_entry_buffered(row, function, row["content_sha256"].as_str().unwrap(), buffer)
 }
 fn number(row:&Value,key:&str) -> u64 {row[key].as_u64().unwrap_or_default()}
-fn inc(counts:&mut Counts,key:&str,count:u64) {*counts.entry(key.to_owned()).or_default()+=count;}
+fn inc(counts:&mut Counts,key:&str,count:u64) {
+    if let Some(value)=counts.get_mut(key){*value+=count;}
+    else{counts.insert(key.to_owned(),count);}
+}
 fn merge(counts:&mut Counts,value:&Value) {
     for (name,count) in value.as_object().into_iter().flatten() {inc(counts,name,count.as_u64().unwrap_or_default());}
 }
@@ -289,14 +292,26 @@ pub fn census(image:&[u8],index:&Value,previous:&Value,workers:usize) -> Result<
     let mut entries=Map::new();
     let mut tasks=Vec::new();
     let mut hits=0;
-    let mut buffer = Vec::new();
-    for (i,function) in functions.iter().enumerate() {
-        let root=function["start"].as_u64().ok_or("missing function start")?.to_string();
-        let hash=content_buffered(function, &mut buffer);
-        if let Some(row)=previous.and_then(|rows|rows.get(&root)).filter(|row|current_entry_buffered(row,function,&hash,&mut buffer)) {
-            entries.insert(root,row.clone());
+    // Hash and validate the index rows in parallel as well as translating
+    // misses. Each worker retains its own JSON scratch allocation.
+    let batches:Vec<_>=functions.chunks(128).enumerate().collect();
+    let prepared=crate::ir_generation_cache::parallel_map_with_state(&batches,workers,Vec::new,
+        |buffer,(batch,functions)|{
+            let mut rows=Vec::with_capacity(functions.len());
+            for (offset,function) in functions.iter().enumerate(){
+                let root=function["start"].as_u64().ok_or("missing function start")?.to_string();
+                let hash=content_buffered(function,buffer);
+                let cached=previous.and_then(|rows|rows.get(&root))
+                    .filter(|row|current_entry_buffered(row,function,&hash,buffer));
+                rows.push((batch*128+offset,root,hash,cached.cloned()));
+            }
+            Ok(rows)
+        })?;
+    for (i,root,hash,cached) in prepared.into_iter().flatten(){
+        if let Some(row)=cached{
+            entries.insert(root,row);
             hits+=1;
-        } else {tasks.push((i,root,hash));}
+        }else{tasks.push((i,root,hash));}
     }
     let cursor=AtomicUsize::new(0);
     let rows=thread::scope(|scope| {
