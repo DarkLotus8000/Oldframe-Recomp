@@ -151,7 +151,13 @@ fn run()->Result<(),Box<dyn std::error::Error>>{
     if packet&&functions.is_empty()&&worklist.is_none(){return Err("--packet requires --function ADDRESS or --worklist PATH".into());}
     if compact&&!packet{return Err("--compact requires --packet".into());}
     let index_path=index;
-    let (image,index)=load_inputs(&installation,&index_path)?;
+    let (image,index,index_digest) = if worklist.is_some() {
+        let (image,index,digest) = oldframe_tools::load_inputs_with_digest(&installation,&index_path)?;
+        (image,index,Some(digest))
+    } else {
+        let (image,index) = load_inputs(&installation,&index_path)?;
+        (image,index,None)
+    };
     let mut unowned = Vec::new();
     if worklist.is_none() && !functions.is_empty() {
         let requested = serde_json::json!({"executable_sha256":index.executable_sha256,
@@ -167,11 +173,9 @@ fn run()->Result<(),Box<dyn std::error::Error>>{
         let expected=report["analysis_index_sha256"].as_str()
             .or_else(||report["observed_blocker"]["analysis_index_sha256"].as_str())
             .ok_or("worklist lacks index identity; refresh production worklist")?;
-        let actual=oldframe_tools::report_cache::file_digest(&index_path)?;
-        use std::fmt::Write as _;
-        let mut hash=String::with_capacity(64);
-        for byte in actual{write!(hash,"{byte:02x}").unwrap();}
-        if expected!=hash{return Err("worklist index changed; refresh production worklist".into());}
+        if index_digest.as_deref() != Some(expected) {
+            return Err("worklist index changed; refresh production worklist".into());
+        }
         let (roots,missing,resolved)=worklist_roots(&report,&index,worklist_limit)?;
         interior=resolved;
         for &(pc,owner) in &interior{println!("Interior candidate {pc:#010x}: indexed function {owner:#010x}");}
