@@ -231,9 +231,23 @@ pub(crate) fn rust_source(cases:&[Value],memory:bool)->String {
     }
     let params=if memory {"r: &mut Registers, m: &mut Memory, id: usize"}else{"r: &mut Registers, id: usize"};
     add!("#[allow(unused_variables, unused_mut, unused_assignments, unused_parens)]",format!("fn execute({params}) {{"),"match id {");
-    for (i,case) in cases.iter().enumerate() {
-        add!(format!("{i} => {{"));
-        lines.extend(case["lines"].as_array().unwrap().iter().map(|v|v.as_str().unwrap().to_owned()));
+    // Keep distinct test IDs and inputs, but compile identical emitted
+    // statements only once. Immediate high bits often produce the same IR.
+    let mut groups = Vec::<(Vec<usize>, Vec<&str>)>::new();
+    let mut lookup = std::collections::HashMap::<Vec<&str>, usize>::new();
+    for (i, case) in cases.iter().enumerate() {
+        let body: Vec<_> = case["lines"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
+        if let Some(&group) = lookup.get(&body) {
+            groups[group].0.push(i);
+        } else {
+            lookup.insert(body.clone(), groups.len());
+            groups.push((vec![i], body));
+        }
+    }
+    for (ids, body) in groups {
+        let pattern = ids.iter().map(usize::to_string).collect::<Vec<_>>().join(" | ");
+        add!(format!("{pattern} => {{"));
+        lines.extend(body.into_iter().map(str::to_owned));
         add!("},");
     }
     let base_words=10+usize::from(memory);
@@ -344,6 +358,16 @@ mod tests {
         assert!(differences(&shift,&expected,&actual,&input).is_empty());
         let defined=json!({"mnemonic":"shl","shift_count":7,"operand_bits":8});
         assert_eq!(differences(&defined,&expected,&actual,&input),["carry"]);
+    }
+
+    #[test]
+    fn identical_probe_bodies_share_code_but_keep_every_case_id() {
+        let a = json!({"lines":["r.eax = 1;"]});
+        let b = json!({"lines":["r.eax = 2;"]});
+        let source = rust_source(&[a.clone(), b, a], false);
+        assert!(source.contains("0 | 2 => {\nr.eax = 1;"));
+        assert!(source.contains("1 => {\nr.eax = 2;"));
+        assert_eq!(source.matches("r.eax = 1;").count(), 1);
     }
 
     #[test]
