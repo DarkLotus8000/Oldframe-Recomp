@@ -44,6 +44,8 @@ struct FrontierEntry{
     start:u64,end:u64,status:String,
     #[serde(default)]
     bitcode:Option<String>,
+    #[serde(default)]
+    blockers:Value,
 }
 #[derive(Deserialize)]
 struct ObjectView{
@@ -163,6 +165,49 @@ fn artifacts_match(rows:&[Artifact<'_>],directory:&Path,output:&Path,workers:usi
     })
 }
 
+// Bind the object report to the ordered inputs that actually affect compilation.
+// Frontier generation/reuse status and elapsed time are bookkeeping only.
+fn compilation_inputs(input: &FrontierView, audit: &AuditView) -> Result<[u8; 32], serde_json::Error> {
+    let project = |rows: &[FrontierEntry]| -> Result<Vec<u8>, serde_json::Error> {
+        serde_json::to_vec(&rows.iter().map(|row|
+            (row.start, row.end, row.status == "failed", &row.bitcode, &row.blockers)
+        ).collect::<Vec<_>>())
+    };
+    let mut hash = Sha256::new();
+    for identity in [&input.executable_sha256, &audit.executable_sha256] {
+        hash.update(Sha256::digest(identity.as_bytes()));
+    }
+    hash.update(Sha256::digest(project(&input.outside_instructions)?));
+    hash.update(Sha256::digest(project(&input.blocks)?));
+    hash.update(Sha256::digest(serde_json::to_vec(&audit.entries.iter().map(|row|
+        (row.start, row.end, &row.llvm_status, &row.bitcode, &row.artifact_sha256)
+    ).collect::<Vec<_>>())?));
+    Ok(hash.finalize().into())
+}
+
+fn compilation_key(inputs: impl IntoIterator<Item = [u8; 32]>) -> String {
+    let mut hash = Sha256::new();
+    // Exact implementation/compiler identities rather than the entire linked
+    // executable, which also changes when unrelated instruction probes change.
+    for source in [
+        env!("OLDFRAME_REFERENCE_BUILD").as_bytes(),
+        include_bytes!("remill_compile.rs").as_slice(),
+        include_bytes!("../remill_compile.rs"),
+        include_bytes!("../remill_audit.rs"),
+        include_bytes!("../remill_frontier.rs"),
+        include_bytes!("../llvm_cache_identity.rs"),
+        include_bytes!("../report_cache.rs"),
+        include_bytes!("../lib.rs"),
+        include_bytes!("../../build.rs"),
+        include_bytes!("../../Cargo.toml"),
+        include_bytes!("../../Cargo.lock"),
+    ] {
+        hash.update(Sha256::digest(source));
+    }
+    for input in inputs { hash.update(input); }
+    format!("{:x}", hash.finalize())
+}
+
 fn receipt_matches(receipt:&Value,key:&str,bytes:&[u8])->bool{
     receipt["key"]==key&&receipt["report_sha256"].as_str().is_some_and(|hash|digest_matches(bytes,hash))
 }
@@ -209,23 +254,25 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
         let options=serde_json::to_vec(&(directory,&output,&llc,&nm,limit))?;
         // Read the previous report alongside the independent receipt hashes.
         // Do not create an additional worker beyond the assigned budget.
-        let results=oldframe_tools::ir_generation_cache::parallel_map(&[0,1,2,3,4,5],workers,|kind|{
+        let results=oldframe_tools::ir_generation_cache::parallel_map(&[0,1,2,3,4],workers,|kind|{
             let hash:[u8;32]=match kind{
-                0=>Sha256::digest(&input_bytes).into(),
-                1=>Sha256::digest(&audit_bytes).into(),
-                2=>Sha256::digest(&options).into(),
-                3=>report_cache::file_digest(&llc).map_err(|error|error.to_string())?,
-                4=>report_cache::file_digest(&nm).map_err(|error|error.to_string())?,
+                0=>{
+                    let input: FrontierView = serde_json::from_slice(&input_bytes).map_err(|error|error.to_string())?;
+                    compilation_inputs(&input, &audit_view).map_err(|error|error.to_string())?
+                }
+                1=>Sha256::digest(&options).into(),
+                2=>report_cache::file_digest(&llc).map_err(|error|error.to_string())?,
+                3=>report_cache::file_digest(&nm).map_err(|error|error.to_string())?,
                 _=>return Ok((None,fs::read(&path).unwrap_or_default())),
             };
             Ok((Some(hash),Vec::new()))
         })?;
-        let mut digests=Vec::with_capacity(5);
+        let mut digests=Vec::with_capacity(4);
         let mut previous=Vec::new();
         for (hash,bytes) in results{
             if let Some(hash)=hash{digests.push(hash);}else{previous=bytes;}
         }
-        (Some(report_cache::key_from_digests(digests)?),previous)
+        (Some(compilation_key(digests)),previous)
     }else{(None,fs::read(&path).unwrap_or_default())};
     let summary=key.as_deref().and_then(|key|{
         let receipt:Value=serde_json::from_slice(&fs::read(&stamp).ok()?).ok()?;
@@ -322,6 +369,30 @@ mod tests{
             assert!(!digest_matches(bytes,std::str::from_utf8(&changed).unwrap()));
         }
         assert!(!digest_matches(b"changed",&hash));
+    }
+
+    #[test]
+    fn compilation_projection_ignores_only_unrelated_bookkeeping() {
+        let mut frontier = json!({"executable_sha256":"image","outside_instructions":[],"blocks":[
+            {"start":1,"end":2,"bitcode":"a.bc","status":"generated","blockers":["fld"]}]});
+        let mut audit = json!({"executable_sha256":"image","summary":{},"entries":[
+            {"start":1,"end":2,"bitcode":"a.bc","llvm_status":"verified","artifact_sha256":"digest"}]});
+        let identity = |frontier: &Value, audit: &Value| compilation_inputs(
+            &serde_json::from_value(frontier.clone()).unwrap(),
+            &serde_json::from_value(audit.clone()).unwrap()).unwrap();
+        let original = identity(&frontier, &audit);
+        frontier["blocks"][0]["status"] = json!("reused");
+        frontier["elapsed_seconds"] = json!(123);
+        audit["summary"]["elapsed_seconds"] = json!(456);
+        assert_eq!(identity(&frontier, &audit), original);
+        frontier["blocks"][0]["blockers"] = json!(["call"]);
+        assert_ne!(identity(&frontier, &audit), original);
+        frontier["blocks"][0]["blockers"] = json!(["fld"]);
+        frontier["blocks"][0]["status"] = json!("failed");
+        assert_ne!(identity(&frontier, &audit), original);
+        frontier["blocks"][0]["status"] = json!("reused");
+        audit["entries"][0]["artifact_sha256"] = json!("changed");
+        assert_ne!(identity(&frontier, &audit), original);
     }
 
     #[test]
