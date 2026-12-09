@@ -100,7 +100,19 @@ pub(crate) fn xmm_for(case:&Value,index:usize)->[u128;8]{
             values[slot]=(values[slot]&(!0u128<<64))|u128::from(count);
         }
     }
-    if case["finite_float_vectors"]==true{
+    if case["finite_double_vectors"] == true {
+        for value in &mut values {
+            let original = *value;
+            *value = 0;
+            for lane in 0..2 {
+                let bits = (original >> (lane * 64)) as u64;
+                // Positive normal finite doubles, bounded away from underflow
+                // and overflow. MXCSR rounding and exception state are not modeled.
+                let bounded = (bits & 0x000f_ffff_ffff_ffff) | ((1008 + ((bits >> 52) & 31)) << 52);
+                *value |= u128::from(bounded) << (lane * 64);
+            }
+        }
+    } else if case["finite_float_vectors"]==true{
         for value in &mut values{
             let original=*value;
             *value=0;
@@ -303,6 +315,19 @@ mod tests {
             values[1] as u64
         }).collect();
         assert_eq!(counts,[0,1,2,15,16,17,255,256,u32::MAX as u64,u64::MAX]);
+    }
+
+    #[test]
+    fn double_vectors_are_bounded_positive_normals() {
+        let case = json!({"finite_float_vectors":true,"finite_double_vectors":true});
+        for i in 0..64 {
+            for value in xmm_for(&case, i) {
+                for lane in 0..2 {
+                    let number = f64::from_bits((value >> (lane * 64)) as u64);
+                    assert!(number.is_normal() && number > 0.0 && number < 131072.0);
+                }
+            }
+        }
     }
 
     #[test]
