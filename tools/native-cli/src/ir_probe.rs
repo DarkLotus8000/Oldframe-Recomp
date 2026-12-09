@@ -25,12 +25,12 @@ fn integer(op:&str)->bool {
 pub(crate) fn shift(op:&str)->bool {matches!(op,"shl"|"shr"|"sar"|"shld"|"shrd"|"rol"|"ror"|"rcl"|"rcr")}
 fn stack(op:&str)->bool {matches!(op,"push"|"pop"|"leave")}
 fn vector(op:&str)->bool {
-    matches!(op,"movaps"|"movups"|"movapd"|"movupd"|"movdqa"|"movdqu"|"movq"|"movss"|"movsd"|"movlpd"|"movhpd"|"movlps"|"movhps"|"movhlps"|"movlhps"|"movddup"|"movsldup"|"movshdup"|"psignb"|"psignw"|"psignd"|"phaddw"|"phaddd"|"phaddsw"|"phsubw"|"phsubd"|"phsubsw"|"pmaddubsw"|"pmulhrsw"|"pabsb"|"pabsw"|"pabsd"|"pshufb"|"palignr"|"pxor"|"xorps"|"xorpd"|"andps"|"andpd"|"pand"|"orps"|"orpd"|"por"|"andnps"|"andnpd"|"pandn"|
+    matches!(op,"movaps"|"movups"|"movapd"|"movupd"|"movdqa"|"movdqu"|"lddqu"|"movntdqa"|"movntps"|"movntpd"|"movntdq"|"movq"|"movss"|"movsd"|"movlpd"|"movhpd"|"movlps"|"movhps"|"movhlps"|"movlhps"|"movddup"|"movsldup"|"movshdup"|"psignb"|"psignw"|"psignd"|"phaddw"|"phaddd"|"phaddsw"|"phsubw"|"phsubd"|"phsubsw"|"pmaddubsw"|"pmulhrsw"|"pabsb"|"pabsw"|"pabsd"|"pshufb"|"palignr"|"pxor"|"xorps"|"xorpd"|"andps"|"andpd"|"pand"|"orps"|"orpd"|"por"|"andnps"|"andnpd"|"pandn"|
         "paddb"|"paddw"|"paddd"|"paddq"|"psubb"|"psubw"|"psubd"|"psubq"|
         "paddsb"|"paddsw"|"paddusb"|"paddusw"|"psubsb"|"psubsw"|"psubusb"|"psubusw"|
         "pminub"|"pmaxub"|"pminsw"|"pmaxsw"|"pminsb"|"pmaxsb"|"pminsd"|"pmaxsd"|
         "pminuw"|"pmaxuw"|"pminud"|"pmaxud"|"pavgb"|"pavgw"|"pmullw"|"pmulld"|"pmulhw"|"pmulhuw"|"pmuldq"|
-        "pmuludq"|"pmaddwd"|"packsswb"|"packssdw"|"packuswb"|"packusdw"|"psadbw"|"pinsrw"|"pextrw"|"pinsrb"|"pinsrd"|"pextrb"|"pextrd"|"extractps"|"insertps"|
+        "pmuludq"|"pmaddwd"|"packsswb"|"packssdw"|"packuswb"|"packusdw"|"psadbw"|"mpsadbw"|"pinsrw"|"pextrw"|"pinsrb"|"pinsrd"|"pextrb"|"pextrd"|"extractps"|"insertps"|
         "pcmpeqb"|"pcmpeqw"|"pcmpeqd"|"pcmpeqq"|"pcmpgtb"|"pcmpgtw"|"pcmpgtd"|"pcmpgtq"|"movd"|"pmovmskb"|
         "psllw"|"pslld"|"psllq"|"psrlw"|"psrld"|"psrlq"|"psraw"|"psrad"|"pslldq"|"psrldq"|
         "pshufd"|"pshuflw"|"pshufhw"|"punpcklbw"|"punpcklwd"|"punpckldq"|"punpcklqdq"|
@@ -207,6 +207,10 @@ fn candidate_metadata(insn:&Instruction,body:&[u8],group:&str)->Option<Value> {
         } else {
             form.push_str(match control & mask { 0 => " lane=first", lane if lane == mask => " lane=last", _ => " lane=middle" });
         }
+    }
+    if op == "mpsadbw" {
+        let OperandKind::Immediate(control) = &insn.operands.get(2)?.kind else { return None; };
+        write!(form, " window={}", control & 7).unwrap();
     }
     if matches!(op, "pblendw"|"blendps"|"blendpd") {
         let OperandKind::Immediate(control) = &insn.operands.get(2)?.kind else { return None; };
@@ -522,6 +526,20 @@ mod tests {
         fs::write(directory.join(name), b"changed shard").unwrap();
         assert!(verify_shard(&directory, name, &metadata).is_err());
         assert!(verify_shard(&directory, "../shard_ab.json", &metadata).is_err());
+    }
+
+    #[test]
+    fn packed_sad_windows_and_streaming_memory_forms_are_admitted() {
+        for control in 0..8 {
+            for modrm in [0xc1, 0xc0, 0x03] {
+                let row = classify(&[0x66, 0x0f, 0x3a, 0x42, modrm, control], "sse").unwrap();
+                assert!(row["form"].as_str().unwrap().ends_with(&format!("window={control}")));
+            }
+        }
+        for body in [&[0xf2, 0x0f, 0xf0, 0x03][..], &[0x66, 0x0f, 0x38, 0x2a, 0x03],
+            &[0x0f, 0x2b, 0x03], &[0x66, 0x0f, 0x2b, 0x03], &[0x66, 0x0f, 0xe7, 0x03]] {
+            assert!(classify(body, "sse").is_some());
+        }
     }
 
     #[test]
