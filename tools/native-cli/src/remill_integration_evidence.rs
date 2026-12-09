@@ -11,6 +11,13 @@ type Evidence = BTreeMap<String,Vec<Value>>;
 
 fn digest(data: &[u8]) -> String { format!("{:x}",Sha256::digest(data)) }
 
+fn hex_digest(value:&Value)->Result<String>{
+    use std::fmt::Write;
+    let mut text=String::with_capacity(64);
+    for byte in crate::report_cache::json_digest(value)?{write!(text,"{byte:02x}").unwrap();}
+    Ok(text)
+}
+
 fn read_json(path: &Path) -> Result<Value> { Ok(serde_json::from_slice(&fs::read(path)?)?) }
 
 fn llvm_name(symbol: &str) -> &str { symbol.strip_prefix('_').unwrap_or(symbol) }
@@ -76,12 +83,13 @@ fn signature_samples(audit: &Value,wanted: &Names,limit: usize) -> BTreeMap<Stri
 
 // The sampled module list and requested symbols are part of the receipt identity.
 fn signature_key(dis:&Path,directory:&Path,selected:&[(String,Names)],expected:&BTreeMap<&str,&str>,workers:usize)->Result<String>{
-    let hashes=crate::ir_generation_cache::parallel_map(selected,workers,|(relative,_)|{
-        let hash=digest(&fs::read(directory.join(relative)).map_err(|error|error.to_string())?);
-        if expected.get(relative.as_str()).copied()!=Some(hash.as_str()){
+    let hashes=crate::ir_generation_cache::parallel_map_with_state(selected,
+        crate::ir_generation_cache::artifact_io_workers(workers),||[0;65536],|buffer,(relative,_)|{
+        let hash=expected.get(relative.as_str()).ok_or("missing audited bitcode digest")?;
+        if !crate::report_cache::file_digest_matches_buffered(&directory.join(relative),hash,buffer){
             return Err("bitcode changed since audit".into());
         }
-        Ok(hash)
+        Ok(*hash)
     })?;
     let inputs:Vec<_>=selected.iter().zip(hashes).map(|((relative,names),hash)|(relative,names,hash)).collect();
     Ok(digest(&serde_json::to_vec(&(
@@ -91,9 +99,9 @@ fn signature_key(dis:&Path,directory:&Path,selected:&[(String,Names)],expected:&
 }
 
 fn cached_signatures(path:&Path,key:&str)->Option<Evidence>{
-    let value=read_json(path).ok()?;
-    if value["key"]!=key || value["payload_sha256"]!=digest(&serde_json::to_vec(&value["payload"]).ok()?){return None;}
-    serde_json::from_value(value["payload"].clone()).ok()
+    let mut value=read_json(path).ok()?;
+    if value["key"]!=key || value["payload_sha256"]!=hex_digest(&value["payload"]).ok()?{return None;}
+    serde_json::from_value(value.as_object_mut()?.remove("payload")?).ok()
 }
 
 fn inspect_signatures(dis: &Path,directory: &Path,audit: &Value,wanted: &Names,workers: usize,cache:Option<&Path>) -> Result<(Evidence,Vec<Value>,usize)> {
@@ -152,7 +160,7 @@ fn inspect_signatures(dis: &Path,directory: &Path,audit: &Value,wanted: &Names,w
     if errors.is_empty(){
         if let Some((path,key))=cache.zip(key){
             let payload=serde_json::to_value(&evidence)?;
-            crate::write_report(path,&json!({"key":key,"payload_sha256":digest(&serde_json::to_vec(&payload)?),"payload":payload}))?;
+            crate::write_report(path,&json!({"key":key,"payload_sha256":hex_digest(&payload)?,"payload":payload}))?;
         }
     }
     println!("LLVM signatures: {} samples inspected",selected.len());
