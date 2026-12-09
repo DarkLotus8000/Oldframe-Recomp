@@ -12,7 +12,12 @@ fn digest(data: &[u8]) -> String { format!("{:x}", Sha256::digest(data)) }
 fn key(value: Value) -> String { digest(serde_json::to_string(&value).unwrap().as_bytes()) }
 
 fn file_digest(path: &Path) -> Result<String> {
-    Ok(digest(&fs::read(path).map_err(|e| e.to_string())?))
+    use std::fmt::Write;
+    let mut result = String::with_capacity(64);
+    for byte in crate::report_cache::file_digest(path).map_err(|e| e.to_string())? {
+        write!(result, "{byte:02x}").unwrap();
+    }
+    Ok(result)
 }
 
 pub fn find_tool(name: &str, opt: Option<&Path>) -> Option<PathBuf> {
@@ -100,7 +105,8 @@ pub fn external_symbols(nm: &Path, path: &Path, mode: &str) -> Result<Vec<String
 const OBJECT_FIELDS: &[&str] = &["cache_key","object","object_sha256","object_format","object_bytes","defined_symbols","undefined_symbols"];
 
 fn compile_one(row: &Value, evidence: Option<&Value>, directory: &Path, output: &Path,
-               llc: &Path, nm: &Path, tool_key: &str, cached: &Map<String,Value>) -> Result<Value> {
+               llc: &Path, nm: &Path, tool_key: &str, cached: &Map<String,Value>,
+               trusted_report: bool) -> Result<Value> {
     let mut result = json!({"start":row["start"],"end":row["end"],"kind":row["kind"],"blockers":row["blockers"]});
     let status = |mut result: Value, status: &str| {result["status"] = json!(status); Ok(result)};
     if row["status"] == "failed" { return status(result,"lifting_failed"); }
@@ -111,13 +117,26 @@ fn compile_one(row: &Value, evidence: Option<&Value>, directory: &Path, output: 
     let key = key(json!([tool_key,digest,row["start"],row["end"]]));
     let relative = Path::new(&key[..2]).join(format!("{key}.obj"));
     let destination = output.join(&relative);
+    let matches_object = |previous: &Value| {
+        previous["object"] == relative.to_string_lossy().as_ref() &&
+            previous["cache_key"] == key && previous["object_format"] == "COFF-x86" &&
+            previous["defined_symbols"].is_array() && previous["undefined_symbols"].is_array() &&
+            previous["object_sha256"].as_str().is_some_and(|expected|
+                crate::report_cache::file_digest_matches(&destination, expected))
+    };
+    // A report whose bytes match its completed receipt already contains the
+    // object evidence. The current tool key, audited bitcode and object hash
+    // must still match. No independent receipt read is necessary on this hit.
+    if trusted_report {
+        if let Some(previous) = cached.get(&key).filter(|row| matches_object(row)) {
+            result.as_object_mut().unwrap().extend(previous.as_object().unwrap().clone());
+            return status(result, "reused");
+        }
+    }
     let receipt_path=destination.with_extension("receipt.json");
     let receipt=crate::remill_frontier::read_receipt(&receipt_path,&key);
     if let Some(previous)=receipt.as_ref().map(|row|&row["object"]).or_else(||cached.get(&key)){
-        if destination.is_file() && file_digest(&destination).ok().as_deref() == previous["object_sha256"].as_str() &&
-            previous["object"]==relative.to_string_lossy().as_ref() &&
-            previous["cache_key"]==key && previous["object_format"]=="COFF-x86" &&
-            previous["defined_symbols"].is_array() && previous["undefined_symbols"].is_array() {
+        if matches_object(previous) {
             if receipt.is_none(){crate::remill_frontier::write_receipt(&receipt_path,json!({"key":key,"object":previous}))?;}
             result.as_object_mut().unwrap().extend(previous.as_object().ok_or("invalid cached object")?.clone());
             return status(result,"reused");
@@ -199,7 +218,7 @@ fn summarize(rows: &[Value], total: usize) -> Value {
 fn evidence_key(row: &Value) -> String { json!([row["start"],row["end"],row["bitcode"]]).to_string() }
 
 pub fn compile(manifest: &Value, audit: &Value, directory: &Path, output: &Path, llc: &Path, nm: &Path,
-               mut objects: Map<String,Value>, limit: usize, workers: usize) -> Result<Value> {
+               mut objects: Map<String,Value>, limit: usize, workers: usize, trusted_report: bool) -> Result<Value> {
     if manifest["executable_sha256"] != audit["executable_sha256"] { return Err("manifest and audit belong to different executables".into()); }
     let tool_key = key(json!([file_digest(llc)?,file_digest(nm)?,crate::llvm_cache_identity::compile_source(),
         crate::llvm_cache_identity::audit_source()]));
@@ -214,6 +233,13 @@ pub fn compile(manifest: &Value, audit: &Value, directory: &Path, output: &Path,
     let failed=AtomicUsize::new(0);
     let start=std::time::Instant::now();
     eprintln!("LLVM objects: {} selected (resumable)",selected.len());
+    // Cache hits are dominated by file reads. Retain the full budget when
+    // compilation/recovery is expected, but avoid flooding the disk for reuse.
+    let workers = if trusted_report && selected.len() <= objects.len() {
+        std::env::var("OLDFRAME_ARTIFACT_IO_WORKERS").ok()
+            .and_then(|value| value.parse::<usize>().ok()).unwrap_or(2).clamp(1, workers.max(1))
+    } else { workers };
+    eprintln!("LLVM objects: {workers} workers; previous report content checked: {trusted_report}");
     let mut rows = thread::scope(|scope| {
         let mut handles = Vec::new();
         for _ in 0..workers.max(1).min(selected.len().max(1)) {
@@ -223,7 +249,7 @@ pub fn compile(manifest: &Value, audit: &Value, directory: &Path, output: &Path,
                 loop {
                     let i = cursor.fetch_add(1,Ordering::Relaxed);
                     let Some(row) = selected.get(i) else {break;};
-                    let row=compile_one(row,evidence.get(&evidence_key(row)).copied(),directory,output,llc,nm,tool_key,objects)?;
+                    let row=compile_one(row,evidence.get(&evidence_key(row)).copied(),directory,output,llc,nm,tool_key,objects,trusted_report)?;
                     match row["status"].as_str(){
                         Some("reused")=>{reused.fetch_add(1,Ordering::Relaxed);}
                         Some("compiled")=>{}
@@ -299,9 +325,32 @@ mod tests {
     }
 
     #[test]
+    fn trusted_object_report_reuses_exact_artifact_without_receipt() {
+        let root = crate::test_scratch("trusted-object-report");
+        let body = b"BC\xc0\xdebody";
+        fs::write(root.join("block.bc"), body).unwrap();
+        let digest = digest(body);
+        let row = json!({"start":1,"end":2,"kind":"block","blockers":[],"bitcode":"block.bc"});
+        let audit = json!({"llvm_status":"verified","artifact_sha256":digest});
+        let key = key(json!(["tools",digest,1,2]));
+        let relative = Path::new(&key[..2]).join(format!("{key}.obj"));
+        let path = root.join(&relative);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut bytes = [0u8;20];
+        bytes[..2].copy_from_slice(&0x14cu16.to_le_bytes());
+        fs::write(&path,bytes).unwrap();
+        let cached = json!({(key.clone()):{"cache_key":key,"object":relative.to_string_lossy(),
+            "object_sha256":file_digest(&path).unwrap(),"object_format":"COFF-x86",
+            "object_bytes":20,"defined_symbols":["entry"],"undefined_symbols":[]}});
+        let result = compile_one(&row,Some(&audit),&root,&root,&root,&root,"tools",cached.as_object().unwrap(),true).unwrap();
+        assert_eq!(result["status"],"reused");
+        assert!(!path.with_extension("receipt.json").exists());
+    }
+
+    #[test]
     fn unverified_artifacts_are_not_compiled() {
         let row = json!({"start":1,"end":2,"kind":"block","blockers":[]});
         let p = Path::new(".");
-        assert_eq!(compile_one(&row,None,p,p,p,p,"",&Map::new()).unwrap()["status"],"not_llvm_verified");
+        assert_eq!(compile_one(&row,None,p,p,p,p,"",&Map::new(),false).unwrap()["status"],"not_llvm_verified");
     }
 }
