@@ -109,14 +109,28 @@ pub fn lock_output(directory:&Path)->Result<fs::File,Box<dyn std::error::Error>>
     Ok(file)
 }
 
-pub fn load_inputs(installation: &Path, index_path: &Path) -> Result<(Vec<u8>, coverage::Index), Box<dyn std::error::Error>> {
+fn load_inputs_inner(installation: &Path, index_path: &Path, hash_index: bool)
+    -> Result<(Vec<u8>, coverage::Index, Option<String>), Box<dyn std::error::Error>> {
     let image = fs::read(installation.join("Warframe.exe"))?;
     let digest = format!("{:x}", Sha256::digest(&image));
-    let index: coverage::Index = serde_json::from_slice(&fs::read(index_path)?)?;
+    let bytes = fs::read(index_path)?;
+    let index: coverage::Index = serde_json::from_slice(&bytes)?;
     if index.executable_sha256 != digest {
         return Err("analysis index belongs to a different executable".into());
     }
-    Ok((image, index))
+    let index_digest = hash_index.then(|| format!("{:x}", Sha256::digest(&bytes)));
+    Ok((image, index, index_digest))
+}
+
+pub fn load_inputs(installation: &Path, index_path: &Path) -> Result<(Vec<u8>, coverage::Index), Box<dyn std::error::Error>> {
+    let (image,index,_) = load_inputs_inner(installation,index_path,false)?;
+    Ok((image,index))
+}
+
+pub fn load_inputs_with_digest(installation: &Path, index_path: &Path)
+    -> Result<(Vec<u8>, coverage::Index, String), Box<dyn std::error::Error>> {
+    let (image,index,digest) = load_inputs_inner(installation,index_path,true)?;
+    Ok((image,index,digest.unwrap()))
 }
 
 pub fn write_report(path: &Path, report: &Value) -> Result<(), Box<dyn std::error::Error>> {
