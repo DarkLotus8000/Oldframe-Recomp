@@ -124,6 +124,26 @@ pub(crate) fn xmm_for(case:&Value,index:usize)->[u128;8]{
             }
         }
     }
+    if case["float_minmax_edges"] == true {
+        // Test both orders of signed zero, equal operands and finite negatives.
+        // Leave NaN/exception behavior outside this bounded comparison.
+        if index < 8 {
+            let double = case["finite_double_vectors"] == true;
+            let edges: [u64; 4] = if double {
+                [0, 0x8000000000000000, 0x3ff0000000000000, 0xbff0000000000000]
+            } else {
+                [0, 0x80000000, 0x3f800000, 0xbf800000]
+            };
+            let width = if double { 64 } else { 32 };
+            for (slot, value) in values.iter_mut().enumerate() {
+                *value = 0;
+                for lane in 0..128 / width {
+                    let edge = edges[(index + slot + lane) % edges.len()];
+                    *value |= u128::from(edge) << (lane * width);
+                }
+            }
+        }
+    }
     values
 }
 
@@ -315,6 +335,19 @@ mod tests {
             values[1] as u64
         }).collect();
         assert_eq!(counts,[0,1,2,15,16,17,255,256,u32::MAX as u64,u64::MAX]);
+    }
+
+    #[test]
+    fn floating_minmax_vectors_include_both_signed_zeros() {
+        for double in [false, true] {
+            let case = json!({"finite_float_vectors":true,"finite_double_vectors":double,"float_minmax_edges":true});
+            let bits = if double { 64 } else { 32 };
+            let mask = (1u128 << bits) - 1;
+            let values = xmm_for(&case, 0);
+            assert_eq!(values[0] & mask, 0);
+            assert_eq!(values[1] & mask, 1u128 << (bits - 1));
+            assert_ne!(values[2] & mask, values[3] & mask);
+        }
     }
 
     #[test]
