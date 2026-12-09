@@ -317,6 +317,9 @@ pub fn generate(input:Inputs<'_>) -> Result<Value> {
     let import_slots=pe::import_slots(image)?;
     let imports:Vec<_>=import_slots.iter().map(|&pc|pc as u32).collect();
     let (import_dependencies,missing_dependencies):(Vec<_>,Vec<_>)=plan.missing.iter().copied().partition(|pc|import_slots.contains(pc));
+    // The dependency plan owns its results. Do not retain the duplicate typed
+    // analysis index while validating and rendering the complete IR inventory.
+    drop(typed);
     let mut tasks=Tasks::new();
     // Validate independent function receipts in parallel, retaining plan order.
     let batches:Vec<_>=plan.work.chunks(128).collect();
@@ -343,6 +346,7 @@ pub fn generate(input:Inputs<'_>) -> Result<Value> {
     }else{Value::Null};
     let remill_blocks=remill(remill_manifest,&remill_inventory,"blocks",workers)?;
     let remill_instructions=remill(remill_manifest,&remill_inventory,"outside_instructions",workers)?;
+    drop(remill_inventory);
     let contracts=contracts(donor_matches,&sha)?;
     let bindings=bindings(winapi_manifest,&sha)?;
     let (blocked,blocked_summary)=blocked_worklist(&tasks,&remill_blocks)?;
@@ -358,7 +362,15 @@ pub fn generate(input:Inputs<'_>) -> Result<Value> {
     let batches:Vec<_>=tasks.iter().collect();
     let checks=crate::ir_generation_cache::parallel_map(&batches,workers,|&(shard,batch)|{
         let name=format!("shard_{shard:04x}.json");
-        let key=content(&(&identity,batch));
+        // Both digests were independently verified above. They bind the full
+        // function row and its semantic result (including block statuses).
+        // Hash this compact inventory instead of serializing the same large
+        // index records again for each shard.
+        let inputs: Vec<_> = batch.iter().map(|(function, _)| {
+            let row = &cache["functions"][number(function, "start").to_string().as_str()];
+            (&row["content_sha256"], &row["result_sha256"])
+        }).collect();
+        let key=content(&(&identity,inputs));
         let old=&previous["shard_inputs"][&name];
         let path=output.join(&name);
         let hit = old["key"] == key &&
@@ -408,8 +420,11 @@ pub fn generate(input:Inputs<'_>) -> Result<Value> {
     }
     let outside_path=output.join("outside_flowchart.json");
     let outside_key=content(&json!([identity,shard_inputs.values().map(|row|&row["key"]).collect::<Vec<_>>(),remill_instructions]));
-    let cached_outside=fs::read(&outside_path).ok().filter(|bytes|previous["outside_cache"]["key"]==outside_key&&
-        previous["outside_cache"]["sha256"]==digest(bytes)).and_then(|bytes|serde_json::from_slice::<Vec<Value>>(&bytes).ok());
+    let cached_outside = (previous["outside_cache"]["key"] == outside_key)
+        .then(|| fs::read(&outside_path).ok()).flatten()
+        .filter(|bytes| previous["outside_cache"]["sha256"].as_str().is_some_and(|expected|
+            crate::report_cache::digest_matches(bytes, expected)))
+        .and_then(|bytes| serde_json::from_slice::<Vec<Value>>(&bytes).ok());
     let (outside,outside_counts)=if let Some(rows)=cached_outside{
         let mut counts=Counts::new();
         for row in &rows{inc(&mut counts,row["status"].as_str().ok_or("missing outside instruction status")?,1);}
@@ -429,7 +444,10 @@ pub fn generate(input:Inputs<'_>) -> Result<Value> {
         "remill_manifest":if remill_blocks.is_empty(){None}else{Some(library_name(remill_manifest))},
         "exact_cross_version_contracts":contracts.len(),"winapi_binding_records":bindings.len(),"dependency_cycles":plan.cycles,
         "missing_dependencies":missing_dependencies,"import_dependencies":import_dependencies,"shards":shard_inputs.len(),"shard_inputs":shard_inputs});
-    manifest["outside_cache"]=json!({"key":outside_key,"sha256":digest(&fs::read(&outside_path)?)});
+    let outside_hash = crate::report_cache::file_digest(&outside_path)?;
+    let mut outside_sha256 = String::with_capacity(64);
+    for byte in outside_hash { write!(outside_sha256, "{byte:02x}").unwrap(); }
+    manifest["outside_cache"]=json!({"key":outside_key,"sha256":outside_sha256});
     manifest.as_object_mut().unwrap().extend(blocked_summary.as_object().unwrap().clone());
     write_report(&output.join("manifest.json"),&manifest)?;
     manifest["changed_shards"]=json!(changed);
