@@ -525,7 +525,7 @@ fn recent_work_mode(history:&str,jobs:usize,reuse:bool,capacity:usize,cold_only:
         }else if status=="passed"{
             summed+=seconds;
             if stage=="build"{cold=rebuilt(Duration::from_secs_f64(seconds));}
-            current.insert(stage,Duration::from_secs_f64(seconds*workers as f64));
+            current.insert(stage, recorded_work(fields.next(), seconds, workers));
         }
     }
     // Cold and warm samples have different work profiles. Do not mix
@@ -550,6 +550,52 @@ fn recent_work_mode(history:&str,jobs:usize,reuse:bool,capacity:usize,cold_only:
     costs
 }
 
+// A stage can reserve more slots than its cached I/O path actually uses.
+// Keep the allocation in the report, but use the observed bounded phase
+// for future marginal-work estimates. Do not restrict genuine compilation.
+fn estimated_work_seconds(stage: &str, wall: f64, workers: usize, log: &str) -> f64 {
+    let reserved = wall * workers as f64;
+    let mut discount = 0.0;
+    let mut observed_io_workers = None;
+    let mut object_elapsed = 0.0f64;
+    for line in log.lines() {
+        if stage == "remill" {
+            let Some(timing) = line.strip_prefix("Remill timing: ") else { continue; };
+            let Some((_, tail)) = timing.split_once(" cached path; ") else { continue; };
+            let Some((count, seconds)) = tail.split_once(" I/O workers; ") else { continue; };
+            let (Ok(count), Some(seconds)) = (count.parse::<usize>(),
+                seconds.strip_suffix('s').and_then(|value| value.parse::<f64>().ok())) else { continue; };
+            if (1..=workers).contains(&count) && seconds.is_finite() && (0.0..=wall).contains(&seconds) {
+                discount += seconds * (workers - count) as f64;
+            }
+        } else if stage == "objects" {
+            let Some(line) = line.strip_prefix("LLVM objects: ") else { continue; };
+            if let Some((count, _)) = line.split_once(" workers; previous report content checked: true; all selected keys cached: true") {
+                observed_io_workers = count.parse::<usize>().ok().filter(|count| (1..=workers).contains(count));
+            }
+            if let Some(value) = line.strip_suffix("s elapsed").and_then(|line| line.split_whitespace().last()) {
+                if let Ok(seconds) = value.parse::<f64>() {
+                    if seconds.is_finite() && (0.0..=wall).contains(&seconds) {
+                        object_elapsed = object_elapsed.max(seconds);
+                    }
+                }
+            }
+        }
+    }
+    if let Some(count) = observed_io_workers {
+        discount = object_elapsed * (workers - count) as f64;
+    }
+    (reserved - discount).clamp(wall, reserved.max(wall))
+}
+
+fn recorded_work(value: Option<&str>, wall: f64, workers: usize) -> Duration {
+    let reserved = wall * workers as f64;
+    let work = value.and_then(|value| value.parse::<f64>().ok())
+        .filter(|value| value.is_finite() && *value >= 0.0 && *value <= reserved + 0.001)
+        .unwrap_or(reserved);
+    Duration::from_secs_f64(work)
+}
+
 // Historical timings are hints only. Ignore failed, malformed or missing rows.
 fn estimates(stages:&[Stage<Task>],previous:&str)->Vec<Duration>{
     let mut times=std::collections::BTreeMap::new();
@@ -562,7 +608,7 @@ fn estimates(stages:&[Stage<Task>],previous:&str)->Vec<Duration>{
             // a different number of workers. This reduces allocation oscillation.
             let workers=fields.nth(1).and_then(|value|value.parse::<usize>().ok())
                 .unwrap_or(1).clamp(1,256);
-            times.insert(name,Duration::from_secs_f64(seconds*workers as f64));
+            times.insert(name, recorded_work(fields.next(), seconds, workers));
         }
     }
     stages.iter().map(|stage|times.get(stage.name).copied().unwrap_or_else(||
@@ -713,21 +759,33 @@ fn run_once(stages:&[Stage<Task>],limits:&[usize],directory:&Path,jobs:usize,cap
     let memory = memory.and_then(MemoryMonitor::finish);
     let passed=rows.iter().all(|row|row.state==State::Passed);
     let mut report=fs::File::create(directory.join("timings.tsv"))?;
-    writeln!(report,"stage\tstatus\twall_seconds\tstart_seconds\tworkers")?;
+    writeln!(report,"stage\tstatus\twall_seconds\tstart_seconds\tworkers\testimated_work_seconds")?;
+    const HISTORY_HEADER: &str = "run_id\tjobs\treuse\tstage\tstatus\twall_seconds\tstart_seconds\tworkers\tcpu_budget";
+    if previous_history.starts_with(&format!("{HISTORY_HEADER}\n")) {
+        // Old rows remain valid without the optional trailing work estimate.
+        fs::write(&history_path, previous_history.replacen(&format!("{HISTORY_HEADER}\n"),
+            &format!("{HISTORY_HEADER}\testimated_work_seconds\n"), 1))?;
+    }
     let mut history=fs::OpenOptions::new().create(true).append(true).open(&history_path)?;
     if history.metadata()?.len()==0{
-        writeln!(history,"run_id\tjobs\treuse\tstage\tstatus\twall_seconds\tstart_seconds\tworkers\tcpu_budget")?;
+        writeln!(history,"{HISTORY_HEADER}\testimated_work_seconds")?;
     }
     for (stage,row) in stages.iter().zip(&rows){
         let offset=row.started.map_or_else(String::new,|value|format!("{:.6}",value.as_secs_f64()));
         let line=format!("{}\t{}\t{:.6}\t{offset}\t{}",stage.name,row.state.label(),row.elapsed.as_secs_f64(),row.workers);
-        writeln!(report,"{line}")?;
-        writeln!(history,"{run_id}\t{jobs}\t{reuse}\t{line}\t{capacity}")?;
+        let wall = row.elapsed.as_secs_f64();
+        let log = if matches!(stage.name, "objects"|"remill") && row.state == State::Passed {
+            fs::read_to_string(directory.join(format!("{}.log", stage.name))).unwrap_or_default()
+        } else { String::new() };
+        let work = estimated_work_seconds(stage.name, wall, row.workers, &log);
+        writeln!(report,"{line}\t{work:.6}")?;
+        writeln!(history,"{run_id}\t{jobs}\t{reuse}\t{line}\t{capacity}\t{work:.6}")?;
     }
     let status=if passed{"passed"}else{"failed"};
     let line=format!("total\t{status}\t{:.6}\t0\t{capacity}",total.as_secs_f64());
-    writeln!(report,"{line}")?;
-    writeln!(history,"{run_id}\t{jobs}\t{reuse}\t{line}\t{capacity}")?;
+    let work = total.as_secs_f64() * capacity as f64;
+    writeln!(report,"{line}\t{work:.6}")?;
+    writeln!(history,"{run_id}\t{jobs}\t{reuse}\t{line}\t{capacity}\t{work:.6}")?;
     report.flush()?;
     history.flush()?;
     let work:Duration=rows.iter().map(|row|row.elapsed).sum();
@@ -845,6 +903,18 @@ mod tests{
         assert_eq!(worker_limit("link",12),3);
         assert_eq!(worker_limit("link",1),1);
         assert_eq!(worker_limit("production",12),12);
+    }
+
+    #[test]
+    fn scheduler_work_estimates_account_for_bounded_cached_io() {
+        let objects = "LLVM objects: 2 workers; previous report content checked: true; all selected keys cached: true\nLLVM objects: 100/100 | reused 100, unavailable 0 | 12.0s elapsed";
+        assert_eq!(estimated_work_seconds("objects", 15.0, 8, objects), 48.0);
+        let frontier = "Remill timing: blocks cached path; 2 I/O workers; 30.000s\nRemill timing: outside instructions cached path; 2 I/O workers; 1.000s";
+        assert_eq!(estimated_work_seconds("remill", 38.0, 4, frontier), 90.0);
+        assert_eq!(estimated_work_seconds("objects", 15.0, 8, ""), 120.0);
+        assert_eq!(recorded_work(Some("48.0"), 15.0, 8), Duration::from_secs(48));
+        assert_eq!(recorded_work(None, 15.0, 8), Duration::from_secs(120));
+        assert_eq!(recorded_work(Some("NaN"), 15.0, 8), Duration::from_secs(120));
     }
 
     #[test]
