@@ -16,7 +16,7 @@ pub fn parallel_map<T:Sync,R:Send>(items:&[T],workers:usize,
 
 // A worker can retain its scratch buffer across independent batches. Stop
 // claiming new work after an error and join every worker before returning.
-pub(crate) fn parallel_map_with_state<T:Sync,R:Send,S>(items:&[T],workers:usize,
+pub fn parallel_map_with_state<T:Sync,R:Send,S>(items:&[T],workers:usize,
     init:impl Fn()->S+Sync,work:impl Fn(&mut S,&T)->std::result::Result<R,String>+Sync)->std::result::Result<Vec<R>,String>{
     let workers=workers.max(1).min(items.len());
     if workers<=1{
@@ -56,6 +56,13 @@ pub(crate) fn parallel_map_with_state<T:Sync,R:Send,S>(items:&[T],workers:usize,
     })?;
     rows.sort_unstable_by_key(|(index,_)|*index);
     Ok(rows.into_iter().map(|(_,value)|value).collect())
+}
+
+/// Limit concurrent reads of thousands of small artifacts, independently
+/// of the assigned CPU budget. Override for fast SSDs or benchmarks.
+pub fn artifact_io_workers(workers: usize) -> usize {
+    std::env::var("OLDFRAME_ARTIFACT_IO_WORKERS").ok()
+        .and_then(|value| value.parse::<usize>().ok()).unwrap_or(2).clamp(1, workers.max(1))
 }
 
 pub fn key(image:&[u8],inputs:&[&Path],seeds:&[u64],limit:Option<usize>,workers:usize)->Result<String>{
@@ -114,29 +121,19 @@ fn inventory(output:&Path,manifest:&Value,manifest_hash:String,remill:Option<&Pa
     let directory=remill.and_then(Path::parent).unwrap_or(Path::new("."));
     let selected:Vec<_>=bitcode.blocks.iter().chain(&bitcode.outside_instructions)
         .filter(|row|row.status!="failed").collect();
-    enum Check<'a>{
-        File(&'a (String,Option<&'a str>)),
-        Bitcode(&'a [&'a Artifact]),
-    }
-    let mut checks=Vec::with_capacity(files.len()+selected.len().div_ceil(32));
-    checks.extend(files.iter().map(Check::File));
-    checks.extend(selected.chunks(32).map(Check::Bitcode));
-    // Large shard/sidecar hashes and small bitcode batches share a single
-    // worker pool. No separate barrier or buffer allocation per batch.
-    let rows=parallel_map_with_state(&checks,workers,Vec::new,|bytes,check|{
-        match check{
-            Check::File((name,expected))=>{
-                let hash=digest(&output.join(name)).map_err(|error|error.to_string())?;
-                if expected.is_some_and(|expected|expected!=hash){return Err(format!("IR artifact changed: {name}"));}
-                Ok(Some((name.clone(),Some(hash))))
-            }
-            Check::Bitcode(batch)=>{
-                check_bitcode_batch(directory,batch,bytes)?;
-                Ok(None)
-            }
+    // Hash large IR files and the small artifact tree in separate passes.
+    // Avoid mixing long sequential reads with thousands of small seeks.
+    let rows = parallel_map(&files, workers, |(name, expected)| {
+        let hash = digest(&output.join(name)).map_err(|error| error.to_string())?;
+        if expected.is_some_and(|expected| expected != hash) {
+            return Err(format!("IR artifact changed: {name}"));
         }
+        Ok((name.clone(), Some(hash)))
     })?;
-    result.extend(rows.into_iter().flatten());
+    result.extend(rows);
+    let batches: Vec<_> = selected.chunks(32).collect();
+    parallel_map_with_state(&batches, artifact_io_workers(workers), Vec::new,
+        |bytes, batch| check_bitcode_batch(directory, batch, bytes))?;
     Ok(result)
 }
 
