@@ -71,10 +71,9 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
         if !bulk_translation::cache_current(&index,&previous) {
             println!("Refreshing stale semantic cache before IR generation");
             let (_,fresh)=bulk_translation::census(&image,&index,&previous,workers)?;
-            if let Some(parent)=cache.parent().filter(|p|!p.as_os_str().is_empty()) {fs::create_dir_all(parent)?;}
-            let mut bytes=serde_json::to_vec(&fresh)?;
-            bytes.push(b'\n');
-            fs::write(&cache,bytes)?;
+            // Preserve a byte-identical cache instead of invalidating disk
+            // metadata or rewriting the inventory on a redundant refresh.
+            oldframe_tools::write_compact_report(&cache,&fresh)?;
             previous=fresh;
             if reuse{receipt_key=Some(key()?);}
         }
