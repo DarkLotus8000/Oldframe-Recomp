@@ -1,7 +1,21 @@
 use oldframe_tools::{compare_report, discovery_frontier,report_cache,write_report};
 use sha2::{Digest,Sha256};
+use serde::Deserialize;
 use serde_json::Value;
 use std::{env, fs, path::PathBuf};
+
+#[derive(Deserialize)]
+struct IntegrationIdentity{
+    #[serde(default)]
+    source_sha256:Value,
+}
+
+fn file_hash(path:&std::path::Path)->Result<String,Box<dyn std::error::Error>>{
+    use std::fmt::Write;
+    let mut text=String::with_capacity(64);
+    for byte in report_cache::file_digest(path)?{write!(text,"{byte:02x}").unwrap();}
+    Ok(text)
+}
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = env::args_os().skip(1);
@@ -44,32 +58,27 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             if path.exists(){Ok(fs::read(path)?)}else{Ok(b"null".to_vec())}
         };
         let mut evidence_bytes=optional(integration)?;
-        let mut evidence:Value=serde_json::from_slice(&evidence_bytes)?;
-        if !evidence.is_null(){
-            let matches=|path:&str,field:&str|report_cache::file_digest(std::path::Path::new(path)).ok().is_some_and(|digest|{
-                use std::fmt::Write;
-                let mut text=String::with_capacity(64);
-                for byte in digest{write!(text,"{byte:02x}").unwrap();}
-                evidence["source_sha256"][field]==text
-            });
+        let identity:Option<IntegrationIdentity>=serde_json::from_slice(&evidence_bytes)?;
+        if let Some(identity)=identity{
+            let matches=|path:&str,field:&str|file_hash(std::path::Path::new(path)).ok().is_some_and(|digest|
+                identity.source_sha256[field]==digest);
             let sources=[("target/winapi-bindings.json","bindings"),
                 ("target/remill-objects/manifest.json","objects"),
                 ("target/remill-link-dependencies.json","dependencies"),
                 ("target/remill-audit.json","audit"),
                 ("target/translation-ir/manifest.json","ir")];
-            let current=evidence["source_sha256"]["analysis_index"]==index_sha&&
+            let current=identity.source_sha256["analysis_index"]==index_sha&&
                 oldframe_tools::ir_generation_cache::parallel_map(&sources,oldframe_tools::available_workers(),|(path,field)|
                     Ok(matches(path,field)))?.into_iter().all(|valid|valid);
             if !current{
                 oldframe_tools::logging::warning("Ignoring stale integration evidence; refresh with tools\\prepare-integration.cmd");
-                evidence=Value::Null;
                 evidence_bytes=b"null".to_vec();
             }
         }
         let mut binary_sha=None;
         if let Some(binary)=runtime_binary{
             if runtime_log.is_some()||blocker.is_some(){return Err("choose only one runtime blocker source".into());}
-            binary_sha=Some(format!("{:x}",Sha256::digest(fs::read(&binary)?)));
+            binary_sha=Some(file_hash(&binary)?);
             let path=oldframe_tools::logging::native_path("target/production-probe.log");
             discovery_frontier::probe_production(&binary,&path)?;
             runtime_log=Some(path);
@@ -100,10 +109,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             Some(report_cache::key_from_digests(digests)?)
         }else{None};
         drop(startup_bytes);
-        drop(evidence_bytes);
         let report=if let Some(report)=key.as_deref().and_then(|key|report_cache::load(&output,key)){
             drop(index_bytes);
             drop(cache_bytes);
+            drop(evidence_bytes);
             println!("Worklist: reused content-checked ranking");
             report
         }else{
@@ -111,6 +120,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             drop(index_bytes);
             let cache:Value=serde_json::from_slice(&cache_bytes)?;
             drop(cache_bytes);
+            let evidence:Value=serde_json::from_slice(&evidence_bytes)?;
+            drop(evidence_bytes);
             let mut report=discovery_frontier::agent_worklist(&startup,&ida,&cache,&evidence,blocker)?;
             if let Some(observed)=&observed{report["observed_blocker"]=observed.clone();}
             if let Some(key)=key{report_cache::save(&output,&key,&report)?;}

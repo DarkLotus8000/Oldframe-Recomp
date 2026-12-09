@@ -1,4 +1,4 @@
-use oldframe_tools::{bulk_translation,write_report};
+use oldframe_tools::{bulk_translation,report_cache,write_report};
 use serde_json::{json,Value};
 use sha2::{Digest,Sha256};
 use std::{env,fs,path::{Path,PathBuf},time::Instant};
@@ -9,13 +9,31 @@ fn read(path:&Path) -> Result<Value,Box<dyn std::error::Error>> {
 
 fn digest(bytes:&[u8])->String{format!("{:x}",Sha256::digest(bytes))}
 
-fn stage_report(cache:&Path,report:&Path,stamp:&Path,key:&str)->Option<Value>{
+fn file_hash(path:&Path)->Result<String,Box<dyn std::error::Error>>{
+    use std::fmt::Write;
+    let mut hash=String::with_capacity(64);
+    for byte in report_cache::file_digest(path)?{write!(hash,"{byte:02x}").unwrap();}
+    Ok(hash)
+}
+
+fn stage_report(cache:&Path,report:&Path,stamp:&Path,key:&str,workers:usize)->Option<Value>{
     let stamp:Value=read(stamp).ok()?;
     if stamp["key"]!=key{return None;}
-    let cache_bytes=fs::read(cache).ok()?;
-    let report_bytes=fs::read(report).ok()?;
-    if stamp["cache_sha256"]!=digest(&cache_bytes)||stamp["report_sha256"]!=digest(&report_bytes){return None;}
-    serde_json::from_slice(&report_bytes).ok()
+    // The function cache is not parsed on a complete hit. Stream its digest
+    // while reading and checking the smaller report on another available worker.
+    let results=oldframe_tools::ir_generation_cache::parallel_map(&[false,true],workers,|report_only|{
+        if *report_only{
+            let bytes=fs::read(report).map_err(|error|error.to_string())?;
+            if stamp["report_sha256"]!=digest(&bytes){return Err("semantic report changed".into());}
+            serde_json::from_slice(&bytes).map_err(|error|error.to_string())
+        }else{
+            if stamp["cache_sha256"]!=file_hash(cache).map_err(|error|error.to_string())?{
+                return Err("semantic cache changed".into());
+            }
+            Ok(Value::Null)
+        }
+    }).ok()?;
+    results.into_iter().nth(1)
 }
 
 fn print_summary(mut result:Value)->Result<(),Box<dyn std::error::Error>>{
@@ -46,15 +64,20 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
             _=>return Err(format!("unknown option: {}",flag.to_string_lossy()).into()),
         }
     }
-    let image=fs::read(installation.join("Warframe.exe"))?;
-    let index_bytes=fs::read(&index)?;
-    let image_sha=digest(&image);
-    let index_sha=digest(&index_bytes);
+    let inputs=oldframe_tools::ir_generation_cache::parallel_map(&[installation.join("Warframe.exe"),index],workers,|path|{
+        let bytes=fs::read(path).map_err(|error|error.to_string())?;
+        let hash=digest(&bytes);
+        Ok((bytes,hash))
+    })?;
+    let [(image,image_sha),(index_bytes,index_sha)]=
+        <[_;2]>::try_from(inputs).map_err(|_|"incomplete semantic inputs")?;
     let stage_key=digest(&serde_json::to_vec(&(&image_sha,&index_sha,bulk_translation::translator_digest(),
         digest(include_bytes!("bulk_translation.rs"))))?);
     let stamp=report.with_extension("stage.json");
     if compare_cache.is_none()&&compare_report.is_none(){
-        if let Some(mut result)=stage_report(&cache,&report,&stamp,&stage_key){
+        if let Some(mut result)=stage_report(&cache,&report,&stamp,&stage_key,workers){
+            drop(image);
+            drop(index_bytes);
             result["cache_hits"]=result["recognized_functions"].clone();
             result["cache_misses"]=json!(0);
             result["elapsed_seconds"]=json!(started.elapsed().as_secs_f64());
@@ -64,6 +87,7 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
         }
     }
     let index:Value=serde_json::from_slice(&index_bytes)?;
+    drop(index_bytes);
     let previous=read(&cache).unwrap_or_default();
     let (mut result,new_cache)=bulk_translation::census(&image,&index,&previous,workers)?;
     result["analysis_index_sha256"]=json!(index_sha);
@@ -99,7 +123,7 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
         fs::write(&cache,bytes)?;
     }
     write_report(&report,&result)?;
-    write_report(&stamp,&json!({"key":stage_key,"cache_sha256":digest(&fs::read(&cache)?),"report_sha256":digest(&fs::read(&report)?)}))?;
+    write_report(&stamp,&json!({"key":stage_key,"cache_sha256":file_hash(&cache)?,"report_sha256":file_hash(&report)?}))?;
     print_summary(result)
 }
 
@@ -107,5 +131,30 @@ fn main() {
     if let Err(error)=run() {
         eprintln!("{error}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]
+    fn semantic_receipt_checks_both_files_in_serial_and_parallel(){
+        let root=oldframe_tools::test_scratch("semantic-stage-receipt");
+        let cache=root.join("cache.json");
+        let report=root.join("report.json");
+        let stamp=root.join("receipt.json");
+        fs::write(&cache,b"function cache").unwrap();
+        fs::write(&report,b"{\"recognized_functions\":42}").unwrap();
+        write_report(&stamp,&json!({"key":"same","cache_sha256":file_hash(&cache).unwrap(),
+            "report_sha256":file_hash(&report).unwrap()})).unwrap();
+        let expected=Some(json!({"recognized_functions":42}));
+        assert_eq!(stage_report(&cache,&report,&stamp,"same",1),expected);
+        assert_eq!(stage_report(&cache,&report,&stamp,"same",12),expected);
+        assert!(stage_report(&cache,&report,&stamp,"changed",12).is_none());
+        fs::write(&cache,b"modified cache").unwrap();
+        assert!(stage_report(&cache,&report,&stamp,"same",12).is_none());
+        fs::write(&cache,b"function cache").unwrap();
+        fs::write(&report,b"{\"recognized_functions\":43}").unwrap();
+        assert!(stage_report(&cache,&report,&stamp,"same",12).is_none());
     }
 }

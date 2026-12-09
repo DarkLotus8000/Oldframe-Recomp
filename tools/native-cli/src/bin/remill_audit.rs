@@ -99,9 +99,15 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
     }
     let opt = opt.or_else(remill_audit::find_opt);
     if opt.as_ref().is_some_and(|path| !path.is_file()) { return Err("LLVM opt executable not found".into()); }
-    let image = fs::read(installation.join("Warframe.exe"))?;
-    let input_bytes=fs::read(&manifest)?;
-    let previous_bytes=fs::read(&output).unwrap_or_default();
+    let image_path=installation.join("Warframe.exe");
+    let inputs=oldframe_tools::ir_generation_cache::parallel_map(&[(&image_path,true),(&manifest,true),(&output,false)],workers,|(path,required)|{
+        match fs::read(path){
+            Ok(bytes)=>Ok(bytes),
+            Err(error) if *required=>Err(error.to_string()),
+            Err(_)=>Ok(Vec::new()),
+        }
+    })?;
+    let [image,input_bytes,previous_bytes]:[Vec<u8>;3]=inputs.try_into().map_err(|_|"incomplete audit inputs")?;
     let directory=manifest.parent().unwrap_or(Path::new("."));
     let receipt_path=output.with_extension("complete-receipt.json");
     let key=if reuse_report&&compare.is_none(){
@@ -122,6 +128,9 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
         let receipt:Value=serde_json::from_slice(&fs::read(&receipt_path).ok()?).ok()?;
         complete_summary(&previous_bytes,&receipt,key,directory,workers)
     }){
+        drop(image);
+        drop(input_bytes);
+        drop(previous_bytes);
         println!("LLVM audit: reused complete content-checked report");
         println!("{}",serde_json::to_string_pretty(&summary)?);
         println!("Elapsed: {:.3}s",started.elapsed().as_secs_f64());

@@ -185,8 +185,9 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
             _ => return Err(format!("unknown option: {}",flag.to_string_lossy()).into()),
         }
     }
-    let input_bytes=fs::read(&manifest)?;
-    let audit_bytes=fs::read(audit)?;
+    let inputs=oldframe_tools::ir_generation_cache::parallel_map(&[&manifest,&audit],workers,|path|
+        fs::read(path).map_err(|error|error.to_string()))?;
+    let [input_bytes,audit_bytes]:[Vec<u8>;2]=inputs.try_into().map_err(|_|"incomplete object inputs")?;
     let audit_view:AuditView=serde_json::from_slice(&audit_bytes)?;
     let opt = audit_view.summary["llvm_opt"].as_str().map(Path::new);
     let llc = llc.or_else(|| remill_compile::find_tool("llc",opt)).filter(|p| p.is_file()).ok_or("LLVM llc not found")?;
@@ -195,20 +196,28 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
     let path = output.join("manifest.json");
     let directory=manifest.parent().unwrap_or(Path::new("."));
     let stamp=output.join("complete-report.json");
-    let key=if reuse_report&&compare.is_none(){
+    let (key,previous_bytes)=if reuse_report&&compare.is_none(){
         let options=serde_json::to_vec(&(directory,&output,&llc,&nm,limit))?;
-        let digests=oldframe_tools::ir_generation_cache::parallel_map(&[0,1,2,3,4],workers,|kind|{
-            match kind{
-                0=>Ok(Sha256::digest(&input_bytes).into()),
-                1=>Ok(Sha256::digest(&audit_bytes).into()),
-                2=>Ok(Sha256::digest(&options).into()),
-                3=>report_cache::file_digest(&llc).map_err(|error|error.to_string()),
-                _=>report_cache::file_digest(&nm).map_err(|error|error.to_string()),
-            }
+        // Read the previous report alongside the independent receipt hashes.
+        // Do not create an additional worker beyond the assigned budget.
+        let results=oldframe_tools::ir_generation_cache::parallel_map(&[0,1,2,3,4,5],workers,|kind|{
+            let hash:[u8;32]=match kind{
+                0=>Sha256::digest(&input_bytes).into(),
+                1=>Sha256::digest(&audit_bytes).into(),
+                2=>Sha256::digest(&options).into(),
+                3=>report_cache::file_digest(&llc).map_err(|error|error.to_string())?,
+                4=>report_cache::file_digest(&nm).map_err(|error|error.to_string())?,
+                _=>return Ok((None,fs::read(&path).unwrap_or_default())),
+            };
+            Ok((Some(hash),Vec::new()))
         })?;
-        Some(report_cache::key_from_digests(digests)?)
-    }else{None};
-    let previous_bytes=fs::read(&path).unwrap_or_default();
+        let mut digests=Vec::with_capacity(5);
+        let mut previous=Vec::new();
+        for (hash,bytes) in results{
+            if let Some(hash)=hash{digests.push(hash);}else{previous=bytes;}
+        }
+        (Some(report_cache::key_from_digests(digests)?),previous)
+    }else{(None,fs::read(&path).unwrap_or_default())};
     let summary=key.as_deref().and_then(|key|{
         let receipt:Value=serde_json::from_slice(&fs::read(&stamp).ok()?).ok()?;
         if !receipt_matches(&receipt,key,&previous_bytes){return None;}
