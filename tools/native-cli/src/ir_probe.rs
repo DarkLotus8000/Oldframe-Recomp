@@ -325,12 +325,12 @@ fn shard_bytes(ir: &Path, name: &str, metadata: &Value) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn verify_shard(ir: &Path, name: &str, metadata: &Value) -> Result<()> {
+fn verify_shard(ir: &Path, name: &str, metadata: &Value,buffer:&mut [u8;65536]) -> Result<()> {
     // A cached inventory needs only the shard's content identity, not a
     // potentially large allocation for the entire serialized shard.
     let path = shard_path(ir, name)?;
     if !metadata["sha256"].as_str().is_some_and(|expected|
-        crate::report_cache::file_digest_matches(&path, expected)) {
+        crate::report_cache::file_digest_matches_buffered(&path, expected,buffer)) {
         return Err(format!("IR shard content mismatch: {name}").into());
     }
     Ok(())
@@ -409,9 +409,9 @@ fn select_groups(image:&[u8],ir:&Path,manifest:&Value,limit:usize,per_form:usize
     let workers = crate::available_workers().clamp(1, 4);
     for batch in rows.chunks(workers) {
         let complete = !active[0];
-        let parsed = crate::ir_generation_cache::parallel_map(batch, workers, |(name, metadata)| {
+        let parsed = crate::ir_generation_cache::parallel_map_with_state(batch, workers, ||[0;65536],|buffer,(name, metadata)| {
             if complete {
-                verify_shard(ir, name, metadata).map_err(|error| error.to_string())?;
+                verify_shard(ir, name, metadata,buffer).map_err(|error| error.to_string())?;
                 Ok(Vec::new())
             } else {
                 let data = shard_bytes(ir, name, metadata).map_err(|error| error.to_string())?;
@@ -474,8 +474,8 @@ fn validate_shards(ir:&Path,shards:&serde_json::Map<String,Value>,workers:usize)
     let rows:Vec<_>=shards.iter().collect();
     // Large shards vary considerably in size. Workers take the next file
     // as soon as they finish, using the entire assigned pool when useful.
-    crate::ir_generation_cache::parallel_map(&rows,crate::ir_generation_cache::artifact_io_workers(workers),|(name,metadata)|
-        verify_shard(ir,name,metadata).map_err(|error|error.to_string()))?;
+    crate::ir_generation_cache::parallel_map_with_state(&rows,crate::ir_generation_cache::artifact_io_workers(workers),||[0;65536],|buffer,(name,metadata)|
+        verify_shard(ir,name,metadata,buffer).map_err(|error|error.to_string()))?;
     Ok(())
 }
 
@@ -598,11 +598,11 @@ mod tests {
         let body = b"fixture shard";
         fs::write(directory.join(name), body).unwrap();
         let metadata = json!({"sha256":format!("{:x}", Sha256::digest(body))});
-        assert!(verify_shard(&directory, name, &metadata).is_ok());
+        assert!(verify_shard(&directory, name, &metadata,&mut [0;65536]).is_ok());
         assert_eq!(shard_bytes(&directory, name, &metadata).unwrap(), body);
         fs::write(directory.join(name), b"changed shard").unwrap();
-        assert!(verify_shard(&directory, name, &metadata).is_err());
-        assert!(verify_shard(&directory, "../shard_ab.json", &metadata).is_err());
+        assert!(verify_shard(&directory, name, &metadata,&mut [0;65536]).is_err());
+        assert!(verify_shard(&directory, "../shard_ab.json", &metadata,&mut [0;65536]).is_err());
     }
 
     #[test]
