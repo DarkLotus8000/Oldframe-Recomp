@@ -186,7 +186,7 @@ pub fn production_indirect_target(log: &str) -> Option<(u64,u64)> {
             .or_else(|| error.strip_prefix("unresolved indirect jump at ")) else { continue; };
         let Some((address_text, target_text)) = rest.split_once(": target ") else { continue; };
         if address(address_text).ok() == Some(site) {
-            return Some((site, address(target_text.split_whitespace().next()?).ok()?));
+            return Some((site, address(target_text.split(|c:char| c.is_whitespace() || c == '\u{1b}').next()?).ok()?));
         }
     }
     None
@@ -226,6 +226,7 @@ mod tests {
     fn retains_runtime_indirect_call_target() {
         let log = "ERROR: unresolved indirect call at 0x41d075: target 0xe88dd8";
         assert_eq!(production_indirect_target(log), Some((0x41d075, 0xe88dd8)));
+        assert_eq!(production_indirect_target(&format!("{log}\u{1b}[0m")), Some((0x41d075, 0xe88dd8)));
         assert_eq!(production_indirect_target("ERROR: unresolved indirect call at 0x41d075"), None);
         assert_eq!(production_indirect_target(&format!("{log}\nERROR: unresolved startup address 0x401000")), None);
     }
