@@ -22,8 +22,7 @@ fn inc(counts:&mut Counts,key:&str,value:usize) {*counts.entry(key.to_owned()).o
 fn read(path:&Path) -> Result<Value> {Ok(serde_json::from_slice(&fs::read(path)?)?)}
 
 fn write_bytes(path:&Path,bytes:&[u8]) -> std::io::Result<bool> {
-    if fs::metadata(path).is_ok_and(|metadata|metadata.len()==bytes.len() as u64)
-        && fs::read(path).ok().as_deref()==Some(bytes) {return Ok(false);}
+    if crate::file_matches(path, bytes) { return Ok(false); }
     fs::write(path,bytes)?;
     Ok(true)
 }
@@ -83,7 +82,7 @@ fn function_addresses(function:&Value) -> WorkerResult<Vec<u64>> {
     decode(function["instruction_deltas"].as_str().ok_or("missing instruction deltas")?,number(function,"start"))
 }
 
-fn render_function(task:Task<'_>,mapped:&FileMappings<'_>,imports:&[u32],decoder:&mut Decoder) -> WorkerResult<(String,[usize;5])> {
+fn render_function(out: &mut String, task:Task<'_>,mapped:&FileMappings<'_>,imports:&[u32],decoder:&mut Decoder) -> WorkerResult<[usize;5]> {
     let (function,statuses)=task;
     let root=number(function,"start");
     let addresses=function_addresses(function)?;
@@ -91,7 +90,7 @@ fn render_function(task:Task<'_>,mapped:&FileMappings<'_>,imports:&[u32],decoder
     if statuses.len()!=blocks.len() {return Err(format!("stale block statuses at {root:#x}"));}
     let empty=json!([]);
     let callees=function.get("direct_callees").unwrap_or(&empty);
-    let mut out=format!("[{root},{callees},[");
+    write!(out, "[{root},{callees},[").unwrap();
     let mut counts=[0usize,0,0,0,1];
     for (row,status) in blocks.iter().zip(statuses) {
         if status=="blocked" {continue;}
@@ -100,42 +99,45 @@ fn render_function(task:Task<'_>,mapped:&FileMappings<'_>,imports:&[u32],decoder
         counts[0]+=1;
         counts[2]+=usize::from(status=="supported_with_unresolved_exit");
         counts[3]+=usize::from(status=="translated_trap");
-        write!(&mut out,"[{start},{end},{status},{},[",json!(successors)).unwrap();
+        write!(out,"[{start},{end},{status},{},[",json!(successors)).unwrap();
         for (i,&pc) in addresses[indices(&addresses,start,end)].iter().enumerate() {
             if i>0 {out.push(',');}
             let body=mapped.address_bytes(pc);
             if let Some(row)=native_lower::lower(body,pc,imports) {
-                native_lower::json_instruction(&mut out,pc,&row).ok_or("invalid native IR")?;
+                native_lower::json_instruction(out,pc,&row).ok_or("invalid native IR")?;
             } else {
                 counts[4]=0;
                 let instruction=decoder.decode_detail(body,pc)?.ok_or_else(||format!("indexed instruction no longer decodes at {pc:#x}"))?;
                 let lowered=lower_instruction(&instruction,pc,imports).ok_or_else(||format!("unsupported instruction {} at {pc:#x}",instruction.mnemonic))?;
-                write!(&mut out,"[{pc},{},{}]",instruction.size,lowered).unwrap();
+                write!(out,"[{pc},{},{}]",instruction.size,lowered).unwrap();
             }
             counts[1]+=1;
         }
         out.push_str("]]");
     }
     out.push_str("]]");
-    Ok((out,counts))
+    Ok(counts)
 }
 
 fn emit_shard(batch:&[Task<'_>],mapped:&FileMappings<'_>,imports:&[u32],path:&Path,key:&str,decoder:&mut Decoder) -> WorkerResult<(Value,bool)> {
     let mut counts=[0usize;5];
-    let mut bytes=vec![b'['];
-    let mut offsets=Vec::with_capacity(batch.len());
-    for (i,&task) in batch.iter().enumerate() {
-        if i>0 {bytes.push(b',');}
-        let (row,n)=render_function(task,mapped,imports,decoder)?;
-        offsets.push((number(task.0,"start"),bytes.len(),row.len()));
-        bytes.extend(row.as_bytes());
+    // Render directly into the shard, avoiding a separate allocation and
+    // copy for every function (including very large individual functions).
+    let mut text = String::from("[");
+    let mut offsets = Vec::with_capacity(batch.len());
+    for (i, &task) in batch.iter().enumerate() {
+        if i > 0 { text.push(','); }
+        let start = text.len();
+        let n = render_function(&mut text, task, mapped, imports, decoder)?;
+        offsets.push((number(task.0, "start"), start, text.len() - start));
         for (total,n) in counts.iter_mut().zip(n) {*total+=n;}
     }
-    bytes.extend(b"]\n");
-    let changed=write_bytes(path,&bytes).map_err(|e|e.to_string())?;
+    text.push_str("]\n");
+    let bytes = text.as_bytes();
+    let changed=write_bytes(path,bytes).map_err(|e|e.to_string())?;
     let index=crate::ir_shards::offset_index(&offsets);
     write_bytes(&path.with_extension("idx"),&index).map_err(|e|e.to_string())?;
-    Ok((json!({"key":key,"sha256":digest(&bytes),"offset_index_sha256":digest(&index),"functions":batch.len(),"blocks":counts[0],
+    Ok((json!({"key":key,"sha256":digest(bytes),"offset_index_sha256":digest(&index),"functions":batch.len(),"blocks":counts[0],
         "instructions":counts[1],"unresolved":counts[2],"traps":counts[3],"native_functions":counts[4]}),changed))
 }
 
@@ -521,7 +523,8 @@ mod tests {
         let mut decoder=Decoder::with_details().unwrap();
         let function=json!({"start":0x401000,"instruction_deltas":"AAwC","basic_blocks":[[0,7,[]],[7,8,[]]]});
         let statuses=[json!("fully_supported"),json!("translated_trap")];
-        let (text,counts)=render_function((&function,&statuses),&mapped,&[],&mut decoder).unwrap();
+        let mut text = String::new();
+        let counts = render_function(&mut text, (&function,&statuses),&mapped,&[],&mut decoder).unwrap();
         let row:Value=serde_json::from_str(&text).unwrap();
         assert_eq!(row[2][0][4][0],json!([0x401000,6,["rust","r.eax = m.read32(m.fs_base);"]]));
         assert_eq!(row[2][1][4][0],json!([0x401007,1,["trap","int3"]]));
