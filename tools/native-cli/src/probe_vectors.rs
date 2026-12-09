@@ -124,6 +124,23 @@ pub(crate) fn xmm_for(case:&Value,index:usize)->[u128;8]{
             }
         }
     }
+    if case["float_to_integer_edges"] == true {
+        let edges = [-2147483649.0f64, -2147483648.0, -2147483647.5,
+            -3.5, -2.5, -1.5, -0.5, -0.0, 0.0, 0.5, 1.5, 2.5, 3.5,
+            2147483520.0, 2147483647.0, 2147483647.5, 2147483648.0];
+        let double = case["finite_double_vectors"] == true;
+        let width = if double { 64 } else { 32 };
+        if index < edges.len() {
+            for (slot, value) in values.iter_mut().enumerate() {
+                *value = 0;
+                for lane in 0..128 / width {
+                    let edge = edges[(index + slot + lane) % edges.len()];
+                    let bits = if double { edge.to_bits() } else { u64::from((edge as f32).to_bits()) };
+                    *value |= u128::from(bits) << (lane * width);
+                }
+            }
+        }
+    }
     if case["float_minmax_edges"] == true {
         // Test both orders of signed zero, equal operands and finite negatives.
         // Leave NaN/exception behavior outside this bounded comparison.
@@ -335,6 +352,21 @@ mod tests {
             values[1] as u64
         }).collect();
         assert_eq!(counts,[0,1,2,15,16,17,255,256,u32::MAX as u64,u64::MAX]);
+    }
+
+    #[test]
+    fn float_integer_edges_include_ties_and_overflow() {
+        for double in [false, true] {
+            let case = json!({"finite_float_vectors":true,"finite_double_vectors":double,"float_to_integer_edges":true});
+            let value = |index| {
+                let bits = xmm_for(&case, index)[0];
+                if double { f64::from_bits(bits as u64) } else { f32::from_bits(bits as u32) as f64 }
+            };
+            assert_eq!(value(3), -3.5);
+            assert_eq!(value(5), -1.5);
+            assert_eq!(value(10), 1.5);
+            assert_eq!(value(16), 2147483648.0);
+        }
     }
 
     #[test]
