@@ -102,11 +102,11 @@ fn candidate_metadata(insn:&Instruction,body:&[u8],group:&str)->Option<Value> {
         "stack"=>stack(op),"sse"=>vector(op),
         "sse-float"=>matches!(op,"addss"|"subss"|"mulss"|"divss"|"addps"|"subps"|"mulps"|"divps"|"sqrtss"|"sqrtps"|"minss"|"maxss"|"minps"|"maxps"|"minsd"|"maxsd"|"minpd"|"maxpd"|"comiss"|"ucomiss"|"addsd"|"subsd"|"mulsd"|"divsd"|"addpd"|"subpd"|"mulpd"|"divpd"|"sqrtsd"|"sqrtpd"|"comisd"|"ucomisd"|
             "cvtsi2ss"|"cvtsi2sd"|"cvtss2sd"|"cvtsd2ss"|"cvtps2pd"|"cvtpd2ps"|"cvtdq2ps"|"cvtdq2pd"|"addsubps"|"addsubpd"|"haddps"|"haddpd"|"hsubps"|"hsubpd"|
-            "cvttss2si"|"cvttsd2si"|"cvtss2si"|"cvtsd2si"|"cvttps2dq"|"cvtps2dq"|"cvttpd2dq"|"cvtpd2dq"|"roundps"|"roundpd"|"roundss"|"roundsd")&&
+            "cvttss2si"|"cvttsd2si"|"cvtss2si"|"cvtsd2si"|"cvttps2dq"|"cvtps2dq"|"cvttpd2dq"|"cvtpd2dq"|"roundps"|"roundpd"|"roundss"|"roundsd"|"dpps"|"dppd")&&
             insn.operands.iter().all(|arg| match &arg.kind {
                 OperandKind::Register(name) => XMM_REGISTERS.contains(&name.as_str()) ||
                     matches!(op, "cvtsi2ss"|"cvtsi2sd"|"cvttss2si"|"cvttsd2si"|"cvtss2si"|"cvtsd2si") && gpr(name),
-                OperandKind::Immediate(control) => op.starts_with("round") && *control & 4 == 0,
+                OperandKind::Immediate(control) => matches!(op, "dpps"|"dppd") || op.starts_with("round") && *control & 4 == 0,
                 _ => false,
             }),_=>false,
     } {return None;}
@@ -210,6 +210,15 @@ fn candidate_metadata(insn:&Instruction,body:&[u8],group:&str)->Option<Value> {
             form.push_str(match control & 15 { 0 => " zero=none", 15 => " zero=all", _ => " zero=partial" });
         } else {
             form.push_str(match control & mask { 0 => " lane=first", lane if lane == mask => " lane=last", _ => " lane=middle" });
+        }
+    }
+    if matches!(op, "dpps"|"dppd") {
+        let OperandKind::Immediate(control) = &insn.operands.get(2)?.kind else { return None; };
+        let mask = if op == "dpps" { 15 } else { 3 };
+        let input = (*control >> 4) & mask;
+        let output = *control & mask;
+        for (name, value) in [("input", input), ("output", output)] {
+            write!(form, " {name}={}", if value == 0 { "none" } else if value == mask { "all" } else { "partial" }).unwrap();
         }
     }
     if op.starts_with("round") {
@@ -563,6 +572,19 @@ mod tests {
         fs::write(directory.join(name), b"changed shard").unwrap();
         assert!(verify_shard(&directory, name, &metadata).is_err());
         assert!(verify_shard(&directory, "../shard_ab.json", &metadata).is_err());
+    }
+
+    #[test]
+    fn dot_product_forms_cover_input_and_output_masks() {
+        for opcode in [0x40, 0x41] {
+            for (control, suffix) in [(0, "input=none output=none"),
+                (0xff, "input=all output=all"), (0x51, "input=partial output=partial"),
+                (0xf0, "input=all output=none"), (0x0f, "input=none output=all")] {
+                let row = classify(&[0x66, 0x0f, 0x3a, opcode, 0xc1, control], "sse-float").unwrap();
+                assert!(row["form"].as_str().unwrap().ends_with(suffix));
+                assert_eq!(row["finite_double_vectors"] == true, opcode == 0x41);
+            }
+        }
     }
 
     #[test]
