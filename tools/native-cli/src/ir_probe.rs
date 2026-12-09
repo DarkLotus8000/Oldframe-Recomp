@@ -30,7 +30,7 @@ fn vector(op:&str)->bool {
         "paddsb"|"paddsw"|"paddusb"|"paddusw"|"psubsb"|"psubsw"|"psubusb"|"psubusw"|
         "pminub"|"pmaxub"|"pminsw"|"pmaxsw"|"pminsb"|"pmaxsb"|"pminsd"|"pmaxsd"|
         "pminuw"|"pmaxuw"|"pminud"|"pmaxud"|"pavgb"|"pavgw"|"pmullw"|"pmulld"|"pmulhw"|"pmulhuw"|"pmuldq"|
-        "pmuludq"|"pmaddwd"|"packsswb"|"packssdw"|"packuswb"|"packusdw"|"psadbw"|"mpsadbw"|"pinsrw"|"pextrw"|"pinsrb"|"pinsrd"|"pextrb"|"pextrd"|"extractps"|"insertps"|
+        "pmuludq"|"pmaddwd"|"packsswb"|"packssdw"|"packuswb"|"packusdw"|"psadbw"|"mpsadbw"|"pclmulqdq"|"pclmullqlqdq"|"pclmulhqlqdq"|"pclmullqhqdq"|"pclmulhqhqdq"|"pinsrw"|"pextrw"|"pinsrb"|"pinsrd"|"pextrb"|"pextrd"|"extractps"|"insertps"|
         "pcmpeqb"|"pcmpeqw"|"pcmpeqd"|"pcmpeqq"|"pcmpgtb"|"pcmpgtw"|"pcmpgtd"|"pcmpgtq"|"movd"|"pmovmskb"|
         "psllw"|"pslld"|"psllq"|"psrlw"|"psrld"|"psrlq"|"psraw"|"psrad"|"pslldq"|"psrldq"|
         "pshufd"|"pshuflw"|"pshufhw"|"punpcklbw"|"punpcklwd"|"punpckldq"|"punpcklqdq"|
@@ -235,6 +235,11 @@ fn candidate_metadata(insn:&Instruction,body:&[u8],group:&str)->Option<Value> {
         if *control & 4 != 0 { return None; }
         write!(form, " rounding={}", *control & 3).unwrap();
         row["float_to_integer_edges"] = json!(true);
+    }
+    if op.starts_with("pclmul") {
+        let control=*body.last()? & 0x11;
+        write!(form," lanes={}:{}",control&1,(control>>4)&1).unwrap();
+        row["packed_integer_edges"]=json!(true);
     }
     if op == "mpsadbw" {
         let OperandKind::Immediate(control) = &insn.operands.get(2)?.kind else { return None; };
