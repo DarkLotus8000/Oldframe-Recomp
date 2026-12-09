@@ -67,18 +67,18 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
         let index_sha256=format!("{:x}",Sha256::digest(&index_bytes));
         let index:Value=serde_json::from_slice(&index_bytes)?;
         drop(index_bytes);
-        let mut previous=read(&cache).unwrap_or_default();
-        if !bulk_translation::cache_current(&index,&previous) {
+        let previous=read(&cache).unwrap_or_default();
+        let inputs=|semantic|Inputs{image:&image,index:&index,index_sha256:&index_sha256,cache:semantic,output:&output,
+            remill_manifest:&remill,donor_matches:&donor,winapi_manifest:&winapi,seeds:&seeds,limit,workers};
+        let report=if let Some(report)=translation_ir::generate_if_current(inputs(&previous))?{
+            report
+        }else{
             println!("Refreshing stale semantic cache before IR generation");
             let (_,fresh)=bulk_translation::census(&image,&index,&previous,workers)?;
-            // Preserve a byte-identical cache instead of invalidating disk
-            // metadata or rewriting the inventory on a redundant refresh.
             oldframe_tools::write_compact_report(&cache,&fresh)?;
-            previous=fresh;
             if reuse{receipt_key=Some(key()?);}
-        }
-        let report=translation_ir::generate(Inputs{image:&image,index:&index,index_sha256:&index_sha256,cache:&previous,output:&output,
-            remill_manifest:&remill,donor_matches:&donor,winapi_manifest:&winapi,seeds:&seeds,limit,workers})?;
+            translation_ir::generate(inputs(&fresh))?
+        };
         if let Some(key)=receipt_key.as_deref(){oldframe_tools::ir_generation_cache::save_generated(&output,key,&report,workers)?;}
         report
     };
