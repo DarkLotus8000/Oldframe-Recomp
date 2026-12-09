@@ -176,11 +176,11 @@ pub fn run_budgeted<T:Sync>(
     let mut order:Vec<_>=(0..stages.len()).collect();
     order.sort_by_key(|&index|(std::cmp::Reverse(ranks[index]),index));
     let scheduler_start=Instant::now();
-    let mut outcomes = vec![None; stages.len()];
+    let mut outcomes:Vec<Option<Outcome>> = vec![None; stages.len()];
     let mut active = BTreeMap::new();
     let mut free=capacity;
     let mut failed = false;
-    let mut notifications=Vec::new();
+    let mut notifications:Vec<usize>=Vec::new();
     let (send, receive) = mpsc::channel();
     std::thread::scope(|scope| {
         loop {

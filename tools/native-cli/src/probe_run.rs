@@ -225,7 +225,7 @@ pub fn replay_failures(image:&[u8],previous:&Value,output:&Path,unicorn:&Path)->
 
 fn reference_results(cases:&[Value],batches:&[Vec<Input>],unicorn:&Path,memory:bool)->Result<Vec<Vec<Vec<u128>>>>{
     let workers=std::env::var("OLDFRAME_IR_JOBS").ok().filter(|v|!v.is_empty()).map(|v|v.parse::<usize>()).transpose()?
-        .unwrap_or_else(||std::thread::available_parallelism().map_or(1,usize::from).min(6));
+        .unwrap_or_else(||crate::available_workers().min(32));
     if workers==0||workers>32{return Err("OLDFRAME_IR_JOBS must be 1..32".into());}
     let cursor=std::sync::atomic::AtomicUsize::new(0);
     let rows=thread::scope(|scope|->std::result::Result<Vec<(usize,Vec<Vec<u128>>)>,String>{

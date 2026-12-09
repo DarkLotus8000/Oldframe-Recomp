@@ -143,24 +143,20 @@ fn remill(path:&Path,manifest:&Value,field:&str,workers:usize) -> Result<Vec<Val
     let selected:Vec<_>=manifest[field].as_array().into_iter().flatten().filter(|row|row["status"]!="failed").collect();
     if selected.is_empty(){return Ok(vec![]);}
     let directory=path.parent().unwrap_or(Path::new("."));
-    thread::scope(|scope|->Result<Vec<Value>>{
-        let handles:Vec<_>=selected.chunks(selected.len().div_ceil(workers.max(1).min(12))).map(|batch|
-            scope.spawn(move||->WorkerResult<Vec<Value>>{
-                let mut rows=Vec::with_capacity(batch.len());
-                for row in batch{
-                    let bitcode=directory.join(row["bitcode"].as_str().ok_or("missing bitcode path")?);
-                    if !crate::remill_frontier::artifact_matches(&bitcode,row){
-                        return Err(format!("missing Remill bitcode for {:#x}",number(row,"start")));
-                    }
-                    rows.push(json!({"start":row["start"],"end":row["end"],"blockers":row["blockers"],
-                        "status":"remill_generated_unverified","bitcode":library_name(&bitcode),"cache_key":row["sha256"]}));
-                }
-                Ok(rows)
-            })).collect();
-        let mut rows=Vec::with_capacity(selected.len());
-        for handle in handles{rows.extend(handle.join().map_err(|_|"Remill IR validation worker panicked")??);}
+    let batches:Vec<_>=selected.chunks(32).collect();
+    let results=crate::ir_generation_cache::parallel_map(&batches,workers,|batch|{
+        let mut rows=Vec::with_capacity(batch.len());
+        for row in *batch{
+            let bitcode=directory.join(row["bitcode"].as_str().ok_or("missing bitcode path")?);
+            if !crate::remill_frontier::artifact_matches(&bitcode,row){
+                return Err(format!("missing Remill bitcode for {:#x}",number(row,"start")));
+            }
+            rows.push(json!({"start":row["start"],"end":row["end"],"blockers":row["blockers"],
+                "status":"remill_generated_unverified","bitcode":library_name(&bitcode),"cache_key":row["sha256"]}));
+        }
         Ok(rows)
-    })
+    })?;
+    Ok(results.into_iter().flatten().collect())
 }
 
 fn contracts(path:&Path,sha:&str) -> Result<Vec<Value>> {
@@ -311,32 +307,22 @@ pub fn generate(input:Inputs<'_>) -> Result<Value> {
     let (import_dependencies,missing_dependencies):(Vec<_>,Vec<_>)=plan.missing.iter().copied().partition(|pc|import_slots.contains(pc));
     let mut tasks=Tasks::new();
     // Validate independent function receipts in parallel, retaining plan order.
-    if !plan.work.is_empty(){
-        let size=plan.work.len().div_ceil(workers.max(1).min(12));
-        thread::scope(|scope|->Result<()>{
-            let handles:Vec<_>=plan.work.chunks(size).map(|roots|{
-                let functions=&functions;
-                scope.spawn(move||->WorkerResult<Vec<(u64,Task<'_>)>>{
-                    let mut batch=Vec::with_capacity(roots.len());
-                    for &root in roots{
-                        let function=functions[&root];
-                        let cached=&cache["functions"][root.to_string().as_str()];
-                        let statuses=cached["result"]["block_statuses"].as_array().ok_or("missing cached block statuses")?;
-                        if !bulk_translation::current_entry(cached,function,&content(function)){
-                            return Err(format!("regenerate semantic cache for {root:#x}"));
-                        }
-                        batch.push((root,(function,statuses.as_slice())));
-                    }
-                    Ok(batch)
-                })
-            }).collect();
-            for handle in handles{
-                for (root,task) in handle.join().map_err(|_|"IR function validation worker panicked")??{
-                    tasks.entry(root>>16).or_default().push(task);
-                }
+    let batches:Vec<_>=plan.work.chunks(128).collect();
+    let validated=crate::ir_generation_cache::parallel_map(&batches,workers,|roots|{
+        let mut batch=Vec::with_capacity(roots.len());
+        for &root in *roots{
+            let function=functions[&root];
+            let cached=&cache["functions"][root.to_string().as_str()];
+            let statuses=cached["result"]["block_statuses"].as_array().ok_or("missing cached block statuses")?;
+            if !bulk_translation::current_entry(cached,function,&content(function)){
+                return Err(format!("regenerate semantic cache for {root:#x}"));
             }
-            Ok(())
-        })?;
+            batch.push((root,(function,statuses.as_slice())));
+        }
+        Ok(batch)
+    })?;
+    for (root,task) in validated.into_iter().flatten(){
+        tasks.entry(root>>16).or_default().push(task);
     }
     let remill_inventory=if remill_manifest.is_file(){
         let manifest=read(remill_manifest)?;
@@ -355,34 +341,22 @@ pub fn generate(input:Inputs<'_>) -> Result<Value> {
     let mut shard_inputs=Map::new();
     let mut jobs=Vec::new();
     let mut expected=BTreeSet::new();
-    // Shard keys and artifact hashes are independent. Bound readers to limit disk contention.
+    // Each shard's key and file hashes are independent. Distribute them
+    // dynamically across the assigned pool without a fixed worker ceiling.
     let batches:Vec<_>=tasks.iter().collect();
-    if !batches.is_empty(){
-        let size=batches.len().div_ceil(workers.max(1).min(4));
-        thread::scope(|scope|->Result<()>{
-            let handles:Vec<_>=batches.chunks(size).map(|rows|{
-                let (identity,previous)=(&identity,&previous);
-                scope.spawn(move||{
-                    rows.iter().map(|&(shard,batch)|{
-                        let name=format!("shard_{shard:04x}.json");
-                        let key=content(&(identity,batch));
-                        let old=&previous["shard_inputs"][&name];
-                        let path=output.join(&name);
-                        let hit=old["key"]==key&&fs::read(&path).is_ok_and(|bytes|old["sha256"]==digest(&bytes))
-                            &&fs::read(path.with_extension("idx")).is_ok_and(|bytes|old["offset_index_sha256"]==digest(&bytes));
-                        (name,key,batch,hit)
-                    }).collect::<Vec<_>>()
-                })
-            }).collect();
-            for handle in handles{
-                for (name,key,batch,hit) in handle.join().map_err(|_|"IR shard validation worker panicked")?{
-                    expected.insert(name.clone());
-                    if hit{shard_inputs.insert(name.clone(),previous["shard_inputs"][&name].clone());}
-                    else{jobs.push((name,key,batch));}
-                }
-            }
-            Ok(())
-        })?;
+    let checks=crate::ir_generation_cache::parallel_map(&batches,workers,|&(shard,batch)|{
+        let name=format!("shard_{shard:04x}.json");
+        let key=content(&(&identity,batch));
+        let old=&previous["shard_inputs"][&name];
+        let path=output.join(&name);
+        let hit=old["key"]==key&&fs::read(&path).is_ok_and(|bytes|old["sha256"]==digest(&bytes))
+            &&fs::read(path.with_extension("idx")).is_ok_and(|bytes|old["offset_index_sha256"]==digest(&bytes));
+        Ok((name,key,batch,hit))
+    })?;
+    for (name,key,batch,hit) in checks{
+        expected.insert(name.clone());
+        if hit{shard_inputs.insert(name.clone(),previous["shard_inputs"][&name].clone());}
+        else{jobs.push((name,key,batch));}
     }
     jobs.sort_by_key(|(_,_,batch)|std::cmp::Reverse(batch.iter().map(|(function,_)|number(function,"instruction_count")).sum::<u64>()));
     let cursor=AtomicUsize::new(0);

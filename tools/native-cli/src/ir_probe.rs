@@ -253,18 +253,13 @@ fn selection_inventory(shards:&serde_json::Map<String,Value>)->Vec<(&str,&Value)
     shards.iter().map(|(name,row)|(name.as_str(),&row["sha256"])).collect()
 }
 
-fn validate_shards(ir:&Path,shards:&serde_json::Map<String,Value>)->Result<()>{
+fn validate_shards(ir:&Path,shards:&serde_json::Map<String,Value>,workers:usize)->Result<()>{
     let rows:Vec<_>=shards.iter().collect();
-    if rows.is_empty(){return Ok(());}
-    let workers=std::thread::available_parallelism().map_or(1,usize::from).min(4);
-    std::thread::scope(|scope|->Result<()>{
-        let handles:Vec<_>=rows.chunks(rows.len().div_ceil(workers)).map(|batch|scope.spawn(move||->std::result::Result<(),String>{
-            for (name,metadata) in batch{shard_bytes(ir,name,metadata).map_err(|e|e.to_string())?;}
-            Ok(())
-        })).collect();
-        for handle in handles{handle.join().map_err(|_|"IR shard validation worker panicked")??;}
-        Ok(())
-    })
+    // Large shards vary considerably in size. Workers take the next file
+    // as soon as they finish, using the entire assigned pool when useful.
+    crate::ir_generation_cache::parallel_map(&rows,workers,|(name,metadata)|
+        shard_bytes(ir,name,metadata).map(|_|()).map_err(|error|error.to_string()))?;
+    Ok(())
 }
 
 pub fn cached_groups(image:&[u8],ir:&Path,index:&Path,limit:usize,per_form:usize,groups:&[&str],cache:&Path,reuse:bool)->Result<(BTreeMap<String,Vec<Value>>,bool)>{
@@ -278,11 +273,12 @@ pub fn cached_groups(image:&[u8],ir:&Path,index:&Path,limit:usize,per_form:usize
     ]))?));
     if reuse{
         if let Ok(bytes)=fs::read(cache){
-            if let Ok(previous)=serde_json::from_slice::<Value>(&bytes){
+            if let Ok(mut previous)=serde_json::from_slice::<Value>(&bytes){
                 if previous["key"]==key && previous["cases_sha256"]==format!("{:x}",Sha256::digest(serde_json::to_vec(&previous["cases"])?)){
-                    if let Ok(cases)=serde_json::from_value::<BTreeMap<String,Vec<Value>>>(previous["cases"].clone()){
+                    let payload=previous.as_object_mut().and_then(|row|row.remove("cases")).unwrap_or_default();
+                    if let Ok(cases)=serde_json::from_value::<BTreeMap<String,Vec<Value>>>(payload){
                         if cases.len()==groups.len()&&groups.iter().all(|group|cases.get(*group).is_some_and(|rows|!rows.is_empty()&&rows.len()<=limit)){
-                            validate_shards(ir,shards)?;
+                            validate_shards(ir,shards,crate::available_workers())?;
                             return Ok((cases,true));
                         }
                     }
@@ -311,6 +307,24 @@ mod tests {
         assert_eq!(lines,["r.eax = 0;","m.write32(1, 2);"]);
         assert!(matches!(serde_json::from_str::<ProbeOperation>(r#"["call",123,{"unused":[1,2]}]"#).unwrap(),ProbeOperation::Other));
         assert!(serde_json::from_str::<ProbeOperation>(r#"["rust",1]"#).is_err());
+    }
+
+    #[test]
+    fn shard_validation_uses_full_pool_and_checks_every_file(){
+        let root=crate::test_scratch("ir-probe-parallel-shards");
+        let mut shards=serde_json::Map::new();
+        for i in 0..25{
+            let name=format!("shard_{i:04x}.json");
+            let body=vec![b'x';i+1];
+            fs::write(root.join(&name),&body).unwrap();
+            shards.insert(name,json!({"sha256":format!("{:x}",Sha256::digest(&body))}));
+        }
+        assert!(validate_shards(&root,&shards,1).is_ok());
+        assert!(validate_shards(&root,&shards,12).is_ok());
+        fs::write(root.join("shard_0018.json"),b"changed").unwrap();
+        assert!(validate_shards(&root,&shards,12).is_err());
+        fs::remove_file(root.join("shard_0018.json")).unwrap();
+        assert!(validate_shards(&root,&shards,12).is_err());
     }
 
     #[test]

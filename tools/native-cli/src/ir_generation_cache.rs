@@ -14,20 +14,21 @@ pub fn parallel_map<T:Sync,R:Send>(items:&[T],workers:usize,
     let workers=workers.max(1).min(items.len());
     if workers<=1{return items.iter().map(work).collect();}
     let cursor=AtomicUsize::new(0);
+    let collect=||{
+        let mut rows=Vec::new();
+        loop{
+            let index=cursor.fetch_add(1,Ordering::Relaxed);
+            let Some(item)=items.get(index)else{break;};
+            rows.push((index,work(item)?));
+        }
+        Ok::<_,String>(rows)
+    };
     let mut rows=std::thread::scope(|scope|{
-        let handles:Vec<_>=(0..workers).map(|_|{
-            let (cursor,work)=(&cursor,&work);
-            scope.spawn(move||{
-                let mut rows=Vec::new();
-                loop{
-                    let index=cursor.fetch_add(1,Ordering::Relaxed);
-                    let Some(item)=items.get(index)else{break;};
-                    rows.push((index,work(item)?));
-                }
-                Ok::<_,String>(rows)
-            })
-        }).collect();
-        let mut rows=Vec::with_capacity(items.len());
+        // The calling thread participates instead of waiting for an extra
+        // spawned worker. Total active workers still match the budget.
+        let handles:Vec<_>=(1..workers).map(|_|scope.spawn(&collect)).collect();
+        let mut rows=collect()?;
+        rows.reserve(items.len()-rows.len());
         for handle in handles{rows.extend(handle.join().map_err(|_|"parallel worker panicked")??);}
         Ok::<_,String>(rows)
     })?;
