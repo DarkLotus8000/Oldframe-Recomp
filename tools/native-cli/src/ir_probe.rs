@@ -35,6 +35,8 @@ fn vector(op:&str)->bool {
         "psllw"|"pslld"|"psllq"|"psrlw"|"psrld"|"psrlq"|"psraw"|"psrad"|"pslldq"|"psrldq"|
         "pshufd"|"pshuflw"|"pshufhw"|"punpcklbw"|"punpcklwd"|"punpckldq"|"punpcklqdq"|
         "punpckhbw"|"punpckhwd"|"punpckhdq"|"punpckhqdq"|"movmskps"|"movmskpd"|
+        "pmovsxbw"|"pmovsxbd"|"pmovsxbq"|"pmovsxwd"|"pmovsxwq"|"pmovsxdq"|
+        "pmovzxbw"|"pmovzxbd"|"pmovzxbq"|"pmovzxwd"|"pmovzxwq"|"pmovzxdq"|
         "pblendw"|"blendps"|"blendpd"|"shufps"|"shufpd"|"unpcklps"|"unpckhps"|"unpcklpd"|"unpckhpd")
 }
 pub(crate) fn gpr(name:&str)->bool {
@@ -54,7 +56,7 @@ fn memory_operand(insn:&Instruction,simd:bool)->Option<Value> {
         if insn.address_size!=4 || insn.operands.iter().any(|arg|!matches!(arg.size,1|2|4)) {return None;}
     } else if operand.is_none() && !simd {return None;}
     let Some(operand)=operand else{return Some(json!({"stack":stack}));};
-    if !(if simd {matches!(operand.size,4|8|16)||(operand.size==2&&insn.mnemonic=="pinsrw")} else {matches!(operand.size,1|2|4)}) {return None;}
+    if !(if simd {matches!(operand.size,4|8|16)||(operand.size==2&&matches!(insn.mnemonic.as_str(),"pinsrw"|"pmovsxbq"|"pmovzxbq"))} else {matches!(operand.size,1|2|4)}) {return None;}
     let OperandKind::Memory{segment,base,index,scale,disp}=&operand.kind else {return None;};
     if !segment.is_empty() || (base.is_empty() && index.is_empty()) || insn.address_size!=4 {return None;}
     if [base,index].iter().any(|name|!name.is_empty() && !REGISTERS.contains(&name.as_str())) {return None;}
@@ -149,7 +151,9 @@ fn candidate_metadata(insn:&Instruction,body:&[u8],group:&str)->Option<Value> {
     if matches!(op,"psignb"|"psignw"|"psignd"|"phaddw"|"phaddd"|"phaddsw"|"phsubw"|"phsubd"|"phsubsw"|"pmaddubsw"|"pmulhrsw"|"pabsb"|"pabsw"|"pabsd"|"pshufb"|"paddsb"|"paddsw"|"paddusb"|"paddusw"|"psubsb"|"psubsw"|"psubusb"|"psubusw"|
         "pminub"|"pmaxub"|"pminsw"|"pmaxsw"|"pminsb"|"pmaxsb"|"pminsd"|"pmaxsd"|
         "pminuw"|"pmaxuw"|"pminud"|"pmaxud"|"pavgb"|"pavgw"|"pmullw"|"pmulld"|"pmulhw"|"pmulhuw"|"pmuldq"|
-        "pmuludq"|"pmaddwd"|"packsswb"|"packssdw"|"packuswb"|"packusdw"|"pcmpeqq"|"pcmpgtq"){
+        "pmuludq"|"pmaddwd"|"packsswb"|"packssdw"|"packuswb"|"packusdw"|"pcmpeqq"|"pcmpgtq"|
+        "pmovsxbw"|"pmovsxbd"|"pmovsxbq"|"pmovsxwd"|"pmovsxwq"|"pmovsxdq"|
+        "pmovzxbw"|"pmovzxbd"|"pmovzxbq"|"pmovzxwd"|"pmovzxwq"|"pmovzxdq"){
         row["packed_integer_edges"]=json!(true);
     }
     if matches!(op,"psllw"|"pslld"|"psllq"|"psrlw"|"psrld"|"psrlq"|"psraw"|"psrad"){
@@ -454,6 +458,20 @@ mod tests {
         for body in [&[0x0f,0x12,0xc1][..],&[0x0f,0x16,0xc1],&[0x0f,0x12,0x03],&[0x0f,0x17,0x03],&[0x66,0x0f,0x16,0x03],&[0x66,0x0f,0xc6,0xc1,3]]{
             assert!(classify(body,"sse").is_some(),"{body:02x?}");
         }
+    }
+
+    #[test]
+    fn widening_forms_admit_exact_bounded_memory_operands() {
+        for base in [0x20, 0x30] {
+            for offset in 0..6 {
+                let opcode = base + offset;
+                let row = classify(&[0x66, 0x0f, 0x38, opcode, 0x03], "sse").unwrap();
+                assert_eq!(row["packed_integer_edges"], true);
+                assert!(classify(&[0x66, 0x0f, 0x38, opcode, 0xc0], "sse").is_some());
+            }
+        }
+        let row = classify(&[0x66, 0x0f, 0x38, 0x22, 0x03], "sse").unwrap();
+        assert!(row["form"].as_str().unwrap().contains("mem16"));
     }
 
     #[test]
