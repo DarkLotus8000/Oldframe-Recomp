@@ -6,9 +6,10 @@ if not exist target\workflow mkdir target\workflow || exit /b 1
 cargo test --quiet --release --offline --locked --manifest-path tools\workflow\Cargo.toml --target-dir target\workflow --package oldframe-pipeline --lib --bin oldframe-pipeline > target\workflow\pipeline-tests.log 2>&1
 set "TEST_RESULT=%errorlevel%"
 if not "%TEST_RESULT%"=="0" (
-    type target\workflow\pipeline-tests.log
+    for /f "usebackq delims=" %%L in ("target\workflow\pipeline-tests.log") do echo(%%L
     exit /b %TEST_RESULT%
 )
-findstr /r /v "^$" target\workflow\pipeline-tests.log
+for /f "usebackq delims=" %%L in ("target\workflow\pipeline-tests.log") do echo(%%L
+echo(
 cargo run --quiet --release --offline --locked --manifest-path tools\workflow\Cargo.toml --target-dir target\workflow --bin oldframe-pipeline -- %*
 exit /b %errorlevel%
