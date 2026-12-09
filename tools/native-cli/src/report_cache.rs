@@ -57,8 +57,14 @@ pub fn key(inputs:&[&[u8]])->Result<String>{
 
 pub fn key_from_digests(inputs:impl IntoIterator<Item=[u8;32]>)->Result<String>{
     let mut hash=Sha256::new();
-    // Stream the executable hash rather than allocating its entire contents.
-    hash.update(file_digest(&std::env::current_exe()?)?);
+    // The executing image is constant for this process. Multiple report
+    // identities need not reopen and hash the same executable every time.
+    static EXECUTABLE: std::sync::OnceLock<std::result::Result<[u8;32],String>> = std::sync::OnceLock::new();
+    let executable = EXECUTABLE.get_or_init(|| {
+        let path = std::env::current_exe().map_err(|error| error.to_string())?;
+        file_digest(&path).map_err(|error| error.to_string())
+    }).as_ref().map_err(|error| error.clone())?;
+    hash.update(executable);
     for input in inputs{hash.update(input);}
     Ok(format!("{:x}",hash.finalize()))
 }
