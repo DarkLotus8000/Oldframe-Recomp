@@ -129,6 +129,7 @@ fn artifacts_match(rows:&[Artifact<'_>],directory:&Path,output:&Path,workers:usi
         }
         let batches: Vec<_> = ordered.chunks(64).collect();
         let root = if objects { output } else { directory };
+        let started = Instant::now();
         let checked = oldframe_tools::ir_generation_cache::parallel_map_with_state(&batches, workers, Vec::new, |buffer, batch| {
             for row in *batch {
                 let (name, hash) = if objects { (row.object, row.object_sha) }
@@ -143,6 +144,8 @@ fn artifacts_match(rows:&[Artifact<'_>],directory:&Path,output:&Path,workers:usi
             Ok(())
         });
         if checked.is_err() { return false; }
+        eprintln!("LLVM object timing: {} cached path; {} I/O workers; {:.3}s",
+            if objects { "object" } else { "bitcode" },workers,started.elapsed().as_secs_f64());
     }
     true
 }
