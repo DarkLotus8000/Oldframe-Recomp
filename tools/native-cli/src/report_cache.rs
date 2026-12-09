@@ -7,6 +7,13 @@ type Result<T>=std::result::Result<T,Box<dyn std::error::Error>>;
 
 fn digest(bytes:&[u8])->String{format!("{:x}",Sha256::digest(bytes))}
 
+// Compare canonical hexadecimal SHA-256 without allocating a temporary string.
+pub fn digest_matches(bytes:&[u8],expected:&str)->bool{
+    const HEX:&[u8;16]=b"0123456789abcdef";
+    expected.len()==64&&Sha256::digest(bytes).iter().zip(expected.as_bytes().chunks_exact(2))
+        .all(|(&byte,pair)|pair[0]==HEX[(byte>>4) as usize]&&pair[1]==HEX[(byte&15) as usize])
+}
+
 pub fn file_digest(path:&Path)->Result<[u8;32]>{
     let mut file=fs::File::open(path)?;
     let mut hash=Sha256::new();
@@ -41,7 +48,7 @@ pub fn load(output:&Path,key:&str)->Option<Value>{
     let receipt:Value=serde_json::from_slice(&fs::read(receipt_path(output)).ok()?).ok()?;
     if receipt["key"]!=key{return None;}
     let data=fs::read(output).ok()?;
-    if receipt["report_sha256"]!=digest(&data){return None;}
+    if !receipt["report_sha256"].as_str().is_some_and(|hash|digest_matches(&data,hash)){return None;}
     serde_json::from_slice(&data).ok()
 }
 
@@ -55,6 +62,22 @@ pub fn save(output:&Path,key:&str,report:&Value)->Result<()>{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn digest_comparison_rejects_all_noncanonical_or_changed_hashes(){
+        let bytes=b"fixture artifact";
+        let hash=digest(bytes);
+        assert!(digest_matches(bytes,&hash));
+        assert!(!digest_matches(bytes,&hash.to_uppercase()));
+        assert!(!digest_matches(bytes,&hash[..63]));
+        assert!(!digest_matches(bytes,&format!("{hash}0")));
+        assert!(!digest_matches(b"changed",&hash));
+        for index in 0..64{
+            let mut changed=hash.as_bytes().to_vec();
+            changed[index]=if changed[index]==b'0'{b'1'}else{b'0'};
+            assert!(!digest_matches(bytes,std::str::from_utf8(&changed).unwrap()));
+        }
+    }
+
     #[test]
     fn streaming_and_in_memory_input_keys_are_identical(){
         let directory=crate::test_scratch("streaming-report-key");

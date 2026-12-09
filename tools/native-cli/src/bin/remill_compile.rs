@@ -1,4 +1,5 @@
 use oldframe_tools::{remill_compile,report_cache,write_compact_report,write_report};
+use oldframe_tools::report_cache::digest_matches;
 use serde::Deserialize;
 use serde_json::{json,Value};
 use sha2::{Digest,Sha256};
@@ -6,13 +7,6 @@ use std::{collections::HashMap,env,fs,io::Read,path::{Path,PathBuf},sync::atomic
 
 fn digest(bytes:&[u8])->String{format!("{:x}",Sha256::digest(bytes))}
 
-// Compare the canonical lowercase SHA-256 text without allocating a String
-// for every small artifact on the complete report path.
-fn digest_matches(bytes:&[u8],expected:&str)->bool{
-    const HEX:&[u8;16]=b"0123456789abcdef";
-    expected.len()==64&&Sha256::digest(bytes).iter().zip(expected.as_bytes().chunks_exact(2))
-        .all(|(&byte,pair)|pair[0]==HEX[(byte>>4) as usize]&&pair[1]==HEX[(byte&15) as usize])
-}
 
 struct Artifact<'a>{
     bitcode:&'a str,

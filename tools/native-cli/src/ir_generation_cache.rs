@@ -70,7 +70,8 @@ fn inventory(output:&Path,manifest:&Value,workers:usize)->Result<BTreeMap<String
     if actual.len()!=shards.len()||actual.iter().any(|name|!shards.contains_key(name)){
         return Err("IR shard inventory changed".into());
     }
-    let mut files=vec![("manifest.json".to_owned(),None)];
+    let mut files=Vec::with_capacity(1+shards.len()*2+SIDECARS.len());
+    files.push(("manifest.json".to_owned(),None));
     for (name,row) in shards{
         if !file_name(name){return Err("invalid IR shard filename".into());}
         files.push((name.clone(),Some(row["sha256"].as_str().ok_or("missing IR shard digest")?)));
@@ -121,7 +122,7 @@ fn check_bitcode(path:&Path,workers:usize)->Result<()>{
             fs::File::open(artifact).and_then(|mut file|file.read_to_end(&mut bytes))
                 .map_err(|error|error.to_string())?;
             if bytes.len()<=4||(!bytes.starts_with(b"BC\xc0\xde")&&!bytes.starts_with(b"\xde\xc0\x17\x0b"))||
-                row.artifact_sha256.as_deref()!=Some(format!("{:x}",Sha256::digest(&bytes)).as_str()){
+                !row.artifact_sha256.as_deref().is_some_and(|hash|crate::report_cache::digest_matches(&bytes,hash)){
                 return Err("Remill bitcode changed".into());
             }
         }
@@ -134,7 +135,8 @@ pub fn load(output:&Path,key:&str,remill:&Path,workers:usize)->Option<Value>{
     let receipt:Value=serde_json::from_slice(&fs::read(output.join("generation-receipt.json")).ok()?).ok()?;
     if receipt["key"]!=key{return None;}
     let mut manifest:Value=serde_json::from_slice(&fs::read(output.join("manifest.json")).ok()?).ok()?;
-    if serde_json::to_value(inventory(output,&manifest,workers).ok()?).ok()?!=receipt["files"]{return None;}
+    let expected:BTreeMap<String,Option<String>>=serde_json::from_value(receipt.get("files")?.clone()).ok()?;
+    if inventory(output,&manifest,workers).ok()?!=expected{return None;}
     check_bitcode(remill,workers).ok()?;
     manifest["changed_shards"]=json!(0);
     manifest["reused_shards"]=manifest["shards"].clone();

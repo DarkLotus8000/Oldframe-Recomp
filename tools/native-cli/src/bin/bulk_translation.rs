@@ -90,6 +90,9 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
     drop(index_bytes);
     let previous=read(&cache).unwrap_or_default();
     let (mut result,new_cache)=bulk_translation::census(&image,&index,&previous,workers)?;
+    drop(index);
+    drop(image);
+    let changed=new_cache!=previous||!cache.is_file();
     result["analysis_index_sha256"]=json!(index_sha);
     result["translator_sha256"]=new_cache["translator_sha256"].clone();
     if let Some(reference)=compare_cache {
@@ -116,14 +119,21 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
     let elapsed=(started.elapsed().as_secs_f64()*1000.0).round()/1000.0;
     result["elapsed_seconds"]=json!(elapsed);
     result["instructions_per_second"]=json!((result["decoded_instruction_instances"].as_u64().unwrap_or_default() as f64/elapsed.max(0.001)*10.0).round()/10.0);
-    if new_cache!=previous||!cache.is_file() {
+    drop(previous);
+    let cache_sha=if changed {
         if let Some(parent)=cache.parent().filter(|p|!p.as_os_str().is_empty()) {fs::create_dir_all(parent)?;}
         let mut bytes=serde_json::to_vec(&new_cache)?;
+        drop(new_cache);
         bytes.push(b'\n');
+        let hash=digest(&bytes);
         fs::write(&cache,bytes)?;
-    }
+        hash
+    }else{
+        drop(new_cache);
+        file_hash(&cache)?
+    };
     write_report(&report,&result)?;
-    write_report(&stamp,&json!({"key":stage_key,"cache_sha256":file_hash(&cache)?,"report_sha256":file_hash(&report)?}))?;
+    write_report(&stamp,&json!({"key":stage_key,"cache_sha256":cache_sha,"report_sha256":file_hash(&report)?}))?;
     print_summary(result)
 }
 
