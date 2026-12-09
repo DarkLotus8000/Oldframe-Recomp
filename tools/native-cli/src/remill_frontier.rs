@@ -622,6 +622,39 @@ mod tests {
     }
 
     #[test]
+    fn batched_frontier_reuse_preserves_order_and_recovers_from_receipt() {
+        let directory = crate::test_scratch("batched-frontier-reuse");
+        let tool = b"fixture tool identity";
+        let candidates: Vec<_> = (0..35).map(|i| Candidate {
+            priority: 0, start: 0x401000 + i, end: 0x401001 + i,
+            blockers: BTreeSet::from(["fixture".into()]), body: &[0x90]
+        }).collect();
+        let mut known = BTreeMap::new();
+        for candidate in &candidates {
+            let key = candidate_key(tool, candidate);
+            let path = directory.join(&key[..2]).join(format!("{key}.bc"));
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, b"BC\xc0\xdebody").unwrap();
+            let digest = artifact_digest(&path).unwrap();
+            write_receipt(&path.with_extension("receipt.json"),
+                json!({"key":key,"artifact_sha256":digest})).unwrap();
+            known.insert(key, digest);
+        }
+        let missing_lifter = directory.join("not-installed");
+        let run = |known: &BTreeMap<String, String>, workers| lift_batch(
+            &missing_lifter, &directory, tool, &candidates, workers, known, &BTreeMap::new(), false, "fixture").unwrap();
+        let serial = run(&known, 1);
+        assert_eq!(serial, run(&known, 4));
+        assert_eq!(serial.len(), candidates.len());
+        assert!(serial.iter().zip(&candidates).all(|(row, candidate)|
+            row["start"] == candidate.start && row["status"] == "reused"));
+        // An incorrect inventory digest must fall back to independent receipts.
+        let key = candidate_key(tool, &candidates[10]);
+        known.insert(key, "invalid".into());
+        assert_eq!(serial, run(&known, 4));
+    }
+
+    #[test]
     fn duplicate_ranges_merge_priority_and_blockers() {
         let mut candidates = Candidates::new();
         for (priority,form) in [(2,"a"),(1,"b")] {
