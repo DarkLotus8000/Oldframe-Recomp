@@ -440,8 +440,8 @@ impl Memory {
         Ok(destination)
     }
 
-    // Existing fixture contract for sub_43fd40: cdecl(dst, capacity, src),
-    // returning the number of bytes copied, with a trailing NUL.
+    // Existing registry lower-bound fixture contract for sub_4a4ec0.
+    // The result is a pointer into the sorted range, written through output.
     fn guest_registry_lower_bound(&mut self, stack: u32) -> Result<u32, String> {
         let output = self.read32(stack);
         let begin = self.read32(stack + 4);
@@ -460,12 +460,22 @@ impl Memory {
         let mut high = span / 4;
         if high != 0 {
             let first = string(self.read32(key + 4))?;
-            let second = string(self.read32(key + 8))?;
+            let mut second = None;
             while low < high {
                 let mid = low + (high - low) / 2;
                 let candidate = self.read32(begin + mid * 4);
                 let mut ordering = string(self.read32(candidate + 4))?.cmp(first);
                 if ordering.is_eq() {
+                    // As in the original fixture model, the secondary
+                    // key is needed only when the primary strings match.
+                    let second = match second {
+                        Some(value) => value,
+                        None => {
+                            let value = string(self.read32(key + 8))?;
+                            second = Some(value);
+                            value
+                        }
+                    };
                     ordering = string(self.read32(candidate + 8))?.cmp(second);
                 }
                 if ordering.is_lt() { low = mid + 1; } else { high = mid; }
@@ -475,6 +485,8 @@ impl Memory {
         Ok(output)
     }
 
+    // Existing fixture contract for sub_43fd40: cdecl(dst, capacity, src),
+    // returning the number of bytes copied, with a trailing NUL.
     fn guest_bounded_copy(&mut self, stack: u32) -> Result<u32, String> {
         let destination = self.read32(stack);
         let capacity = self.read32(stack + 4) as usize;
@@ -4536,6 +4548,10 @@ mod tests {
                 assert_eq!(m.read32(output),begin+expected*4);
                 assert_eq!(m.read32(output+4),0x12345678);
             }
+            m.write32(stack+8,begin-4);
+            assert!(m.import(0x4a4ec0,stack,0).is_err());
+            m.write32(stack+8,begin+1);
+            assert!(m.import(0x4a4ec0,stack,0).is_err());
         }
     }
 
