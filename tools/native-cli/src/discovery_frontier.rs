@@ -175,6 +175,23 @@ pub fn probe_production(binary:&std::path::Path,log:&std::path::Path)->std::resu
     }
 }
 
+/// Preserve the actual guest target rather than losing it when the blocker
+/// is converted into a worklist address.
+pub fn production_indirect_target(log: &str) -> Option<(u64,u64)> {
+    let (site, kind) = production_blocker(log)?;
+    if !matches!(kind, "indirect_call"|"indirect_jump") { return None; }
+    for line in log.lines().rev() {
+        let Some(error) = line.strip_prefix("ERROR: ").or_else(|| line.strip_prefix("[Error] ")) else { continue; };
+        let Some(rest) = error.strip_prefix("unresolved indirect call at ")
+            .or_else(|| error.strip_prefix("unresolved indirect jump at ")) else { continue; };
+        let Some((address_text, target_text)) = rest.split_once(": target ") else { continue; };
+        if address(address_text).ok() == Some(site) {
+            return Some((site, address(target_text.split_whitespace().next()?).ok()?));
+        }
+    }
+    None
+}
+
 pub fn production_blocker(log:&str)->Option<(u64,&str)>{
     for line in log.lines().rev(){
         let Some(error)=line.strip_prefix("ERROR: ").or_else(||line.strip_prefix("[Error] "))else{continue;};
@@ -204,6 +221,14 @@ pub fn compact_worklist(report:&Value,limit:usize)->Result<Value>{
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retains_runtime_indirect_call_target() {
+        let log = "ERROR: unresolved indirect call at 0x41d075: target 0xe88dd8";
+        assert_eq!(production_indirect_target(log), Some((0x41d075, 0xe88dd8)));
+        assert_eq!(production_indirect_target("ERROR: unresolved indirect call at 0x41d075"), None);
+        assert_eq!(production_indirect_target(&format!("{log}\nERROR: unresolved startup address 0x401000")), None);
+    }
 
     #[test]
     fn distinguishes_process_exit_from_recognized_blocker(){
