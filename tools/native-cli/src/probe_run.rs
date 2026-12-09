@@ -28,9 +28,11 @@ fn native_results(cases:&[Value],batches:&[Vec<Input>],output:&Path,memory:bool)
     let mut hash=Sha256::new();
     hash.update(rendered.as_bytes());hash.update(compiler);hash.update(b"-O");
     let key=format!("{:x}",hash.finalize());
-    let binary_digest=crate::report_cache::file_digest(&binary).ok().map(|digest|hex(&digest));
-    let valid_stamp=binary_digest.as_ref().is_some_and(|digest|
-        fs::read_to_string(&stamp).ok().is_some_and(|old|old.trim()==format!("{key} {digest}")));
+    // Avoid reading and hashing an obsolete binary when its source identity changed.
+    let valid_stamp=fs::read_to_string(&stamp).ok().is_some_and(|old|{
+        let Some((old_key,digest))=old.trim().split_once(' ')else{return false;};
+        old_key==key&&crate::report_cache::file_digest(&binary).ok().is_some_and(|actual|hex(&actual)==digest)
+    });
     if !valid_stamp ||
         fs::read_to_string(&source).ok().as_deref()!=Some(rendered.as_str()) {
         fs::write(&source,&rendered)?;
@@ -64,14 +66,43 @@ fn native_results(cases:&[Value],batches:&[Vec<Input>],output:&Path,memory:bool)
     // instead of reporting only the resulting writer's broken pipe.
     if !completed.status.success(){return Err(format!("native probe failed: {}",String::from_utf8_lossy(&completed.stderr)).into());}
     write?;
-    let text=String::from_utf8(completed.stdout)?;
-    let rows:Vec<Vec<u128>>=text.lines().map(|line|line.split_whitespace().map(str::parse).collect::<std::result::Result<Vec<_>,_>>())
-        .collect::<std::result::Result<_,_>>()?;
-    let width=9+if simd{8}else{0}+if memory{MEMORY_SIZE}else{0};
-    if rows.len()!=batches.iter().map(Vec::len).sum::<usize>() || rows.iter().any(|row|row.len()!=width){
-        return Err("unexpected native probe output".into());
+    decode_native_rows(&completed.stdout,batches.iter().map(Vec::len).sum(),simd,memory)
+}
+
+// Compact little-endian wire format: eight GPRs, flags, optional XMMs and
+// raw memory. Preserve every compared byte without decimal formatting/parsing.
+fn decode_native_rows(bytes:&[u8],count:usize,simd:bool,memory:bool)->Result<Vec<Vec<u128>>>{
+    let xmm_bytes=if simd{8*16}else{0};
+    let memory_bytes=if memory{MEMORY_SIZE}else{0};
+    let stride=9*4+xmm_bytes+memory_bytes;
+    if count.checked_mul(stride)!=Some(bytes.len()){
+        return Err("unexpected native probe output byte count".into());
     }
-    Ok(rows)
+    Ok(bytes.chunks_exact(stride).map(|body|{
+        let mut row=Vec::with_capacity(9+if simd{8}else{0}+memory_bytes);
+        row.extend(body[..36].chunks_exact(4).map(|word|u128::from(u32::from_le_bytes(word.try_into().unwrap()))));
+        row.extend(body[36..36+xmm_bytes].chunks_exact(16).map(|word|u128::from_le_bytes(word.try_into().unwrap())));
+        row.extend(body[36+xmm_bytes..].iter().map(|&byte|u128::from(byte)));
+        row
+    }).collect())
+}
+
+#[cfg(test)]
+#[test]
+fn native_wire_format_preserves_every_field(){
+    let mut body=Vec::new();
+    for word in 0..9u32{body.extend((u32::MAX-word).to_le_bytes());}
+    for word in 0..8u128{body.extend((u128::MAX-word).to_le_bytes());}
+    body.extend((0..MEMORY_SIZE).map(|i|i as u8));
+    let row=decode_native_rows(&body,1,true,true).unwrap().pop().unwrap();
+    assert_eq!(row.len(),17+MEMORY_SIZE);
+    assert_eq!(row[0],u32::MAX as u128);
+    assert_eq!(row[8],(u32::MAX-8) as u128);
+    assert_eq!(row[9],u128::MAX);
+    assert_eq!(row[16],u128::MAX-7);
+    assert_eq!(row[17..],(0..MEMORY_SIZE).map(|i|i as u128).collect::<Vec<_>>());
+    assert!(decode_native_rows(&body[..body.len()-1],1,true,true).is_err());
+    assert_eq!(decode_native_rows(&body[..36],1,false,false).unwrap()[0].len(),9);
 }
 
 #[derive(Clone,Copy)]
