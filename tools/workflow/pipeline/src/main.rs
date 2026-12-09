@@ -225,7 +225,8 @@ fn runtime_generation_inputs_changed() -> bool {
     ["tools/native-cli/src/fallback_lower.rs", "tools/native-cli/src/semantic.rs",
         "tools/native-cli/src/native_lower.rs", "tools/native-cli/src/startup_generate.rs",
         "tools/native-cli/src/startup_emit.rs", "tools/native-cli/src/startup_scan.rs",
-        "tools/native-cli/src/startup_index.rs", "target/ida-analysis.json"]
+        "tools/native-cli/src/startup_index.rs", "tools/native-cli/src/startup_policy.rs",
+        "tools/fixture_imports.json", "target/ida-analysis.json"]
         .iter().any(|path| fs::metadata(path).and_then(|row| row.modified()).is_ok_and(|modified| modified > saved))
 }
 
@@ -649,10 +650,15 @@ fn main_result() -> Result<(), Box<dyn std::error::Error>> {
     if !(1..=10).contains(&repeat){return Err("--repeat must be 1..10".into());}
     let make_plan=||{
         let mut stages=plan(&game,reuse,jobs);
-        let history = fs::read_to_string("target/pipeline/timings-budgeted-history.tsv").unwrap_or_default();
-        let estimates = recent_work_mode(&history, jobs, reuse, capacity, true);
-        if reuse && runtime_generation_inputs_changed() &&
-            estimates.get("runtime-build").is_some_and(|cost| *cost >= Duration::from_secs(60)) {
+        // A cheap previous runtime generation can conceal a costly future
+        // rebuild in historical estimates. A changed runtime source is a
+        // stronger scheduling signal than the median of mixed cache hits.
+        let runtime_source_changed = fs::metadata("target/debug/oldframe-game.exe")
+            .and_then(|row| row.modified()).map_or(true, |built|
+                ["src/startup.rs","src/lib.rs","src/main.rs","src/dirty_pages.rs","Cargo.toml","Cargo.lock"]
+                    .iter().any(|path| fs::metadata(path).and_then(|row| row.modified())
+                        .is_ok_and(|modified| modified > built)));
+        if reuse && (runtime_source_changed || runtime_generation_inputs_changed()) {
             prioritize_runtime_build(&mut stages);
         }
         let reference=native_path("target/startup-verification");
