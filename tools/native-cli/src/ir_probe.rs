@@ -214,6 +214,7 @@ fn candidate_metadata(insn:&Instruction,body:&[u8],group:&str)->Option<Value> {
         }
     }
     if let Some((_, _, alias)) = comparison {
+        row["float_comparison_edges"] = json!(true);
         let predicate = if let Some(operand) = insn.operands.get(2) {
             let OperandKind::Immediate(value) = operand.kind else { return None; };
             value as u8 & 7
