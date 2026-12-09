@@ -12,22 +12,26 @@ fn digest(path:&Path)->Result<String>{
     Ok(text)
 }
 
-fn inventory(output:&Path,report:&Path)->Result<BTreeMap<String,String>>{
-    let mut files=BTreeMap::new();
-    for name in ["lifted.rs","startup_lifted.rs","startup_data.bin"]{
-        files.insert(name.to_owned(),digest(&output.join(name))?);
+fn inventory_paths(output: &Path, report: &Path) -> Result<BTreeMap<String, std::path::PathBuf>> {
+    let mut files = BTreeMap::new();
+    for name in ["lifted.rs","startup_lifted.rs","startup_data.bin"] {
+        files.insert(name.to_owned(), output.join(name));
     }
     for entry in fs::read_dir(output.join("startup_lifted"))?{
         let entry=entry?;
         let name=entry.file_name();
         let name=name.to_str().ok_or("invalid generated filename")?;
         if name.starts_with("chunk_")&&name.ends_with(".rs"){
-            files.insert(format!("startup_lifted/{name}"),digest(&entry.path())?);
+            files.insert(format!("startup_lifted/{name}"),entry.path());
         }
     }
     if files.len()==3{return Err("no generated startup chunks".into());}
-    files.insert("discovery-report".into(),digest(report)?);
+    files.insert("discovery-report".into(), report.to_owned());
     Ok(files)
+}
+
+fn inventory(output:&Path,report:&Path)->Result<BTreeMap<String,String>>{
+    inventory_paths(output,report)?.into_iter().map(|(name,path)| Ok((name,digest(&path)?))).collect()
 }
 
 pub fn key(image:&[u8],policy:&impl serde::Serialize,index:Option<&Path>,expand:usize)->Result<String>{
@@ -44,7 +48,16 @@ pub fn valid(output:&Path,report:&Path,key:&str)->bool{
     let Some(receipt)=fs::read(report.with_extension("generation.json")).ok()
         .and_then(|bytes|serde_json::from_slice::<Value>(&bytes).ok())else{return false;};
     if receipt["key"]!=key{return false;}
-    inventory(output,report).ok().is_some_and(|files|serde_json::to_value(files).ok().as_ref()==Some(&receipt["files"]))
+    let Some(expected) = receipt["files"].as_object() else { return false; };
+    let Ok(files) = inventory_paths(output, report) else { return false; };
+    // Detect inventory changes before reading any potentially large files.
+    // On the common hit compare digests directly, without allocating a
+    // second JSON map of hexadecimal hashes.
+    if files.len() != expected.len() || files.keys().any(|name| !expected.contains_key(name)) {
+        return false;
+    }
+    files.iter().all(|(name,path)| expected[name].as_str().is_some_and(|hash|
+        crate::report_cache::file_digest_matches(path, hash)))
 }
 
 pub fn save(output:&Path,report:&Path,key:&str)->Result<()>{
