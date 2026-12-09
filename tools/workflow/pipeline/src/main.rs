@@ -449,9 +449,16 @@ fn diagnostic(line: &str) -> Option<(&'static str, String)> {
     None
 }
 
+fn keep_console_line(line:&str,previous_blank:&mut bool)->bool{
+    let blank=line.trim().is_empty();
+    let repeated=std::mem::replace(previous_blank,blank);
+    !blank||!repeated
+}
+
 fn replay(path: &Path, stage:&str, compact: bool, agent:bool) -> std::io::Result<()> {
     let mut reader=BufReader::with_capacity(65536,fs::File::open(path)?);
     let mut bytes=Vec::new();
+    let mut previous_blank=false;
     loop {
         bytes.clear();
         if reader.read_until(b'\n',&mut bytes)?==0{break;}
@@ -459,6 +466,7 @@ fn replay(path: &Path, stage:&str, compact: bool, agent:bool) -> std::io::Result
         let line = line.trim_end_matches(['\r','\n']);
         if compact && line.starts_with("LLVM objects: ") && !line.starts_with("LLVM objects: reused complete") { continue; }
         if compact&&agent&&!agent_line(line)&&!agent_metric(stage,line){continue;}
+        if !keep_console_line(line,&mut previous_blank){continue;}
         if let Some((label, message)) = diagnostic(line) {
             match label {
                 "ERROR" => logging::error(message),
@@ -928,6 +936,14 @@ mod tests{
         assert_eq!(progress_text("Remill blocks: 1/2 | new 0, reused 1, failed 0 (0 cached) | 1.0s elapsed | ETA 1s"),
             "Remill blocks: 1/2; new 0; reused 1; failed 0 (0 cached); 1.0s elapsed; ETA 1s");
         assert_eq!(progress_text("    | compiler source |"), "    | compiler source |");
+    }
+
+    #[test]
+    fn console_replay_keeps_at_most_one_blank_line(){
+        let mut blank=false;
+        let lines=["first",""," ","\t","second","","","third"];
+        let kept:Vec<_>=lines.into_iter().filter(|line|keep_console_line(line,&mut blank)).collect();
+        assert_eq!(kept,["first","","second","","third"]);
     }
 
     #[test]
