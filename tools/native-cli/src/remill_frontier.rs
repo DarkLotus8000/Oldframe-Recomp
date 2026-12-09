@@ -134,14 +134,30 @@ fn hex(data:&[u8]) -> String {
     output
 }
 
-fn artifact_digest(path:&Path)->Option<String>{
-    let bytes=fs::read(path).ok()?;
-    if bytes.len()<=4||(!bytes.starts_with(b"BC\xc0\xde")&&!bytes.starts_with(b"\xde\xc0\x17\x0b")){return None;}
-    Some(hex(&Sha256::digest(&bytes)))
+fn read_artifact(path: &Path, buffer: &mut Vec<u8>) -> bool {
+    use std::io::Read;
+    buffer.clear();
+    fs::File::open(path).and_then(|mut file| file.read_to_end(buffer)).is_ok() &&
+        buffer.len() > 4 &&
+        (buffer.starts_with(b"BC\xc0\xde") || buffer.starts_with(b"\xde\xc0\x17\x0b"))
 }
 
-pub fn artifact_matches(path:&Path,row:&Value)->bool{
-    artifact_digest(path).is_some_and(|digest|row["artifact_sha256"].as_str().is_some_and(|expected|expected==digest))
+fn artifact_digest_buffered(path: &Path, buffer: &mut Vec<u8>) -> Option<String> {
+    read_artifact(path, buffer).then(|| hex(&Sha256::digest(buffer.as_slice())))
+}
+
+#[cfg(test)]
+fn artifact_digest(path: &Path) -> Option<String> {
+    artifact_digest_buffered(path, &mut Vec::new())
+}
+
+fn artifact_matches_buffered(path: &Path, row: &Value, buffer: &mut Vec<u8>) -> bool {
+    read_artifact(path, buffer) && row["artifact_sha256"].as_str().is_some_and(|expected|
+        crate::report_cache::digest_matches(buffer, expected))
+}
+
+pub fn artifact_matches(path: &Path, row: &Value) -> bool {
+    artifact_matches_buffered(path, row, &mut Vec::new())
 }
 
 // A receipt is published only after the bitcode is complete and its digest is known.
@@ -163,7 +179,7 @@ pub(crate) fn write_receipt(path:&Path,payload:Value)->Result<()>{
     Ok(())
 }
 
-fn lift_one(remill:&Path,output:&Path,tool_digest:&[u8],candidate:&Candidate<'_>,known:&BTreeMap<String,String>,failures:&BTreeMap<String,String>,retry_failed:bool) -> Result<Value> {
+fn lift_one(remill:&Path,output:&Path,tool_digest:&[u8],candidate:&Candidate<'_>,known:&BTreeMap<String,String>,failures:&BTreeMap<String,String>,retry_failed:bool,buffer:&mut Vec<u8>) -> Result<Value> {
     let mut hash = Sha256::new();
     hash.update(tool_digest);
     hash.update(candidate.start.to_le_bytes());
@@ -180,7 +196,7 @@ fn lift_one(remill:&Path,output:&Path,tool_digest:&[u8],candidate:&Candidate<'_>
         result["artifact_sha256"] = json!(digest);
         Ok(result)
     };
-    let digest=artifact_digest(&destination);
+    let digest=artifact_digest_buffered(&destination,buffer);
     // A validated inventory is sufficient; receipts recover interrupted runs.
     if let Some(digest)=digest.as_ref(){
         if known.get(&key)==Some(digest){return successful(result,"reused",digest.clone());}
@@ -212,7 +228,7 @@ fn lift_one(remill:&Path,output:&Path,tool_digest:&[u8],candidate:&Candidate<'_>
         .arg(format!("--bytes={}",hex(candidate.body))).arg(format!("--bc_out={}",crate::logging::path_text(&temporary)))
         .arg("--logtostderr"));
     if matches!(&run,Ok((true,_,_))){
-        if let Some(digest)=artifact_digest(&temporary){
+        if let Some(digest)=artifact_digest_buffered(&temporary,buffer){
             fs::rename(&temporary,&destination).map_err(|e|e.to_string())?;
             write_receipt(&receipt_path,json!({"key":key,"artifact_sha256":digest}))?;
             return successful(result,"generated",digest);
@@ -248,10 +264,11 @@ fn lift_batch(remill:&Path,output:&Path,tool_digest:&[u8],candidates:&[Candidate
         for _ in 0..workers {
             let (cursor,sender)=(&cursor,sender.clone());
             handles.push(scope.spawn(move || {
+                let mut buffer = Vec::new();
                 loop {
                     let i=cursor.fetch_add(1,Ordering::Relaxed);
                     let Some(candidate)=candidates.get(i) else{break;};
-                    let row=lift_one(remill,output,tool_digest,candidate,known,failures,retry_failed);
+                    let row=lift_one(remill,output,tool_digest,candidate,known,failures,retry_failed,&mut buffer);
                     let failed=row.is_err();
                     if sender.send((i,row)).is_err()||failed{break;}
                 }
@@ -265,7 +282,7 @@ fn lift_batch(remill:&Path,output:&Path,tool_digest:&[u8],candidates:&[Candidate
             let elapsed=started.elapsed().as_secs_f64();
             let eta=if done>0&&done<total{Some(elapsed*(total-done) as f64/done as f64)}else{None};
             let eta_text=eta.map_or_else(||"--".to_owned(),|s|format!("{s:.0}s (rough)"));
-            eprintln!("Remill {label}: {done}/{total} | new {generated}, reused {reused}, failed {failed} ({cached_failures} cached) | {elapsed:.1}s elapsed | ETA {eta_text}");
+            eprintln!("Remill {label}: {done}/{total}; new {generated}; reused {reused}; failed {failed} ({cached_failures} cached); {elapsed:.1}s elapsed; ETA {eta_text}");
             crate::write_report(&output.join("progress.json"),&json!({"phase":label,"completed":done,"total":total,"generated":generated,
                 "reused":reused,"failed":failed,"cached_failures":cached_failures,"elapsed_seconds":elapsed,"estimated_remaining_seconds":eta,
                 "complete":done==total})).map_err(|e|e.to_string())
@@ -377,17 +394,23 @@ pub fn reusable(previous:&Value,key:&str,output:&Path,workers:usize) -> bool {
             artifacts.push((path,row));
         }
     }
-    if workers<=1{return artifacts.iter().all(|(path,row)|artifact_matches(&output.join(path),row));}
+    if workers <= 1 {
+        let mut buffer = Vec::new();
+        return artifacts.iter().all(|(path,row)|artifact_matches_buffered(&output.join(path),row,&mut buffer));
+    }
     let cursor=AtomicUsize::new(0);
     thread::scope(|scope|{
         let handles:Vec<_>=(0..workers.min(artifacts.len())).map(|_|{
             let cursor=&cursor;
             let artifacts=&artifacts;
-            scope.spawn(move||loop{
-                let start=cursor.fetch_add(16,Ordering::Relaxed);
-                if start>=artifacts.len(){return true;}
-                if !artifacts[start..(start+16).min(artifacts.len())].iter().all(|(path,row)|
-                    artifact_matches(&output.join(path),row)){return false;}
+            scope.spawn(move || {
+                let mut buffer = Vec::new();
+                loop {
+                    let start = cursor.fetch_add(16,Ordering::Relaxed);
+                    if start >= artifacts.len() { return true; }
+                    if !artifacts[start..(start+16).min(artifacts.len())].iter().all(|(path,row)|
+                        artifact_matches_buffered(&output.join(path),row,&mut buffer)) { return false; }
+                }
             })
         }).collect();
         let mut valid=true;
