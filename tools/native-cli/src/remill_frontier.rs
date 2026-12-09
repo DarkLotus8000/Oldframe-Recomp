@@ -205,15 +205,18 @@ pub(crate) fn write_receipt(path:&Path,payload:Value)->Result<()>{
     Ok(())
 }
 
-fn lift_one(remill:&Path,output:&Path,tool_digest:&[u8],candidate:&Candidate<'_>,known:&BTreeMap<String,String>,failures:&BTreeMap<String,String>,retry_failed:bool,buffer:&mut Vec<u8>) -> Result<Value> {
+fn candidate_key(tool_digest: &[u8], candidate: &Candidate<'_>) -> String {
     let mut hash = Sha256::new();
     hash.update(tool_digest);
     hash.update(candidate.start.to_le_bytes());
     hash.update(candidate.body);
-    let key = format!("{:x}",hash.finalize());
+    format!("{:x}", hash.finalize())
+}
+
+fn lift_one(remill:&Path,output:&Path,tool_digest:&[u8],candidate:&Candidate<'_>,known:&BTreeMap<String,String>,failures:&BTreeMap<String,String>,retry_failed:bool,buffer:&mut Vec<u8>) -> Result<Value> {
+    let key = candidate_key(tool_digest, candidate);
     let relative = Path::new(&key[..2]).join(format!("{key}.bc"));
     let destination = output.join(&relative);
-    let receipt_path=destination.with_extension("receipt.json");
     let mut result = json!({"start":candidate.start,"end":candidate.end,"blockers":candidate.blockers});
     let successful = |mut result:Value,status:&str,digest:String| {
         result["status"] = json!(status);
@@ -222,11 +225,17 @@ fn lift_one(remill:&Path,output:&Path,tool_digest:&[u8],candidate:&Candidate<'_>
         result["artifact_sha256"] = json!(digest);
         Ok(result)
     };
-    let digest=artifact_digest_buffered(&destination,buffer);
-    // A validated inventory is sufficient; receipts recover interrupted runs.
-    if let Some(digest)=digest.as_ref(){
-        if known.get(&key)==Some(digest){return successful(result,"reused",digest.clone());}
+    // A validated inventory is sufficient; avoid formatting a new digest
+    // and constructing a receipt path for the overwhelmingly common hit.
+    let present = read_artifact(&destination, buffer);
+    if present {
+        if let Some(expected) = known.get(&key).filter(|expected|
+            crate::report_cache::digest_matches(buffer, expected)) {
+            return successful(result, "reused", expected.clone());
+        }
     }
+    let digest = present.then(|| hex(&Sha256::digest(buffer.as_slice())));
+    let receipt_path = destination.with_extension("receipt.json");
     let receipt=read_receipt(&receipt_path,&key);
     if let Some(digest)=digest{
         if receipt.as_ref().is_some_and(|row|row["artifact_sha256"]==digest){
@@ -285,6 +294,49 @@ fn lift_batch(remill:&Path,output:&Path,tool_digest:&[u8],candidates:&[Candidate
     let started=Instant::now();
     eprintln!("Remill {label}: {total} candidates, {workers} workers (resumable)");
     if total == 0 { return Ok(Vec::new()); }
+
+    // Most translator updates change only a subset of the frontier. If every
+    // selected candidate has prior evidence, validate in hash-directory order
+    // with batched workers rather than sending one channel message per file.
+    let mut inventory = Vec::with_capacity(total);
+    for (i, candidate) in candidates.iter().enumerate() {
+        let key = candidate_key(tool_digest, candidate);
+        let Some(expected) = known.get(&key) else { break; };
+        inventory.push((i, key, expected));
+    }
+    if inventory.len() == total {
+        inventory.sort_unstable_by(|a, b| a.1.cmp(&b.1));
+        let batch_size = total.div_ceil(workers * 4).clamp(16, 256);
+        let batches: Vec<_> = inventory.chunks(batch_size).collect();
+        let checked = crate::ir_generation_cache::parallel_map(&batches, workers, |batch| {
+            let mut buffer = Vec::new();
+            let mut rows = Vec::with_capacity(batch.len());
+            for (i, key, expected) in *batch {
+                let relative = Path::new(&key[..2]).join(format!("{key}.bc"));
+                let candidate = &candidates[*i];
+                if !read_artifact(&output.join(&relative), &mut buffer) ||
+                    !crate::report_cache::digest_matches(&buffer, expected) {
+                    return Err("frontier artifact needs recovery".into());
+                }
+                rows.push((*i, json!({"start":candidate.start,"end":candidate.end,
+                    "blockers":candidate.blockers,"status":"reused","bitcode":library_name(&relative),
+                    "sha256":key,"artifact_sha256":expected})));
+            }
+            Ok(rows)
+        });
+        if let Ok(batches) = checked {
+            let mut rows: Vec<_> = batches.into_iter().flatten().collect();
+            rows.sort_unstable_by_key(|(i, _)| *i);
+            let elapsed = started.elapsed().as_secs_f64();
+            eprintln!("Remill {label}: {total}/{total}; new 0; reused {total}; failed 0; {elapsed:.1}s elapsed");
+            crate::write_report(&output.join("progress.json"), &json!({"phase":label,
+                "completed":total,"total":total,"generated":0,"reused":total,"failed":0,
+                "cached_failures":0,"elapsed_seconds":elapsed,"estimated_remaining_seconds":null,
+                "complete":true})).map_err(|e|e.to_string())?;
+            return Ok(rows.into_iter().map(|(_, row)| row).collect());
+        }
+        // A missing or corrupt artifact falls through to the resumable path.
+    }
     let mut rows = thread::scope(|scope| -> Result<Vec<(usize,Value)>> {
         let (sender,receiver)=mpsc::channel();
         let mut handles=Vec::new();
