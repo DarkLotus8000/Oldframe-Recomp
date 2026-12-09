@@ -97,16 +97,17 @@ fn candidate_metadata(insn:&Instruction,body:&[u8],group:&str)->Option<Value> {
     }
     let simd=is_simd(group);
     let memory=has_memory(group);
+    let comparison = crate::semantic::float_comparison(op);
     if !match group {
         "integer"=>integer(op),"shifts"=>shift(op),"memory"=>integer(op)||shift(op)||stack(op)||op=="lea",
         "stack"=>stack(op),"sse"=>vector(op),
-        "sse-float"=>matches!(op,"addss"|"subss"|"mulss"|"divss"|"addps"|"subps"|"mulps"|"divps"|"sqrtss"|"sqrtps"|"minss"|"maxss"|"minps"|"maxps"|"minsd"|"maxsd"|"minpd"|"maxpd"|"comiss"|"ucomiss"|"addsd"|"subsd"|"mulsd"|"divsd"|"addpd"|"subpd"|"mulpd"|"divpd"|"sqrtsd"|"sqrtpd"|"comisd"|"ucomisd"|
+        "sse-float"=>(matches!(op,"addss"|"subss"|"mulss"|"divss"|"addps"|"subps"|"mulps"|"divps"|"sqrtss"|"sqrtps"|"minss"|"maxss"|"minps"|"maxps"|"minsd"|"maxsd"|"minpd"|"maxpd"|"comiss"|"ucomiss"|"addsd"|"subsd"|"mulsd"|"divsd"|"addpd"|"subpd"|"mulpd"|"divpd"|"sqrtsd"|"sqrtpd"|"comisd"|"ucomisd"|
             "cvtsi2ss"|"cvtsi2sd"|"cvtss2sd"|"cvtsd2ss"|"cvtps2pd"|"cvtpd2ps"|"cvtdq2ps"|"cvtdq2pd"|"addsubps"|"addsubpd"|"haddps"|"haddpd"|"hsubps"|"hsubpd"|
-            "cvttss2si"|"cvttsd2si"|"cvtss2si"|"cvtsd2si"|"cvttps2dq"|"cvtps2dq"|"cvttpd2dq"|"cvtpd2dq"|"roundps"|"roundpd"|"roundss"|"roundsd"|"dpps"|"dppd")&&
+            "cvttss2si"|"cvttsd2si"|"cvtss2si"|"cvtsd2si"|"cvttps2dq"|"cvtps2dq"|"cvttpd2dq"|"cvtpd2dq"|"roundps"|"roundpd"|"roundss"|"roundsd"|"dpps"|"dppd") || comparison.is_some())&&
             insn.operands.iter().all(|arg| match &arg.kind {
                 OperandKind::Register(name) => XMM_REGISTERS.contains(&name.as_str()) ||
                     matches!(op, "cvtsi2ss"|"cvtsi2sd"|"cvttss2si"|"cvttsd2si"|"cvtss2si"|"cvtsd2si") && gpr(name),
-                OperandKind::Immediate(control) => matches!(op, "dpps"|"dppd") || op.starts_with("round") && *control & 4 == 0,
+                OperandKind::Immediate(control) => comparison.is_some() || matches!(op, "dpps"|"dppd") || op.starts_with("round") && *control & 4 == 0,
                 _ => false,
             }),_=>false,
     } {return None;}
@@ -149,7 +150,7 @@ fn candidate_metadata(insn:&Instruction,body:&[u8],group:&str)->Option<Value> {
             } else {
                 row["finite_float_vectors"] = json!(true);
             }
-            if op.starts_with("min") || op.starts_with("max") {
+            if op.starts_with("min") || op.starts_with("max") || comparison.is_some() {
                 row["float_minmax_edges"] = json!(true);
             }
             if matches!(op, "cvttss2si"|"cvttsd2si"|"cvtss2si"|"cvtsd2si"|"cvttps2dq"|"cvtps2dq"|"cvttpd2dq"|"cvtpd2dq") {
@@ -211,6 +212,13 @@ fn candidate_metadata(insn:&Instruction,body:&[u8],group:&str)->Option<Value> {
         } else {
             form.push_str(match control & mask { 0 => " lane=first", lane if lane == mask => " lane=last", _ => " lane=middle" });
         }
+    }
+    if let Some((_, _, alias)) = comparison {
+        let predicate = if let Some(operand) = insn.operands.get(2) {
+            let OperandKind::Immediate(value) = operand.kind else { return None; };
+            value as u8 & 7
+        } else { alias? };
+        write!(form, " predicate={predicate}").unwrap();
     }
     if matches!(op, "dpps"|"dppd") {
         let OperandKind::Immediate(control) = &insn.operands.get(2)?.kind else { return None; };
@@ -572,6 +580,19 @@ mod tests {
         fs::write(directory.join(name), b"changed shard").unwrap();
         assert!(verify_shard(&directory, name, &metadata).is_err());
         assert!(verify_shard(&directory, "../shard_ab.json", &metadata).is_err());
+    }
+
+    #[test]
+    fn float_comparison_forms_distinguish_every_predicate() {
+        for prefix in [None, Some(0x66), Some(0xf3), Some(0xf2)] {
+            for predicate in 0..8 {
+                let mut body: Vec<u8> = prefix.into_iter().collect();
+                body.extend([0x0f, 0xc2, 0xc1, predicate]);
+                let row = classify(&body, "sse-float").unwrap();
+                assert!(row["form"].as_str().unwrap().ends_with(&format!("predicate={predicate}")));
+                assert_eq!(row["finite_double_vectors"] == true, matches!(prefix, Some(0x66|0xf2)));
+            }
+        }
     }
 
     #[test]
