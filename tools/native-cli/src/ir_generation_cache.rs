@@ -159,11 +159,9 @@ fn bitcode_inventory(path:&Path)->Result<BitcodeInventory>{
 }
 
 fn check_bitcode_batch(directory:&Path,batch:&[&Artifact],bytes:&mut Vec<u8>)->std::result::Result<(),String>{
-    use std::io::Read;
     for row in batch{
         let artifact=directory.join(row.bitcode.as_deref().ok_or("missing bitcode path")?);
-        bytes.clear();
-        fs::File::open(artifact).and_then(|mut file|file.read_to_end(bytes))
+        crate::report_cache::read_artifact_bytes(&artifact,bytes)
             .map_err(|error|error.to_string())?;
         if bytes.len()<=4||(!bytes.starts_with(b"BC\xc0\xde")&&!bytes.starts_with(b"\xde\xc0\x17\x0b"))||
             !row.artifact_sha256.as_deref().is_some_and(|hash|crate::report_cache::digest_matches(bytes,hash)){
