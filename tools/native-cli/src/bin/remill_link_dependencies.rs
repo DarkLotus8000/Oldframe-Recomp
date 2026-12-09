@@ -33,12 +33,18 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let key=report_cache::key_from_digests([object_sha.into(),index_sha.into(),binding_sha.into()])?;
     let cached=if compare.is_none(){report_cache::load(&output,&key)}else{None};
     let result=if let Some(result)=cached{
+        drop(object_bytes);
+        drop(index_bytes);
+        drop(binding_bytes);
         println!("Remill link dependencies: reused content-checked report");
         result
     }else{
         let report=oldframe_tools::object_report_view(&object_bytes)?;
+        drop(object_bytes);
         let index: Index = serde_json::from_slice(&index_bytes)?;
+        drop(index_bytes);
         let bindings: Value = serde_json::from_slice(&binding_bytes)?;
+        drop(binding_bytes);
         let digest = report["executable_sha256"].as_str().ok_or("missing executable digest")?;
         if digest != index.executable_sha256 || bindings["executable_sha256"].as_str() != Some(digest) {
             return Err("input reports belong to different executables".into());

@@ -106,7 +106,8 @@ fn verification_profile(reuse:bool,explicit:Option<std::ffi::OsString>)->std::ff
 
 fn worker_limit(name:&str,capacity:usize)->usize{
     match name{
-        "preflight"|"coverage"=>1,
+        "preflight"=>1,
+        "coverage"=>capacity.min(2),
         // Link evidence hashes exactly three independent input files.
         "link"=>capacity.min(3),
         _=>capacity,
@@ -542,7 +543,8 @@ mod tests{
         let mut command=Command::new("fixture");
         configure_workers(&mut command,"tooling-tests",4);
         assert!(command.get_envs().any(|(key,value)|key=="OLDFRAME_IR_JOBS"&&value==Some(std::ffi::OsStr::new("1"))));
-        assert_eq!(worker_limit("coverage",12),1);
+        assert_eq!(worker_limit("coverage",12),2);
+        assert_eq!(worker_limit("coverage",1),1);
         assert_eq!(worker_limit("objects",12),12);
         assert_eq!(worker_limit("link",12),3);
         assert_eq!(worker_limit("link",1),1);

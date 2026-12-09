@@ -17,16 +17,25 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             _ => return Err(format!("unknown option: {}", flag.to_string_lossy()).into()),
         }
     }
-    let image=fs::read(installation.join("Warframe.exe"))?;
-    let index_bytes=fs::read(&index_path)?;
-    let key=report_cache::key(&[&image,&index_bytes])?;
+    let inputs=oldframe_tools::ir_generation_cache::parallel_map(&[installation.join("Warframe.exe"),index_path],
+        oldframe_tools::available_workers(),|path|{
+            let bytes=fs::read(path).map_err(|error|error.to_string())?;
+            let digest=Sha256::digest(&bytes);
+            Ok((bytes,digest))
+        })?;
+    let [(image,image_sha),(index_bytes,index_sha)]=
+        <[_;2]>::try_from(inputs).map_err(|_|"incomplete coverage inputs")?;
+    let key=report_cache::key_from_digests([image_sha.into(),index_sha.into()])?;
     let cached=if compare.is_none(){report_cache::load(&output,&key)}else{None};
     let report=if let Some(report)=cached{
+        drop(image);
+        drop(index_bytes);
         println!("Index coverage: reused content-checked report");
         report
     }else{
         let index:coverage::Index=serde_json::from_slice(&index_bytes)?;
-        if index.executable_sha256!=format!("{:x}",Sha256::digest(&image)){
+        drop(index_bytes);
+        if index.executable_sha256!=format!("{image_sha:x}"){
             return Err("analysis index belongs to a different executable".into());
         }
         let report=coverage::coverage(&index,&pe::import_slots(&image)?)?;

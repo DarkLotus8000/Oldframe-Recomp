@@ -62,7 +62,7 @@ fn merge_shards(outputs:&[String])->Result<String>{
         }
         if current.is_none(){return Err("empty native checkpoint shard".into());}
     }
-    let mut merged=String::new();
+    let mut merged=String::with_capacity(outputs.iter().map(String::len).sum());
     for (expected,(index,lines)) in groups.into_iter().enumerate(){
         if index!=expected||lines.is_empty(){return Err(format!("missing or empty native checkpoint group {expected}").into());}
         for line in lines{merged.push_str(line);merged.push('\n');}
@@ -86,7 +86,8 @@ fn extract_dispatch(output:&str)->Result<(String,BTreeSet<u64>)>{
 
 type CheckpointTraces=BTreeMap<usize,BTreeSet<u64>>;
 
-fn extract_checkpoint_traces(output:&str)->Result<(String,CheckpointTraces)>{
+fn extract_checkpoint_traces(output:String)->Result<(String,CheckpointTraces)>{
+    if !output.contains("OLDFRAME_CHECKPOINT_TRACE "){return Ok((output,CheckpointTraces::new()));}
     let mut lines:Vec<&str>=Vec::new();
     let mut traces=CheckpointTraces::new();
     for line in output.lines(){
@@ -180,33 +181,47 @@ fn native_output(native:&std::path::Path,root:&std::path::Path,jobs:usize)->Resu
     let (outputs,timings)=if jobs>1{separate_group_timings(outputs)?}else{(outputs,Vec::new())};
     let mut visited=BTreeSet::new();
     let mut clean=Vec::with_capacity(outputs.len());
-    for output in outputs{
-        let (lines,trace)=extract_dispatch(&output)?;
+    let parsed=crate::ir_generation_cache::parallel_map(&outputs,jobs,|output|
+        extract_dispatch(output).map_err(|error|error.to_string()))?;
+    drop(outputs);
+    for (lines,trace) in parsed{
         visited.extend(trace);
         clean.push(lines);
     }
     let merged=if jobs==1{clean.into_iter().next().unwrap()}else{merge_shards(&clean)?};
-    let (merged,traces)=extract_checkpoint_traces(&merged)?;
+    let (merged,traces)=extract_checkpoint_traces(merged)?;
     Ok((merged,visited,traces,timings))
 }
 
-fn aggregate(rows:Vec<Row>,lines:&[String],plans:&[Option<Plan>],save_expected:bool)->Result<Aggregate>{
+fn aggregate(rows:Vec<Row>,lines:&[String],plans:&[Option<Plan>],save_expected:bool,workers:usize)->Result<Aggregate>{
+    if plans.len()!=lines.len(){return Err("checkpoint plan/output inventory mismatch".into());}
     let mut ordered=BTreeMap::new();
     for row in rows{
         if row.index>=lines.len()||ordered.insert(row.index,row).is_some(){return Err("duplicate or unknown worker result index".into());}
     }
     if ordered.len()!=lines.len(){return Err(format!("expected {} worker results, got {}",lines.len(),ordered.len()).into());}
-    let mut result=Aggregate::default();
-    if save_expected{result.expected.reserve(lines.len());}
-    for (index,row) in ordered{
+    let ordered:Vec<_>=ordered.into_values().collect();
+    // Independently compare every fresh translated checkpoint with its
+    // reference, then retain the original inventory and message order.
+    let comparisons=crate::ir_generation_cache::parallel_map(&ordered,workers,|row|{
+        let index=row.index;
         if let Some(plan)=&plans[index]{
             let expected=row.expected.as_ref().ok_or("missing original-x86 checkpoint evidence")?;
-            result.messages.push(plan.compare(expected)?);
-            if let Some(name)=&plan.count{*result.counts.entry(name.clone()).or_default()+=1;}
+            Ok(Some(plan.compare(expected)?))
         }else{
             if row.expected.is_some(){return Err("unexpected planned checkpoint evidence".into());}
-            if lines[index].starts_with("STARTUP_"){
-                return Err(format!("unverified native checkpoint: {}",lines[index]).into());
+            if lines[index].starts_with("STARTUP_"){return Err(format!("unverified native checkpoint: {}",lines[index]));}
+            Ok(None)
+        }
+    })?;
+    let mut result=Aggregate::default();
+    if save_expected{result.expected.reserve(lines.len());}
+    result.messages.reserve(comparisons.len());
+    for (row,message) in ordered.into_iter().zip(comparisons){
+        if let Some(message)=message{
+            result.messages.push(message);
+            if let Some(name)=plans[row.index].as_ref().and_then(|plan|plan.count.as_ref()){
+                *result.counts.entry(name.clone()).or_default()+=1;
             }
         }
         result.visited.extend(row.visited);
@@ -259,13 +274,20 @@ fn reference_key(plans:&[Option<Plan>],budget:usize,verifier:&str,unicorn:&str,d
 struct ReferenceReceipt{
     key:String,
     payload_sha256:String,
-    payload:ReferenceEvidence,
+}
+
+fn reference_payload_path(path:&std::path::Path)->PathBuf{
+    path.with_extension("payload.json")
 }
 
 fn read_reference_evidence(path:&std::path::Path,key:&str,plans:&[Option<Plan>])->Option<ReferenceEvidence>{
     let receipt:ReferenceReceipt=serde_json::from_slice(&fs::read(path).ok()?).ok()?;
-    if receipt.key!=key || receipt.payload_sha256!=evidence_digest(&serde_json::to_vec(&receipt.payload).ok()?){return None;}
-    let payload=receipt.payload;
+    if receipt.key!=key{return None;}
+    // Hash the exact saved bytes before deserialization. Re-encoding the
+    // entire parsed reference payload was expensive and doubled live data.
+    let bytes=fs::read(reference_payload_path(path)).ok()?;
+    if receipt.payload_sha256!=evidence_digest(&bytes){return None;}
+    let payload:ReferenceEvidence=serde_json::from_slice(&bytes).ok()?;
     if payload.visited.is_empty() || payload.expected.len()!=plans.len() ||
         !payload.expected.iter().zip(plans).all(|(expected,plan)|expected.is_some()==plan.is_some() &&
             expected.as_ref().is_none_or(Value::is_array)){return None;}
@@ -273,13 +295,12 @@ fn read_reference_evidence(path:&std::path::Path,key:&str,plans:&[Option<Plan>])
 }
 
 fn write_reference_evidence(path:&std::path::Path,key:&str,payload:ReferenceEvidence)->Result<()>{
-    let receipt=ReferenceReceipt{key:key.to_owned(),payload_sha256:evidence_digest(&serde_json::to_vec(&payload)?),payload};
-    let mut file=std::io::BufWriter::new(fs::File::create(path)?);
-    serde_json::to_writer(&mut file,&receipt)?;
-    use std::io::Write;
-    file.write_all(b"\n")?;
-    file.flush()?;
-    Ok(())
+    let bytes=serde_json::to_vec(&payload)?;
+    let receipt=ReferenceReceipt{key:key.to_owned(),payload_sha256:evidence_digest(&bytes)};
+    drop(payload);
+    fs::write(reference_payload_path(path),bytes)?;
+    // Publish the small receipt only after the complete payload is saved.
+    write_report(path,&serde_json::to_value(receipt)?)
 }
 
 fn reference_budget()->Result<usize>{
@@ -302,7 +323,8 @@ pub fn verify(options:Options)->Result<()>{
     let executable=options.executable.canonicalize()?;
     let native=options.native.canonicalize()?;
     let image=fs::read(&executable)?;
-    if format!("{:x}",Sha256::digest(&image))!=DIGEST{return Err("reference executable hash mismatch".into());}
+    let image_sha=Sha256::digest(&image);
+    if format!("{image_sha:x}")!=DIGEST{return Err("reference executable hash mismatch".into());}
     let layout=FileMappings::new(&image)?.reference_layout();
     let dirty=std::env::var("OLDFRAME_VERIFY_DIRTY_CHECKPOINT").unwrap_or_else(|_|"0".into());
     let only=std::env::var("OLDFRAME_VERIFY_ONLY_CHECKPOINT").ok().filter(|v|!v.is_empty());
@@ -317,7 +339,7 @@ pub fn verify(options:Options)->Result<()>{
     println!("Trace backend: native Rust / Unicorn C API");
     let reference_start=Instant::now();
     let contracts=Contracts::load();
-    let plans=lines.iter().map(|line|contracts.plan(line,&dirty)).collect::<std::result::Result<Vec<_>,_>>()?;
+    let plans=crate::ir_generation_cache::parallel_map(&lines,jobs,|line|contracts.plan(line,&dirty))?;
     for (line,plan) in lines.iter().zip(&plans){
         if line.starts_with("STARTUP_")&&plan.is_none(){return Err(format!("unverified native checkpoint: {line}").into());}
     }
@@ -334,8 +356,16 @@ pub fn verify(options:Options)->Result<()>{
     // Targeted/detailed verification always executes fresh, since the compact receipt
     // deliberately stores no per-checkpoint traces.
     let evidence_key=if only.is_none()&&!detailed{
-        let verifier=reference_implementation();
-        let unicorn=evidence_digest(&fs::read(&dll)?);
+        let fingerprints=crate::ir_generation_cache::parallel_map(&[false,true],jobs,|dll_only|{
+            if *dll_only{
+                let bytes=crate::report_cache::file_digest(&dll).map_err(|error|error.to_string())?;
+                use std::fmt::Write;
+                let mut digest=String::with_capacity(64);
+                for byte in bytes{write!(digest,"{byte:02x}").unwrap();}
+                Ok(digest)
+            }else{Ok(reference_implementation())}
+        })?;
+        let [verifier,unicorn]:[String;2]=fingerprints.try_into().map_err(|_|"missing reference fingerprints")?;
         Some(reference_key(&plans,budget,&verifier,&unicorn,std::env::var("OLDFRAME_VERIFY_DIRTY_PAGE").ok().as_deref())?)
     }else{None};
     let cached=if options.reuse_evidence{
@@ -412,7 +442,7 @@ pub fn verify(options:Options)->Result<()>{
         println!("Detailed checkpoint observations: {}",crate::logging::path_text(directory.join("dispatch-checkpoints.json")));
     }
     let save_expected=evidence_key.is_some()&&!reused;
-    let mut result=aggregate(rows,&lines,&plans,save_expected)?;
+    let mut result=aggregate(rows,&lines,&plans,save_expected,jobs)?;
     result.visited.extend(reference_visited);
     println!("Original PE mapping: validated executable SHA-256 and section layout");
     if options.summary&&only.is_none(){
@@ -435,7 +465,8 @@ pub fn verify(options:Options)->Result<()>{
     let fixture_path=directory.join("fixture-discovery.json");
     // Fixture-only discovery is deterministic and independent of the runtime binary.
     // The full generator executable and policy remain part of the receipt identity.
-    let fixture_key=crate::report_cache::key(&[&image,&serde_json::to_vec(&policy)?])?;
+    let fixture_key=crate::report_cache::key_from_digests([image_sha.into(),
+        Sha256::digest(serde_json::to_vec(&policy)?).into()])?;
     let cached_fixture=if options.reuse_evidence{crate::report_cache::load(&fixture_path,&fixture_key)}else{None};
     let fixture=if let Some(fixture)=cached_fixture{
         println!("Fixture discovery: reused content-checked report");
@@ -502,14 +533,19 @@ mod tests{
         let lines=vec![line.to_owned(),line.to_owned()];
         let contracts=Contracts::load();
         let plans=lines.iter().map(|line|contracts.plan(line,"0").unwrap()).collect::<Vec<_>>();
-        let result=aggregate(vec![row(1),row(0)],&lines,&plans,true).unwrap();
+        let result=aggregate(vec![row(1),row(0)],&lines,&plans,true,12).unwrap();
+        let serial=aggregate(vec![row(1),row(0)],&lines,&plans,true,1).unwrap();
+        assert_eq!(result.messages,serial.messages);
+        assert_eq!(result.counts,serial.counts);
+        assert_eq!(result.visited,serial.visited);
         assert_eq!(result.counts["cases"],2);
         assert_eq!(result.visited,BTreeSet::from([1,2,3]));
         assert_eq!(result.messages,vec![format!("{line} original-x86=MATCH");2]);
         assert_eq!(result.seconds,0.5);
         assert_eq!(result.expected,vec![row(0).expected,row(1).expected]);
-        assert!(aggregate(vec![row(0)],&lines,&plans,false).is_err());
-        assert!(aggregate(vec![row(0),row(0)],&lines,&plans,false).is_err());
+        assert!(aggregate(vec![row(0)],&lines,&plans,false,12).is_err());
+        assert!(aggregate(vec![row(0),row(0)],&lines,&plans,false,12).is_err());
+        assert!(aggregate(vec![row(1),row(0)],&lines,&plans[..1],false,12).is_err());
     }
 
     #[test]
@@ -529,9 +565,15 @@ mod tests{
         assert_eq!(read_reference_evidence(&path,&key,&plans).unwrap().visited,BTreeSet::from([1,2]));
         assert!(read_reference_evidence(&path,"changed",&plans).is_none());
         assert!(read_reference_evidence(&path,&key,&[]).is_none());
-        let mut damaged:Value=serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        damaged["payload"]["visited"]=json!([3]);
-        write_report(&path,&damaged).unwrap();
+        let payload=reference_payload_path(&path);
+        let original=fs::read(&payload).unwrap();
+        let mut damaged:Value=serde_json::from_slice(&original).unwrap();
+        damaged["visited"]=json!([3]);
+        write_report(&payload,&damaged).unwrap();
+        assert!(read_reference_evidence(&path,&key,&plans).is_none());
+        fs::write(&payload,&original).unwrap();
+        assert!(read_reference_evidence(&path,&key,&plans).is_some());
+        fs::remove_file(&payload).unwrap();
         assert!(read_reference_evidence(&path,&key,&plans).is_none());
 
     }
@@ -555,6 +597,18 @@ mod tests{
         assert_eq!(merge_shards(&clean).unwrap(),"A\nB\n");
         assert!(separate_group_timings(vec![input[0].clone()]).is_err());
         assert!(separate_group_timings(vec![input[1].replace("TIMING 0 2","TIMING 1 2")]).is_err());
+    }
+
+    #[test]
+    fn checkpoint_trace_fast_path_preserves_native_output(){
+        let text="STARTUP_CASE x\n".to_owned();
+        let (actual,traces)=extract_checkpoint_traces(text.clone()).unwrap();
+        assert_eq!(actual,text);
+        assert!(traces.is_empty());
+        let (actual,traces)=extract_checkpoint_traces("STARTUP_CASE x\nOLDFRAME_CHECKPOINT_TRACE 1,2\n".into()).unwrap();
+        assert_eq!(actual,text);
+        assert_eq!(traces[&0],BTreeSet::from([1,2]));
+        assert!(extract_checkpoint_traces("OLDFRAME_CHECKPOINT_TRACE 1\n".into()).is_err());
     }
 
     #[test]
