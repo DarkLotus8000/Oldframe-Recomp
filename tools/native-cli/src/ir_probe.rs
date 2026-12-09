@@ -99,9 +99,12 @@ fn candidate_metadata(insn:&Instruction,body:&[u8],group:&str)->Option<Value> {
         "sse-float"=>matches!(op,"addss"|"subss"|"mulss"|"divss"|"addps"|"subps"|"mulps"|"divps"|"sqrtss"|"comiss")&&
             insn.operands.iter().all(|arg|matches!(&arg.kind,OperandKind::Register(name) if XMM_REGISTERS.contains(&name.as_str()))),_=>false,
     } {return None;}
+    use std::fmt::Write;
     let mut has_xmm=false;
-    let mut forms=Vec::new();
-    for operand in &insn.operands {
+    let mut form=String::with_capacity(op.len()+24);
+    form.push_str(op);
+    form.push(' ');
+    for (index,operand) in insn.operands.iter().enumerate() {
         let kind=match &operand.kind {
             OperandKind::Register(name)=>{
                 if !gpr(name) && !(simd && XMM_REGISTERS.contains(&name.as_str())) {return None;}
@@ -112,10 +115,10 @@ fn candidate_metadata(insn:&Instruction,body:&[u8],group:&str)->Option<Value> {
             OperandKind::Memory{..} if memory=>"mem",
             _=>return None,
         };
-        forms.push(format!("{kind}{}",u16::from(operand.size)*8));
+        if index!=0{form.push(',');}
+        write!(form,"{kind}{}",u16::from(operand.size)*8).unwrap();
     }
     if simd && !has_xmm {return None;}
-    let mut form=format!("{op} {}",forms.join(","));
     let mut row=json!({});
     if memory {
         let spec=memory_operand(insn,simd)?;
