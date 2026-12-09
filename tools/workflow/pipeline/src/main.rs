@@ -420,7 +420,7 @@ fn agent_metric(stage:&str,line:&str)->bool{
         "coverage"=>&["indexed_instruction_instances","unique_indexed_instruction_addresses","duplicate_instruction_instances"],
         "remill"=>&["generated_blocks","reused_blocks","failed_blocks","failed_outside_instructions"],
         "audit"=>&["audited_entries","reused_llvm_inspections"],
-        "ir"=>&["generated_functions","generated_instruction_instances","remaining_nonempty_blocked_ranges","changed_shards","reused_shards"],
+        "ir"=>&["generated_functions","generated_instruction_instances","remaining_nonempty_blocked_ranges","changed_shards","reused_shards","unchanged_regenerated_shards"],
         "integration"=>&["guest_dispatch_targets","entry_artifact_not_found","llvm_sample_errors","library_scan_errors"],
         "bridge"=>&["entries","passed","failed"],
         _=>&[],
