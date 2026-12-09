@@ -5,9 +5,13 @@ use std::{collections::BTreeSet,env,fs,io::Write,path::PathBuf};
 fn print_agent_packet(report:&Value,limit:usize,mut out:impl Write)->std::io::Result<()>{
     let string=|key:&str|report[key].as_str().unwrap_or("?");
     let count=|key:&str|report[key].as_array().map_or(0,Vec::len);
-    writeln!(out,"Function {}..{} | {} instructions | {} native lowered | {} caller functions | NOT execution-verified",
-        string("start"),string("end"),report["indexed_instruction_count"],report["native_lowered_instructions"],
-        report["direct_caller_count"])?;
+    if report["status"] == "unowned_address_disassembly_not_execution_verified" {
+        writeln!(out, "Exact address {}..{} | unowned disassembly only | NOT execution-verified", string("start"), string("end"))?;
+    } else {
+        writeln!(out,"Function {}..{} | {} instructions | {} native lowered | {} caller functions | NOT execution-verified",
+            string("start"),string("end"),report["indexed_instruction_count"],report["native_lowered_instructions"],
+            report["direct_caller_count"])?;
+    }
     for (field,label) in [("direct_callers","Callers"),("direct_callees","Callees")]{
         if let Some(rows)=report[field].as_array(){
             let addresses=rows.iter().take(16).filter_map(Value::as_str).collect::<Vec<_>>().join(", ");
@@ -148,6 +152,16 @@ fn run()->Result<(),Box<dyn std::error::Error>>{
     if compact&&!packet{return Err("--compact requires --packet".into());}
     let index_path=index;
     let (image,index)=load_inputs(&installation,&index_path)?;
+    let mut unowned = Vec::new();
+    if worklist.is_none() && !functions.is_empty() {
+        let requested = serde_json::json!({"executable_sha256":index.executable_sha256,
+            "candidates":functions.iter().map(|pc| serde_json::json!({"address":format!("{pc:#x}")})).collect::<Vec<_>>()});
+        let (roots, missing, resolved) = worklist_roots(&requested, &index, functions.len())?;
+        functions = roots;
+        interior = resolved;
+        unowned = missing;
+        for &(pc,owner) in &interior { println!("Interior address {pc:#010x}: indexed function {owner:#010x}"); }
+    }
     if let Some(path)=worklist{
         let report:Value=serde_json::from_slice(&fs::read(path)?)?;
         let expected=report["analysis_index_sha256"].as_str()
@@ -172,7 +186,7 @@ fn run()->Result<(),Box<dyn std::error::Error>>{
         compact=true;
         agent_text=true;
     }
-    if !functions.is_empty(){
+    if !functions.is_empty() || !unowned.is_empty() {
         let mut reports=startup_index::function_batch(&image,&index,&functions,packet)?;
         for report in &mut reports{
             if packet{
@@ -185,6 +199,10 @@ fn run()->Result<(),Box<dyn std::error::Error>>{
                 }
                 if compact{startup_index::compact_packet(report);}
             }
+        }
+        for pc in unowned {
+            println!("Unowned address {pc:#010x}: bounded disassembly only");
+            reports.push(startup_index::exact_address_evidence(&image, pc)?);
         }
         let report=if reports.len()==1{reports.pop().unwrap()}else{serde_json::Value::Array(reports)};
         write_report(&output,&report)?;
