@@ -30,7 +30,7 @@ fn vector(op:&str)->bool {
         "paddsb"|"paddsw"|"paddusb"|"paddusw"|"psubsb"|"psubsw"|"psubusb"|"psubusw"|
         "pminub"|"pmaxub"|"pminsw"|"pmaxsw"|"pminsb"|"pmaxsb"|"pminsd"|"pmaxsd"|
         "pminuw"|"pmaxuw"|"pminud"|"pmaxud"|"pavgb"|"pavgw"|"pmullw"|"pmulld"|"pmulhw"|"pmulhuw"|"pmuldq"|
-        "pmuludq"|"pmaddwd"|"packsswb"|"packssdw"|"packuswb"|"packusdw"|"psadbw"|"pinsrw"|"pextrw"|
+        "pmuludq"|"pmaddwd"|"packsswb"|"packssdw"|"packuswb"|"packusdw"|"psadbw"|"pinsrw"|"pextrw"|"pinsrb"|"pinsrd"|"pextrb"|"pextrd"|"extractps"|"insertps"|
         "pcmpeqb"|"pcmpeqw"|"pcmpeqd"|"pcmpeqq"|"pcmpgtb"|"pcmpgtw"|"pcmpgtd"|"pcmpgtq"|"movd"|"pmovmskb"|
         "psllw"|"pslld"|"psllq"|"psrlw"|"psrld"|"psrlq"|"psraw"|"psrad"|"pslldq"|"psrldq"|
         "pshufd"|"pshuflw"|"pshufhw"|"punpcklbw"|"punpcklwd"|"punpckldq"|"punpcklqdq"|
@@ -57,7 +57,7 @@ fn memory_operand(insn:&Instruction,simd:bool)->Option<Value> {
         if insn.address_size!=4 || insn.operands.iter().any(|arg|!matches!(arg.size,1|2|4)) {return None;}
     } else if operand.is_none() && !simd {return None;}
     let Some(operand)=operand else{return Some(json!({"stack":stack}));};
-    if !(if simd {matches!(operand.size,4|8|16)||(operand.size==2&&matches!(insn.mnemonic.as_str(),"pinsrw"|"pmovsxbq"|"pmovzxbq"))} else {matches!(operand.size,1|2|4)}) {return None;}
+    if !(if simd {matches!(operand.size,4|8|16)||(operand.size==2&&matches!(insn.mnemonic.as_str(),"pinsrw"|"pextrw"|"pmovsxbq"|"pmovzxbq"))||(operand.size==1&&matches!(insn.mnemonic.as_str(),"pinsrb"|"pextrb"))} else {matches!(operand.size,1|2|4)}) {return None;}
     let OperandKind::Memory{segment,base,index,scale,disp}=&operand.kind else {return None;};
     if !segment.is_empty() || (base.is_empty() && index.is_empty()) || insn.address_size!=4 {return None;}
     if [base,index].iter().any(|name|!name.is_empty() && !REGISTERS.contains(&name.as_str())) {return None;}
@@ -177,6 +177,16 @@ fn candidate_metadata(insn:&Instruction,body:&[u8],group:&str)->Option<Value> {
             [lhs, rhs] if matches!((&lhs.kind, &rhs.kind),
                 (OperandKind::Register(a), OperandKind::Register(b)) if a == b)) {
         form.push_str(" alias");
+    }
+    if matches!(op, "pinsrb"|"pinsrd"|"pextrb"|"pextrd"|"extractps"|"insertps") {
+        let OperandKind::Immediate(control) = &insn.operands.get(2)?.kind else { return None; };
+        let control = *control as u8;
+        let mask = match op { "pinsrb"|"pextrb" => 15, _ => 3 };
+        if op == "insertps" {
+            form.push_str(match control & 15 { 0 => " zero=none", 15 => " zero=all", _ => " zero=partial" });
+        } else {
+            form.push_str(match control & mask { 0 => " lane=first", lane if lane == mask => " lane=last", _ => " lane=middle" });
+        }
     }
     if matches!(op, "pblendw"|"blendps"|"blendpd") {
         let OperandKind::Immediate(control) = &insn.operands.get(2)?.kind else { return None; };
@@ -504,6 +514,18 @@ mod tests {
                 assert_eq!(row["packed_integer_edges"], true);
             }
         }
+    }
+
+    #[test]
+    fn lane_insertion_extraction_admits_narrow_memory() {
+        for opcode in [0x14, 0x15, 0x16, 0x17, 0x20, 0x21, 0x22] {
+            for modrm in [0xc1, 0xc0, 0x03] {
+                assert!(classify(&[0x66, 0x0f, 0x3a, opcode, modrm, 0xff], "sse").is_some());
+            }
+        }
+        let row = classify(&[0x66, 0x0f, 0x3a, 0x14, 0x03, 0xff], "sse").unwrap();
+        assert!(row["form"].as_str().unwrap().contains("mem8"));
+        assert!(row["form"].as_str().unwrap().ends_with("lane=last"));
     }
 
     #[test]
