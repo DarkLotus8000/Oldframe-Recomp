@@ -303,7 +303,7 @@ pub fn census(image:&[u8],index:&Value,previous:&Value,workers:usize) -> Result<
                 let hash=content_buffered(function,buffer);
                 let cached=previous.and_then(|rows|rows.get(&root))
                     .filter(|row|current_entry_buffered(row,function,&hash,buffer));
-                rows.push((batch*128+offset,root,hash,cached.cloned()));
+                rows.push((*batch*128+offset,root,hash,cached.cloned()));
             }
             Ok(rows)
         })?;
