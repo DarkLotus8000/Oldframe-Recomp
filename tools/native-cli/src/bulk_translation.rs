@@ -245,10 +245,6 @@ pub fn translator_digest() -> String {
         include_str!("../../fixture_imports.json"),include_str!("../Cargo.toml"),include_str!("../Cargo.lock")]))).clone()
 }
 
-pub(crate) fn current_entry(row:&Value,function:&Value,hash:&str)->bool{
-    current_entry_buffered(row, function, hash, &mut Vec::new())
-}
-
 fn current_entry_buffered(row: &Value, function: &Value, hash: &str, buffer: &mut Vec<u8>) -> bool {
     row["content_sha256"] == hash &&
         row["result"]["block_statuses"].as_array().zip(function["basic_blocks"].as_array())
