@@ -2,8 +2,6 @@
 use serde::de::{DeserializeOwned,DeserializeSeed,Error,IgnoredAny,SeqAccess,Visitor};
 use serde::Deserializer;
 use serde_json::Value;
-#[cfg(test)]
-use sha2::{Digest,Sha256};
 use std::{fs,path::Path};
 use std::{collections::BTreeSet,fmt,marker::PhantomData};
 
