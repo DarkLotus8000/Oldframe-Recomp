@@ -247,6 +247,8 @@ pub(crate) fn flag_mask(op:&str,count:Option<u32>)->u32 {
     if matches!(op,"imul"|"mul") {0xc01}
     else if matches!(op,"bsf"|"bsr"){0x440}
     else if matches!(op,"lzcnt"|"tzcnt"){0x441}
+    else if op=="bextr"{0xc41}
+    else if matches!(op,"andn"|"bzhi"|"blsi"|"blsmsk"|"blsr"){0xcc1}
     else if matches!(op,"bt"|"bts"|"btr"|"btc"){0x441}
     else if crate::ir_probe::shift(op) && count.is_some_and(|count|count&31>1) {MODELED_FLAGS&!0x800}
     else {MODELED_FLAGS}
