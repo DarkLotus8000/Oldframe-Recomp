@@ -765,6 +765,15 @@ mod tests {
     }
 
     #[test]
+    fn carryless_multiply_execution_regression() {
+        check_family("sse",Some("carryless-multiply"),&[
+            "660f3a44c100","660f3a44c101","660f3a44c110","660f3a44c111","660f3a44c1ff",
+            "660f3a44c000","660f3a44c001","660f3a44c010","660f3a44c011","660f3a44c0ff",
+            "660f3a440300","660f3a440301","660f3a440310","660f3a440311","660f3a4403ff"
+        ],64,None);
+    }
+
+    #[test]
     fn crc32c_and_nontemporal_store_execution_regression() {
         check_family("integer", Some("crc32c"), &[
             "f20f38f0c1","f20f38f0c0","f20f38f0c4","f20f38f0e3",
