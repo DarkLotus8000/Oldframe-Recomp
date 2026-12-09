@@ -1,6 +1,6 @@
-use oldframe_pipeline::{run_budgeted, Stage, State};
+use oldframe_pipeline::{run_budgeted_adaptive, Stage, State};
 #[cfg(test)]
-use oldframe_pipeline::run;
+use oldframe_pipeline::{run,run_budgeted};
 use std::{env, ffi::OsString, fs, io::{BufRead, BufReader, Write}, path::{Path, PathBuf},
     process::{Command, Stdio}, time::{Duration,Instant,SystemTime,UNIX_EPOCH}};
 
@@ -305,10 +305,19 @@ fn comparable_history(history:&str,jobs:usize,reuse:bool,capacity:usize)->std::c
 // evidence refreshes can be much slower than ordinary warm iterations. Use the
 // lower recent work estimate for focused scheduling, not as verification evidence.
 fn recent_work(history:&str,jobs:usize,reuse:bool,capacity:usize)->std::collections::BTreeMap<&str,Duration>{
+    recent_work_mode(history,jobs,reuse,capacity,false)
+}
+
+// A longer tool build is only a scheduling hint that complete report
+// receipts may need refreshing. It never authorizes or rejects cache reuse.
+fn rebuilt(elapsed:Duration)->bool{elapsed>=Duration::from_secs(2)}
+
+fn recent_work_mode(history:&str,jobs:usize,reuse:bool,capacity:usize,cold_only:bool)->std::collections::BTreeMap<&str,Duration>{
     use std::collections::{BTreeMap,VecDeque};
     let mut runs=VecDeque::new();
     let mut current=BTreeMap::new();
     let mut summed=0.0;
+    let mut cold=false;
     let mut run=None;
     for line in history.lines().skip(1){
         let mut fields=line.split('\t');
@@ -317,20 +326,22 @@ fn recent_work(history:&str,jobs:usize,reuse:bool,capacity:usize)->std::collecti
             else{continue;};
         if j.parse::<usize>().ok()!=Some(jobs)||r.parse::<bool>().ok()!=Some(reuse)
             ||budget.parse::<usize>().ok()!=Some(capacity){continue;}
-        if run!=Some(id){current.clear();summed=0.0;run=Some(id);}
+        if run!=Some(id){current.clear();summed=0.0;cold=false;run=Some(id);}
         let (Ok(seconds),Ok(workers))=(seconds.parse::<f64>(),workers.parse::<usize>())else{continue;};
         if !seconds.is_finite()||!(0.0..=86400.0).contains(&seconds)||!(1..=capacity).contains(&workers){continue;}
         if stage=="total"{
-            if status=="passed"&&!interrupted_timing(seconds,summed){
+            if status=="passed"&&!interrupted_timing(seconds,summed)&&(!cold_only||cold){
                 runs.push_back(std::mem::take(&mut current));
                 if runs.len()>4{runs.pop_front();}
             }else{current.clear();}
             summed=0.0;
         }else if status=="passed"{
             summed+=seconds;
-            current.insert(stage,Duration::from_secs_f64(seconds*workers.min(256) as f64));
+            if stage=="build"{cold=rebuilt(Duration::from_secs_f64(seconds));}
+            current.insert(stage,Duration::from_secs_f64(seconds*workers as f64));
         }
     }
+    if cold_only{return runs.pop_back().unwrap_or_default();}
     let mut costs=BTreeMap::<&str,Duration>::new();
     for run in runs{
         for (stage,work) in run{
@@ -448,9 +459,10 @@ fn run_once(stages:&[Stage<Task>],limits:&[usize],directory:&Path,jobs:usize,cap
             if let Some(&work)=history.get(stage.name){*cost=work;}
         }
     }
+    let cold=if reuse{recent_work_mode(&previous_history,jobs,reuse,capacity,true)}else{Default::default()};
     let run_id=SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis();
     let started = Instant::now();
-    let rows=run_budgeted(stages,jobs,capacity,limits,&costs,|stage,workers|execute(stage,directory,workers),|stage,row|{
+    let rows=run_budgeted_adaptive(stages,jobs,capacity,limits,&costs,|stage,workers|execute(stage,directory,workers),|stage,row|{
         let log = directory.join(format!("{}.log", stage.name));
         println!("--- {}: {} ({:.3}s, {}w) ---", stage.name, row.state.label(), row.elapsed.as_secs_f64(),row.workers);
         if let Err(error) = replay(&log,stage.name,row.state == State::Passed,agent) { logging::warning(error); }
@@ -458,6 +470,20 @@ fn run_once(stages:&[Stage<Task>],limits:&[usize],directory:&Path,jobs:usize,cap
             logging::error(error);
             println!("Stage log: {}",logging::path_text(&log));
         }
+    },|stage,row,costs|{
+        if stage.name!="build"||!rebuilt(row.elapsed)||cold.is_empty(){return false;}
+        // Source-bound reference/probe evidence can survive unrelated builds.
+        // Adjust the report-producing stages whose receipts may need refreshing.
+        let mut changed=false;
+        for (stage,cost) in stages.iter().zip(costs){
+            if matches!(stage.name,"coverage"|"semantic"|"ir"|"audit"|"objects"|"link"|"production"){
+                if let Some(&estimate)=cold.get(stage.name){
+                    if estimate>*cost{*cost=estimate;changed=true;}
+                }
+            }
+        }
+        if changed{println!("Scheduling: tooling rebuild detected; using recent cold-cache work estimates");}
+        changed
     })?;
     let total=started.elapsed();
     let passed=rows.iter().all(|row|row.state==State::Passed);
@@ -621,6 +647,23 @@ mod tests{
         assert_eq!(costs["tooling-tests"],Duration::from_secs(2));
         assert_eq!(costs["validation"],Duration::from_secs(60));
         assert_eq!(recent_work(history,12,false,12)["validation"],Duration::from_secs(1));
+    }
+
+    #[test]
+    fn cold_estimates_ignore_warm_and_failed_builds(){
+        let history=concat!("run_id\tjobs\treuse\tstage\tstatus\twall_seconds\tstart_seconds\tworkers\tcpu_budget\n",
+            "1\t12\ttrue\tbuild\tpassed\t20\t0\t12\t12\n",
+            "1\t12\ttrue\tobjects\tpassed\t18\t20\t4\t12\n",
+            "1\t12\ttrue\ttotal\tpassed\t40\t0\t12\t12\n",
+            "2\t12\ttrue\tbuild\tpassed\t0.1\t0\t12\t12\n",
+            "2\t12\ttrue\tobjects\tpassed\t2\t0.1\t4\t12\n",
+            "2\t12\ttrue\ttotal\tpassed\t3\t0\t12\t12\n",
+            "3\t12\ttrue\tbuild\tpassed\t20\t0\t12\t12\n",
+            "3\t12\ttrue\tobjects\tpassed\t1\t20\t4\t12\n",
+            "3\t12\ttrue\ttotal\tfailed\t22\t0\t12\t12\n");
+        assert_eq!(recent_work(history,12,true,12)["objects"],Duration::from_secs(8));
+        assert_eq!(recent_work_mode(history,12,true,12,true)["objects"],Duration::from_secs(72));
+        assert!(recent_work_mode(history,12,false,12,true).is_empty());
     }
 
     #[test]

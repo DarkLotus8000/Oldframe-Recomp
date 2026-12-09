@@ -166,15 +166,30 @@ fn admission_budget(ready:&[usize],active:&BTreeMap<usize,usize>,edges:&[Vec<usi
 pub fn run_budgeted<T:Sync>(
     stages:&[Stage<T>],jobs:usize,capacity:usize,limits:&[usize],costs:&[Duration],
     execute:impl Fn(&Stage<T>,usize)->Result<(),String>+Sync,
-    mut completed:impl FnMut(&Stage<T>,&Outcome),
+    completed:impl FnMut(&Stage<T>,&Outcome),
 )->Result<Vec<Outcome>,String>{
+    run_budgeted_adaptive(stages,jobs,capacity,limits,costs,execute,completed,|_,_,_|false)
+}
+
+// Adjust estimates after observing a stage outcome, before admitting its
+// successors. Dependency checks and the shared worker budget remain intact.
+pub fn run_budgeted_adaptive<T:Sync>(
+    stages:&[Stage<T>],jobs:usize,capacity:usize,limits:&[usize],initial_costs:&[Duration],
+    execute:impl Fn(&Stage<T>,usize)->Result<(),String>+Sync,
+    mut completed:impl FnMut(&Stage<T>,&Outcome),
+    mut adjust:impl FnMut(&Stage<T>,&Outcome,&mut [Duration])->bool,
+)->Result<Vec<Outcome>,String>{
+    let mut costs=initial_costs.to_vec();
     if jobs==0||capacity==0{return Err("pipeline jobs and worker budget must be positive".into());}
     if limits.len()!=stages.len()||limits.contains(&0){return Err("invalid stage worker limits".into());}
     let edges=validate(stages)?;
     if costs.len()!=stages.len(){return Err("pipeline cost inventory mismatch".into());}
-    let ranks=critical_ranks(&edges,costs);
     let mut order:Vec<_>=(0..stages.len()).collect();
-    order.sort_by_key(|&index|(std::cmp::Reverse(ranks[index]),index));
+    let rank=|order:&mut [usize],costs:&[Duration]|{
+        let ranks=critical_ranks(&edges,costs);
+        order.sort_by_key(|&index|(std::cmp::Reverse(ranks[index]),index));
+    };
+    rank(&mut order,&costs);
     let scheduler_start=Instant::now();
     let mut outcomes:Vec<Option<Outcome>> = vec![None; stages.len()];
     let mut active = BTreeMap::new();
@@ -185,9 +200,9 @@ pub fn run_budgeted<T:Sync>(
     std::thread::scope(|scope| {
         loop {
             if !failed {
-                let ready=ready_batch(&order,&active,&edges,&outcomes,limits,costs,free,capacity,jobs);
-                let budget=admission_budget(&ready,&active,&edges,&outcomes,limits,costs,free,capacity,jobs);
-                let allocation=allocate(&ready,budget,limits,costs,capacity);
+                let ready=ready_batch(&order,&active,&edges,&outcomes,limits,&costs,free,capacity,jobs);
+                let budget=admission_budget(&ready,&active,&edges,&outcomes,limits,&costs,free,capacity,jobs);
+                let allocation=allocate(&ready,budget,limits,&costs,capacity);
                 for (index,workers) in ready.into_iter().zip(allocation){
                     free-=workers;
                     active.insert(index,workers);
@@ -219,6 +234,7 @@ pub fn run_budgeted<T:Sync>(
                 active.remove(&index);
                 free+=outcome.workers;
                 failed|=outcome.state==State::Failed;
+                if !failed&&adjust(&stages[index],&outcome,&mut costs){rank(&mut order,&costs);}
                 outcomes[index]=Some(outcome);
                 notifications.push(index);
             }
@@ -271,6 +287,19 @@ mod tests {
         assert_eq!(*order.lock().unwrap(),["long","consumer","short","join"]);
         assert!(rows.iter().all(|row|row.started.is_some()));
         assert!(run_estimated(&stages,1,&costs[..3],|_|Ok(()),|_,_|{}).is_err());
+    }
+
+    #[test]
+    fn observed_rebuild_changes_remaining_stage_priority(){
+        let stages=[stage("build",&[]),stage("warm",&["build"]),stage("cold",&["build"])];
+        let order=Mutex::new(Vec::new());
+        let rows=run_budgeted_adaptive(&stages,1,12,&[12;3],&[1,5,1].map(Duration::from_secs),
+            |stage,_|{order.lock().unwrap().push(stage.name);Ok(())},|_,_|{},
+            |stage,_,costs|{
+                if stage.name=="build"{costs[2]=Duration::from_secs(30);true}else{false}
+            }).unwrap();
+        assert_eq!(*order.lock().unwrap(),["build","cold","warm"]);
+        assert!(rows.iter().all(|row|row.state==State::Passed&&row.workers==12));
     }
 
     #[test]

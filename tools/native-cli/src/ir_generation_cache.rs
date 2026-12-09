@@ -1,7 +1,7 @@
 //! Complete IR generation receipts for exact-input focused iterations.
 use serde_json::{json,Value};
 use sha2::{Digest,Sha256};
-use std::{collections::{BTreeMap,BTreeSet},fs,path::Path,sync::atomic::{AtomicUsize,Ordering}};
+use std::{collections::{BTreeMap,BTreeSet},fs,path::Path,sync::atomic::{AtomicBool,AtomicUsize,Ordering}};
 
 type Result<T>=std::result::Result<T,Box<dyn std::error::Error>>;
 const SIDECARS:[&str;5]=["remill_blocks.json","cross_version_contracts.json","winapi_bindings.json",
@@ -11,26 +11,48 @@ const SIDECARS:[&str;5]=["remill_blocks.json","cross_version_contracts.json","wi
 // than partitioning a sorted inventory into fixed, potentially uneven chunks.
 pub fn parallel_map<T:Sync,R:Send>(items:&[T],workers:usize,
     work:impl Fn(&T)->std::result::Result<R,String>+Sync)->std::result::Result<Vec<R>,String>{
+    parallel_map_with_state(items,workers,||(),|_,item|work(item))
+}
+
+// A worker can retain its scratch buffer across independent batches. Stop
+// claiming new work after an error and join every worker before returning.
+fn parallel_map_with_state<T:Sync,R:Send,S>(items:&[T],workers:usize,
+    init:impl Fn()->S+Sync,work:impl Fn(&mut S,&T)->std::result::Result<R,String>+Sync)->std::result::Result<Vec<R>,String>{
     let workers=workers.max(1).min(items.len());
-    if workers<=1{return items.iter().map(work).collect();}
+    if workers<=1{
+        let mut state=init();
+        return items.iter().map(|item|work(&mut state,item)).collect();
+    }
     let cursor=AtomicUsize::new(0);
+    let cancelled=AtomicBool::new(false);
     let collect=||{
+        let mut state=init();
         let mut rows=Vec::new();
-        loop{
+        while !cancelled.load(Ordering::Relaxed){
             let index=cursor.fetch_add(1,Ordering::Relaxed);
             let Some(item)=items.get(index)else{break;};
-            rows.push((index,work(item)?));
+            match work(&mut state,item){
+                Ok(value)=>rows.push((index,value)),
+                Err(error)=>{
+                    cancelled.store(true,Ordering::Relaxed);
+                    return Err(error);
+                }
+            }
         }
         Ok::<_,String>(rows)
     };
     let mut rows=std::thread::scope(|scope|{
-        // The calling thread participates instead of waiting for an extra
-        // spawned worker. Total active workers still match the budget.
         let handles:Vec<_>=(1..workers).map(|_|scope.spawn(&collect)).collect();
-        let mut rows=collect()?;
-        rows.reserve(items.len()-rows.len());
-        for handle in handles{rows.extend(handle.join().map_err(|_|"parallel worker panicked")??);}
-        Ok::<_,String>(rows)
+        let mut result=collect();
+        if let Ok(rows)=&mut result{rows.reserve(items.len()-rows.len());}
+        for handle in handles{
+            match handle.join(){
+                Ok(Ok(batch))=>{if let Ok(rows)=&mut result{rows.extend(batch);}}
+                Ok(Err(error))=>{if result.is_ok(){result=Err(error);}}
+                Err(_)=>{if result.is_ok(){result=Err("parallel worker panicked".into());}}
+            }
+        }
+        result
     })?;
     rows.sort_unstable_by_key(|(index,_)|*index);
     Ok(rows.into_iter().map(|(_,value)|value).collect())
@@ -64,7 +86,7 @@ fn file_name(name:&str)->bool{
         name[6..name.len()-5].bytes().all(|byte|byte.is_ascii_hexdigit())
 }
 
-fn inventory(output:&Path,manifest:&Value,manifest_hash:String,workers:usize)->Result<BTreeMap<String,Option<String>>>{
+fn inventory(output:&Path,manifest:&Value,manifest_hash:String,remill:Option<&Path>,workers:usize)->Result<BTreeMap<String,Option<String>>>{
     let shards=manifest["shard_inputs"].as_object().ok_or("missing IR shard inventory")?;
     let mut actual=BTreeSet::new();
     for entry in fs::read_dir(output)?{
@@ -88,50 +110,77 @@ fn inventory(output:&Path,manifest:&Value,manifest_hash:String,workers:usize)->R
         else if matches!(name,"blocked_blocks.json"|"outside_flowchart.json"){return Err("missing required IR sidecar".into());}
         else{result.insert(name.to_owned(),None);}
     }
-    let rows=parallel_map(&files,workers,|(name,expected)|{
-        let hash=digest(&output.join(name)).map_err(|error|error.to_string())?;
-        if expected.is_some_and(|expected|expected!=hash){return Err(format!("IR artifact changed: {name}"));}
-        Ok((name.clone(),Some(hash)))
+    let bitcode=remill.map(bitcode_inventory).transpose()?.unwrap_or_default();
+    let directory=remill.and_then(Path::parent).unwrap_or(Path::new("."));
+    let selected:Vec<_>=bitcode.blocks.iter().chain(&bitcode.outside_instructions)
+        .filter(|row|row.status!="failed").collect();
+    enum Check<'a>{
+        File(&'a (String,Option<&'a str>)),
+        Bitcode(&'a [&'a Artifact]),
+    }
+    let mut checks=Vec::with_capacity(files.len()+selected.len().div_ceil(32));
+    checks.extend(files.iter().map(Check::File));
+    checks.extend(selected.chunks(32).map(Check::Bitcode));
+    // Large shard/sidecar hashes and small bitcode batches share a single
+    // worker pool. No separate barrier or buffer allocation per batch.
+    let rows=parallel_map_with_state(&checks,workers,Vec::new,|bytes,check|{
+        match check{
+            Check::File((name,expected))=>{
+                let hash=digest(&output.join(name)).map_err(|error|error.to_string())?;
+                if expected.is_some_and(|expected|expected!=hash){return Err(format!("IR artifact changed: {name}"));}
+                Ok(Some((name.clone(),Some(hash))))
+            }
+            Check::Bitcode(batch)=>{
+                check_bitcode_batch(directory,batch,bytes)?;
+                Ok(None)
+            }
+        }
     })?;
-    result.extend(rows);
+    result.extend(rows.into_iter().flatten());
     Ok(result)
 }
 
+#[derive(Default,serde::Deserialize)]
+struct BitcodeInventory{
+    blocks:Vec<Artifact>,
+    outside_instructions:Vec<Artifact>,
+}
+
+#[derive(serde::Deserialize)]
+struct Artifact{
+    status:String,
+    bitcode:Option<String>,
+    artifact_sha256:Option<String>,
+}
+
+fn bitcode_inventory(path:&Path)->Result<BitcodeInventory>{
+    if !path.is_file(){return Ok(BitcodeInventory::default());}
+    Ok(serde_json::from_slice(&fs::read(path)?)?)
+}
+
+fn check_bitcode_batch(directory:&Path,batch:&[&Artifact],bytes:&mut Vec<u8>)->std::result::Result<(),String>{
+    use std::io::Read;
+    for row in batch{
+        let artifact=directory.join(row.bitcode.as_deref().ok_or("missing bitcode path")?);
+        bytes.clear();
+        fs::File::open(artifact).and_then(|mut file|file.read_to_end(bytes))
+            .map_err(|error|error.to_string())?;
+        if bytes.len()<=4||(!bytes.starts_with(b"BC\xc0\xde")&&!bytes.starts_with(b"\xde\xc0\x17\x0b"))||
+            !row.artifact_sha256.as_deref().is_some_and(|hash|crate::report_cache::digest_matches(bytes,hash)){
+            return Err("Remill bitcode changed".into());
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
 fn check_bitcode(path:&Path,workers:usize)->Result<()>{
-    if !path.is_file(){return Ok(());}
-    #[derive(serde::Deserialize)]
-    struct Inventory{
-        blocks:Vec<Artifact>,
-        outside_instructions:Vec<Artifact>,
-    }
-    #[derive(serde::Deserialize)]
-    struct Artifact{
-        status:String,
-        bitcode:Option<String>,
-        artifact_sha256:Option<String>,
-    }
-    let manifest:Inventory=serde_json::from_slice(&fs::read(path)?)?;
+    let manifest=bitcode_inventory(path)?;
     let directory=path.parent().unwrap_or(Path::new("."));
     let selected:Vec<_>=manifest.blocks.iter().chain(&manifest.outside_instructions)
         .filter(|row|row.status!="failed").collect();
-    // Batch small files to reduce atomic work allocation and reuse a buffer
-    // per batch instead of allocating once per bitcode artifact.
     let batches:Vec<_>=selected.chunks(32).collect();
-    parallel_map(&batches,workers,|batch|{
-        use std::io::Read;
-        let mut bytes=Vec::new();
-        for row in *batch{
-            let artifact=directory.join(row.bitcode.as_deref().ok_or("missing bitcode path")?);
-            bytes.clear();
-            fs::File::open(artifact).and_then(|mut file|file.read_to_end(&mut bytes))
-                .map_err(|error|error.to_string())?;
-            if bytes.len()<=4||(!bytes.starts_with(b"BC\xc0\xde")&&!bytes.starts_with(b"\xde\xc0\x17\x0b"))||
-                !row.artifact_sha256.as_deref().is_some_and(|hash|crate::report_cache::digest_matches(&bytes,hash)){
-                return Err("Remill bitcode changed".into());
-            }
-        }
-        Ok(())
-    })?;
+    parallel_map_with_state(&batches,workers,Vec::new,|bytes,batch|check_bitcode_batch(directory,batch,bytes))?;
     Ok(())
 }
 
@@ -145,8 +194,7 @@ pub fn load(output:&Path,key:&str,remill:&Path,workers:usize)->Option<Value>{
     if !crate::report_cache::digest_matches(&manifest_bytes,manifest_hash){return None;}
     let mut manifest:Value=serde_json::from_slice(&manifest_bytes).ok()?;
     drop(manifest_bytes);
-    if inventory(output,&manifest,manifest_hash.clone(),workers).ok()?!=expected{return None;}
-    check_bitcode(remill,workers).ok()?;
+    if inventory(output,&manifest,manifest_hash.clone(),Some(remill),workers).ok()?!=expected{return None;}
     manifest["changed_shards"]=json!(0);
     manifest["reused_shards"]=manifest["shards"].clone();
     Some(manifest)
@@ -157,7 +205,7 @@ pub fn save(output:&Path,key:&str,workers:usize)->Result<()>{
     let manifest:Value=serde_json::from_slice(&bytes)?;
     let manifest_hash=format!("{:x}",Sha256::digest(&bytes));
     drop(bytes);
-    crate::write_report(&output.join("generation-receipt.json"),&json!({"key":key,"files":inventory(output,&manifest,manifest_hash,workers)?}))
+    crate::write_report(&output.join("generation-receipt.json"),&json!({"key":key,"files":inventory(output,&manifest,manifest_hash,None,workers)?}))
 }
 
 #[cfg(test)]
@@ -172,6 +220,18 @@ mod tests{
             assert!(parallel_map(&items,workers,|item|if *item==10{Err("fixture".into())}else{Ok(())}).is_err());
         }
         assert!(parallel_map(&[] as &[u8],4,|_|Ok(())).unwrap().is_empty());
+    }
+
+    #[test]
+    fn failed_parallel_work_does_not_process_the_remaining_inventory(){
+        let items:Vec<_>=(0..10000).collect();
+        let visited=AtomicUsize::new(0);
+        let result=parallel_map(&items,12,|_|{
+            visited.fetch_add(1,Ordering::Relaxed);
+            Err::<(),_>("damaged artifact".into())
+        });
+        assert!(result.is_err());
+        assert!((1..=12).contains(&visited.load(Ordering::Relaxed)));
     }
 
     #[test]
@@ -242,6 +302,15 @@ mod tests{
         let remill=output.join("missing.json");
         assert_eq!(load(&output,"key",&remill,2).unwrap()["reused_shards"],1);
         assert!(load(&output,"changed",&remill,2).is_none());
+        let bitcode=output.join("one.bc");
+        fs::write(&bitcode,b"BC\xc0\xdebody").unwrap();
+        crate::write_report(&remill,&json!({"blocks":[{"status":"generated","bitcode":"one.bc",
+            "artifact_sha256":digest(&bitcode).unwrap()}],"outside_instructions":[]})).unwrap();
+        assert_eq!(load(&output,"key",&remill,12),load(&output,"key",&remill,1));
+        assert!(load(&output,"key",&remill,12).is_some());
+        fs::write(&bitcode,b"BC\xc0\xdechanged").unwrap();
+        assert!(load(&output,"key",&remill,12).is_none());
+        fs::remove_file(&remill).unwrap();
         fs::write(&index,b"wrong").unwrap();
         assert!(load(&output,"key",&remill,2).is_none());
         fs::write(&index,b"index").unwrap();
