@@ -146,6 +146,19 @@ pub(crate) fn translate(insn:&Instruction,pc:u64) -> Option<Vec<String>> {
     let two=args.len()==2;
     let all_xmm=||args.iter().all(Operand::xmm);
     let result=match op {
+        "crc32" if two && reg(0).is_some() && size(0)==4 && matches!(size(1),1|2|4) => {
+            // CRC32C uses the reflected Castagnoli polynomial, no initial
+            // complement or final XOR. Read the source before writing dest.
+            lines![
+                format!("let mut crc = {} ^ {};", v(0)?, v(1)?),
+                format!("for _ in 0..{} {{", size(1)*8),
+                "    crc = (crc >> 1) ^ (0x82f63b78u32 & 0u32.wrapping_sub(crc & 1));",
+                "}",
+                s(0, "crc")?
+            ]
+        }
+        "movnti" if two && mem(0) && size(0)==4 && reg(1).is_some() && size(1)==4 =>
+            lines![s(0, &v(1)?)?],
         "popcnt"|"lzcnt"|"tzcnt" if two && reg(0).is_some() && matches!(size(0),2|4) && size(0)==size(1) => {
             let width = size(0) * 8;
             let method = match op { "popcnt" => "count_ones", "lzcnt" => "leading_zeros", _ => "trailing_zeros" };
@@ -1671,6 +1684,21 @@ mod tests {
         let ptest = lower(&[0x66, 0x0f, 0x38, 0x17, 0xc1]).unwrap();
         assert!(ptest.iter().any(|line| line.contains("r.carry =")));
         assert!(!ptest.iter().any(|line| line.contains("r.direction")));
+    }
+
+    #[test]
+    fn crc32c_and_nontemporal_store_preserve_operand_widths() {
+        for (prefix,opcode,bits) in [(&[0xf2][..],0xf0,8),(&[0x66,0xf2][..],0xf1,16),(&[0xf2][..],0xf1,32)] {
+            for modrm in [0xc1,0xc0,0xc4,0x03] {
+                let mut body = prefix.to_vec();
+                body.extend([0x0f,0x38,opcode,modrm]);
+                let rows = lower(&body).unwrap().join("\n");
+                assert!(rows.contains(&format!("0..{bits}")));
+                assert!(rows.contains("0x82f63b78u32"));
+                assert!(!rows.contains("r.zero"));
+            }
+        }
+        assert_eq!(lower(&[0x0f,0xc3,0x03]).unwrap(), lines!["m.write32(r.ebx, r.eax);"]);
     }
 
     #[test]
