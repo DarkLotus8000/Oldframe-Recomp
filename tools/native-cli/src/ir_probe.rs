@@ -454,13 +454,9 @@ fn select_groups(image:&[u8],ir:&Path,manifest:&Value,limit:usize,per_form:usize
                     verify_shard(ir,name,metadata,buffer).map_err(|error|error.to_string()))?;
             break;
         }
-        let parsed = crate::ir_generation_cache::parallel_map_with_state(batch, workers, Vec::new,|buffer,(name, metadata)| {
-            crate::report_cache::read_artifact_bytes(&shard_path(ir,name).map_err(|error|error.to_string())?,buffer)
-                .map_err(|error|error.to_string())?;
-            if !metadata["sha256"].as_str().is_some_and(|expected|crate::report_cache::digest_matches(buffer,expected)){
-                return Err(format!("IR shard content mismatch: {name}"));
-            }
-            serde_json::from_slice::<Vec<FunctionRow>>(buffer).map_err(|error|error.to_string())
+        let parsed = crate::ir_generation_cache::parallel_map(batch,workers,|(name,metadata)|{
+            let data=shard_bytes(ir,name,metadata).map_err(|error|error.to_string())?;
+            serde_json::from_slice::<Vec<FunctionRow>>(&data).map_err(|error|error.to_string())
         })?;
         'functions: for (_,_,blocks) in parsed.into_iter().flatten(){
             if !active[0] { break; }
