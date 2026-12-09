@@ -26,7 +26,7 @@ pub(crate) fn compile_source()->String{
     // The reviewed object-reuse path preserves LLVM compilation commands,
     // artifact keys and symbol inspections. Keep its exact source revision
     // compatible with the existing object evidence.
-    identity(include_bytes!("remill_compile.rs"),"75cad9515a71aaa9d87d6f91622f6866ab1dcb3239958e7973c4539c43b428dd",
+    identity(include_bytes!("remill_compile.rs"),"0c0ff25de1cf8b5c1734ddbe8f0b7027958a0c016631df2ec3756c9384b70673",
         "122d1a8dbe9dee4fcced3038cdcf042b779c31b67338853e1399a1750b1167fa","c334fd9913bcc57f01b09b2b42948b2eeed50cb78215e16fd0c4ae1f80d47d11")
 }
 
