@@ -223,6 +223,13 @@ pub(crate) fn memory_input(case:&Value,input:&Input,i:usize)->Input {
         }
         return result;
     }
+    if let Some(register)=case["bit_index_register"].as_str(){
+        let slot=REGISTERS.iter().position(|&name|name==register).unwrap();
+        let width=case["bit_index_bits"].as_u64().unwrap() as i32;
+        let offsets=[-3*width,-2*width-1,-width-1,-width,-1,0,1,width-1,width,width+1,2*width,3*width+1];
+        let offset=offsets[i%offsets.len()] as u32;
+        values[slot]=if width==16{(values[slot]&0xffff0000)|(offset&0xffff)}else{offset};
+    }
     let spec=&case["memory"];
     let base=spec["base"].as_str().and_then(|v|REGISTERS.iter().position(|&reg|reg==v));
     let index=spec["index"].as_str().and_then(|v|REGISTERS.iter().position(|&reg|reg==v));
