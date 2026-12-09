@@ -538,6 +538,19 @@ mod tests {
         assert_eq!(row[2][0][4][0],json!([0x401000,6,["rust","r.eax = m.read32(m.fs_base);"]]));
         assert_eq!(row[2][1][4][0],json!([0x401007,1,["trap","int3"]]));
         assert_eq!(counts,[2,3,0,1,0]);
+
+        // Appending a second function must leave byte offsets and serialized
+        // rows identical to rendering each function on its own.
+        let mut shard = String::from("[");
+        let start = shard.len();
+        render_function(&mut shard, (&function,&statuses),&mapped,&[],&mut decoder).unwrap();
+        assert_eq!(&shard[start..], text);
+        shard.push(',');
+        let start = shard.len();
+        render_function(&mut shard, (&function,&statuses),&mapped,&[],&mut decoder).unwrap();
+        assert_eq!(&shard[start..], text);
+        shard.push_str("]\n");
+        assert_eq!(serde_json::from_str::<Value>(&shard).unwrap(), json!([row,row]));
     }
 
     #[test]
