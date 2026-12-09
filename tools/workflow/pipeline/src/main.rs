@@ -401,7 +401,7 @@ fn wait_with_progress(child:&mut std::process::Child,path:&Path)->std::io::Resul
 fn agent_line(line:&str)->bool{
     let line=line.trim_start();
     ["ERROR:","WARNING:","error:","error[","warning:","warning[","PASS:","INFO:",
-        "Timing:","Bridge timing:","LLVM object timing:","Remill timing:","Remill selection:","IR case selection:","Worklist:","0x",
+        "Timing:","Bridge timing:","Integration timing:","LLVM object timing:","Remill timing:","Remill selection:","IR case selection:","Worklist:","0x",
         "Shared failure ","Oldframe production startup:","Full worklist:",
         "Rust original-x86 ","Dispatch observations:","Native checkpoint plans:",
         "test result:","LLVM audit: reused","LLVM objects: reused complete",
@@ -963,7 +963,8 @@ mod tests{
             "Timing: native startup checkpoints 1.417s (4 worker(s))",
             "0x0044a690 | 66 instructions | unresolved call","integer: 10240 passed, 0 failed, 76 forms",
             "test result: ok. 193 passed; 0 failed","LLVM objects: reused complete content-checked report",
-            "Startup generation: reused content-checked source files and discovery report"]{
+            "Startup generation: reused content-checked source files and discovery report",
+            "Integration timing: signatures 0.1s; headers 0.2s; dispatch 0.3s; libraries 0.4s"]{
             assert!(agent_line(line),"{line}");
         }
         for line in ["{","  \"executable_sha256\": \"digest\",","    Finished release profile",
