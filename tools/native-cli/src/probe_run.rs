@@ -33,8 +33,7 @@ fn native_results(cases:&[Value],batches:&[Vec<Input>],output:&Path,memory:bool)
         let Some((old_key,digest))=old.trim().split_once(' ')else{return false;};
         old_key==key&&crate::report_cache::file_digest(&binary).ok().is_some_and(|actual|hex(&actual)==digest)
     });
-    if !valid_stamp ||
-        fs::read_to_string(&source).ok().as_deref()!=Some(rendered.as_str()) {
+    if !valid_stamp || !crate::file_matches(&source, rendered.as_bytes()) {
         fs::write(&source,&rendered)?;
         let status=Command::new("rustc").arg("-O").arg(&source).arg("-o").arg(&binary).status()?;
         if !status.success(){return Err("native probe compilation failed".into());}
@@ -136,7 +135,9 @@ impl EvidenceIdentity{
     pub fn new(image:&[u8],unicorn:&Path)->Result<Self>{
         let compiler=compiler_version()?;
         let mut hash=Sha256::new();
-        for input in [image,fs::read(unicorn)?.as_slice(),compiler,
+        hash.update(Sha256::digest(image));
+        hash.update(crate::report_cache::file_digest(unicorn)?);
+        for input in [compiler,
             include_bytes!("probe_run.rs"),include_bytes!("probe_vectors.rs"),include_bytes!("unicorn_probe.rs"),include_bytes!("ir_probe.rs"),
             include_bytes!("../Cargo.lock")]{
             hash.update(Sha256::digest(input));
@@ -190,9 +191,11 @@ pub fn run_with_evidence(options:Options<'_>,reuse:bool,identity:&EvidenceIdenti
     let mut previous=None;
     let mut verified=std::collections::BTreeSet::new();
     if reuse{
-        if let (Ok(bytes),Ok(stamp))=(fs::read(&report_path),fs::read(&stamp_path)){
+        if let Ok(stamp)=fs::read(&stamp_path){
             if let Ok(stamp)=serde_json::from_slice::<Value>(&stamp){
-                if stamp["key"]==key && stamp["report_sha256"]==format!("{:x}",Sha256::digest(&bytes)){
+                let bytes = (stamp["key"] == key).then(|| fs::read(&report_path).ok()).flatten();
+                if let Some(bytes) = bytes.filter(|bytes| stamp["report_sha256"].as_str().is_some_and(|digest|
+                    crate::report_cache::digest_matches(bytes, digest))) {
                     let report:Value=serde_json::from_slice(&bytes)?;
                     if let Some(old)=stamp["case_keys"].as_array(){
                         if report["summary"]["executed_cases"]==old.len()*options.count{
@@ -231,10 +234,11 @@ pub fn run_with_evidence(options:Options<'_>,reuse:bool,identity:&EvidenceIdenti
     let mut report=if selected.is_empty(){let mut report=previous.ok_or("missing cached probe report")?;report["divergences"]=json!([]);report}
         else{run_inner(Options{cases:selected,..options},false)?};
     summarize_cases(&mut report,options.cases,count)?;
-    write_report(&report_path,&report)?;
+    let bytes = crate::report_bytes(&report)?;
+    crate::write_report_bytes(&report_path, &bytes)?;
     write_report(&stamp_path,&json!({"key":key,"case_keys":keys,
         "inventory_sha256":format!("{:x}",Sha256::digest(serde_json::to_vec(&keys)?)),
-        "report_sha256":format!("{:x}",Sha256::digest(fs::read(report_path)?))}))?;
+        "report_sha256":format!("{:x}",Sha256::digest(&bytes))}))?;
     if report["summary"]["failed_cases"]!=0{
         let fingerprint=format!("{:x}",Sha256::digest(serde_json::to_vec(&report)?));
         let regression=options.output.join("regressions").join(format!("{fingerprint}.json"));
