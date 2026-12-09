@@ -461,7 +461,7 @@ fn validate_shards(ir:&Path,shards:&serde_json::Map<String,Value>,workers:usize)
     let rows:Vec<_>=shards.iter().collect();
     // Large shards vary considerably in size. Workers take the next file
     // as soon as they finish, using the entire assigned pool when useful.
-    crate::ir_generation_cache::parallel_map(&rows,workers,|(name,metadata)|
+    crate::ir_generation_cache::parallel_map(&rows,crate::ir_generation_cache::artifact_io_workers(workers),|(name,metadata)|
         verify_shard(ir,name,metadata).map_err(|error|error.to_string()))?;
     Ok(())
 }
