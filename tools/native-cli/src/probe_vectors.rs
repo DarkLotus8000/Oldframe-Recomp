@@ -245,11 +245,10 @@ pub(crate) fn rust_source(cases:&[Value],memory:bool)->String {
     else {add!("execute(&mut r, values[0] as usize);");}
     let flags=FLAGS.iter().map(|(name,mask)|format!("((r.{name} as u32) * {mask:#x})")).collect::<Vec<_>>().join(" | ");
     add!(format!("let flags = {flags};"));
-    let printer=if memory {"write"}else{"writeln"};
-    let registers=REGISTERS.iter().map(|reg|format!("r.{reg}")).collect::<Vec<_>>().join(", ");
-    add!(format!("{printer}!(out, \"{}\", {registers}, flags).unwrap();",["{}";9].join(" ")));
-    if simd {for reg in XMM_REGISTERS {add!(format!("write!(out, \" {{}}\", r.{reg}).unwrap();"));}}
-    if memory {add!("for byte in m.bytes { write!(out, \" {}\", byte).unwrap(); }","writeln!(out).unwrap();");}
+    for reg in REGISTERS {add!(format!("out.write_all(&r.{reg}.to_le_bytes()).unwrap();"));}
+    add!("out.write_all(&flags.to_le_bytes()).unwrap();");
+    if simd {for reg in XMM_REGISTERS {add!(format!("out.write_all(&r.{reg}.to_le_bytes()).unwrap();"));}}
+    if memory {add!("out.write_all(&m.bytes).unwrap();");}
     add!("}","out.flush().unwrap();","}");
     lines.join("\n")+"\n"
 }
@@ -343,5 +342,7 @@ mod tests {
         assert!(source.contains("0 => {\nr.eax = r.eax.wrapping_add(1);"));
         assert!(source.contains("execute(&mut r, values[0] as usize);"));
         assert!(source.contains("direction: flags & 0x400 != 0,"));
+        assert!(source.contains("out.write_all(&r.eax.to_le_bytes()).unwrap();"));
+        assert!(source.contains("out.write_all(&flags.to_le_bytes()).unwrap();"));
     }
 }
