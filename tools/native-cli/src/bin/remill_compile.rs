@@ -3,7 +3,7 @@ use oldframe_tools::report_cache::digest_matches;
 use serde::Deserialize;
 use serde_json::{json,Value};
 use sha2::{Digest,Sha256};
-use std::{collections::{HashMap,HashSet},env,fs,io::Read,path::{Path,PathBuf},time::Instant};
+use std::{collections::{HashMap,HashSet},env,fs,path::{Path,PathBuf},time::Instant};
 
 fn digest(bytes:&[u8])->String{format!("{:x}",Sha256::digest(bytes))}
 
@@ -133,8 +133,7 @@ fn artifacts_match(rows:&[Artifact<'_>],directory:&Path,output:&Path,workers:usi
             for row in *batch {
                 let (name, hash) = if objects { (row.object, row.object_sha) }
                     else { (row.bitcode, row.bitcode_sha) };
-                buffer.clear();
-                if fs::File::open(root.join(name)).and_then(|mut file| file.read_to_end(buffer)).is_err()
+                if oldframe_tools::report_cache::read_artifact_bytes(&root.join(name),buffer).is_err()
                     || !digest_matches(buffer, hash) ||
                     objects && (buffer.len() as u64 != row.object_bytes ||
                         remill_compile::object_format(buffer) != "COFF-x86") {
