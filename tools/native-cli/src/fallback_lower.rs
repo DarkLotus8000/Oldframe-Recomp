@@ -352,10 +352,15 @@ pub(crate) fn translate(insn:&Instruction,pc:u64) -> Option<Vec<String>> {
                 "    result |= u128::from(lhs.wrapping_add(rhs) as u32) << shift;","}",
                 format!("r.{d} = result;")]
         }
-        "packsswb"|"packssdw"|"packuswb" if two && xmm(0) && (xmm(1)||mem(1)&&size(1)==16)=>{
+        "packsswb"|"packssdw"|"packuswb"|"packusdw" if two && xmm(0) && (xmm(1)||mem(1)&&size(1)==16)=>{
             let d=reg(0)?;
-            let width=if op=="packssdw"{16}else{8};
-            let (low,high)=if op=="packuswb"{(0,255)}else if width==8{(-128,127)}else{(-32768,32767)};
+            let width = if matches!(op, "packssdw"|"packusdw") { 16 } else { 8 };
+            let (low, high) = match op {
+                "packuswb" => (0, 255),
+                "packusdw" => (0, 65535),
+                "packsswb" => (-128, 127),
+                _ => (-32768, 32767),
+            };
             lines![format!("let destination = r.{d};"),format!("let source = {};",f(1,128)?),
                 "let mut result = 0u128;","for (half, input) in [destination, source].iter().copied().enumerate() {",
                 format!("    for lane in 0..{} {{",64/width),
@@ -364,10 +369,10 @@ pub(crate) fn translate(insn:&Instruction,pc:u64) -> Option<Vec<String>> {
                 format!("        result |= u128::from(value) << (half * 64 + lane * {width});"),"    }","}",
                 format!("r.{d} = result;")]
         }
-        "pcmpeqb"|"pcmpeqw"|"pcmpeqd"|"pcmpgtb"|"pcmpgtw"|"pcmpgtd"
+        "pcmpeqb"|"pcmpeqw"|"pcmpeqd"|"pcmpeqq"|"pcmpgtb"|"pcmpgtw"|"pcmpgtd"|"pcmpgtq"
             if two && xmm(0) && (xmm(1)||mem(1)&&size(1)==16)=>{
             let d=reg(0)?;
-            let width=match op.as_bytes().last()?{b'b'=>8,b'w'=>16,_=>32};
+            let width = match op.as_bytes().last()? { b'b' => 8, b'w' => 16, b'd' => 32, _ => 64 };
             let (ty,operator)=if op.starts_with("pcmpeq"){("u","==")}else{("i",">")};
             lines![format!("let destination = r.{d};"),format!("let source = {};",f(1,128)?),
                 "let mut result = 0u128;",format!("for lane in 0..{} {{",128/width),
@@ -376,6 +381,22 @@ pub(crate) fn translate(insn:&Instruction,pc:u64) -> Option<Vec<String>> {
                 format!("    let rhs = (source >> shift) as {ty}{width};"),
                 format!("    if lhs {operator} rhs {{ result |= u128::from(u{width}::MAX) << shift; }}"),"}",
                 format!("r.{d} = result;")]
+        }
+        "pblendw"|"blendps"|"blendpd" if args.len() == 3 && xmm(0) &&
+            (xmm(1) || mem(1) && size(1) == 16) => {
+            let d = reg(0)?;
+            let width = match op { "pblendw" => 16, "blendps" => 32, _ => 64 };
+            let control = imm(2)? as u8;
+            let mut mask = 0u128;
+            for lane in 0..128 / width {
+                if control & (1 << lane) != 0 {
+                    mask |= ((1u128 << width) - 1) << (lane * width);
+                }
+            }
+            lines![
+                format!("let source = {};", f(1, 128)?),
+                format!("r.{d} = (r.{d} & {:#x}u128) | (source & {mask:#x}u128);", !mask)
+            ]
         }
         "psllw"|"pslld"|"psllq"|"psrlw"|"psrld"|"psrlq"|"psraw"|"psrad"
             if two && xmm(0) && (imm(1).is_some()||xmm(1)||mem(1)&&size(1)==16)=>{
@@ -1144,6 +1165,18 @@ mod tests {
             assert!(code.contains("if count != 0"));
             assert!(code.contains("if count == 1"));
             assert!(!code.contains("r.zero ="));
+        }
+    }
+
+    #[test]
+    fn sse41_and_sse42_comparisons_and_blends_lower() {
+        for opcode in [0x29, 0x2b, 0x37] {
+            assert!(lower(&[0x66, 0x0f, 0x38, opcode, 0xc1]).is_some());
+            assert!(lower(&[0x66, 0x0f, 0x38, opcode, 0x03]).is_some());
+        }
+        for opcode in [0x0c, 0x0d, 0x0e] {
+            assert!(lower(&[0x66, 0x0f, 0x3a, opcode, 0xc1, 0x55]).is_some());
+            assert!(lower(&[0x66, 0x0f, 0x3a, opcode, 0x03, 0xff]).is_some());
         }
     }
 
