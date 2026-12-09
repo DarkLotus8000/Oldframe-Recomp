@@ -369,10 +369,10 @@ pub fn generate(input:Inputs<'_>) -> Result<Value> {
     let mut shard_inputs=Map::new();
     let mut jobs=Vec::new();
     let mut expected=BTreeSet::new();
-    // Each shard's key and file hashes are independent. Distribute them
-    // dynamically across the assigned pool without a fixed worker ceiling.
+    // Each shard's key and file hashes are independent. Bound concurrent
+    // disk reads separately from CPU-heavy shard rendering.
     let batches:Vec<_>=tasks.iter().collect();
-    let checks=crate::ir_generation_cache::parallel_map(&batches,workers,|&(shard,batch)|{
+    let checks=crate::ir_generation_cache::parallel_map(&batches,crate::ir_generation_cache::artifact_io_workers(workers),|&(shard,batch)|{
         let name=format!("shard_{shard:04x}.json");
         // Both digests were independently verified above. They bind the full
         // function row and its semantic result (including block statuses).
