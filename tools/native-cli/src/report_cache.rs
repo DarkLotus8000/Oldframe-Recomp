@@ -8,10 +8,18 @@ type Result<T>=std::result::Result<T,Box<dyn std::error::Error>>;
 fn digest(bytes:&[u8])->String{format!("{:x}",Sha256::digest(bytes))}
 
 // Compare canonical hexadecimal SHA-256 without allocating a temporary string.
-pub fn digest_matches(bytes:&[u8],expected:&str)->bool{
-    const HEX:&[u8;16]=b"0123456789abcdef";
-    expected.len()==64&&Sha256::digest(bytes).iter().zip(expected.as_bytes().chunks_exact(2))
-        .all(|(&byte,pair)|pair[0]==HEX[(byte>>4) as usize]&&pair[1]==HEX[(byte&15) as usize])
+fn hash_matches(hash: &[u8;32], expected: &str) -> bool {
+    const HEX: &[u8;16] = b"0123456789abcdef";
+    expected.len() == 64 && hash.iter().zip(expected.as_bytes().chunks_exact(2))
+        .all(|(&byte,pair)| pair[0] == HEX[(byte >> 4) as usize] && pair[1] == HEX[(byte & 15) as usize])
+}
+
+pub fn digest_matches(bytes: &[u8], expected: &str) -> bool {
+    hash_matches(&Sha256::digest(bytes).into(), expected)
+}
+
+pub fn file_digest_matches(path: &Path, expected: &str) -> bool {
+    expected.len() == 64 && file_digest(path).is_ok_and(|hash| hash_matches(&hash, expected))
 }
 
 pub fn file_digest(path:&Path)->Result<[u8;32]>{
@@ -85,6 +93,9 @@ mod tests{
         let bytes=b"indexed functions";
         fs::write(&path,bytes).unwrap();
         let digest=file_digest(&path).unwrap();
+        assert!(file_digest_matches(&path, &format!("{:x}", Sha256::digest(bytes))));
+        assert!(!file_digest_matches(&path, &format!("{:x}", Sha256::digest(b"changed"))));
+        assert!(!file_digest_matches(&directory.join("missing.json"), &format!("{:x}", Sha256::digest(bytes))));
         assert_eq!(key(&[b"image",bytes]).unwrap(),
             key_from_digests([Sha256::digest(b"image").into(),digest]).unwrap());
         assert_ne!(key(&[bytes,b"image"]).unwrap(),key(&[b"image",bytes]).unwrap());
