@@ -1148,6 +1148,15 @@ mod tests {
     }
 
     #[test]
+    fn scalar_string_comparison_execution_regression(){
+        check_family("strings",Some("scalar-comparisons"),&[
+            "a6","66a7","a7","f3a6","f366a7","f3a7","f2a6","f266a7","f2a7",
+            "ae","66af","af","f3ae","f366af","f3af","f266af","f2af",
+            "66f3a7","66f2af"
+        ],72,None);
+    }
+
+    #[test]
     fn scalar_string_transfer_execution_regression(){
         check_family("strings",Some("scalar-transfers"),&[
             "ac","66ad","ad","f3ac","f366ad","f3ad",
