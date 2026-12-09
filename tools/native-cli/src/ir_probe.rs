@@ -102,9 +102,13 @@ fn candidate_metadata(insn:&Instruction,body:&[u8],group:&str)->Option<Value> {
         "stack"=>stack(op),"sse"=>vector(op),
         "sse-float"=>matches!(op,"addss"|"subss"|"mulss"|"divss"|"addps"|"subps"|"mulps"|"divps"|"sqrtss"|"sqrtps"|"minss"|"maxss"|"minps"|"maxps"|"minsd"|"maxsd"|"minpd"|"maxpd"|"comiss"|"ucomiss"|"addsd"|"subsd"|"mulsd"|"divsd"|"addpd"|"subpd"|"mulpd"|"divpd"|"sqrtsd"|"sqrtpd"|"comisd"|"ucomisd"|
             "cvtsi2ss"|"cvtsi2sd"|"cvtss2sd"|"cvtsd2ss"|"cvtps2pd"|"cvtpd2ps"|"cvtdq2ps"|"cvtdq2pd"|"addsubps"|"addsubpd"|"haddps"|"haddpd"|"hsubps"|"hsubpd"|
-            "cvttss2si"|"cvttsd2si"|"cvtss2si"|"cvtsd2si"|"cvttps2dq"|"cvtps2dq"|"cvttpd2dq"|"cvtpd2dq")&&
-            insn.operands.iter().all(|arg|matches!(&arg.kind,OperandKind::Register(name) if XMM_REGISTERS.contains(&name.as_str()) ||
-                matches!(op, "cvtsi2ss"|"cvtsi2sd"|"cvttss2si"|"cvttsd2si"|"cvtss2si"|"cvtsd2si") && gpr(name))),_=>false,
+            "cvttss2si"|"cvttsd2si"|"cvtss2si"|"cvtsd2si"|"cvttps2dq"|"cvtps2dq"|"cvttpd2dq"|"cvtpd2dq"|"roundps"|"roundpd"|"roundss"|"roundsd")&&
+            insn.operands.iter().all(|arg| match &arg.kind {
+                OperandKind::Register(name) => XMM_REGISTERS.contains(&name.as_str()) ||
+                    matches!(op, "cvtsi2ss"|"cvtsi2sd"|"cvttss2si"|"cvttsd2si"|"cvtss2si"|"cvtsd2si") && gpr(name),
+                OperandKind::Immediate(control) => op.starts_with("round") && *control & 4 == 0,
+                _ => false,
+            }),_=>false,
     } {return None;}
     use std::fmt::Write;
     let mut has_xmm=false;
@@ -207,6 +211,12 @@ fn candidate_metadata(insn:&Instruction,body:&[u8],group:&str)->Option<Value> {
         } else {
             form.push_str(match control & mask { 0 => " lane=first", lane if lane == mask => " lane=last", _ => " lane=middle" });
         }
+    }
+    if op.starts_with("round") {
+        let OperandKind::Immediate(control) = &insn.operands.get(2)?.kind else { return None; };
+        if *control & 4 != 0 { return None; }
+        write!(form, " rounding={}", *control & 3).unwrap();
+        row["float_to_integer_edges"] = json!(true);
     }
     if op == "mpsadbw" {
         let OperandKind::Immediate(control) = &insn.operands.get(2)?.kind else { return None; };
@@ -527,6 +537,19 @@ mod tests {
         fs::write(directory.join(name), b"changed shard").unwrap();
         assert!(verify_shard(&directory, name, &metadata).is_err());
         assert!(verify_shard(&directory, "../shard_ab.json", &metadata).is_err());
+    }
+
+    #[test]
+    fn rounding_forms_distinguish_all_explicit_modes() {
+        for opcode in 0x08..=0x0b {
+            for mode in 0..4 {
+                let row = classify(&[0x66, 0x0f, 0x3a, opcode, 0xc1, mode], "sse-float").unwrap();
+                assert!(row["form"].as_str().unwrap().ends_with(&format!("rounding={mode}")));
+                assert_eq!(row["finite_double_vectors"] == true, opcode & 1 == 1);
+                assert_eq!(row["float_to_integer_edges"], true);
+                assert!(classify(&[0x66, 0x0f, 0x3a, opcode, 0xc1, mode | 4], "sse-float").is_none());
+            }
+        }
     }
 
     #[test]
