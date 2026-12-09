@@ -220,6 +220,44 @@ fn prioritize_runtime_build(stages: &mut [Stage<Task>]) {
     }
 }
 
+// Rotating disks can become dramatically slower when separate stages scan
+// the same artifact tree while other large inventories are resident.
+fn serialize_cold_artifact_scans(stages: &mut [Stage<Task>]) {
+    for stage in stages {
+        let dependencies: &[&str] = match stage.name {
+            "ir" => &["objects"],
+            "validation" | "tooling-tests" => &["ir"],
+            _ => &[],
+        };
+        for &dependency in dependencies {
+            if !stage.dependencies.contains(&dependency) { stage.dependencies.push(dependency); }
+        }
+    }
+}
+
+fn slow_artifact_history(history: &str, jobs: usize, reuse: bool, capacity: usize) -> bool {
+    // Use observed wall times rather than worker-slot estimates. Only the
+    // latest comparable completed slow scan is relevant for a cold rebuild.
+    let mut run = None;
+    let mut slow = false;
+    let mut cold = false;
+    let mut latest = false;
+    for line in history.lines().skip(1) {
+        let fields: Vec<_> = line.split('\t').collect();
+        if fields.len() < 9 || fields[1].parse::<usize>().ok()!=Some(jobs)
+            || fields[2].parse::<bool>().ok()!=Some(reuse)
+            || fields[8].parse::<usize>().ok()!=Some(capacity) { continue; }
+        if run != Some(fields[0]) { run=Some(fields[0]); slow=false; cold=false; }
+        if fields[4] != "passed" { continue; }
+        let Ok(seconds)=fields[5].parse::<f64>() else { continue; };
+        if !seconds.is_finite() { continue; }
+        if fields[3]=="build" && seconds>=2.0 { cold=true; }
+        if matches!(fields[3],"remill"|"objects"|"ir") && seconds>=15.0 { slow=true; }
+        if fields[3]=="total" && cold { latest=slow; }
+    }
+    latest
+}
+
 fn runtime_generation_inputs_changed() -> bool {
     let Ok(saved) = fs::metadata("target/startup-discovery.generation.json").and_then(|row| row.modified()) else { return true; };
     ["tools/native-cli/src/fallback_lower.rs", "tools/native-cli/src/semantic.rs",
@@ -658,9 +696,18 @@ fn main_result() -> Result<(), Box<dyn std::error::Error>> {
                 ["src/startup.rs","src/lib.rs","src/main.rs","src/dirty_pages.rs","Cargo.toml","Cargo.lock"]
                     .iter().any(|path| fs::metadata(path).and_then(|row| row.modified())
                         .is_ok_and(|modified| modified > built)));
-        if reuse && (runtime_source_changed || runtime_generation_inputs_changed()) {
+        let runtime_rebuild = runtime_source_changed || runtime_generation_inputs_changed();
+        if reuse && runtime_rebuild {
             prioritize_runtime_build(&mut stages);
         }
+        let disk_serial = match env::var("OLDFRAME_DISK_SERIAL").as_deref() {
+            Ok("1") => true,
+            Ok("0") => false,
+            _ => runtime_rebuild && slow_artifact_history(
+                &fs::read_to_string("target/pipeline/timings-budgeted-history.tsv").unwrap_or_default(),
+                jobs,reuse,capacity),
+        };
+        if disk_serial { serialize_cold_artifact_scans(&mut stages); }
         let reference=native_path("target/startup-verification");
         if !reuse||!reference_available(&reference)||reference_sources_changed(&reference)||
             env::var("OLDFRAME_VERIFY_TRACE_DETAIL").ok().as_deref()==Some("1"){
@@ -694,7 +741,10 @@ fn main_result() -> Result<(), Box<dyn std::error::Error>> {
         if stages.iter().any(|stage| stage.name == "semantic" && stage.dependencies.contains(&"runtime-build")) {
             println!("Scheduling: expected runtime rebuild; finish compilation before memory-intensive analysis");
         }
-        if stages.iter().find(|stage|stage.name=="validation").is_some_and(|stage|stage.dependencies.len()>1){
+        if stages.iter().any(|stage|stage.name=="ir" && stage.dependencies.contains(&"objects")) {
+            println!("Scheduling: HDD contention detected or requested; serialize large artifact scans");
+        }
+        if stages.iter().find(|stage|stage.name=="validation").is_some_and(|stage|stage.dependencies.contains(&"bridge")){
             println!("Fresh reference scheduling: full worker budget after independent analysis");
         }
         elapsed.push(run_once(&stages,&limits,directory,jobs,capacity,reuse,agent)?);
@@ -836,6 +886,24 @@ fn main() {
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn cold_disk_schedule_keeps_artifact_scans_disjoint_without_cycles() {
+        let mut stages=plan(Path::new("fixture"),true,12);
+        prioritize_runtime_build(&mut stages);
+        serialize_cold_artifact_scans(&mut stages);
+        defer_validation(&mut stages);
+        assert!(stages.iter().find(|stage|stage.name=="ir").unwrap().dependencies.contains(&"objects"));
+        for name in ["validation","tooling-tests"] {
+            assert!(stages.iter().find(|stage|stage.name==name).unwrap().dependencies.contains(&"ir"));
+        }
+        let rows=run(&stages,12,|_|Ok(()),|_,_|{}).unwrap();
+        assert!(rows.iter().all(|row|row.state==State::Passed));
+        let history="header\n1\t12\ttrue\tbuild\tpassed\t30\t0\t12\t12\n1\t12\ttrue\tobjects\tpassed\t71\t30\t4\t12\n1\t12\ttrue\ttotal\tpassed\t140\t0\t12\t12\n2\t12\ttrue\tbuild\tpassed\t0.1\t0\t12\t12\n2\t12\ttrue\ttotal\tpassed\t8\t0\t12\t12";
+        assert!(slow_artifact_history(history,12,true,12));
+        assert!(!slow_artifact_history(history,12,false,12));
+        assert!(!slow_artifact_history(&history.replace("\t71\t","\t3\t"),12,true,12));
+    }
+
     #[test]
     fn agent_metrics_keep_counts_without_full_inventories(){
         assert!(agent_metric("bridge","  \"passed\": 1536,"));
