@@ -168,8 +168,9 @@ fn candidate_metadata(insn:&Instruction,body:&[u8],group:&str)->Option<Value> {
         }
     }
     if matches!(op, "phaddw"|"phaddd"|"phaddsw"|"phsubw"|"phsubd"|"phsubsw") &&
-        insn.operands.first()?.register() == insn.operands.get(1)?.register() &&
-        insn.operands.first()?.register().is_some() {
+        matches!(insn.operands.as_slice(),
+            [lhs, rhs] if matches!((&lhs.kind, &rhs.kind),
+                (OperandKind::Register(a), OperandKind::Register(b)) if a == b)) {
         form.push_str(" alias");
     }
     if op=="palignr"{
