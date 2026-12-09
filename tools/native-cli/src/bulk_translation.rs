@@ -11,10 +11,25 @@ type Counts = BTreeMap<String,u64>;
 fn digest(data:&[u8]) -> String {format!("{:x}",Sha256::digest(data))}
 fn content(value:&Value) -> String {digest(value.to_string().as_bytes())}
 
-fn content_buffered(value: &Value, buffer: &mut Vec<u8>) -> String {
+fn serialize_content(value: &Value, buffer: &mut Vec<u8>) {
     buffer.clear();
     serde_json::to_writer(&mut *buffer, value).expect("JSON value serialization");
+}
+
+fn content_buffered(value: &Value, buffer: &mut Vec<u8>) -> String {
+    serialize_content(value, buffer);
     digest(buffer)
+}
+
+fn content_matches(value: &Value, expected: &Value, buffer: &mut Vec<u8>) -> bool {
+    let Some(expected) = expected.as_str().filter(|hash| hash.len() == 64) else { return false; };
+    serialize_content(value, buffer);
+    crate::report_cache::digest_matches(buffer, expected)
+}
+
+pub(crate) fn current_function_entry(row: &Value, function: &Value, buffer: &mut Vec<u8>) -> bool {
+    content_matches(function, &row["content_sha256"], buffer) &&
+        current_entry_buffered(row, function, row["content_sha256"].as_str().unwrap(), buffer)
 }
 fn number(row:&Value,key:&str) -> u64 {row[key].as_u64().unwrap_or_default()}
 fn inc(counts:&mut Counts,key:&str,count:u64) {*counts.entry(key.to_owned()).or_default()+=count;}
@@ -238,7 +253,7 @@ fn current_entry_buffered(row: &Value, function: &Value, hash: &str, buffer: &mu
     row["content_sha256"] == hash &&
         row["result"]["block_statuses"].as_array().zip(function["basic_blocks"].as_array())
             .is_some_and(|(statuses, blocks)| statuses.len() == blocks.len()) &&
-        row["result_sha256"] == content_buffered(&row["result"], buffer)
+        content_matches(&row["result"], &row["result_sha256"], buffer)
 }
 
 pub fn cache_current(index:&Value,cache:&Value)->bool{
@@ -253,10 +268,7 @@ pub fn cache_current(index:&Value,cache:&Value)->bool{
         let handles: Vec<_> = functions.chunks(functions.len().div_ceil(workers)).map(|batch| scope.spawn(move || {
             let mut buffer = Vec::new();
             batch.iter().all(|function| function["start"].as_u64().and_then(|root| rows.get(&root.to_string()))
-                .is_some_and(|row| {
-                    let hash = content_buffered(function, &mut buffer);
-                    current_entry_buffered(row, function, &hash, &mut buffer)
-                }))
+                .is_some_and(|row| current_function_entry(row, function, &mut buffer)))
         })).collect();
         let mut valid=true;
         for handle in handles{valid &= handle.join().unwrap_or(false);}
@@ -357,6 +369,20 @@ pub fn comparable(mut report:Value) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reusable_function_hash_buffer_validates_both_exact_digests() {
+        let function = json!({"start":1,"basic_blocks":[[0,1,[]]]});
+        let result = json!({"block_statuses":["fully_supported"]});
+        let mut row = json!({"content_sha256":content(&function),"result_sha256":content(&result),"result":result});
+        let mut buffer = Vec::new();
+        assert!(current_function_entry(&row, &function, &mut buffer));
+        row["result"]["block_statuses"][0] = json!("blocked");
+        assert!(!current_function_entry(&row, &function, &mut buffer));
+        row["result"]["block_statuses"][0] = json!("fully_supported");
+        row["content_sha256"] = json!("invalid");
+        assert!(!current_function_entry(&row, &function, &mut buffer));
+    }
 
     #[test]
     fn buffered_content_hash_preserves_exact_cache_identity() {
