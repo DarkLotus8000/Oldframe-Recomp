@@ -229,7 +229,7 @@ pub fn run_with_evidence(options:Options<'_>,reuse:bool,identity:&EvidenceIdenti
     let reused=options.cases.len()-selected.len();
     let count=options.count;
     let mut report=if selected.is_empty(){let mut report=previous.ok_or("missing cached probe report")?;report["divergences"]=json!([]);report}
-        else{run(Options{cases:selected,..options})?};
+        else{run_inner(Options{cases:selected,..options},false)?};
     summarize_cases(&mut report,options.cases,count)?;
     write_report(&report_path,&report)?;
     write_report(&stamp_path,&json!({"key":key,"case_keys":keys,
@@ -267,7 +267,7 @@ pub fn replay_failures(image:&[u8],previous:&Value,output:&Path,unicorn:&Path)->
         cases.push(ir_probe::candidate(&insn,address,&body,&lines,group).ok_or("regression no longer eligible for bounded probe")?);
     }
     if cases.is_empty(){return Err("no divergences to replay".into());}
-    let mut report=run(Options{image,cases:&cases,group,count,seed,output,unicorn})?;
+    let mut report=run_inner(Options{image,cases:&cases,group,count,seed,output,unicorn},false)?;
     report["status"]=json!("bounded_current_translator_regression_replay");
     write_report(&output.join("report.json"),&report)?;
     Ok(report)
@@ -394,6 +394,10 @@ fn reference_results(cases:&[Value],batches:&[Vec<Input>],unicorn:&Path,memory:b
 }
 
 pub fn run(options:Options<'_>)->Result<Value> {
+    run_inner(options,true)
+}
+
+fn run_inner(options:Options<'_>,persist:bool)->Result<Value> {
     let Options{image,cases,group,count,seed,output,unicorn}=options;
     if count==0 || cases.is_empty() || !ir_probe::valid_group(group){return Err("invalid probe inputs".into());}
     let memory=ir_probe::has_memory(group);
@@ -468,7 +472,7 @@ pub fn run(options:Options<'_>)->Result<Value> {
         "group":group,"seed":seed,"hardware_horizontal_alias_cases":hardware_cases,"modeled_flags":FLAGS.into_iter().collect::<BTreeMap<_,_>>(),"register_order":REGISTERS,
         "memory_base":memory.then_some(MEMORY_BASE),"memory_size":if memory{MEMORY_SIZE}else{0},
         "summary":summary,"forms":forms,"selected_addresses":cases.iter().map(|row|&row["address"]).collect::<Vec<_>>(),"divergences":failures});
-    write_report(&output.join("report.json"),&report)?;
+    if persist { write_report(&output.join("report.json"),&report)?; }
     Ok(report)
 }
 
@@ -637,6 +641,10 @@ mod tests {
             "660f3809c1","660f380903","660f3809c0","660f380ac1","660f380a03","660f380ac0","660f380bc1","660f380b03","660f380bc0",
             "660f3828c1","660f382803","660f3828c0","660f3838c1","660f383803","660f3838c0","660f3839c1","660f383903","660f3839c0","660f383ac1","660f383a03","660f383ac0",
             "660f383bc1","660f383b03","660f383bc0","660f383cc1","660f383c03","660f383cc0","660f383dc1","660f383d03","660f383dc0","660f383ec1","660f383e03","660f383ec0",
-            "660f383fc1","660f383f03","660f383fc0","660f3840c1","660f384003","660f3840c0"],64,Some((0,"xmm0")));
+            "660f383fc1","660f383f03","660f383fc0","660f3840c1","660f384003","660f3840c0",
+            "660f3829c1","660f382903","660f3829c0","660f382bc1","660f382b03","660f382bc0","660f3837c1","660f383703","660f3837c0",
+            "660f3a0cc100","660f3a0cc101","660f3a0cc155","660f3a0cc1ff","660f3a0c0355","660f3a0c03ff","660f3a0cc055",
+            "660f3a0dc100","660f3a0dc101","660f3a0dc155","660f3a0dc1ff","660f3a0d0355","660f3a0d03ff","660f3a0dc055",
+            "660f3a0ec100","660f3a0ec101","660f3a0ec155","660f3a0ec1ff","660f3a0e0355","660f3a0e03ff","660f3a0ec055"],64,Some((0,"xmm0")));
     }
 }
