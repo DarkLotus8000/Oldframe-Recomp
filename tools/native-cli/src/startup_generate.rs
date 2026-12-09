@@ -135,6 +135,7 @@ pub fn generate_from_image(input:Inputs<'_>,image:&[u8])->Result<Value>{
     let mut analysis=Value::Null;
     let mut index=None;
     let mut index_digest=None;
+    let mut indexed_indirect_roots=Vec::new();
     if let Some(path)=index_path.filter(|_|!fixture_only){
         let index_bytes=fs::read(path)?;
         let loaded:Index=serde_json::from_slice(&index_bytes)?;
@@ -160,6 +161,8 @@ pub fn generate_from_image(input:Inputs<'_>,image:&[u8])->Result<Value>{
         for (address,values) in parse::<Vec<(u64,Vec<u64>)>>(&metadata["indirect_sites"])?{
             targets.entry(address).or_insert(values);
         }
+        let entries:Addresses=loaded.functions.iter().map(|function|function.start).collect();
+        indexed_indirect_roots=unique(targets.values().flatten().copied().filter(|target|entries.contains(target)));
         if expand!=0{roots=unique(roots.into_iter().chain(plan.work.iter().copied()));}
         analysis=json!({"worklist_functions":plan.work.len(),
             "dependency_cycles":plan.cycles.iter().map(|part|part.iter().map(|pc|format!("{pc:#010x}")).collect::<Vec<_>>()).collect::<Vec<_>>(),
@@ -181,6 +184,7 @@ pub fn generate_from_image(input:Inputs<'_>,image:&[u8])->Result<Value>{
         compare_report(&directory.join("discovery/fixture-reference.json"),&fixture)?;
         println!("Integrated fixture discovery: MATCH");
     }
+    roots=unique(roots.into_iter().chain(indexed_indirect_roots.iter().copied()));
     let mut production_stops=stops;
     for root in &production_roots{
         if let Some(end)=ends.get(root){production_stops.retain(|pc|*pc<*root||*pc>=*end);}

@@ -87,7 +87,9 @@ fn scope(mapped:&FileMappings<'_>,decoder:&mut Decoder,cache:&mut BTreeMap<u64,I
             if op=="call"{
                 if let Some(targets)=config.indirect_targets.get(&pc){
                     let unresolved:Vec<_>=targets.iter().copied().filter(|target|!resolved.contains(target)).collect();
-                    if unresolved.is_empty(){pending.push(following);}
+                    if unresolved.is_empty()||targets.iter().all(|target|resolved.contains(target)||config.returning_targets.contains(target)){
+                        pending.push(following);
+                    }
                     calls.extend(unresolved);
                     continue;
                 }
@@ -316,6 +318,18 @@ mod tests{
         assert_eq!(discover(&image,&config).unwrap()["addresses"],json!([0x401000,0x401010]));
         config.returning_targets.insert(0x401010);
         assert_eq!(discover(&image,&config).unwrap()["addresses"],json!([0x401000,0x401005,0x401010]));
+    }
+
+    #[test]
+    fn indexed_returning_indirect_targets_preserve_call_fallthrough(){
+        let(image,mut config)=fixture(&[0xff,0x54,0x24,4,0xc3]);
+        config.indirect_targets.insert(0x401000,vec![0x402000,0x403000]);
+        config.returning_targets.extend([0x402000,0x403000]);
+        let mapped=FileMappings::new(&image).unwrap();
+        let(addresses,boundaries)=scope(&mapped,&mut Decoder::with_details().unwrap(),&mut BTreeMap::new(),
+            &config,0x401000,&Addresses::new()).unwrap();
+        assert_eq!(addresses,Addresses::from([0x401000,0x401004]));
+        assert_eq!(boundaries,Addresses::from([0x402000,0x403000]));
     }
 
     #[test]

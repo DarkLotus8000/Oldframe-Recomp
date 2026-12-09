@@ -297,9 +297,10 @@ pub(crate) fn basic(insn:&Instruction) -> Option<Vec<String>> {
             }
         }
         "cmovae"=>lines![format!("if !r.carry {{ {} }}",s(0,&v(1)?)?)],
-        "setb"|"setne"|"sete"|"sets"|"setle" if args.len()==1 && bits()==8=>lines![s(0,match op {"setb"=>"u32::from(r.carry)",
-            "setne"=>"u32::from(!r.zero)","sets"=>"u32::from(r.sign)",
-            "setle"=>"u32::from(r.zero || r.sign != r.overflow)",_=>"u32::from(r.zero)"})?],
+        "setb"|"setne"|"sete"|"sets"|"setl"|"setle"|"setg" if args.len()==1 && bits()==8=>lines![s(0,match op {
+            "setb"=>"u32::from(r.carry)","setne"=>"u32::from(!r.zero)","sets"=>"u32::from(r.sign)",
+            "setl"=>"u32::from(r.sign != r.overflow)","setle"=>"u32::from(r.zero || r.sign != r.overflow)",
+            "setg"=>"u32::from(!r.zero && r.sign == r.overflow)",_=>"u32::from(r.zero)"})?],
         "inc"|"dec"=>{
             let lhs=v(0)?;
             let bits=bits();
@@ -544,8 +545,12 @@ mod tests {
 
     #[test]
     fn signed_condition_and_shift_regressions(){
+        assert_eq!(lower(&[0x0f,0x9c,0xc0]).unwrap(),lines![
+            "r.eax = (r.eax & !0xff) | ((u32::from(r.sign != r.overflow)) & 0xff);"]);
         assert_eq!(lower(&[0x0f,0x9e,0xc0]).unwrap(),lines![
             "r.eax = (r.eax & !0xff) | ((u32::from(r.zero || r.sign != r.overflow)) & 0xff);"]);
+        assert_eq!(lower(&[0x0f,0x9f,0xc0]).unwrap(),lines![
+            "r.eax = (r.eax & !0xff) | ((u32::from(!r.zero && r.sign == r.overflow)) & 0xff);"]);
         let narrow=lower(&[0x66,0xd1,0xf8]).unwrap().join("\n");
         assert!(narrow.contains("as i16 as i32"));
         assert!(narrow.contains("result & 0x8000"));

@@ -123,6 +123,7 @@ struct Memory {
     production_encoded_pointers: Vec<(u32, u32)>,
     production_critical_sections: Vec<(u32, Box<[usize; 8]>)>,
     production_handles: Vec<(u32, isize)>,
+    production_modules: Vec<isize>,
     production_fls_indices: Vec<u32>,
     production_tls_indices: Vec<u32>,
     production_exception_filter: u32,
@@ -174,6 +175,7 @@ impl Memory {
             production_encoded_pointers: Vec::new(),
             production_critical_sections: Vec::new(),
             production_handles: Vec::new(),
+            production_modules: Vec::new(),
             production_fls_indices: Vec::new(),
             production_tls_indices: Vec::new(),
             production_exception_filter: 0,
@@ -242,6 +244,72 @@ impl Memory {
         self.production_handles.iter().find(|(candidate, _)| *candidate == token)
             .map(|(_, handle)| *handle)
             .ok_or_else(|| format!("unknown guest handle {token:#x}"))
+    }
+
+    fn production_wide_string(&self, address: u32) -> Result<Vec<u16>, String> {
+        let mut value=Vec::new();
+        for index in 0..32768 {
+            let character=self.read16(address + index * 2) as u16;
+            value.push(character);
+            if character==0{return Ok(value);}
+        }
+        Err(format!("unterminated guest wide string at {address:#x}"))
+    }
+
+    fn production_vector_insert_u32(&mut self, stack:u32, object:u32)->Result<u32,String>{
+        let(position,count,source)=(self.read32(stack),self.read32(stack + 4),self.read32(stack + 8));
+        let(begin,end,capacity)=(self.read32(object),self.read32(object + 4),self.read32(object + 8));
+        if begin>end||end>capacity||(position<begin||position>end)||
+            [begin,end,capacity,position].into_iter().any(|value|value&3!=0){
+            return Err("invalid u32 vector insertion range".into());
+        }
+        if count==0{return Ok(0);}
+        let existing=(end-begin)/4;
+        let insertion=(position-begin)/4;
+        let required=existing.checked_add(count).ok_or("u32 vector length overflow")?;
+        let inserted:Vec<_>=(0..count).map(|index|self.read32(source + index * 4)).collect();
+        let values:Vec<_>=(0..existing).map(|index|self.read32(begin + index * 4)).collect();
+        let available=(capacity-begin)/4;
+        let destination=if required<=available{begin}else{
+            let grown=available.checked_add(available/2).unwrap_or(u32::MAX).max(required);
+            let pointer=self.production_allocate(grown.checked_mul(4).ok_or("u32 vector capacity overflow")?,false)?;
+            self.write32(object,pointer);
+            self.write32(object + 8,pointer + grown * 4);
+            pointer
+        };
+        for (index,value) in values[..insertion as usize].iter().chain(inserted.iter())
+            .chain(values[insertion as usize..].iter()).enumerate(){
+            self.write32(destination + index as u32 * 4,*value);
+        }
+        self.write32(object + 4,destination + required * 4);
+        if destination!=begin&&begin!=0&&self.production_allocations.contains_key(&begin){
+            self.production_release(begin);
+        }
+        Ok(0)
+    }
+
+    fn production_vector_insert_u8(&mut self,stack:u32,object:u32)->Result<u32,String>{
+        let(position,count,source)=(self.read32(stack),self.read32(stack + 4),self.read32(stack + 8));
+        let(begin,end,capacity)=(self.read32(object),self.read32(object + 4),self.read32(object + 8));
+        if begin>end||end>capacity||position<begin||position>end{return Err("invalid byte vector insertion range".into());}
+        if count==0{return Ok(0);}
+        let(existing,insertion)=(end-begin,position-begin);
+        let required=existing.checked_add(count).ok_or("byte vector length overflow")?;
+        let inserted:Vec<_>=(0..count).map(|index|self.read8(source + index)).collect();
+        let values:Vec<_>=(0..existing).map(|index|self.read8(begin + index)).collect();
+        let available=capacity-begin;
+        let destination=if required<=available{begin}else{
+            let grown=available.checked_add(available/2).unwrap_or(u32::MAX).max(required);
+            let pointer=self.production_allocate(grown,false)?;
+            self.write32(object,pointer);
+            self.write32(object + 8,pointer + grown);
+            pointer
+        };
+        for (index,value) in values[..insertion as usize].iter().chain(inserted.iter())
+            .chain(values[insertion as usize..].iter()).enumerate(){self.write8(destination + index as u32,*value);}
+        self.write32(object + 4,destination + required);
+        if destination!=begin&&begin!=0&&self.production_allocations.contains_key(&begin){self.production_release(begin);}
+        Ok(0)
     }
 
     fn production_allocate(&mut self, size: u32, zero: bool) -> Result<u32, String> {
@@ -1403,6 +1471,10 @@ impl Memory {
             fn GetStringTypeW(info_type: u32, source: *const u16,
                               source_length: i32, character_types: *mut u16) -> i32;
             fn GetModuleHandleW(name: *const u16) -> isize;
+            fn LoadLibraryW(name: *const u16) -> isize;
+            fn FreeLibrary(module: isize) -> i32;
+            fn GetFinalPathNameByHandleW(handle: isize, path: *mut u16, length: u32,
+                                         flags: u32) -> u32;
             fn GetProcAddress(module: isize, name: *const u8) -> *const std::ffi::c_void;
             fn HeapSetInformation(heap: isize, class: u32, value: *const u8, size: usize) -> i32;
             fn HeapCreate(options: u32, initial_size: usize, maximum_size: usize) -> isize;
@@ -1423,6 +1495,8 @@ impl Memory {
             fn TryEnterCriticalSection(section: *mut std::ffi::c_void) -> i32;
         }
         match slot {
+            0x44aae0 => self.production_vector_insert_u32(stack,ecx),
+            0x478d10 => self.production_vector_insert_u8(stack,ecx),
             0xf1f0dc => {
                 let pointer = self.read32(stack);
                 if pointer == 0 {
@@ -1687,6 +1761,22 @@ impl Memory {
                 }
                 Ok(unsafe { HeapSetInformation(0, class, std::ptr::null(), size) } as u32)
             }
+            0x418e10 | 0x10a70d8 => {
+                let name=self.production_wide_string(self.read32(stack))?;
+                let module=unsafe { LoadLibraryW(name.as_ptr()) };
+                if module==0{return Ok(0);}
+                self.production_modules.push(module);
+                Ok(self.production_handle_token(module))
+            }
+            0x10a70e4 => {
+                let module=self.production_host_handle(self.read32(stack))?;
+                let result=unsafe { FreeLibrary(module) };
+                if result!=0 {
+                    self.production_modules.retain(|candidate|*candidate!=module);
+                    self.production_handles.retain(|(_,handle)|*handle!=module);
+                }
+                Ok(result as u32)
+            }
             0x10a70a4 => {
                 let source = self.read32(stack);
                 let mut name = Vec::new();
@@ -1712,23 +1802,29 @@ impl Memory {
                 Ok(0x70000000)
             }
             0x10a70a8 => {
-                if self.read32(stack) != 0x70000000 || self.production_kernel32 == 0 {
-                    return Err("GetProcAddress received an unknown guest module".into());
-                }
+                let token=self.read32(stack);
+                let module=if token==0x70000000 && self.production_kernel32!=0 {
+                    self.production_kernel32
+                }else{
+                    self.production_host_handle(token)?
+                };
                 let source = self.read32(stack + 4) as usize;
                 let length = self.bytes[source..]
                     .iter()
                     .position(|byte| *byte == 0)
                     .ok_or("unterminated API name")?;
                 let name = &self.bytes[source..source + length];
-                let candidates = [b"FlsAlloc".as_slice(), b"FlsGetValue", b"FlsSetValue", b"FlsFree"];
-                let Some(index) = candidates.iter().position(|candidate| *candidate == name) else {
+                let candidates:[(&[u8],u32);10]=[(b"FlsAlloc",0x50000),(b"FlsGetValue",0x50010),
+                    (b"FlsSetValue",0x50020),(b"FlsFree",0x50030),(b"QueryActCtxW",0x50050),
+                    (b"ActivateActCtx",0x50060),(b"FindActCtxSectionStringW",0x50070),
+                    (b"DeactivateActCtx",0x50080),(b"InitCommonControlsEx",0x50090),
+                    (b"GetFinalPathNameByHandleW",0x50040)];
+                let Some((_,guest)) = candidates.iter().find(|(candidate,_)|*candidate==name) else {
                     return Err(format!("unimplemented production dynamic import {}",
                                        String::from_utf8_lossy(name)));
                 };
-                let address = unsafe { GetProcAddress(self.production_kernel32,
-                                                      self.bytes[source..].as_ptr()) };
-                Ok(if address.is_null() { 0 } else { 0x50000 + index as u32 * 16 })
+                let address = unsafe { GetProcAddress(module,self.bytes[source..].as_ptr()) };
+                Ok(if address.is_null(){0}else{*guest})
             }
             0x10a70dc => Ok(unsafe { GetLastError() }),
             0x10a70e0 => {
@@ -1751,6 +1847,22 @@ impl Memory {
                 let result = unsafe { FlsFree(index) } as u32;
                 if result != 0 {
                     self.production_fls_indices.retain(|candidate| *candidate != index);
+                }
+                Ok(result)
+            }
+            0x50040 => {
+                let handle=self.production_host_handle(self.read32(stack))?;
+                let destination=self.read32(stack + 4);
+                let capacity=self.read32(stack + 8);
+                if capacity>32768{return Err("GetFinalPathNameByHandleW capacity is too large".into());}
+                let mut path=vec![0u16;capacity as usize];
+                let result=unsafe { GetFinalPathNameByHandleW(handle,
+                    if destination==0{std::ptr::null_mut()}else{path.as_mut_ptr()},capacity,
+                    self.read32(stack + 12)) };
+                if destination!=0 {
+                    for (index,character) in path.into_iter().take(capacity as usize).enumerate(){
+                        self.write16(destination + index as u32 * 2,u32::from(character));
+                    }
                 }
                 Ok(result)
             }
@@ -1976,6 +2088,7 @@ impl Drop for Memory {
             extern "system" {
                 fn DeleteCriticalSection(section: *mut std::ffi::c_void);
                 fn HeapDestroy(heap: isize) -> i32;
+                fn FreeLibrary(module: isize) -> i32;
                 fn FlsFree(index: u32) -> i32;
                 fn TlsFree(index: u32) -> i32;
             }
@@ -1991,6 +2104,9 @@ impl Drop for Memory {
             }
             for index in self.production_tls_indices.drain(..) {
                 unsafe { TlsFree(index) };
+            }
+            for module in self.production_modules.drain(..) {
+                unsafe { FreeLibrary(module) };
             }
         }
     }
@@ -4392,6 +4508,72 @@ mod tests {
         assert_ne!(invoke(&mut m, 0x50030, &[fls]), 0);
         assert!(m.production_tls_indices.is_empty());
         assert!(m.production_fls_indices.is_empty());
+    }
+
+    #[test]
+    fn production_u32_vector_insert_covers_spare_and_growth_paths(){
+        let stack=INITIAL_STACK;
+        let object=0x300;
+        let source=0x380;
+        let mut m=Memory::new(true);
+        let begin=m.production_allocate(12,false).unwrap();
+        for (index,value) in [1,3].into_iter().enumerate(){m.write32(begin + index as u32 * 4,value);}
+        for (offset,value) in [begin,begin + 8,begin + 12].into_iter().enumerate(){m.write32(object + offset as u32 * 4,value);}
+        m.write32(source,2);
+        for (offset,value) in [begin + 4,1,source].into_iter().enumerate(){m.write32(stack + offset as u32 * 4,value);}
+        m.production_vector_insert_u32(stack,object).unwrap();
+        assert_eq!((0..3).map(|index|m.read32(begin + index * 4)).collect::<Vec<_>>(),[1,2,3]);
+        m.write32(source,4);
+        for (offset,value) in [begin + 12,1,source].into_iter().enumerate(){m.write32(stack + offset as u32 * 4,value);}
+        m.production_vector_insert_u32(stack,object).unwrap();
+        assert_ne!(m.read32(object),begin);
+        let grown=m.read32(object);
+        assert_eq!((0..4).map(|index|m.read32(grown + index * 4)).collect::<Vec<_>>(),[1,2,3,4]);
+        assert!(!m.production_allocations.contains_key(&begin));
+    }
+
+    #[test]
+    fn production_byte_vector_insert_covers_spare_and_growth_paths(){
+        let(stack,object,source)=(INITIAL_STACK,0x300,0x380);
+        let mut m=Memory::new(true);
+        let begin=m.production_allocate(3,false).unwrap();
+        m.write8(begin,1);m.write8(begin + 1,3);
+        for (offset,value) in [begin,begin + 2,begin + 3].into_iter().enumerate(){m.write32(object + offset as u32 * 4,value);}
+        m.write8(source,2);
+        for (offset,value) in [begin + 1,1,source].into_iter().enumerate(){m.write32(stack + offset as u32 * 4,value);}
+        m.production_vector_insert_u8(stack,object).unwrap();
+        assert_eq!(&m.bytes[begin as usize..begin as usize + 3],[1,2,3]);
+        m.write8(source,4);
+        for (offset,value) in [begin + 3,1,source].into_iter().enumerate(){m.write32(stack + offset as u32 * 4,value);}
+        m.production_vector_insert_u8(stack,object).unwrap();
+        let grown=m.read32(object);
+        assert_ne!(grown,begin);
+        assert_eq!(&m.bytes[grown as usize..grown as usize + 4],[1,2,3,4]);
+        assert!(!m.production_allocations.contains_key(&begin));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn production_library_tokens_preserve_module_lifetime() {
+        let mut m=Memory::new(true);
+        let stack=INITIAL_STACK;
+        let name=0x300;
+        for (index,character) in "kernel32.dll\0".encode_utf16().enumerate(){
+            m.write16(name + index as u32 * 2,u32::from(character));
+        }
+        m.write32(stack,name);
+        let token=m.import(0x418e10,stack,0).unwrap();
+        assert_ne!(token,0);
+        assert_eq!(m.production_modules.len(),1);
+        let procedure=0x380;
+        m.bytes[procedure as usize..procedure as usize + 8].copy_from_slice(b"FlsFree\0");
+        m.write32(stack,token);
+        m.write32(stack + 4,procedure);
+        assert_eq!(m.import(0x10a70a8,stack,0).unwrap(),0x50030);
+        m.write32(stack,token);
+        assert_ne!(m.import(0x10a70e4,stack,0).unwrap(),0);
+        assert!(m.production_modules.is_empty());
+        assert!(m.production_handles.iter().all(|(candidate,_)|*candidate!=token));
     }
 
     #[cfg(windows)]

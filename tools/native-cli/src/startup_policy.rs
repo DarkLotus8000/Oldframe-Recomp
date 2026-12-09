@@ -405,7 +405,7 @@ const STOPS:&[u64]=&[0xf23011, 0xf23016, 0xf17c56, 0xf22eb4, 0xf17c67,
 
 // Direct callees remain explicit execution boundaries until promoted to this set.
 const PRODUCTION_ONLY_ROOTS:&[u64]=&[0xf180b1, 0xf18111, 0xf25852, 0xf256b8, 0xf18c3a, 0xf19300,
-                         0x4132a0, 0x415310, 0x4158d0, 0x415b30, 0x421860, 0x423280,
+                         0x4132a0, 0x415310, 0x4158d0, 0x415ae0, 0x415b30, 0x421860, 0x423280,
                          0x423730, 0x443a20, 0x460ac0,
                          // Manager registration: translate original code in production, keep its fixture contract.
                          0x43eb90,
@@ -678,6 +678,11 @@ const INDIRECT_TARGETS:&[(u64,&[u64])]=&[
     (0x4405df,&[0x421860]),
     (0x44060f,&[0x421860]),
     (0x4403ab,&[0x421860]),
+    // The sort helper receives its comparator from direct callers. These are
+    // all six function entries pushed at those indexed call sites.
+    (0x44a6bf,&[0x428e20,0x43b790,0x43b810,0x448730,0x55a330,0x5aa9b0]),
+    (0x44a6f6,&[0x428e20,0x43b790,0x43b810,0x448730,0x55a330,0x5aa9b0]),
+    (0x44a70f,&[0x428e20,0x43b790,0x43b810,0x448730,0x55a330,0x5aa9b0]),
 ];
 
 pub(super) fn builtin()->Policy{
@@ -699,7 +704,7 @@ pub(super) fn builtin()->Policy{
         constructor_table:[0x10a761c,0x10a99ec],assertion_roots:AUTO_ASSERTION_FUNCTIONS.to_vec(),
         factory_batches:json!(factory_batches),
         imports:contracts.iter().map(|(address,_,argc,_)|(*address,*argc)).collect(),
-        fixture_imports:BTreeMap::from([(0xf25852,0)]),
+        fixture_imports:BTreeMap::from([(0xf25852,0),(0x415ae0,1)]),
         cdecl:contracts.iter().filter(|row|row.3).map(|row|row.0).collect(),
         indirect_targets:INDIRECT_TARGETS.iter().map(|(pc,targets)|(*pc,targets.to_vec())).collect(),
         indirect_imports:INDIRECT_IMPORTS.iter().copied().collect(),
