@@ -223,14 +223,34 @@ pub fn checked_manifest(image:&[u8],ir:&Path,index:&Path)->Result<Value>{
     Ok(manifest)
 }
 
-fn shard_bytes(ir:&Path,name:&str,metadata:&Value)->Result<Vec<u8>>{
-    if name.len()<=11||!name.starts_with("shard_")||!name.ends_with(".json")||
-        !name[6..name.len()-5].chars().all(|ch|ch.is_ascii_hexdigit()){
+fn shard_path(ir: &Path, name: &str) -> Result<std::path::PathBuf> {
+    if name.len() <= 11 || !name.starts_with("shard_") || !name.ends_with(".json") ||
+        !name[6..name.len()-5].chars().all(|ch| ch.is_ascii_hexdigit()) {
         return Err(format!("invalid IR shard name: {name}").into());
     }
-    let bytes=fs::read(ir.join(name))?;
-    if metadata["sha256"]!=format!("{:x}",Sha256::digest(&bytes)){return Err(format!("IR shard content mismatch: {name}").into());}
+    Ok(ir.join(name))
+}
+
+fn shard_bytes(ir: &Path, name: &str, metadata: &Value) -> Result<Vec<u8>> {
+    let bytes = fs::read(shard_path(ir, name)?)?;
+    if !metadata["sha256"].as_str().is_some_and(|expected|
+        crate::report_cache::digest_matches(&bytes, expected)) {
+        return Err(format!("IR shard content mismatch: {name}").into());
+    }
     Ok(bytes)
+}
+
+fn verify_shard(ir: &Path, name: &str, metadata: &Value) -> Result<()> {
+    // A cached inventory needs only the shard's content identity, not a
+    // potentially large allocation for the entire serialized shard.
+    let digest = crate::report_cache::file_digest(&shard_path(ir, name)?)?;
+    use std::fmt::Write;
+    let mut actual = String::with_capacity(64);
+    for byte in digest { write!(actual, "{byte:02x}").unwrap(); }
+    if metadata["sha256"] != actual {
+        return Err(format!("IR shard content mismatch: {name}").into());
+    }
+    Ok(())
 }
 
 // Only native Rust operations are eligible. Skip other operation payloads at parse time.
@@ -299,10 +319,11 @@ fn select_groups(image:&[u8],ir:&Path,manifest:&Value,limit:usize,per_form:usize
     for batch in rows.chunks(workers) {
         let complete = states.values().all(|state| state.cases.len() >= limit);
         let parsed = crate::ir_generation_cache::parallel_map(batch, workers, |(name, metadata)| {
-            let data = shard_bytes(ir, name, metadata).map_err(|error| error.to_string())?;
             if complete {
+                verify_shard(ir, name, metadata).map_err(|error| error.to_string())?;
                 Ok(Vec::new())
             } else {
+                let data = shard_bytes(ir, name, metadata).map_err(|error| error.to_string())?;
                 serde_json::from_slice::<Vec<FunctionRow>>(&data).map_err(|error| error.to_string())
             }
         })?;
@@ -358,7 +379,7 @@ fn validate_shards(ir:&Path,shards:&serde_json::Map<String,Value>,workers:usize)
     // Large shards vary considerably in size. Workers take the next file
     // as soon as they finish, using the entire assigned pool when useful.
     crate::ir_generation_cache::parallel_map(&rows,workers,|(name,metadata)|
-        shard_bytes(ir,name,metadata).map(|_|()).map_err(|error|error.to_string()))?;
+        verify_shard(ir,name,metadata).map_err(|error|error.to_string()))?;
     Ok(())
 }
 
@@ -459,6 +480,20 @@ mod tests {
         for body in [&[0x0f,0x12,0xc1][..],&[0x0f,0x16,0xc1],&[0x0f,0x12,0x03],&[0x0f,0x17,0x03],&[0x66,0x0f,0x16,0x03],&[0x66,0x0f,0xc6,0xc1,3]]{
             assert!(classify(body,"sse").is_some(),"{body:02x?}");
         }
+    }
+
+    #[test]
+    fn streaming_shard_verification_rejects_modified_and_invalid_files() {
+        let directory = crate::test_scratch("streaming-probe-shard");
+        let name = "shard_ab.json";
+        let body = b"fixture shard";
+        fs::write(directory.join(name), body).unwrap();
+        let metadata = json!({"sha256":format!("{:x}", Sha256::digest(body))});
+        assert!(verify_shard(&directory, name, &metadata).is_ok());
+        assert_eq!(shard_bytes(&directory, name, &metadata).unwrap(), body);
+        fs::write(directory.join(name), b"changed shard").unwrap();
+        assert!(verify_shard(&directory, name, &metadata).is_err());
+        assert!(verify_shard(&directory, "../shard_ab.json", &metadata).is_err());
     }
 
     #[test]
