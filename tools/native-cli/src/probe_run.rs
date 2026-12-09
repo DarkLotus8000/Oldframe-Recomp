@@ -662,6 +662,10 @@ mod tests {
     }
 
     fn check(group:&str,bodies:&[&str],count:usize,wrong:Option<(usize,&str)>){
+        check_family(group, None, bodies, count, wrong);
+    }
+
+    fn check_family(group:&str,family:Option<&str>,bodies:&[&str],count:usize,wrong:Option<(usize,&str)>){
         let Some(dll)=std::env::var_os("UNICORN_DLL") else {
             eprintln!("Skipping Unicorn execution regression: set UNICORN_DLL");
             return;
@@ -669,6 +673,7 @@ mod tests {
         let dll=PathBuf::from(dll);
         // Keep generated probe binaries across test runs, but execute both implementations fresh.
         let output=PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/test-probe-cache").join(group);
+        let output = family.map_or_else(|| output.clone(), |family| output.join(family));
         let _writer=crate::lock_output(&output).unwrap();
         let mut cases:Vec<_>=bodies.iter().map(|body|case(body,group)).collect();
         let execute=|cases:&[Value],variant:&str| {
@@ -700,10 +705,7 @@ mod tests {
             "0fa3d8","0fabd8","0fb3d8","0fbbd8","660fa3d8","660fabd8","660fb3d8","660fbbd8",
             "0fbae0ff","0fbae81f","0fbaf000","0fbaf820","660fbaf80f","660fbaf810","0fbbc0",
             "0fc0c4","0fc0e0","0fc0c0","0fc1d8","0fc1c0","660fc1d8",
-            "0fb0dc","0fb0e3","0fb0c0","0fb1d8","0fb1c3","660fb1d8",
-            "f30fb8c1", "f30fb8c0", "f30fb8d3", "66f30fb8c1", "66f30fb8c0", "66f30fb8d3",
-            "f30fbdc1", "f30fbdc0", "f30fbdd3", "66f30fbdc1", "66f30fbdc0", "66f30fbdd3",
-            "f30fbcc1", "f30fbcc0", "f30fbcd3", "66f30fbcc1", "66f30fbcc0", "66f30fbcd3"],80,None);
+            "0fb0dc","0fb0e3","0fb0c0","0fb1d8","0fb1c3","660fb1d8"],80,None);
     }
 
     #[test]
@@ -759,11 +761,22 @@ mod tests {
             "d103","d10b","d113","d11b","0fbc03","0fbd03","660fbc03","660fbd03",
             "d023","d22b","66d123","66d32b","0fa503","0fad03",
             "0fba23ff","0fba2b20","0fba3300","0fba3b1f","660fba2b10","660fba3bff",
-            "d003","d20b","d213","d21b","66d103","66d30b","66d313","66d31b",
+            "d003","d20b","d213","d21b","66d103","66d30b","66d313","66d31b"],40,Some((1,"memory")));
+    }
+
+    #[test]
+    fn bit_count_and_big_endian_execution_regression() {
+        // Keep new families independent so an added instruction does not
+        // rebuild the large existing integer and memory regression binaries.
+        check_family("integer", Some("bit-counts"), &[
+            "f30fb8c1", "f30fb8c0", "f30fb8d3", "66f30fb8c1", "66f30fb8c0", "66f30fb8d3",
+            "f30fbdc1", "f30fbdc0", "f30fbdd3", "66f30fbdc1", "66f30fbdc0", "66f30fbdd3",
+            "f30fbcc1", "f30fbcc0", "f30fbcd3", "66f30fbcc1", "66f30fbcc0", "66f30fbcd3"], 80, None);
+        check_family("memory", Some("bit-counts-and-movbe"), &[
             "f30fb803", "f30fb80b", "66f30fb803", "66f30fb80b", "f30fbd03",
             "f30fbd0b", "66f30fbd03", "66f30fbd0b", "f30fbc03", "f30fbc0b",
             "66f30fbc03", "66f30fbc0b", "0f38f003", "0f38f00b", "660f38f003",
-            "660f38f00b", "0f38f103", "0f38f10b", "660f38f103", "660f38f10b"],40,Some((1,"memory")));
+            "660f38f00b", "0f38f103", "0f38f10b", "660f38f103", "660f38f10b"], 40, None);
     }
 
     #[test]
