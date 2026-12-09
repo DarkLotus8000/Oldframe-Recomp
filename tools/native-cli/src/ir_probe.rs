@@ -4,7 +4,7 @@ use serde::{Deserialize,Deserializer,Serialize};
 use serde::de::{IgnoredAny,SeqAccess,Visitor};
 use serde_json::{json,Value};
 use sha2::{Digest,Sha256};
-use std::{collections::{BTreeMap,HashSet},fs,path::Path};
+use std::{collections::{BTreeMap,HashMap},fs,path::Path};
 
 type Result<T> = std::result::Result<T,Box<dyn std::error::Error>>;
 
@@ -25,11 +25,11 @@ fn integer(op:&str)->bool {
 pub(crate) fn shift(op:&str)->bool {matches!(op,"shl"|"shr"|"sar"|"shld"|"shrd"|"rol"|"ror"|"rcl"|"rcr")}
 fn stack(op:&str)->bool {matches!(op,"push"|"pop"|"leave")}
 fn vector(op:&str)->bool {
-    matches!(op,"movaps"|"movups"|"movdqa"|"movq"|"movss"|"movsd"|"movlpd"|"pxor"|"xorps"|"xorpd"|"andps"|"andpd"|"pand"|"orps"|"orpd"|"por"|"andnps"|"andnpd"|"pandn"|
+    matches!(op,"movaps"|"movups"|"movapd"|"movupd"|"movdqa"|"movdqu"|"movq"|"movss"|"movsd"|"movlpd"|"pxor"|"xorps"|"xorpd"|"andps"|"andpd"|"pand"|"orps"|"orpd"|"por"|"andnps"|"andnpd"|"pandn"|
         "paddb"|"paddw"|"paddd"|"paddq"|"psubb"|"psubw"|"psubd"|"psubq"|
         "paddsb"|"paddsw"|"paddusb"|"paddusw"|"psubsb"|"psubsw"|"psubusb"|"psubusw"|
         "pminub"|"pmaxub"|"pminsw"|"pmaxsw"|"pavgb"|"pavgw"|"pmullw"|"pmulhw"|"pmulhuw"|
-        "pmuludq"|"pmaddwd"|"packsswb"|"packssdw"|"packuswb"|
+        "pmuludq"|"pmaddwd"|"packsswb"|"packssdw"|"packuswb"|"psadbw"|"pinsrw"|"pextrw"|
         "pcmpeqb"|"pcmpeqw"|"pcmpeqd"|"pcmpgtb"|"pcmpgtw"|"pcmpgtd"|"movd"|"pmovmskb"|
         "psllw"|"pslld"|"psllq"|"psrlw"|"psrld"|"psrlq"|"psraw"|"psrad"|"pslldq"|"psrldq"|
         "pshufd"|"pshuflw"|"pshufhw"|"punpcklbw"|"punpcklwd"|"punpckldq"|"punpcklqdq"|
@@ -211,6 +211,22 @@ enum ProbeOperation{
     Other,
 }
 
+// Operation tags are strings. Compare them directly without allocating a
+// serde_json::Value (or an owned String) for every instruction in the image.
+struct OperationTag(bool);
+
+impl<'de> Deserialize<'de> for OperationTag{
+    fn deserialize<D:Deserializer<'de>>(d:D)->std::result::Result<Self,D::Error>{
+        struct TagVisitor;
+        impl<'de> Visitor<'de> for TagVisitor{
+            type Value=OperationTag;
+            fn expecting(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result{f.write_str("IR operation tag")}
+            fn visit_str<E:serde::de::Error>(self,tag:&str)->std::result::Result<OperationTag,E>{Ok(OperationTag(tag=="rust"))}
+        }
+        d.deserialize_str(TagVisitor)
+    }
+}
+
 impl<'de> Deserialize<'de> for ProbeOperation{
     fn deserialize<D:Deserializer<'de>>(d:D)->std::result::Result<Self,D::Error>{
         struct OperationVisitor;
@@ -218,7 +234,7 @@ impl<'de> Deserialize<'de> for ProbeOperation{
             type Value=ProbeOperation;
             fn expecting(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result{f.write_str("IR operation array")}
             fn visit_seq<A:SeqAccess<'de>>(self,mut seq:A)->std::result::Result<ProbeOperation,A::Error>{
-                if seq.next_element::<Value>()?.as_ref().and_then(Value::as_str)==Some("rust"){
+                if seq.next_element::<OperationTag>()?.is_some_and(|tag|tag.0){
                     let mut lines=Vec::new();
                     while let Some(line)=seq.next_element::<String>()?{lines.push(line);}
                     Ok(ProbeOperation::Rust(lines))
@@ -243,7 +259,7 @@ fn select_groups(image:&[u8],ir:&Path,manifest:&Value,limit:usize,per_form:usize
     let mapped=FileMappings::new(image)?;
     let mut decoder=Decoder::with_details()?;
     let shards=manifest["shard_inputs"].as_object().ok_or("missing IR shard inventory")?;
-    let mut examined=HashSet::new();
+    let mut examined=HashMap::new();
     let mut states:BTreeMap<_,Selection>=groups.iter().map(|&group|(group,Selection::default())).collect();
     for (name,metadata) in shards{
         let data=shard_bytes(ir,name,metadata)?;
@@ -267,8 +283,8 @@ fn select_groups(image:&[u8],ir:&Path,manifest:&Value,limit:usize,per_form:usize
                     let Some(end)=address.checked_add(size)else{continue;};
                     let Some(body)=mapped.exact_body(address,end)else{continue;};
                     // Exact string-vector equality replaces redundant JSON encoding of every candidate.
-                    let key=(body,lines);
-                    if examined.contains(&key){continue;}
+                    let std::collections::hash_map::Entry::Vacant(entry)=examined.entry((body,lines))else{continue;};
+                    let key=entry.key();
                     if let Some(insn)=decoder.decode_detail(body,address)?.filter(|insn|insn.size as u64==size){
                         for (&group,state) in &mut states{
                             if state.cases.len()>=limit||(xmm&&!is_simd(group))||(memory&&!has_memory(group)){continue;}
@@ -279,7 +295,7 @@ fn select_groups(image:&[u8],ir:&Path,manifest:&Value,limit:usize,per_form:usize
                             state.cases.push(complete_candidate(row,&insn,address,body,&key.1));
                         }
                     }
-                    examined.insert(key);
+                    entry.insert(());
                 }
             }
         }

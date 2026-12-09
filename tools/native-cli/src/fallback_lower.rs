@@ -164,9 +164,11 @@ pub(crate) fn translate(insn:&Instruction,pc:u64) -> Option<Vec<String>> {
         "movss" if two && mem(0) && xmm(1)=>lines![format!("m.write32({}, r.{} as u32);",m(0)?,reg(1)?)],
         "movq" if two && xmm(0)=>lines![format!("r.{} = u128::from({});",reg(0)?,f(1,64)?)],
         "movq" if two && mem(0) && xmm(1)=>lines![format!("m.write64({}, r.{} as u64);",m(0)?,reg(1)?)],
-        "movaps" if two && all_xmm()=>lines![format!("r.{} = r.{};",reg(0)?,reg(1)?)],
-        "movaps" if two && xmm(0) && mem(1)=>lines![format!("r.{} = m.read128({});",reg(0)?,m(1)?)],
-        "movaps" if two && mem(0) && xmm(1)=>lines![format!("m.write128({}, r.{});",m(0)?,reg(1)?)],
+        "movaps"|"movups"|"movapd"|"movupd"|"movdqa"|"movdqu" if two && all_xmm()=>lines![format!("r.{} = r.{};",reg(0)?,reg(1)?)],
+        "movaps"|"movups"|"movapd"|"movupd"|"movdqa"|"movdqu" if two && xmm(0) && mem(1)&&size(1)==16=>
+            lines![format!("r.{} = m.read128({});",reg(0)?,m(1)?)],
+        "movaps"|"movups"|"movapd"|"movupd"|"movdqa"|"movdqu" if two && mem(0)&&size(0)==16 && xmm(1)=>
+            lines![format!("m.write128({}, r.{});",m(0)?,reg(1)?)],
         "xorps"|"xorpd"|"pxor" if two && xmm(0) && reg(0)==reg(1)=>lines![format!("r.{} = 0;",reg(0)?)],
         "xorps" if two && xmm(0) && mem(1)=>lines![format!("r.{} ^= m.read128({});",reg(0)?,m(1)?)],
         "cvtsi2sd" if two && all_regs() && xmm(0)=>{
@@ -263,6 +265,23 @@ pub(crate) fn translate(insn:&Instruction,pc:u64) -> Option<Vec<String>> {
                 format!("    result |= u128::from({operation} as u{width}) << shift;"),"}",
                 format!("r.{d} = result;")]
         }
+        "psadbw" if two && xmm(0) && (xmm(1)||mem(1)&&size(1)==16)=>{
+            let d=reg(0)?;
+            lines![format!("let destination = r.{d};"),format!("let source = {};",f(1,128)?),
+                "let mut result = 0u128;","for half in 0..2 {","    let mut sum = 0u64;",
+                "    for lane in 0..8 {","        let shift = half * 64 + lane * 8;",
+                "        sum += u64::from(((destination >> shift) as u8).abs_diff((source >> shift) as u8));","    }",
+                "    result |= u128::from(sum) << (half * 64);","}",format!("r.{d} = result;")]
+        }
+        "pinsrw" if args.len()==3 && xmm(0) && imm(2).is_some() && (reg(1).is_some_and(|name|register(name).is_some_and(|(_,bits)|bits==32))||mem(1)&&size(1)==2)=>{
+            let d=reg(0)?;
+            let shift=(imm(2)? as u8&7)*16;
+            lines![format!("r.{d} = (r.{d} & !(0xffffu128 << {shift})) | (u128::from({} & 0xffff) << {shift});",v(1)?)]
+        }
+        "pextrw" if args.len()==3 && reg(0).is_some()&&size(0)==4&&xmm(1)&&imm(2).is_some()=>{
+            let shift=(imm(2)? as u8&7)*16;
+            lines![s(0,&format!("((r.{} >> {shift}) & 0xffff) as u32",reg(1)?))?]
+        }
         "pmuludq" if two && xmm(0) && (xmm(1)||mem(1)&&size(1)==16)=>{
             let d=reg(0)?;
             lines![format!("let destination = r.{d};"),format!("let source = {};",f(1,128)?),
@@ -284,7 +303,7 @@ pub(crate) fn translate(insn:&Instruction,pc:u64) -> Option<Vec<String>> {
             let width=if op=="packssdw"{16}else{8};
             let (low,high)=if op=="packuswb"{(0,255)}else if width==8{(-128,127)}else{(-32768,32767)};
             lines![format!("let destination = r.{d};"),format!("let source = {};",f(1,128)?),
-                "let mut result = 0u128;","for (half, input) in [destination, source].into_iter().enumerate() {",
+                "let mut result = 0u128;","for (half, input) in [destination, source].iter().copied().enumerate() {",
                 format!("    for lane in 0..{} {{",64/width),
                 format!("        let value = (input >> (lane * {})) as i{};",width*2,width*2),
                 format!("        let value = value.clamp({low}, {high}) as u{width};"),
@@ -479,8 +498,6 @@ pub(crate) fn basic(insn:&Instruction) -> Option<Vec<String>> {
             lines![format!("r.xmm0 = {loaded};")]
         }
         "movq"|"movlpd"|"movsd" if two && reg(1)==Some("xmm0")=>lines![format!("m.write64({}, r.xmm0 as u64);",m(0)?)],
-        "movaps"|"movups"|"movdqa" if two && reg(0)==Some("xmm0")=>lines![format!("r.xmm0 = m.read128({});",m(1)?)],
-        "movaps"|"movups"|"movdqa" if two && reg(1)==Some("xmm0")=>lines![format!("m.write128({}, r.xmm0);",m(0)?)],
         "movss" if two && reg(0)==Some("xmm0")=>lines![format!("r.xmm0 = m.read32({}) as _;",m(1)?)],
         "movss" if two && reg(1)==Some("xmm0")=>lines![format!("m.write32({}, r.xmm0 as u32);",m(0)?)],
         "mulss" if reg(0)==Some("xmm0")=>lines![format!("let product = f32::from_bits(r.xmm0 as u32) * f32::from_bits(m.read32({}));",m(1)?),
@@ -965,6 +982,22 @@ mod tests {
             assert!(code.contains("if count == 1"));
             assert!(!code.contains("r.zero ="));
         }
+    }
+
+    #[test]
+    fn packed_word_transfers_and_byte_sums_lower(){
+        assert_eq!(lower(&[0x66,0x0f,0xc4,0xc0,0xff]).unwrap(),lines![
+            "r.xmm0 = (r.xmm0 & !(0xffffu128 << 112)) | (u128::from(r.eax & 0xffff) << 112);"]);
+        assert_eq!(lower(&[0x66,0x0f,0xc5,0xc1,8]).unwrap(),lines!["r.eax = ((r.xmm1 >> 0) & 0xffff) as u32;"]);
+        assert!(lower(&[0x66,0x0f,0xc4,0x03,3]).unwrap().join("\n").contains("m.read16(r.ebx)"));
+        assert!(lower(&[0x66,0x0f,0xf6,0xc1]).unwrap().join("\n").contains("abs_diff"));
+        for prefix in [0x66,0xf3]{
+            assert_eq!(lower(&[prefix,0x0f,0x6f,0xd1]).unwrap(),lines!["r.xmm2 = r.xmm1;"]);
+            assert_eq!(lower(&[prefix,0x0f,0x7f,0x13]).unwrap(),lines!["m.write128(r.ebx, r.xmm2);"]);
+        }
+        assert_eq!(lower(&[0x66,0x0f,0x10,0x13]).unwrap(),lines!["r.xmm2 = m.read128(r.ebx);"]);
+        assert_eq!(lower(&[0x0f,0x10,0xd1]).unwrap(),lines!["r.xmm2 = r.xmm1;"]);
+        assert!(lower(&[0x0f,0xf6,0xc1]).is_none());
     }
 
     #[test]

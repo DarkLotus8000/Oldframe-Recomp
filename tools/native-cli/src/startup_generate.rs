@@ -91,6 +91,17 @@ fn config(policy:&Policy,stops:&Addresses,imports:&Addresses,roots:&[u64],target
         "special_boundaries":policy.special_boundaries}))
 }
 
+fn production_stops(policy:&Policy,mut stops:Addresses,roots:&Addresses,ends:&BTreeMap<u64,u64>)->Addresses{
+    for root in roots{
+        // Explicit startup ranges provide an exact fallback for already
+        // mapped functions when the optional index has no matching entry.
+        if let Some(end)=ends.get(root).copied().or_else(||policy.ranges.iter().find_map(|&[lo,hi]|(lo==*root).then_some(hi))){
+            stops.retain(|pc|*pc<*root||*pc>=end);
+        }
+    }
+    stops
+}
+
 pub struct Inputs<'a>{
     pub executable:&'a Path,
     pub policy:&'a Policy,
@@ -185,10 +196,7 @@ pub fn generate_from_image(input:Inputs<'_>,image:&[u8])->Result<Value>{
         println!("Integrated fixture discovery: MATCH");
     }
     roots=unique(roots.into_iter().chain(indexed_indirect_roots.iter().copied()));
-    let mut production_stops=stops;
-    for root in &production_roots{
-        if let Some(end)=ends.get(root){production_stops.retain(|pc|*pc<*root||*pc>=*end);}
-    }
+    let production_stops=production_stops(policy,stops,&production_roots,&ends);
     let production_imports:Addresses=imports.difference(&production_roots).copied().collect();
     let admitted=if let Some(path)=admissions{
         let manifest:Value=serde_json::from_slice(&fs::read(path)?)?;
@@ -294,6 +302,19 @@ mod tests{
         assert_eq!(policy.imports.get(&0x41d560),Some(&1));
         assert!(!policy.cdecl.contains(&0x41d560));
         assert!(policy.x87_i64.contains(&0xf18186));
+    }
+
+    #[test]
+    fn timer_production_scope_resumes_past_fixture_stop(){
+        let policy=Policy::builtin();
+        assert!(policy.production_roots.contains(&0x41d060));
+        assert!(policy.stops.contains(&0x41d070));
+        let roots=Addresses::from([0x41d060]);
+        let resumed=production_stops(&policy,policy.stops.clone(),&roots,&BTreeMap::new());
+        assert!(!resumed.contains(&0x41d070));
+        assert!(resumed.contains(&0x4171df));
+        assert!(policy.stops.contains(&0x41d070));
+        assert!(policy.production_roots.contains(&0x4241c0));
     }
 
     #[test]

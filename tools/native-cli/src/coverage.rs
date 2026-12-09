@@ -16,6 +16,20 @@ impl Index {
     pub fn function_starts(&self) -> impl Iterator<Item=u64> + '_ {
         self.functions.iter().map(|function|function.start)
     }
+
+    /// Resolve an exact indexed instruction, not merely a containing range.
+    /// Ambiguous ownership is left unresolved rather than guessing a root.
+    pub fn instruction_owner(&self,pc:u64)->Result<Option<u64>>{
+        let mut owner=None;
+        for function in self.functions.iter().filter(|function|function.start<=pc&&pc<function.end){
+            if function.start==pc{return Ok(Some(pc));}
+            if decode(&function.instruction_deltas,function.start)?.contains(&pc){
+                if owner.is_some_and(|root|root!=function.start){return Ok(None);}
+                owner=Some(function.start);
+            }
+        }
+        Ok(owner)
+    }
 }
 
 #[derive(Deserialize)]

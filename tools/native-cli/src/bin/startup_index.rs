@@ -46,11 +46,16 @@ fn print_agent_packet(report:&Value,limit:usize,mut out:impl Write)->std::io::Re
     let prefix=if rows.len()<=limit{rows.len()}else{limit.div_ceil(2)};
     let mut selected:Vec<_>=(0..prefix).collect();
     // Unsupported/decode failures outrank ordinary CFG instructions.
-    selected.extend((prefix..rows.len()).filter(|&i|rows[i]["translation_status"]=="unsupported"||
-        rows[i]["status"]=="decode_failure").take(limit-prefix));
+    let focus=report["focus_addresses"].as_array().map(Vec::as_slice).unwrap_or_default();
+    selected.extend((prefix..rows.len()).filter(|&i|focus.contains(&rows[i]["address"])).take(limit-prefix));
     let remaining=limit.saturating_sub(selected.len());
-    selected.extend((prefix..rows.len()).filter(|&i|rows[i]["translation_status"]=="control_requires_cfg"&&
-        rows[i]["status"]!="decode_failure").take(remaining));
+    let additional:Vec<_>=(prefix..rows.len()).filter(|i|!selected.contains(i)&&
+        (rows[*i]["translation_status"]=="unsupported"||rows[*i]["status"]=="decode_failure")).take(remaining).collect();
+    selected.extend(additional);
+    let remaining=limit.saturating_sub(selected.len());
+    let additional:Vec<_>=(prefix..rows.len()).filter(|i|!selected.contains(i)&&
+        rows[*i]["translation_status"]=="control_requires_cfg"&&rows[*i]["status"]!="decode_failure").take(remaining).collect();
+    selected.extend(additional);
     selected.sort_unstable();
     if selected.len()<limit{
         let mut tail=prefix;
@@ -79,21 +84,26 @@ fn print_agent_packet(report:&Value,limit:usize,mut out:impl Write)->std::io::Re
 }
 
 // Select a bounded batch from the persisted ranking, not from copied console text.
-fn worklist_roots(report:&Value,index:&oldframe_tools::coverage::Index,limit:usize)->Result<(Vec<u64>,Vec<u64>),String>{
+fn worklist_roots(report:&Value,index:&oldframe_tools::coverage::Index,limit:usize)->Result<(Vec<u64>,Vec<u64>,Vec<(u64,u64)>),String>{
     if limit==0{return Err("worklist limit must be positive".into());}
     if report["executable_sha256"]!=index.executable_sha256{return Err("worklist belongs to a different executable".into());}
     let indexed:BTreeSet<_>=index.function_starts().collect();
     let mut selected=Vec::with_capacity(limit.min(indexed.len()));
     let mut missing=Vec::new();
+    let mut interior=Vec::new();
     let mut seen=BTreeSet::new();
+    let mut owners=BTreeSet::new();
     for row in report["candidates"].as_array().ok_or("missing worklist candidates")?{
         let root=oldframe_tools::discovery_frontier::address(row["address"].as_str().ok_or("missing candidate address")?)?;
         if !seen.insert(root){continue;}
-        if indexed.contains(&root){selected.push(root);}
-        else{missing.push(root);}
+        let owner=if indexed.contains(&root){Some(root)}else{index.instruction_owner(root)?};
+        if let Some(owner)=owner{
+            if root!=owner{interior.push((root,owner));}
+            if owners.insert(owner){selected.push(owner);}
+        }else{missing.push(root);}
         if selected.len()==limit{break;}
     }
-    Ok((selected,missing))
+    Ok((selected,missing,interior))
 }
 
 fn run()->Result<(),Box<dyn std::error::Error>>{
@@ -105,6 +115,7 @@ fn run()->Result<(),Box<dyn std::error::Error>>{
     let mut worklist=None;
     let mut worklist_limit=3;
     let mut functions=Vec::new();
+    let mut interior=Vec::new();
     let mut packet=false;
     let mut compact=false;
     let mut agent_text=false;
@@ -147,7 +158,9 @@ fn run()->Result<(),Box<dyn std::error::Error>>{
         let mut hash=String::with_capacity(64);
         for byte in actual{write!(hash,"{byte:02x}").unwrap();}
         if expected!=hash{return Err("worklist index changed; refresh production worklist".into());}
-        let (roots,missing)=worklist_roots(&report,&index,worklist_limit)?;
+        let (roots,missing,resolved)=worklist_roots(&report,&index,worklist_limit)?;
+        interior=resolved;
+        for &(pc,owner) in &interior{println!("Interior candidate {pc:#010x}: indexed function {owner:#010x}");}
         println!("Saved worklist: {} indexed candidates selected (ranking may predate local edits)",roots.len());
         for root in missing.iter().take(8){
             println!("Unindexed candidate {root:#010x}: inspect exact address in IDA");
@@ -163,6 +176,9 @@ fn run()->Result<(),Box<dyn std::error::Error>>{
         let mut reports=startup_index::function_batch(&image,&index,&functions,packet)?;
         for report in &mut reports{
             if packet{
+                let focus:Vec<_>=interior.iter().filter(|(_,owner)|report["start"]==format!("{owner:#010x}"))
+                    .map(|(pc,_)|format!("{pc:#010x}")).collect();
+                if !focus.is_empty(){report["focus_addresses"]=serde_json::json!(focus);}
                 if !agent_text{
                     println!("Function {}: {} indexed instructions, {} native lowered, {} caller functions",
                         report["start"],report["indexed_instruction_count"],report["native_lowered_instructions"],report["direct_callers"].as_array().unwrap().len());
@@ -203,8 +219,13 @@ mod tests{
             {"start":32,"instruction_count":1,"instruction_deltas":"","basic_blocks":[]}]})).unwrap();
         let mut report=json!({"executable_sha256":"same","candidates":[{"address":"0xff"},{"address":"0x20"},
             {"address":"0x20"},{"address":"0x10"}]});
-        assert_eq!(worklist_roots(&report,&index,1).unwrap(),(vec![32],vec![255]));
-        assert_eq!(worklist_roots(&report,&index,2).unwrap(),(vec![32,16],vec![255]));
+        assert_eq!(worklist_roots(&report,&index,1).unwrap(),(vec![32],vec![255],vec![]));
+        assert_eq!(worklist_roots(&report,&index,2).unwrap(),(vec![32,16],vec![255],vec![]));
+        let interior_index:oldframe_tools::coverage::Index=serde_json::from_value(json!({"executable_sha256":"same","functions":[
+            {"start":16,"end":24,"instruction_count":3,"instruction_deltas":"AAQG","basic_blocks":[]}
+        ]})).unwrap();
+        let interior=json!({"executable_sha256":"same","candidates":[{"address":"0x12"},{"address":"0x13"},{"address":"0x10"}]});
+        assert_eq!(worklist_roots(&interior,&interior_index,2).unwrap(),(vec![16],vec![19],vec![(18,16)]));
         assert!(worklist_roots(&report,&index,0).is_err());
         report["executable_sha256"]=json!("other");
         assert!(worklist_roots(&report,&index,2).is_err());
@@ -234,6 +255,13 @@ mod tests{
         let output=String::from_utf8(output).unwrap();
         assert!(output.contains("0x13 90 nop  [unsupported]"));
         assert!(output.contains("16 instructions omitted"));
+        let mut focused=report.clone();
+        focused["focus_addresses"]=json!(["0x12"]);
+        let mut focus_output=Vec::new();
+        print_agent_packet(&focused,4,&mut focus_output).unwrap();
+        let focus_output=String::from_utf8(focus_output).unwrap();
+        assert!(focus_output.contains("0x12 90 nop"));
+        assert!(focus_output.contains("0x13 90 nop  [unsupported]"));
         assert!(output.contains("NOT execution-verified"));
         assert_eq!(report["instructions"].as_array().unwrap().len(),20);
     }

@@ -111,6 +111,20 @@ fn reference_available(directory:&Path)->bool{
     directory.join("reference-evidence.json").is_file()&&directory.join("reference-evidence.payload.json").is_file()
 }
 
+// Scheduling hint only. The verifier still checks the exact content identity
+// and receipt; timestamps never authorize evidence reuse.
+fn reference_sources_changed(directory:&Path)->bool{
+    let Ok(saved)=fs::metadata(directory.join("reference-evidence.json")).and_then(|row|row.modified())else{return true;};
+    ["tools/native-cli/build.rs","tools/native-cli/Cargo.toml","tools/native-cli/Cargo.lock",
+        "tools/native-cli/src/startup_verify_run.rs","tools/native-cli/src/startup_reference.rs",
+        "tools/native-cli/src/startup_constructor_evidence.rs","tools/native-cli/src/startup_trace.rs",
+        "tools/native-cli/src/startup_checkpoints.rs","tools/native-cli/src/startup_verification.rs",
+        "tools/native-cli/src/unicorn_probe.rs","tools/native-cli/src/pe.rs","tools/native-cli/src/ir_probe.rs",
+        "tools/native-cli/src/probe_vectors.rs","src/dirty_pages.rs","tools/fixture_imports.json",
+        "tools/startup_checkpoints.json","tools/startup_specialized.json","tools/startup_fixture_inputs.json"]
+        .iter().any(|path|fs::metadata(path).and_then(|row|row.modified()).is_ok_and(|modified|modified>saved))
+}
+
 fn verification_profile(reuse:bool,explicit:Option<std::ffi::OsString>)->std::ffi::OsString{
     explicit.unwrap_or_else(||if reuse{"release".into()}else{"debug".into()})
 }
@@ -487,6 +501,17 @@ fn run_once(stages:&[Stage<Task>],limits:&[usize],directory:&Path,jobs:usize,cap
         }
     }
     let cold=if reuse{recent_work_mode(&previous_history,jobs,reuse,capacity,true)}else{Default::default()};
+    let reference=native_path("target/startup-verification");
+    if reuse&&reference_sources_changed(&reference){
+        if let Some(&estimate)=cold.get("validation"){
+            if let Some(index)=stages.iter().position(|stage|stage.name=="validation"){
+                if estimate>costs[index]{
+                    costs[index]=estimate;
+                    println!("Scheduling: reference inputs changed; prioritizing fresh checkpoint work");
+                }
+            }
+        }
+    }
     let run_id=SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis();
     let started = Instant::now();
     let rows=run_budgeted_adaptive(stages,jobs,capacity,limits,&costs,|stage,workers|execute(stage,directory,workers),|stage,row|{

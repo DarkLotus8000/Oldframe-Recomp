@@ -406,7 +406,7 @@ const STOPS:&[u64]=&[0xf23011, 0xf23016, 0xf17c56, 0xf22eb4, 0xf17c67,
 // Direct callees remain explicit execution boundaries until promoted to this set.
 const PRODUCTION_ONLY_ROOTS:&[u64]=&[0xf180b1, 0xf18111, 0xf25852, 0xf256b8, 0xf18c3a, 0xf19300,
                          0x405590, 0x4132a0, 0x4137d0, 0x415310, 0x4153c0, 0x4158d0, 0x415ae0, 0x415b30,
-                         0x415e80, 0x418070, 0x41d560, 0x421860, 0x4227f0, 0x423280,
+                         0x415e80, 0x418070, 0x41d060, 0x41d560, 0x421860, 0x4227f0, 0x423280, 0x4241c0,
                          0x423730, 0x443a20, 0x460ac0,
                          // Manager registration: translate original code in production, keep its fixture contract.
                          0x43eb90,
