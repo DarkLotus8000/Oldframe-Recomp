@@ -119,8 +119,11 @@ fn inventory(output:&Path,manifest:&Value,manifest_hash:String,remill:Option<&Pa
     }
     let bitcode=remill.map(bitcode_inventory).transpose()?.unwrap_or_default();
     let directory=remill.and_then(Path::parent).unwrap_or(Path::new("."));
-    let selected:Vec<_>=bitcode.blocks.iter().chain(&bitcode.outside_instructions)
+    let mut selected:Vec<_>=bitcode.blocks.iter().chain(&bitcode.outside_instructions)
         .filter(|row|row.status!="failed").collect();
+    if std::env::var("OLDFRAME_ARTIFACT_READ_ORDER").as_deref() != Ok("candidate") {
+        selected.sort_unstable_by(|a,b| a.bitcode.cmp(&b.bitcode));
+    }
     // Hash large IR files and the small artifact tree in separate passes.
     // Avoid mixing long sequential reads with thousands of small seeks.
     let rows = parallel_map(&files, workers, |(name, expected)| {
@@ -131,7 +134,7 @@ fn inventory(output:&Path,manifest:&Value,manifest_hash:String,remill:Option<&Pa
         Ok((name.clone(), Some(hash)))
     })?;
     result.extend(rows);
-    let batches: Vec<_> = selected.chunks(32).collect();
+    let batches: Vec<_> = selected.chunks(64).collect();
     parallel_map_with_state(&batches, artifact_io_workers(workers), Vec::new,
         |bytes, batch| check_bitcode_batch(directory, batch, bytes))?;
     Ok(result)
