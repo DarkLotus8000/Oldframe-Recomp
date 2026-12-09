@@ -208,11 +208,11 @@ pub(crate) fn rust_source(cases:&[Value],memory:bool)->String {
     if simd {fields.extend(XMM_REGISTERS.iter().map(|reg|format!("{reg}: u128")));}
     if x87{fields.extend(["x87_st0: f64".to_owned(),"x87_st1: f64".to_owned()]);}
     fields.extend(FLAGS.iter().map(|(flag,_)|format!("{flag}: bool")));
-    let mut lines=vec!["// Generated from local native IR; do not edit.".to_owned(),"use std::io::{self, BufRead, Write};".to_owned(),
+    let mut lines=vec!["// Generated from local native IR; do not edit.".to_owned(),"use std::io::{self, BufRead, BufReader, Read, Write};".to_owned(),"use std::convert::TryInto;".to_owned(),
         format!("struct Registers {{ {} }}",fields.join(", "))];
     macro_rules! add {($($s:expr),* $(,)?)=>{lines.extend([$($s.to_string()),*]);}}
     if memory {
-        add!("use std::convert::TryInto;",format!("struct Memory {{ bytes: [u8; {MEMORY_SIZE}] }}"),"#[allow(dead_code)]","impl Memory {","fn new(seed: u32) -> Self {",
+        add!(format!("struct Memory {{ bytes: [u8; {MEMORY_SIZE}] }}"),"#[allow(dead_code)]","impl Memory {","fn new(seed: u32) -> Self {",
             "Self { bytes: std::array::from_fn(|i| if seed < 2 { (seed * 255) as u8 } else { (i as u32 * 37 + seed * 53) as u8 }) }","}",
             format!("fn offset(address: u32) -> usize {{ address.checked_sub({MEMORY_BASE:#x}).unwrap() as usize }}"));
         let widths:&[u32]=if simd {&[8,16,32,64,128]}else if x87{&[8,16,32,64]}else{&[8,16,32]};
@@ -233,12 +233,19 @@ pub(crate) fn rust_source(cases:&[Value],memory:bool)->String {
         lines.extend(case["lines"].as_array().unwrap().iter().map(|v|v.as_str().unwrap().to_owned()));
         add!("},");
     }
-    add!("_ => panic!(\"unknown test case\"),","}","}","fn main() {","let mut out = io::BufWriter::new(io::stdout().lock());","for line in io::stdin().lock().lines() {","let line = line.unwrap();",
-        format!("let values: Vec<{}> = line.split_whitespace().map(|n| n.parse().unwrap()).collect();",if simd {"u128"}else{"u32"}),
+    let base_words=10+usize::from(memory);
+    let stride=base_words*4+if simd{128}else{0};
+    add!("_ => panic!(\"unknown test case\"),","}","}","fn main() {","let mut out = io::BufWriter::new(io::stdout().lock());",
+        "let mut input = BufReader::new(io::stdin().lock());",format!("let mut frame = [0u8; {stride}];"),
+        "while !input.fill_buf().unwrap().is_empty() {","input.read_exact(&mut frame).unwrap();",
+        format!("let values: [u32; {base_words}] = std::array::from_fn(|i| u32::from_le_bytes(frame[i*4..i*4+4].try_into().unwrap()));"),
         "let flags = values[9];","let mut r = Registers {");
     for (i,reg) in REGISTERS.iter().enumerate() {add!(format!("{reg}: values[{}] as u32,",i+1));}
     for (flag,mask) in FLAGS {add!(format!("{flag}: flags & {mask:#x} != 0,"));}
-    if simd {for (i,reg) in XMM_REGISTERS.iter().enumerate() {add!(format!("{reg}: values[{}],",i+11));}}
+    if simd {for (i,reg) in XMM_REGISTERS.iter().enumerate() {
+        let start=base_words*4+i*16;
+        add!(format!("{reg}: u128::from_le_bytes(frame[{start}..{}].try_into().unwrap()),",start+16));
+    }}
     if x87{add!("x87_st0: 0.0,","x87_st1: 0.0,");}
     add!("};");
     if memory {add!("let mut m = Memory::new(values[10] as u32);","execute(&mut r, &mut m, values[0] as usize);");}
@@ -344,5 +351,11 @@ mod tests {
         assert!(source.contains("direction: flags & 0x400 != 0,"));
         assert!(source.contains("out.write_all(&r.eax.to_le_bytes()).unwrap();"));
         assert!(source.contains("out.write_all(&flags.to_le_bytes()).unwrap();"));
+        assert!(source.contains("let mut frame = [0u8; 40];"));
+        assert!(source.contains("input.read_exact(&mut frame).unwrap();"));
+        let simd=rust_source(&[json!({"sse":true,"lines":[]})],true);
+        assert!(simd.contains("let mut frame = [0u8; 172];"));
+        assert!(simd.contains("frame[44..60]"));
+        assert!(simd.contains("frame[156..172]"));
     }
 }
