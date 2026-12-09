@@ -101,9 +101,10 @@ fn candidate_metadata(insn:&Instruction,body:&[u8],group:&str)->Option<Value> {
         "integer"=>integer(op),"shifts"=>shift(op),"memory"=>integer(op)||shift(op)||stack(op)||op=="lea",
         "stack"=>stack(op),"sse"=>vector(op),
         "sse-float"=>matches!(op,"addss"|"subss"|"mulss"|"divss"|"addps"|"subps"|"mulps"|"divps"|"sqrtss"|"sqrtps"|"minss"|"maxss"|"minps"|"maxps"|"minsd"|"maxsd"|"minpd"|"maxpd"|"comiss"|"ucomiss"|"addsd"|"subsd"|"mulsd"|"divsd"|"addpd"|"subpd"|"mulpd"|"divpd"|"sqrtsd"|"sqrtpd"|"comisd"|"ucomisd"|
-            "cvtsi2ss"|"cvtsi2sd"|"cvtss2sd"|"cvtsd2ss"|"cvtps2pd"|"cvtpd2ps"|"cvtdq2ps"|"cvtdq2pd"|"addsubps"|"addsubpd")&&
+            "cvtsi2ss"|"cvtsi2sd"|"cvtss2sd"|"cvtsd2ss"|"cvtps2pd"|"cvtpd2ps"|"cvtdq2ps"|"cvtdq2pd"|"addsubps"|"addsubpd"|
+            "cvttss2si"|"cvttsd2si"|"cvtss2si"|"cvtsd2si"|"cvttps2dq"|"cvtps2dq"|"cvttpd2dq"|"cvtpd2dq")&&
             insn.operands.iter().all(|arg|matches!(&arg.kind,OperandKind::Register(name) if XMM_REGISTERS.contains(&name.as_str()) ||
-                matches!(op, "cvtsi2ss"|"cvtsi2sd") && gpr(name))),_=>false,
+                matches!(op, "cvtsi2ss"|"cvtsi2sd"|"cvttss2si"|"cvttsd2si"|"cvtss2si"|"cvtsd2si") && gpr(name))),_=>false,
     } {return None;}
     use std::fmt::Write;
     let mut has_xmm=false;
@@ -147,7 +148,10 @@ fn candidate_metadata(insn:&Instruction,body:&[u8],group:&str)->Option<Value> {
             if op.starts_with("min") || op.starts_with("max") {
                 row["float_minmax_edges"] = json!(true);
             }
-            if matches!(op, "cvtsd2ss"|"cvtpd2ps") ||
+            if matches!(op, "cvttss2si"|"cvttsd2si"|"cvtss2si"|"cvtsd2si"|"cvttps2dq"|"cvtps2dq"|"cvttpd2dq"|"cvtpd2dq") {
+                row["float_to_integer_edges"] = json!(true);
+            }
+            if matches!(op, "cvtsd2ss"|"cvtpd2ps"|"cvttsd2si"|"cvtsd2si"|"cvttpd2dq"|"cvtpd2dq") ||
                 (op.ends_with("sd") || op.ends_with("pd")) &&
                 !matches!(op, "cvtss2sd"|"cvtps2pd"|"cvtdq2pd") {
                 row["finite_double_vectors"] = json!(true);
