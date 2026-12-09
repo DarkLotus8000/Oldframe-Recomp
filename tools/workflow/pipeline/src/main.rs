@@ -46,6 +46,10 @@ fn plan(game: &Path, reuse: bool, _jobs: usize) -> Vec<Stage<Task>> {
         ("OLDFRAME_PIPELINE_TOOL_TESTS".into(), "1".into()),
         ("OLDFRAME_PIPELINE_REUSE".into(), if reuse { "1" } else { "0" }.into()),
     ];
+    // Optimized translated checkpoints execute substantially more efficiently
+    // than the debug fixture binary. Honor an explicit profile override.
+    runtime_build.task.environment.push(("OLDFRAME_VERIFY_PROFILE".into(),
+        verification_profile(reuse,env::var_os("OLDFRAME_VERIFY_PROFILE")).into()));
     let mut validation=task("validation",&["runtime-build"],"cmd.exe",args(&["/D","/C","tools\\verify-all.cmd"]));
     validation.task.environment=runtime_build.task.environment.clone();
     runtime_build.task.environment.push(("OLDFRAME_PIPELINE_PHASE".into(),"build".into()));
@@ -87,6 +91,10 @@ fn plan(game: &Path, reuse: bool, _jobs: usize) -> Vec<Stage<Task>> {
                 "--probe-production", "target/debug/oldframe-game.exe"])),
     ];
     stages
+}
+
+fn verification_profile(reuse:bool,explicit:Option<std::ffi::OsString>)->std::ffi::OsString{
+    explicit.unwrap_or_else(||if reuse{"release".into()}else{"debug".into()})
 }
 
 fn worker_limit(name:&str,capacity:usize)->usize{
@@ -181,7 +189,7 @@ fn replay(path: &Path, compact: bool) -> std::io::Result<()> {
         let bytes = line?;
         let line = String::from_utf8_lossy(&bytes);
         let line = line.trim_end_matches('\r');
-        if compact && line.starts_with("LLVM objects: ") { continue; }
+        if compact && line.starts_with("LLVM objects: ") && !line.starts_with("LLVM objects: reused complete") { continue; }
         if let Some(message) = line.strip_prefix("ERROR: ") { logging::error(message); }
         else if let Some(message) = line.strip_prefix("WARNING: ") { logging::warning(message); }
         else if let Some(message) = line.strip_prefix("PASS: ") { logging::pass(message); }
@@ -438,6 +446,14 @@ fn main() {
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn focused_checkpoints_default_to_optimized_execution(){
+        assert_eq!(verification_profile(true,None),"release");
+        assert_eq!(verification_profile(false,None),"debug");
+        assert_eq!(verification_profile(true,Some("debug".into())),"debug");
+        assert_eq!(verification_profile(false,Some("release".into())),"release");
+    }
+
     #[test]
     fn worker_budget_is_forwarded_to_tools(){
         let mut command=Command::new("fixture");

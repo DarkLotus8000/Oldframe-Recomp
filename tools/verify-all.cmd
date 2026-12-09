@@ -40,10 +40,7 @@ if not "%OLDFRAME_PIPELINE_PREFLIGHT%"=="1" (
     "%NATIVE_TARGET%\release\oldframe-format.exe" || exit /b 1
 )
 
-set "UNICORN_PATH="
-for /f "delims=" %%I in ('%NATIVE_TARGET%\release\oldframe-startup-verification.exe --find-unicorn') do set "UNICORN_PATH=%%I"
-if not defined UNICORN_PATH exit /b 1
-set "UNICORN_DLL=%UNICORN_PATH%"
+rem Tooling tests and the checkpoint verifier resolve Unicorn themselves.
 if not "%OLDFRAME_PIPELINE_TOOL_TESTS%"=="1" (
     call tools\verify-tooling.cmd || exit /b 1
 )

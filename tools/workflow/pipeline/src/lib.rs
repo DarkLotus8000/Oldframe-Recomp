@@ -112,10 +112,9 @@ fn admission_budget(ready:&[usize],active:&BTreeMap<usize,usize>,edges:&[Vec<usi
             // These prerequisite pools must already be released before the next
             // stage can start. Reserve only the shortfall, not a second pool.
             let released:usize=edges[index].iter().filter_map(|dep|active.get(dep)).sum();
-            // The verification and analysis branches have comparable long
-            // tails. Keep up to half the budget available for a newly ready
-            // parallel stage instead of leaving later work with one worker.
-            (capacity/2).min(limits[index]).saturating_sub(released)
+            // Keep a modest reserve: reserving half the machine for a future
+            // stage can starve a long-running stage which is already ready.
+            (capacity/3).min(limits[index]).saturating_sub(released)
         }).max().unwrap_or(0);
     free-free.saturating_sub(ready.len()).min(reserve)
 }
@@ -250,9 +249,9 @@ mod tests {
         let outcomes=vec![None;3];
         let edges=vec![vec![],vec![],vec![0]];
         let limits=[12;3];
-        assert_eq!(admission_budget(&[1],&active,&edges,&outcomes,&limits,10,12,12),6);
-        let larger_pool=BTreeMap::from([(0,6)]);
-        assert_eq!(admission_budget(&[1],&larger_pool,&edges,&outcomes,&limits,6,12,12),6);
+        assert_eq!(admission_budget(&[1],&active,&edges,&outcomes,&limits,10,12,12),8);
+        let larger_pool=BTreeMap::from([(0,4)]);
+        assert_eq!(admission_budget(&[1],&larger_pool,&edges,&outcomes,&limits,8,12,12),8);
         let limited=[12,12,3];
         assert_eq!(admission_budget(&[1],&active,&edges,&outcomes,&limited,10,12,12),9);
         assert_eq!(admission_budget(&[1],&active,&edges,&outcomes,&limits,10,12,2),10);

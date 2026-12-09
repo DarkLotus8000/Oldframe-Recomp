@@ -25,7 +25,7 @@ pub fn resolve(explicit:Option<&Path>)->Result<PathBuf,Box<dyn std::error::Error
             if crate::unicorn_probe::Unicorn::load(&dll).is_ok(){return Ok(dll.canonicalize()?);}
         }
     }
-    Err("Unicorn 2.1 DLL not found; run tools\\vendor-unicorn.cmd or set UNICORN_DLL to the host-architecture DLL".into())
+    Err("Unicorn 2.1 DLL not found; restore the bundled tools/unicorn/x64/unicorn.dll or set UNICORN_DLL to the host-architecture DLL".into())
 }
 
 #[cfg(test)]

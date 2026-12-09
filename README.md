@@ -6,7 +6,7 @@ Static recompilation and preservation of Warframe U5.1 (32-bit closed beta, buil
 
 ## Build and verify
 
-Requires Windows, Rust/Cargo and the matching U5.1 installation (`Warframe.exe`, `Cache.Windows`). Independent verification uses the native Unicorn 2.1 DLL; if it is not already present, run `tools\vendor-unicorn.cmd` once to install the pinned upstream x64 release into `tools/unicorn/x64` (see [dependency notices](tools/unicorn/README.md)).
+Requires Windows, Rust/Cargo and the matching U5.1 installation (`Warframe.exe`, `Cache.Windows`). Independent verification uses the bundled native Unicorn 2.1.4 DLL in `tools/unicorn/x64` (see [dependency notices](tools/unicorn/README.md)).
 
 Run in CMD from the repository root:
 
