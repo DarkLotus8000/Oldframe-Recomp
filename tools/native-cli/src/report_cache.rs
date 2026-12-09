@@ -22,6 +22,23 @@ pub fn file_digest_matches(path: &Path, expected: &str) -> bool {
     expected.len() == 64 && file_digest(path).is_ok_and(|hash| hash_matches(&hash, expected))
 }
 
+// Serialize directly into a buffered digest instead of allocating an entire
+// duplicate JSON document for identity checks.
+pub(crate) fn json_digest(value: &(impl serde::Serialize + ?Sized)) -> std::result::Result<[u8;32], serde_json::Error> {
+    struct DigestWriter(Sha256);
+    impl std::io::Write for DigestWriter {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.update(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+    }
+    let mut writer = std::io::BufWriter::with_capacity(65536, DigestWriter(Sha256::new()));
+    serde_json::to_writer(&mut writer, value)?;
+    let writer = writer.into_inner().map_err(|error| serde_json::Error::io(error.into_error()))?;
+    Ok(writer.0.finalize().into())
+}
+
 pub fn file_digest(path:&Path)->Result<[u8;32]>{
     let mut file=fs::File::open(path)?;
     let mut hash=Sha256::new();
@@ -84,6 +101,14 @@ mod tests{
             changed[index]=if changed[index]==b'0'{b'1'}else{b'0'};
             assert!(!digest_matches(bytes,std::str::from_utf8(&changed).unwrap()));
         }
+    }
+
+    #[test]
+    fn streamed_json_digest_matches_serialized_bytes() {
+        let value = json!({"large":"x".repeat(150000),"nested":[1,true,null,{"escaped":"a\nb\\c"}]});
+        assert_eq!(json_digest(&value).unwrap(), <[u8;32]>::from(Sha256::digest(serde_json::to_vec(&value).unwrap())));
+        assert_eq!(json_digest(&[&value, &Value::Null]).unwrap(),
+            <[u8;32]>::from(Sha256::digest(serde_json::to_vec(&[&value, &Value::Null]).unwrap())));
     }
 
     #[test]
