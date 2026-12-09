@@ -82,10 +82,10 @@ fn plan(game: &Path, reuse: bool, _jobs: usize) -> Vec<Stage<Task>> {
         runtime_build,
         validation,
         tooling_tests,
-        // Analysis uses the already-built tools and immutable executable/index inputs.
-        // Do not wait for unrelated test harness compilation; production still requires tests.
-        tool("semantic", &["preflight"], "bulk-translation", game_args()),
-        tool("coverage", &["preflight"], "index-coverage", coverage),
+        // Cargo test compilation cannot resize its worker pool once started.
+        // Complete it with the full budget before independent analysis fans out.
+        tool("semantic", &["test-build"], "bulk-translation", game_args()),
+        tool("coverage", &["test-build"], "index-coverage", coverage),
         tool("remill", &["semantic"], "remill-frontier", frontier),
         tool("ir", &["remill"], "translation-ir", ir_args),
         tool("audit", &["remill"], "remill-audit", audit),
@@ -523,12 +523,16 @@ fn run_once(stages:&[Stage<Task>],limits:&[usize],directory:&Path,jobs:usize,cap
             println!("Stage log: {}",logging::path_text(&log));
         }
     },|stage,row,costs|{
-        if stage.name!="build"||!rebuilt(row.elapsed)||cold.is_empty(){return false;}
+        if stage.name!="build"||!rebuilt(row.elapsed){return false;}
         // Source-bound reference/probe evidence can survive unrelated builds.
         // Adjust the report-producing stages whose receipts may need refreshing.
         let mut changed=false;
         for (stage,cost) in stages.iter().zip(costs){
-            if matches!(stage.name,"runtime-build"|"coverage"|"semantic"|"ir"|"audit"|"objects"|"link"|"production"){
+            if stage.name=="test-build"{
+                let estimate=row.elapsed.saturating_mul(row.workers as u32);
+                if estimate>*cost{*cost=estimate;changed=true;}
+            }
+            if matches!(stage.name,"test-build"|"tooling-tests"|"runtime-build"|"coverage"|"semantic"|"ir"|"audit"|"objects"|"link"|"production"){
                 if let Some(&estimate)=cold.get(stage.name){
                     if estimate>*cost{*cost=estimate;changed=true;}
                 }
@@ -586,9 +590,6 @@ fn run_once(stages:&[Stage<Task>],limits:&[usize],directory:&Path,jobs:usize,cap
             println!("Timing change: {stage} {before:.3}s -> {after:.3}s ({delta:+.3}s)");
         }
     }
-    println!("Stage logs: {}",logging::path_text(directory));
-    println!("Pipeline timings: {}",logging::path_text(directory.join("timings.tsv")));
-    println!("Timing history: {}",logging::path_text(&history_path));
     if rows.iter().any(|row| row.state != State::Passed) { return Err("pipeline failed; downstream stages were blocked".into()); }
     logging::pass("scheduled verification and production blocker discovery");
     Ok(total)
@@ -664,8 +665,8 @@ mod tests{
         assert_eq!(production.dependencies,["validation","tooling-tests","coverage","integration","ir-probe","bridge"]);
         let semantic=stages.iter().find(|stage|stage.name=="semantic").unwrap();
         let validation=stages.iter().find(|stage|stage.name=="validation").unwrap();
-        assert_eq!(semantic.dependencies,["preflight"]);
-        assert_eq!(stages.iter().find(|stage|stage.name=="coverage").unwrap().dependencies,["preflight"]);
+        assert_eq!(semantic.dependencies,["test-build"]);
+        assert_eq!(stages.iter().find(|stage|stage.name=="coverage").unwrap().dependencies,["test-build"]);
         assert_eq!(validation.dependencies,["runtime-build"]);
         let runtime=stages.iter().find(|stage|stage.name=="runtime-build").unwrap();
         assert_eq!(runtime.dependencies,["test-build"]);
