@@ -216,7 +216,7 @@ fn agent_line(line:&str)->bool{
         "Shared failure ","Oldframe production startup:","Full worklist:",
         "Rust original-x86 ","Dispatch observations:","Native checkpoint plans:",
         "test result:","LLVM audit: reused","LLVM objects: reused complete",
-        "Remill: reused","Translation IR: reused","Semantic census: reused",
+        "Remill: reused","Translation IR: reused","Semantic census: reused","Startup generation: reused",
         "Remill link dependencies: reused","Index coverage: reused",
         "LLVM signatures:","Bridge ABI inspections:","Remill bridge executable:"]
         .into_iter().any(|prefix|line.starts_with(prefix))||
@@ -539,7 +539,8 @@ mod tests{
             "PASS: runtime validation","INFO: 606 translated instructions are explicitly not execution-verified",
             "Timing: native startup checkpoints 1.417s (4 worker(s))",
             "0x0044a690 | 66 instructions | unresolved call","integer: 10240 passed, 0 failed, 76 forms",
-            "test result: ok. 193 passed; 0 failed","LLVM objects: reused complete content-checked report"]{
+            "test result: ok. 193 passed; 0 failed","LLVM objects: reused complete content-checked report",
+            "Startup generation: reused content-checked source files and discovery report"]{
             assert!(agent_line(line),"{line}");
         }
         for line in ["{","  \"executable_sha256\": \"digest\",","    Finished release profile",

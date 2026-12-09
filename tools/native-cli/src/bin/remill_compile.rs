@@ -104,8 +104,17 @@ fn artifacts<'a>(input:&'a FrontierView,audit:&'a AuditView,report:&'a ObjectVie
 }
 
 fn complete_summary(input:&[u8],audit:&AuditView,report:&[u8],directory:&Path,output:&Path,workers:usize)->Option<Value>{
-    let input:FrontierView=serde_json::from_slice(input).ok()?;
-    let report:ObjectView=serde_json::from_slice(report).ok()?;
+    // Parse the two independent inventories concurrently without exceeding
+    // the worker budget.
+    let (input,report):(FrontierView,ObjectView)=if workers>1{
+        std::thread::scope(|scope|{
+            let input=scope.spawn(||serde_json::from_slice::<FrontierView>(input));
+            let report=serde_json::from_slice::<ObjectView>(report).ok()?;
+            Some((input.join().ok()?.ok()?,report))
+        })?
+    }else{
+        (serde_json::from_slice(input).ok()?,serde_json::from_slice(report).ok()?)
+    };
     let rows=artifacts(&input,audit,&report)?;
     if !artifacts_match(&rows,directory,output,workers){return None;}
     let count=rows.len();
@@ -232,16 +241,26 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
         println!("LLVM objects: reused complete content-checked report");
         json!({"summary":summary})
     }else{
-        let input:Value=serde_json::from_slice(&input_bytes)?;
-        drop(input_bytes);
-        let audit:Value=serde_json::from_slice(&audit_bytes)?;
-        drop(audit_bytes);
         #[derive(Deserialize)]
         struct Previous{
             objects:serde_json::Map<String,Value>,
         }
-        let cached=serde_json::from_slice::<Previous>(&previous_bytes).map(|report|report.objects).unwrap_or_default();
-        drop(previous_bytes);
+        let parse_cached=|bytes:Vec<u8>|serde_json::from_slice::<Previous>(&bytes).map(|report|report.objects).unwrap_or_default();
+        let parse=|bytes:Vec<u8>|serde_json::from_slice::<Value>(&bytes);
+        let (input,audit,cached)=if workers>=2{
+            std::thread::scope(|scope|->Result<_,serde_json::Error>{
+                let audit=scope.spawn(move||parse(audit_bytes));
+                if workers>=3{
+                    let cached=scope.spawn(move||parse_cached(previous_bytes));
+                    let input=parse(input_bytes)?;
+                    Ok((input,audit.join().unwrap()?,cached.join().unwrap()))
+                }else{
+                    let input=parse(input_bytes)?;
+                    let cached=parse_cached(previous_bytes);
+                    Ok((input,audit.join().unwrap()?,cached))
+                }
+            })?
+        }else{(parse(input_bytes)?,parse(audit_bytes)?,parse_cached(previous_bytes))};
         remill_compile::compile(&input,&audit,directory,&output,&llc,&nm,cached,limit,workers)?
     };
     if let Some(reference) = compare {
@@ -259,10 +278,10 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
         println!("Rust/reference Remill compile: MATCH");
     }
     if !complete{
-        write_compact_report(&path,&report)?;
+        let bytes=write_compact_report(&path,&report)?;
         if let Some(key)=key.filter(|_|report["entries"].as_array().is_some_and(|rows|
             rows.iter().all(|row|matches!(row["status"].as_str(),Some("compiled"|"reused"))&&row["object_format"]=="COFF-x86"))){
-            write_report(&stamp,&json!({"key":key,"report_sha256":digest(&fs::read(&path)?)}))?;
+            write_report(&stamp,&json!({"key":key,"report_sha256":digest(&bytes)}))?;
         }
     }
     if env::var("OLDFRAME_COMPACT_LOG").ok().as_deref()==Some("1"){
@@ -336,6 +355,10 @@ mod tests{
         let input_bytes=serde_json::to_vec(&input).unwrap();
         let report_bytes=serde_json::to_vec(&report).unwrap();
         assert_eq!(complete_summary(&input_bytes,&audit_view,&report_bytes,&directory,&directory,12),Some(report["summary"].clone()));
+        assert_eq!(complete_summary(&input_bytes,&audit_view,&report_bytes,&directory,&directory,1),
+            complete_summary(&input_bytes,&audit_view,&report_bytes,&directory,&directory,12));
+        assert!(complete_summary(b"{",&audit_view,&report_bytes,&directory,&directory,12).is_none());
+        assert!(complete_summary(&input_bytes,&audit_view,b"{",&directory,&directory,12).is_none());
         assert!(artifacts_match(&rows,&directory,&directory,1));
         assert!(artifacts_match(&rows,&directory,&directory,12));
         object[19]=1;

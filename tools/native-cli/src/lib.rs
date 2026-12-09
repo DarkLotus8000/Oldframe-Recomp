@@ -124,10 +124,11 @@ pub fn write_report(path: &Path, report: &Value) -> Result<(), Box<dyn std::erro
 }
 
 /// Large machine-consumed inventories need no indentation; keep their JSON schema intact.
-pub fn write_compact_report(path:&Path,report:&Value)->Result<(),Box<dyn std::error::Error>>{
+pub fn write_compact_report(path:&Path,report:&Value)->Result<Vec<u8>,Box<dyn std::error::Error>>{
     let mut rendered=serde_json::to_vec(report)?;
     rendered.push(b'\n');
-    write_report_bytes(path,&rendered)
+    write_report_bytes(path,&rendered)?;
+    Ok(rendered)
 }
 
 fn report_bytes(report:&Value)->Result<Vec<u8>,serde_json::Error>{
@@ -267,7 +268,8 @@ mod tests {
         let directory=test_scratch("compact-inventory");
         let path=directory.join("report.json");
         let report=serde_json::json!({"entries":[{"start":1,"symbols":["a","b"]}]});
-        write_compact_report(&path,&report).unwrap();
+        let bytes=write_compact_report(&path,&report).unwrap();
+        assert_eq!(bytes,fs::read(&path).unwrap());
         let data=fs::read(&path).unwrap();
         assert_eq!(serde_json::from_slice::<Value>(&data).unwrap(),report);
         assert!(data.len()<report_bytes(&report).unwrap().len());

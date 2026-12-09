@@ -46,18 +46,21 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
     let startup_bytes=fs::read(startup)?;
     let startup:Value=serde_json::from_slice(&startup_bytes)?;
-    let index_bytes=fs::read(ida)?;
     if let Some(limit)=limit{
         if limit==0||compare.is_some(){return Err("--agent-limit must be positive and cannot be combined with --compare".into());}
-        let index_digest=Sha256::digest(&index_bytes);
+        let inputs=oldframe_tools::ir_generation_cache::parallel_map(&[(&ida,true),(&cache,false),(&integration,false)],
+            oldframe_tools::available_workers(),|(path,required)|{
+                let bytes=if !*required&&!path.exists(){b"null".to_vec()}
+                    else{fs::read(path).map_err(|error|error.to_string())?};
+                let hash=Sha256::digest(&bytes);
+                Ok((bytes,hash))
+            })?;
+        let [(index_bytes,index_digest),(cache_bytes,cache_digest),(mut evidence_bytes,mut evidence_digest)]=
+            <[_;3]>::try_from(inputs).map_err(|_|"incomplete worklist inputs")?;
         let index_sha=format!("{index_digest:x}");
         if startup["analysis_index_sha256"]!=index_sha{
             return Err("startup discovery report was not generated from this index; refresh it with indexed tools\\generate.cmd".into());
         }
-        let optional=|path:PathBuf|->Result<Vec<u8>,Box<dyn std::error::Error>>{
-            if path.exists(){Ok(fs::read(path)?)}else{Ok(b"null".to_vec())}
-        };
-        let mut evidence_bytes=optional(integration)?;
         let identity:Option<IntegrationIdentity>=serde_json::from_slice(&evidence_bytes)?;
         if let Some(identity)=identity{
             let matches=|path:&str,field:&str|file_hash(std::path::Path::new(path)).ok().is_some_and(|digest|
@@ -73,6 +76,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             if !current{
                 oldframe_tools::logging::warning("Ignoring stale integration evidence; refresh with tools\\prepare-integration.cmd");
                 evidence_bytes=b"null".to_vec();
+                evidence_digest=Sha256::digest(&evidence_bytes);
             }
         }
         let mut binary_sha=None;
@@ -96,17 +100,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             observed=Some(observation);
             if binary_sha.is_some(){console_log=Some(log);}
         }
-        let cache_bytes=optional(cache)?;
         let output=output.unwrap_or_else(||oldframe_tools::logging::native_path("target/agent-worklist.json"));
         // The production process above always runs. Only deterministic ranking
         // is reusable, including the newly observed blocker in the key.
         let key=if reuse_report{
             let options=serde_json::to_vec(&(blocker,&observed))?;
-            let mut digests:Vec<[u8;32]>=oldframe_tools::ir_generation_cache::parallel_map(
-                &[startup_bytes.as_slice(),cache_bytes.as_slice(),evidence_bytes.as_slice(),options.as_slice()],
-                oldframe_tools::available_workers(),|bytes|Ok(Sha256::digest(bytes).into()))?;
-            digests.insert(1,index_digest.into());
-            Some(report_cache::key_from_digests(digests)?)
+            Some(report_cache::key_from_digests([Sha256::digest(&startup_bytes).into(),index_digest.into(),
+                cache_digest.into(),evidence_digest.into(),Sha256::digest(&options).into()])?)
         }else{None};
         drop(startup_bytes);
         let report=if let Some(report)=key.as_deref().and_then(|key|report_cache::load(&output,key)){
@@ -166,7 +166,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     if reuse_report||agent_text||blocker.is_some()||output.is_some()||runtime_log.is_some()||runtime_binary.is_some(){return Err("runtime blocker and output options require --agent-limit".into());}
-    let ida:Value=serde_json::from_slice(&index_bytes)?;
+    let ida:Value=serde_json::from_slice(&fs::read(ida)?)?;
     let result = discovery_frontier::report(&startup, &ida)?;
     if let Some(reference) = compare {
         compare_report(&reference, &result)?;

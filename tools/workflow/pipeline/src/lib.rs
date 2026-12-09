@@ -180,6 +180,7 @@ pub fn run_budgeted<T:Sync>(
     let mut active = BTreeMap::new();
     let mut free=capacity;
     let mut failed = false;
+    let mut notifications=Vec::new();
     let (send, receive) = mpsc::channel();
     std::thread::scope(|scope| {
         loop {
@@ -205,6 +206,11 @@ pub fn run_budgeted<T:Sync>(
                     });
                 }
             }
+            // Start newly ready work before replaying completed-stage logs.
+            // A large successful log must not keep reclaimed CPU slots idle.
+            for index in notifications.drain(..){
+                completed(&stages[index],outcomes[index].as_ref().unwrap());
+            }
             if active.is_empty() { break; }
             let first=receive.recv().expect("scheduler owns a sender");
             // Reclaim all completed pools before allocating again. In particular,
@@ -213,8 +219,8 @@ pub fn run_budgeted<T:Sync>(
                 active.remove(&index);
                 free+=outcome.workers;
                 failed|=outcome.state==State::Failed;
-                completed(&stages[index],&outcome);
                 outcomes[index]=Some(outcome);
+                notifications.push(index);
             }
         }
     });
@@ -354,6 +360,21 @@ mod tests {
         let serial=run_budgeted(&stages,1,12,&[12,12,1,12],&[Duration::ZERO;4],
             |_,_|Ok(()),|_,_|{}).unwrap();
         assert_eq!(serial.iter().map(|row|row.workers).collect::<Vec<_>>(),[12,12,1,12]);
+    }
+
+    #[test]
+    fn ready_successor_starts_before_completion_log_replay(){
+        let stages=[stage("producer",&[]),stage("consumer",&["producer"])];
+        let (started,receive)=mpsc::channel();
+        let rows=run(&stages,1,|stage|{
+            if stage.name=="consumer"{started.send(()).unwrap();}
+            Ok(())
+        },|stage,_|{
+            if stage.name=="producer"{
+                receive.recv_timeout(Duration::from_secs(5)).expect("ready consumer delayed by log replay");
+            }
+        }).unwrap();
+        assert!(rows.iter().all(|row|row.state==State::Passed));
     }
 
     #[test]

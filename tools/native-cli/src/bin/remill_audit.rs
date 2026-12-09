@@ -136,14 +136,23 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
         println!("Elapsed: {:.3}s",started.elapsed().as_secs_f64());
         return Ok(());
     }
-    let input:Value=serde_json::from_slice(&input_bytes)?;
-    drop(input_bytes);
     #[derive(Deserialize)]
     struct Previous{
         inspections:serde_json::Map<String,Value>,
     }
-    let cached=serde_json::from_slice::<Previous>(&previous_bytes).map(|report|report.inspections).unwrap_or_default();
-    drop(previous_bytes);
+    let parse_cached=|bytes:Vec<u8>|serde_json::from_slice::<Previous>(&bytes).map(|report|report.inspections).unwrap_or_default();
+    let (input,cached):(Value,_)=if workers>=2{
+        std::thread::scope(|scope|->Result<_,serde_json::Error>{
+            let cached=scope.spawn(move||parse_cached(previous_bytes));
+            let input=serde_json::from_slice(&input_bytes)?;
+            drop(input_bytes);
+            Ok((input,cached.join().unwrap()))
+        })?
+    }else{
+        let input=serde_json::from_slice(&input_bytes)?;
+        drop(input_bytes);
+        (input,parse_cached(previous_bytes))
+    };
     let report = remill_audit::audit(&image,&input,manifest.parent().unwrap_or(Path::new(".")),
         opt.as_deref(),cached,limit,workers)?;
     if let Some(reference) = compare {
@@ -161,9 +170,8 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
         }
         println!("Rust/reference Remill audit: MATCH");
     }
-    write_compact_report(&output,&report)?;
+    let bytes=write_compact_report(&output,&report)?;
     if let Some(key)=key{
-        let bytes=fs::read(&output)?;
         if serde_json::from_slice::<CompleteAudit>(&bytes).is_ok_and(|view|complete_inventory(&view)){
             write_report(&receipt_path,&json!({"key":key,"report_sha256":format!("{:x}",Sha256::digest(&bytes))}))?;
         }
