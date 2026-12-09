@@ -142,6 +142,18 @@ fn candidate_metadata(insn:&Instruction,body:&[u8],group:&str)->Option<Value> {
         if stack(op) && insn.prefix.contains(&0x66){form.push_str(" operand16");}
         if op=="pop" && insn.operands_text=="esp" {form.push_str(" esp");}
         if spec["stack"]==true && base==Some("esp") {form.push_str(" esp-base");}
+        if matches!(op,"bt"|"bts"|"btr"|"btc"){
+            if let OperandKind::Register(register)=&insn.operands.get(1)?.kind{
+                let bits=insn.operands.first()?.size*8;
+                let full=if bits==16{match register.as_str(){
+                    "ax"=>"eax","cx"=>"ecx","dx"=>"edx","bx"=>"ebx","sp"=>"esp","bp"=>"ebp","si"=>"esi","di"=>"edi",_=>return None,
+                }}else{register.as_str()};
+                // Changing the bit index must not move the base address.
+                if base==Some(full)||index==Some(full)||full=="esp"{return None;}
+                row["bit_index_register"]=json!(full);
+                row["bit_index_bits"]=json!(bits);
+            }
+        }
         row["memory"]=spec;
         if op=="cmpxchg"{row["memory_operand_bytes"]=json!(insn.operands.first()?.size);}
         if simd {row["sse"]=json!(true);}
