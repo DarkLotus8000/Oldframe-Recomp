@@ -82,10 +82,20 @@ pub fn cached_metadata(image:&[u8],index:&Index,index_digest:&str,path:Option<&s
 
 /// Inspect an unowned address without asserting that it begins a function.
 pub fn exact_address_evidence(image: &[u8], root: u64) -> Result<Value> {
+    Ok(exact_address_batch(image,&[root])?.pop().unwrap())
+}
+
+pub fn exact_address_batch(image:&[u8],roots:&[u64])->Result<Vec<Value>>{
+    if roots.is_empty(){return Ok(Vec::new());}
     use sha2::{Digest,Sha256};
-    let mapped = FileMappings::new(image)?;
-    let mut decoder = Decoder::with_details()?;
-    let mut instructions = Vec::new();
+    let mapped=FileMappings::new(image)?;
+    let mut decoder=Decoder::with_details()?;
+    let digest=format!("{:x}",Sha256::digest(image));
+    roots.iter().map(|&root|exact_evidence(&mapped,&mut decoder,&digest,root)).collect()
+}
+
+fn exact_evidence(mapped:&FileMappings<'_>,decoder:&mut Decoder,digest:&str,root:u64)->Result<Value>{
+    let mut instructions = Vec::with_capacity(16);
     let mut pc = root;
     for _ in 0..16 {
         let bytes = mapped.address_bytes(pc);
@@ -105,7 +115,7 @@ pub fn exact_address_evidence(image: &[u8], root: u64) -> Result<Value> {
         if matches!(insn.mnemonic.as_str(), "ret"|"retf"|"jmp"|"int3") { break; }
     }
     Ok(json!({"start":format!("{root:#010x}"),"end":format!("{pc:#010x}"),
-        "executable_sha256":format!("{:x}",Sha256::digest(image)),
+        "executable_sha256":digest,
         "status":"unowned_address_disassembly_not_execution_verified",
         "instructions":instructions}))
 }
@@ -257,6 +267,19 @@ pub fn rank_unsupported(index:&Index,failures:&[Value])->Result<Value>{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn exact_evidence_batch_preserves_order_and_binary_identity(){
+        let mut image=crate::pe::tests::fixture();
+        image[0x200..0x203].copy_from_slice(&[0x31,0xc0,0xc3]);
+        let roots=[0x401002,0x401000,0x401002];
+        let rows=exact_address_batch(&image,&roots).unwrap();
+        assert_eq!(rows[0],rows[2]);
+        assert_eq!(rows[1],exact_address_evidence(&image,roots[1]).unwrap());
+        assert_eq!(rows[0]["executable_sha256"],rows[1]["executable_sha256"]);
+        assert_eq!(rows[1]["instructions"][0]["bytes"],"31c0");
+        assert!(exact_address_batch(&[],&[]).unwrap().is_empty());
+    }
+
     #[test]
     fn unmapped_tail_is_not_claimed_as_returning(){
         let index:Index=serde_json::from_value(json!({"executable_sha256":"x","functions":[{
