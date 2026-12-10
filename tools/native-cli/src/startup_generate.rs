@@ -302,13 +302,13 @@ pub fn generate_from_image(input:Inputs<'_>,image:&[u8])->Result<Value>{
         "cdecl":policy.cdecl,"production_roots":production_roots,"indirect_targets":targets,
         "indirect_imports":policy.indirect_imports,"indirect_expected":policy.indirect_expected,
         "indirect_variants":policy.indirect_variants,"u64_div":policy.u64_div,"x87_i64":policy.x87_i64}))?;
-    let mut files=startup_emit::render(image,&emission)?;
+    let mut files=startup_emit::render_mapped(&mapped,&digest,&emission,crate::available_workers())?;
     if let Some(reference)=compare{
         startup_emit::compare_files(reference,&files)?;
         println!("Rust startup orchestration/reference emission: MATCH ({} files; generator comment excluded)",files.len());
     }
     startup_emit::instrument_dispatch(&mut files)?;
-    startup_emit::instrument_production(&mut files,image,&emission)?;
+    startup_emit::instrument_production_mapped(&mut files,&mapped,&emission)?;
     if compare.is_some(){println!("Native dispatcher observation added after historical emission comparison");}
     startup_emit::write_files(output,&files)?;
     println!("Startup: {} reachable instructions, PE {:#x} -> file table 0xf21e42",addresses.len(),policy.entry);
