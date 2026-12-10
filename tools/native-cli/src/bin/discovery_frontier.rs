@@ -169,7 +169,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 let address=row["address"].as_str().ok_or("missing candidate address")?;
                 let action=row["action"].as_str().ok_or("missing candidate action")?;
                 let reason=row["first_scan_error"].as_str().unwrap_or(action);
-                println!("{address} | {} instructions | {reason}",row["indexed_instructions"]);
+                let count=row["indexed_instructions"].as_u64().map(|n|format!("{n} instructions")).unwrap_or_else(||"unindexed".into());
+                println!("{address} | {count} | {reason}");
+                let context=&row["fixture_stop_context"];
+                if context["known_fixture_stop"]==true{
+                    let range=context["range"].as_array().and_then(|v|Some((v.first()?.as_str()?,v.get(1)?.as_str()?)));
+                    if let Some((lo,hi))=range{
+                        println!("Production fixture boundary: {address}; mapped range {lo}..{hi}; resume requested: {}",context["production_resume_requested"]);
+                    }else{println!("Production fixture boundary: {address}; resume requested: {}",context["production_resume_requested"]);}
+                }
             }
             for group in compact["top_failure_groups"].as_array().into_iter().flatten(){
                 println!("Shared failure {}: {} functions, {} potential instructions",
