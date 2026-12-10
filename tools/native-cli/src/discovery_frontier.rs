@@ -78,6 +78,7 @@ pub fn agent_worklist(startup:&Value,ida:&Value,cache:&Value,integration:&Value,
         .filter_map(|row|Some((row["start"].as_u64()?,row))).collect();
     let mut rows=Vec::new();
     let mut buffer=Vec::new();
+    let fixture_stop=blocker.and_then(|pc|crate::startup_generate::Policy::builtin().fixture_stop_context(sha,pc));
     for (pc,candidate) in candidates{
         let function=functions.get(&pc).copied();
         let entry=&cache["functions"][&pc.to_string()];
@@ -101,11 +102,14 @@ pub fn agent_worklist(startup:&Value,ida:&Value,cache:&Value,integration:&Value,
         let priority=if candidate.runtime{0}else if candidate.direct{1}else if !candidate.errors.is_empty(){2}else{3};
         let refs=candidate.integration.as_ref().and_then(|v|v["referencing_objects"].as_u64()).unwrap_or_default();
         let size=function.and_then(|v|v["instruction_count"].as_u64()).unwrap_or_default();
-        let row=json!({"address":format!("{pc:#010x}"),"priority":priority,"reasons":reasons,
+        let mut row=json!({"address":format!("{pc:#010x}"),"priority":priority,"reasons":reasons,
             "name":function.map(|v|&v["name"]),"indexed_instruction_count":function.map(|v|&v["instruction_count"]),
             "scan_errors":candidate.errors,"semantic":semantic.map(|r|json!({"supported":r["supported"],"expected":r["expected"],
                 "unsupported":r["unsupported"],"unresolved_control":r["unresolved_control"]})),
             "integration_evidence":candidate.integration,"action":action,"execution_verified":false});
+        if candidate.runtime{
+            if let Some(context)=&fixture_stop{row["fixture_stop_context"]=context.clone();}
+        }
         rows.push(((priority,std::cmp::Reverse(refs),std::cmp::Reverse(size),pc),row));
     }
     rows.sort_by_key(|(key,_)|*key);
@@ -255,7 +259,7 @@ pub fn compact_worklist(report:&Value,limit:usize)->Result<Value>{
     let top:Vec<_>=rows.iter().take(limit).map(|row|{
         let first_error=row["scan_errors"].as_array().and_then(|v|v.first()).cloned();
         json!({"address":row["address"],"action":row["action"],"reasons":row["reasons"],
-            "indexed_instructions":row["indexed_instruction_count"],"first_scan_error":first_error})
+            "indexed_instructions":row["indexed_instruction_count"],"first_scan_error":first_error,"fixture_stop_context":row["fixture_stop_context"]})
     }).collect();
     let groups:Vec<_>=report["failure_groups"].as_array().into_iter().flatten().take(6).collect();
     Ok(json!({"status":report["status"],"candidate_count":rows.len(),"shown":top.len(),"next":top,"top_failure_groups":groups,
