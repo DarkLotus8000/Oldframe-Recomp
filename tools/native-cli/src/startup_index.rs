@@ -76,8 +76,10 @@ pub fn cached_metadata(image:&[u8],index:&Index,index_digest:&str,path:Option<&s
         }
         let data=metadata(image,index)?;
         let digest=crate::report_cache::digest_hex(&crate::report_cache::json_digest(&data)?);
-        crate::write_report(path,&json!({"key":key,"metadata_sha256":digest,"metadata":data}))?;
-        Ok((data,false))
+        let mut receipt=json!({"key":key,"metadata_sha256":digest});
+        receipt["metadata"]=data;
+        crate::write_report(path,&receipt)?;
+        Ok((receipt["metadata"].take(),false))
     }else{Ok((metadata(image,index)?,false))}
 }
 
