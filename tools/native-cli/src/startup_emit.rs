@@ -321,9 +321,9 @@ pub fn instrument_production(files:&mut Files,image:&[u8],config:&Config)->Resul
     let main=files.get_mut("startup_lifted.rs").ok_or("missing startup dispatcher")?;
     let text=std::str::from_utf8(main).map_err(|error|error.to_string())?;
     let original=format!("for _ in 0..{} {{",config.budget);
-    let loop_text=format!("let budget = if m.production {{ super::production_startup_budget({})? }} else {{ {} }};\nlet mut remaining = budget;\nwhile remaining != 0 {{\nremaining -= 1;",config.budget,config.budget);
+    let loop_text=format!("let budget = if m.production {{ super::production_startup_budget({})? }} else {{ {} }};\nlet mut remaining = budget;\nlet mut checkpoints = Vec::new();\nlet mut next_checkpoint = 1048576;\nwhile remaining != 0 {{\nif m.production && budget - remaining >= next_checkpoint {{\ncheckpoints.push((budget - remaining, pc, r.eax, r.ecx, r.esp));\nnext_checkpoint = budget - remaining + 1048576;\n}}\nremaining -= 1;",config.budget,config.budget);
     let original_error="} Err(format!(\"startup execution budget exceeded at {pc:#x}\"))";
-    let expanded_error="} Err(format!(\"startup execution budget exceeded at {pc:#x} after {budget} dispatches; eax={:#010x} ebx={:#010x} ecx={:#010x} edx={:#010x} esi={:#010x} edi={:#010x} esp={:#010x} ebp={:#010x}\", r.eax,r.ebx,r.ecx,r.edx,r.esi,r.edi,r.esp,r.ebp))";
+    let expanded_error="} if m.production {\nfor (steps, site, eax, ecx, esp) in checkpoints { eprintln!(\"Production checkpoint: {steps} dispatches; pc={site:#010x} eax={eax:#010x} ecx={ecx:#010x} esp={esp:#010x}\"); }\nif let Some(stack) = m.bytes.get(r.esp as usize..) {\nlet words = stack.chunks_exact(4).take(8).map(|word| format!(\"{:#010x}\", u32::from_le_bytes(word.try_into().unwrap()))).collect::<Vec<_>>();\neprintln!(\"Production stack: {}\", words.join(\" \"));\n}\n} Err(format!(\"startup execution budget exceeded at {pc:#x} after {budget} dispatches; eax={:#010x} ebx={:#010x} ecx={:#010x} edx={:#010x} esi={:#010x} edi={:#010x} esp={:#010x} ebp={:#010x}\", r.eax,r.ebx,r.ecx,r.edx,r.esi,r.edi,r.esp,r.ebp))";
     let dispatch="let dispatch = match pc >> 14 {";
     if text.matches(&original).count()!=1||text.matches(original_error).count()!=1||text.matches(dispatch).count()!=1{
         return Err("unexpected production dispatcher structure".into());
@@ -441,6 +441,9 @@ mod tests{
         let main=std::str::from_utf8(&instrumented["startup_lifted.rs"]).unwrap();
         assert!(main.contains("super::production_startup_budget(100)"));
         assert!(main.contains("after {budget} dispatches"));
+        assert!(main.contains("Production checkpoint:"));
+        assert!(main.contains("Production stack:"));
+        assert!(main.contains("take(8)"));
         assert!(!main.contains("repeat_dword_fill"));
         assert_eq!(files["startup_lifted/chunk_000100.rs"],instrumented["startup_lifted/chunk_000100.rs"]);
         // Extend the executable section to cover a second dispatcher bucket.
