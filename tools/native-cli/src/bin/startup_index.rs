@@ -217,7 +217,7 @@ fn run()->Result<(),Box<dyn std::error::Error>>{
             write_report(&output,&packet)?;
             let name=packet["pe_import"]["name"].as_str().or_else(||packet["fixture_contract"]["name"].as_str()).unwrap_or("unknown");
             let dll=packet["pe_import"]["dll"].as_str().unwrap_or("not identified in PE imports");
-            println!("Production import evidence: {slot:#010x} {name} ({dll}); {} indexed caller functions",packet["direct_caller_count"]);
+            println!("Production import evidence: {slot:#010x} {name} ({dll}); {} indexed caller functions",packet["indexed_caller_count"]);
             if !packet["fixture_contract"].is_null(){
                 println!("Fixture ABI: {} arguments; cdecl: {}",packet["fixture_contract"]["argument_count"],packet["fixture_contract"]["cdecl"]);
             }
