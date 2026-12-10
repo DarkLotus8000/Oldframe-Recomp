@@ -82,6 +82,7 @@ pub fn cached_metadata(image:&[u8],index:&Index,index_digest:&str,path:Option<&s
 
 /// Inspect an unowned address without asserting that it begins a function.
 pub fn exact_address_evidence(image: &[u8], root: u64) -> Result<Value> {
+    use sha2::{Digest,Sha256};
     let mapped = FileMappings::new(image)?;
     let mut decoder = Decoder::with_details()?;
     let mut instructions = Vec::new();
