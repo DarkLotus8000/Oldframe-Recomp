@@ -266,6 +266,19 @@ mod tests{
     }
 
     #[test]
+    fn resuming_a_fixture_branch_discovers_original_instructions(){
+        // TEST EAX,EAX; JE quoted branch; RET; NOP; MOV EAX,7; RET.
+        let(image,mut config)=fixture(&[0x85,0xc0,0x74,2,0xc3,0x90,0xb8,7,0,0,0,0xc3]);
+        config.stops.insert(0x401006);
+        let fixture=discover(&image,&config).unwrap();
+        assert_eq!(fixture["addresses"],json!([0x401000,0x401002,0x401004]));
+        config.stops.remove(&0x401006);
+        let production=discover(&image,&config).unwrap();
+        assert_eq!(production["addresses"],json!([0x401000,0x401002,0x401004,0x401006,0x40100b]));
+        assert!(production["report"]["execution_verified_instructions"].is_null());
+    }
+
+    #[test]
     fn scope_cache_reuses_decoded_instructions_without_caching_boundaries(){
         // CALL 0x401006, RET, RET. Returning dependency becomes available between passes.
         let(image,mut config)=fixture(&[0xe8,1,0,0,0,0xc3,0xc3]);
