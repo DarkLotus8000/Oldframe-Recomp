@@ -26,11 +26,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut runtime_binary=None;
     let mut agent_text=false;
     let mut reuse_report=false;
+    let mut startup_only=false;
     let mut cache=oldframe_tools::logging::native_path("target/bulk-translation-cache.json");
     let mut integration=oldframe_tools::logging::native_path("target/remill-integration-evidence.json");
     while let Some(flag)=args.next(){
         if flag=="--agent-text"{agent_text=true;continue;}
         if flag=="--reuse-report"{reuse_report=true;continue;}
+        if flag=="--startup-only"{startup_only=true;continue;}
         let value=args.next().ok_or("missing option value")?;
         match flag.to_str(){
             Some("--compare")=>compare=Some(PathBuf::from(value)),
@@ -59,7 +61,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         let inputs=oldframe_tools::ir_generation_cache::parallel_map(&[(&ida,true),(&cache,false),(&integration,false)],
             oldframe_tools::ir_generation_cache::artifact_io_workers(oldframe_tools::available_workers()),|(path,required)|{
-                let bytes=if !*required&&!path.exists(){b"null".to_vec()}
+                let bytes=if !*required&&(startup_only||!path.exists()){b"null".to_vec()}
                     else{fs::read(path).map_err(|error|error.to_string())?};
                 let hash=Sha256::digest(&bytes);
                 Ok((bytes,hash))
@@ -106,7 +108,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         // The production process above always runs. Only deterministic ranking
         // is reusable, including the newly observed blocker in the key.
         let key=if reuse_report{
-            let options=serde_json::to_vec(&(blocker,&observed))?;
+            let options=serde_json::to_vec(&(blocker,&observed,startup_only))?;
             Some(report_cache::key_from_digests([Sha256::digest(&startup_bytes).into(),index_digest.into(),
                 cache_digest.into(),evidence_digest.into(),Sha256::digest(&options).into()])?)
         }else{None};
@@ -126,6 +128,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             drop(evidence_bytes);
             let mut report=discovery_frontier::agent_worklist(&startup,&ida,&cache,&evidence,blocker)?;
             report["analysis_index_sha256"]=serde_json::json!(index_sha);
+            if startup_only{report["ranking_scope"]=serde_json::json!("startup_only");}
             if let Some(observed)=&observed{
                 report["observed_blocker"]=observed.clone();
                 if let Some(target) = observed["target"].as_str() {
@@ -164,6 +167,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     report["observed_blocker"]["target_is_indexed_entry"]);
                 println!("Inspect both addresses: tools\\function-evidence.cmd \"{site},{target}\"");
             }
+            if startup_only{println!("Worklist: startup boundaries and observed runtime; semantic/LLVM ranking omitted in focused mode");}
             println!("Worklist: {} candidates; {} shown (not execution-verified)",compact["candidate_count"],compact["shown"]);
             for row in compact["next"].as_array().ok_or("missing compact worklist")?{
                 let address=row["address"].as_str().ok_or("missing candidate address")?;
@@ -202,7 +206,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         return Ok(());
     }
-    if reuse_report||agent_text||blocker.is_some()||output.is_some()||runtime_log.is_some()||runtime_binary.is_some(){return Err("runtime blocker and output options require --agent-limit".into());}
+    if startup_only||reuse_report||agent_text||blocker.is_some()||output.is_some()||runtime_log.is_some()||runtime_binary.is_some(){return Err("runtime blocker and output options require --agent-limit".into());}
     let ida:Value=serde_json::from_slice(&fs::read(ida)?)?;
     let result = discovery_frontier::report(&startup, &ida)?;
     if let Some(reference) = compare {
