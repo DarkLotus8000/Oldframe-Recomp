@@ -162,8 +162,15 @@ fn overlap(decoded:&BTreeMap<u64,Instruction>,pc:u64,size:usize)->Option<u64>{
 }
 
 pub fn discover(image:&[u8],config:&Config)->Result<Value>{
-    if format!("{:x}",Sha256::digest(image))!=config.executable_sha256{return Err("discovery configuration belongs to a different executable".into());}
+    let digest=format!("{:x}",Sha256::digest(image));
     let mapped=FileMappings::new(image)?;
+    discover_mapped(&mapped,&digest,config)
+}
+
+// The integrated generator hashes the immutable executable and maps it once.
+// Standalone callers still use discover(), which checks the actual bytes.
+pub(crate) fn discover_mapped(mapped:&FileMappings<'_>,digest:&str,config:&Config)->Result<Value>{
+    if digest!=config.executable_sha256{return Err("discovery configuration belongs to a different executable".into());}
     let mut decoder=Decoder::with_details()?;
     let mut decoded_cache=BTreeMap::new();
     let mut resolved:Addresses=config.imports.union(&config.stops).copied().collect();
@@ -175,7 +182,7 @@ pub fn discover(image:&[u8],config:&Config)->Result<Value>{
         passes+=1;
         let mut completed=Addresses::new();
         for &root in &incomplete{
-            match scope(&mapped,&mut decoder,&mut decoded_cache,config,root,&resolved){
+            match scope(mapped,&mut decoder,&mut decoded_cache,config,root,&resolved){
                 Ok((_,boundaries))=>{
                     scans+=1;
                     if boundaries.is_empty(){completed.insert(root);}
@@ -191,7 +198,7 @@ pub fn discover(image:&[u8],config:&Config)->Result<Value>{
     let(mut automatic,mut boundaries)=(Addresses::new(),Addresses::new());
     for &root in &config.auto_function_roots{
         if failed.contains_key(&root){continue;}
-        match scope(&mapped,&mut decoder,&mut decoded_cache,config,root,&resolved){
+        match scope(mapped,&mut decoder,&mut decoded_cache,config,root,&resolved){
             Ok((addresses,calls))=>{
                 scans+=1;
                 automatic.extend(addresses);
@@ -215,7 +222,7 @@ pub fn discover(image:&[u8],config:&Config)->Result<Value>{
         let limit=(end-pc).min(15) as usize;
         let cached=decoded_cache.remove(&pc).filter(|insn|insn.size<=limit);
         let already_validated=cached.is_some();
-        let insn=if let Some(cached)=cached{cached}else{decode(&mapped,&mut decoder,pc,limit,"")?};
+        let insn=if let Some(cached)=cached{cached}else{decode(mapped,&mut decoder,pc,limit,"")?};
         // Previously accepted instructions are disjoint. Only the adjacent
         // intervals can overlap; no per-byte ownership map is necessary.
         if let Some(previous)=overlap(&decoded,pc,insn.size){
