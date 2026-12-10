@@ -757,6 +757,7 @@ fn main_result() -> Result<(), Box<dyn std::error::Error>> {
     let mut agent=false;
     let mut disk_override=None;
     let mut startup_budget=None;
+    let mut unbenchmarked=false;
     let mut io_workers=None;
     let mut startup_only=false;
     let mut next_evidence=false;
@@ -773,13 +774,14 @@ fn main_result() -> Result<(), Box<dyn std::error::Error>> {
             Some("--startup-budget")=>startup_budget=Some(parse_startup_budget(input.next().ok_or("missing startup budget")?.to_str().ok_or("invalid startup budget")?)?),
             Some("--io-workers")=>io_workers=Some(input.next().ok_or("missing I/O worker count")?.to_str().ok_or("invalid I/O worker count")?.parse::<usize>()?),
             Some("--startup-only")=>startup_only=true,
+            Some("--unbenchmarked")=>unbenchmarked=true,
             Some("--next-evidence")=>next_evidence=true,
             Some("--evidence-count")=>{
                 next_evidence=true;
                 evidence_count=Some(input.next().ok_or("missing evidence count")?.to_str().ok_or("invalid evidence count")?.parse::<usize>()?);
             }
             Some("--help"|"-h")=>{
-                println!("Usage: oldframe-pipeline [game-root] [--agent] [--disk auto|hdd|ssd] [--io-workers N] [--startup-budget N] [--jobs N] [--cpu-budget N] [--repeat N] [--fresh] [--plan] [--startup-only] [--next-evidence] [--evidence-count N]");
+                println!("Usage: oldframe-pipeline [game-root] [--agent] [--disk auto|hdd|ssd] [--io-workers N] [--startup-budget N] [--jobs N] [--cpu-budget N] [--repeat N] [--fresh] [--plan] [--startup-only] [--unbenchmarked] [--next-evidence] [--evidence-count N]");
                 return Ok(());
             }
             Some(value) if !value.starts_with("--") && !explicit_game => { game = arg.into(); explicit_game = true; }
@@ -826,7 +828,7 @@ fn main_result() -> Result<(), Box<dyn std::error::Error>> {
                 stage.task.environment.push(("OLDFRAME_ARTIFACT_IO_WORKERS".into(),workers.to_string().into()));
             }
             if stage.name=="production"{
-                if let Some(budget)=startup_budget{
+                if let Some(budget)=startup_budget.or_else(||env::var_os("OLDFRAME_PRODUCTION_STARTUP_BUDGET").is_none().then_some(16777216)){
                     stage.task.environment.push(("OLDFRAME_PRODUCTION_STARTUP_BUDGET".into(),budget.to_string().into()));
                 }
             }
@@ -853,8 +855,10 @@ fn main_result() -> Result<(), Box<dyn std::error::Error>> {
     lock.try_lock().map_err(|error| format!("pipeline already running: {error}"))?;
     // Keep focused timing samples separate from complete verification runs.
     let directory=if startup_only{directory.join("startup-only")}else{directory};
+    let directory=if unbenchmarked{directory.join("unbenchmarked")}else{directory};
     fs::create_dir_all(&directory)?;
     let directory=directory.as_path();
+    if unbenchmarked{println!("Timing history: isolated run (external disk activity); verification unchanged");}
     if startup_only{println!("Focused startup verification: runtime tests and independent checkpoints only; not full pipeline");}
     println!("{}",capacity_text(jobs,capacity));
     let mut elapsed=Vec::with_capacity(repeat);
