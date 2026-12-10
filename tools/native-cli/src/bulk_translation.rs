@@ -85,15 +85,18 @@ fn classify(function:&Value,mapped:&FileMappings<'_>,imports:&[u32],decoder:&mut
                 Some(instruction)=>{
                     decoded+=1;
                     let op=instruction.mnemonic.as_str();
-                    let slots:BTreeSet<_>=instruction.operands.iter().filter_map(|operand| {
-                        if let OperandKind::Memory{segment,base,index,disp,..}=&operand.kind {
+                    // Most instructions reference no import, and x86
+                    // ordinarily has at most one explicit memory operand.
+                    let mut slots=Vec::new();
+                    for operand in &instruction.operands{
+                        if let OperandKind::Memory{segment,base,index,disp,..}=&operand.kind{
                             let slot=*disp as u32;
-                            if segment.is_empty() && base.is_empty() && index.is_empty() && imports.binary_search(&slot).is_ok() {
-                                return Some(u64::from(slot));
+                            if segment.is_empty()&&base.is_empty()&&index.is_empty()&&imports.binary_search(&slot).is_ok(){
+                                let slot=u64::from(slot);
+                                if !slots.contains(&slot){slots.push(slot);}
                             }
                         }
-                        None
-                    }).collect();
+                    }
                     for &slot in &slots {
                         reference(&mut refs,slot,pc,op=="call",op=="jmp");
                         if expected==1 && pc==root && op=="jmp" {thunk=Some(slot);}
