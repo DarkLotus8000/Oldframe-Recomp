@@ -14,6 +14,16 @@ fn hash_matches(hash: &[u8;32], expected: &str) -> bool {
         .all(|(&byte,pair)| pair[0] == HEX[(byte >> 4) as usize] && pair[1] == HEX[(byte & 15) as usize])
 }
 
+pub(crate) fn digest_hex(hash:&[u8;32])->String{
+    const HEX:&[u8;16]=b"0123456789abcdef";
+    let mut bytes=[0u8;64];
+    for (i,&byte) in hash.iter().enumerate(){
+        bytes[2*i]=HEX[(byte>>4) as usize];
+        bytes[2*i+1]=HEX[(byte&15) as usize];
+    }
+    String::from_utf8(bytes.to_vec()).expect("hexadecimal digest is ASCII")
+}
+
 pub fn digest_matches(bytes: &[u8], expected: &str) -> bool {
     expected.len() == 64 && hash_matches(&Sha256::digest(bytes).into(), expected)
 }
