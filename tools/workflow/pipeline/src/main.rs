@@ -423,7 +423,7 @@ fn agent_line(line:&str)->bool{
     let line=line.trim_start();
     ["ERROR:","WARNING:","error:","error[","warning:","warning[","PASS:","INFO:",
         "Timing:","Bridge timing:","Integration timing:","LLVM object timing:","Remill timing:","Remill selection:","IR case selection:","Worklist:","0x",
-        "Shared failure ","Instruction priority:","Production budget:","Production indirect evidence:","Production checkpoint:","Production stack:",
+        "Shared failure ","Instruction priority:","Production budget:","Production indirect evidence:","Production checkpoint:","Production stack:","Production fixture boundary:",
         "Rust original-x86 ","Dispatch observations:","Native checkpoint plans:",
         "test result:","LLVM audit: reused","LLVM objects: reused complete",
         "Remill: reused","Translation IR: reused","Semantic census: reused","Startup generation: reused","Startup coverage:",
