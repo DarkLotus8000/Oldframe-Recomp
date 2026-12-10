@@ -226,7 +226,9 @@ fn serialize_cold_artifact_scans(stages: &mut [Stage<Task>]) {
     for stage in stages {
         let dependencies: &[&str] = match stage.name {
             "ir" => &["objects"],
-            "validation" | "tooling-tests" => &["ir"],
+            "tooling-tests" => &["ir"],
+            "integration" => &["bridge","ir-probe"],
+            "validation" => &["integration","tooling-tests"],
             _ => &[],
         };
         for &dependency in dependencies {
@@ -248,12 +250,16 @@ fn slow_artifact_history(history: &str, jobs: usize, reuse: bool, capacity: usiz
             || fields[2].parse::<bool>().ok()!=Some(reuse)
             || fields[8].parse::<usize>().ok()!=Some(capacity) { continue; }
         if run != Some(fields[0]) { run=Some(fields[0]); slow=false; cold=false; }
+        // A later production failure must not discard successful disk-scan measurements.
+        if fields[3]=="total" {
+            if cold && matches!(fields[4],"passed"|"failed") { latest=slow; }
+            continue;
+        }
         if fields[4] != "passed" { continue; }
         let Ok(seconds)=fields[5].parse::<f64>() else { continue; };
         if !seconds.is_finite() { continue; }
         if fields[3]=="build" && seconds>=2.0 { cold=true; }
-        if matches!(fields[3],"remill"|"objects"|"ir") && seconds>=15.0 { slow=true; }
-        if fields[3]=="total" && cold { latest=slow; }
+        if matches!(fields[3],"remill"|"objects"|"ir"|"audit"|"integration") && seconds>=15.0 { slow=true; }
     }
     latest
 }
@@ -402,7 +408,7 @@ fn agent_line(line:&str)->bool{
     let line=line.trim_start();
     ["ERROR:","WARNING:","error:","error[","warning:","warning[","PASS:","INFO:",
         "Timing:","Bridge timing:","Integration timing:","LLVM object timing:","Remill timing:","Remill selection:","IR case selection:","Worklist:","0x",
-        "Shared failure ","Oldframe production startup:","Full worklist:",
+        "Shared failure ","Production budget:","Production indirect evidence:","Production checkpoint:",
         "Rust original-x86 ","Dispatch observations:","Native checkpoint plans:",
         "test result:","LLVM audit: reused","LLVM objects: reused complete",
         "Remill: reused","Translation IR: reused","Semantic census: reused","Startup generation: reused","Startup coverage:",
@@ -466,6 +472,7 @@ fn replay(path: &Path, stage:&str, compact: bool, agent:bool) -> std::io::Result
         let line = line.trim_end_matches(['\r','\n']);
         if compact && line.starts_with("LLVM objects: ") && !line.starts_with("LLVM objects: reused complete") { continue; }
         if compact&&agent&&!agent_line(line)&&!agent_metric(stage,line){continue;}
+        if agent&&line.starts_with("Oldframe production startup:"){continue;}
         if !keep_console_line(line,&mut previous_blank){continue;}
         if let Some((label, message)) = diagnostic(line) {
             match label {
@@ -714,7 +721,7 @@ fn main_result() -> Result<(), Box<dyn std::error::Error>> {
         let disk_serial = match env::var("OLDFRAME_DISK_SERIAL").as_deref() {
             Ok("1") => true,
             Ok("0") => false,
-            _ => runtime_rebuild && slow_artifact_history(
+            _ => slow_artifact_history(
                 &fs::read_to_string("target/pipeline/timings-budgeted-history.tsv").unwrap_or_default(),
                 jobs,reuse,capacity),
         };
@@ -913,6 +920,9 @@ mod tests{
         assert!(rows.iter().all(|row|row.state==State::Passed));
         let history="header\n1\t12\ttrue\tbuild\tpassed\t30\t0\t12\t12\n1\t12\ttrue\tobjects\tpassed\t71\t30\t4\t12\n1\t12\ttrue\ttotal\tpassed\t140\t0\t12\t12\n2\t12\ttrue\tbuild\tpassed\t0.1\t0\t12\t12\n2\t12\ttrue\ttotal\tpassed\t8\t0\t12\t12";
         assert!(slow_artifact_history(history,12,true,12));
+        assert!(slow_artifact_history(&history.replace("total\tpassed\t140","total\tfailed\t140"),12,true,12));
+        assert!(!agent_line("Full worklist: target\\agent-worklist.json"));
+        assert!(!agent_line("Oldframe production startup: D:\\game.exe"));
         assert!(!slow_artifact_history(history,12,false,12));
         assert!(!slow_artifact_history(&history.replace("\t71\t","\t3\t"),12,true,12));
     }
