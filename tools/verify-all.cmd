@@ -6,6 +6,8 @@ if not defined GAME_ROOT if defined OLDFRAME_PIPELINE_GAME_ROOT set "GAME_ROOT=%
 if not defined GAME_ROOT set "GAME_ROOT=D:\Warframe 2012"
 set "MANIFEST=tools\native-cli\Cargo.toml"
 set "NATIVE_TARGET=target\native-cli"
+set "CARGO_QUIET="
+if "%OLDFRAME_COMPACT_LOG%"=="1" set "CARGO_QUIET=--quiet"
 set "REFERENCE=target\startup-migration"
 set "CHECK_REFERENCE="
 set "REUSE="
@@ -33,7 +35,7 @@ set "OLDFRAME_VERIFY_ONLY_CHECKPOINT="
 
 if not "%OLDFRAME_PIPELINE_PREBUILT%"=="1" (
     echo === Build native validation tools ===
-    cargo build --release --offline --locked --manifest-path "%MANIFEST%" --target-dir "%NATIVE_TARGET%" --bin oldframe-format --bin oldframe-startup-verification --bin oldframe-startup-generate --bin oldframe-log || exit /b 1
+    cargo build %CARGO_QUIET% --release --offline --locked --manifest-path "%MANIFEST%" --target-dir "%NATIVE_TARGET%" --bin oldframe-format --bin oldframe-startup-verification --bin oldframe-startup-generate --bin oldframe-log || exit /b 1
 )
 if not "%OLDFRAME_PIPELINE_PREFLIGHT%"=="1" (
     echo === Native formatting ===
@@ -64,12 +66,12 @@ set "OLDFRAME_COMPARE_STARTUP_STAGES="
 set "OLDFRAME_COMPARE_STARTUP_POLICY="
 
 echo === Runtime tests and build ===
-cargo test --offline --locked --lib -- --quiet || exit /b 1
+cargo test %CARGO_QUIET% --offline --locked --lib -- --quiet || exit /b 1
 if "%RUNTIME_PROFILE%"=="release" (
-    cargo build --release --offline --locked --bin warframe-u51-decoder-recomp || exit /b 1
-    cargo build --offline --locked --bin oldframe-game || exit /b 1
+    cargo build %CARGO_QUIET% --release --offline --locked --bin warframe-u51-decoder-recomp || exit /b 1
+    cargo build %CARGO_QUIET% --offline --locked --bin oldframe-game || exit /b 1
 ) else (
-    cargo build --offline --locked --bin warframe-u51-decoder-recomp --bin oldframe-game || exit /b 1
+    cargo build %CARGO_QUIET% --offline --locked --bin warframe-u51-decoder-recomp --bin oldframe-game || exit /b 1
 )
 if "%OLDFRAME_PIPELINE_PHASE%"=="build" exit /b 0
 
