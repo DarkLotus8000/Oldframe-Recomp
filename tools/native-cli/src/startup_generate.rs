@@ -124,6 +124,16 @@ fn timer_frequency_import(imports: &BTreeMap<u64,Value>) -> bool {
         matches!(row["dll"].as_str(), Some("kernel32.dll"|"kernelbase.dll")))
 }
 
+fn multimedia_import_evidence(imports:&BTreeMap<u64,Value>,contracts:&BTreeMap<u64,usize>)->Result<Vec<Value>>{
+    [(0x10a7558,"timeGetDevCaps",2),(0x10a756c,"timeBeginPeriod",1)].into_iter().map(|(slot,name,argc)|{
+        let metadata=imports.get(&slot);
+        if !metadata.is_some_and(|row|row["name"]==name&&row["dll"]=="winmm.dll")||contracts.get(&slot)!=Some(&argc){
+            return Err(format!("multimedia import identity or ABI mismatch: {slot:#x} {name}; PE metadata: {metadata:?}").into());
+        }
+        Ok(json!({"slot":format!("{slot:#010x}"),"pe_import":metadata,"contract_confirmed":true,"execution_verified":false}))
+    }).collect()
+}
+
 pub struct Inputs<'a>{
     pub executable:&'a Path,
     pub policy:&'a Policy,
@@ -148,6 +158,12 @@ pub fn generate_from_image(input:Inputs<'_>,image:&[u8])->Result<Value>{
     let digest=format!("{:x}",Sha256::digest(image));
     if digest!=policy.executable_sha256{return Err("startup requires the verified U5.1 executable SHA-256".into());}
     if FileMappings::new(image)?.entry_point()?!=policy.entry{return Err("unexpected PE entry point".into());}
+    // Reject invalid production import contracts before the expensive scans.
+    let pe_imports=if !fixture_only&&compare.is_none()&&compare_stages.is_none()&&
+        digest=="614c08f25b531d590c5aa6d9cf35b1e406e83d35fbd50e61188f19247fb176ae"{
+        Some(crate::pe::imports(image)?)
+    }else{None};
+    let multimedia_imports=pe_imports.as_ref().map(|imports|multimedia_import_evidence(imports,&policy.imports)).transpose()?.unwrap_or_default();
     let scan_config:startup_scan::Config=parse(&json!({"executable_sha256":digest,"byte_limit":policy.byte_limit,
         "constructor_table":policy.constructor_table,"ranges":policy.ranges,"assertion_roots":policy.assertion_roots,
         "factory_batches":policy.factory_batches}))?;
@@ -220,19 +236,10 @@ pub fn generate_from_image(input:Inputs<'_>,image:&[u8])->Result<Value>{
     roots=unique(roots.into_iter().chain(indexed_indirect_roots.iter().copied()));
     let mut production_contracts = policy.imports.clone();
     let mut timer_import = None;
-    let mut multimedia_imports=Vec::new();
-    if compare.is_none() && compare_stages.is_none() &&
-        digest == "614c08f25b531d590c5aa6d9cf35b1e406e83d35fbd50e61188f19247fb176ae" {
-        let pe_imports = crate::pe::imports(image)?;
-        for (slot,name,argc) in [(0x10a7558,"timeGetDevCaps",2),(0x10a756c,"timeBeginPeriod",1)]{
-            let metadata=pe_imports.get(&slot);
-            let confirmed=metadata.is_some_and(|row|row["name"]==name&&row["dll"]=="winmm.dll")&&production_contracts.get(&slot)==Some(&argc);
-            multimedia_imports.push(json!({"slot":format!("{slot:#010x}"),"pe_import":metadata,"contract_confirmed":confirmed,"execution_verified":false}));
-            if !confirmed{return Err(format!("multimedia import identity or ABI mismatch: {slot:#x} {name}").into());}
-        }
+    if let Some(pe_imports)=pe_imports.as_ref(){
         let metadata = pe_imports.get(&TIMER_FREQUENCY_SLOT);
         let mapped = FileMappings::new(image)?;
-        let confirmed = timer_frequency_import(&pe_imports) &&
+        let confirmed = timer_frequency_import(pe_imports) &&
             mapped.address_bytes(0x41d075).starts_with(&[0xff,0x15,0x28,0x71,0x0a,0x01]);
         if confirmed {
             production_contracts.insert(TIMER_FREQUENCY_SLOT, 1);
@@ -311,6 +318,23 @@ pub fn generate_from_image(input:Inputs<'_>,image:&[u8])->Result<Value>{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn multimedia_import_contract_requires_both_exact_names_and_stack_widths(){
+        let mut imports=BTreeMap::from([
+            (0x10a7558,json!({"name":"timeGetDevCaps","dll":"winmm.dll"})),
+            (0x10a756c,json!({"name":"timeBeginPeriod","dll":"winmm.dll"}))
+        ]);
+        let mut contracts=BTreeMap::from([(0x10a7558,2),(0x10a756c,1)]);
+        assert_eq!(multimedia_import_evidence(&imports,&contracts).unwrap().len(),2);
+        contracts.insert(0x10a756c,2);
+        assert!(multimedia_import_evidence(&imports,&contracts).is_err());
+        contracts.insert(0x10a756c,1);
+        imports.get_mut(&0x10a7558).unwrap()["name"]=json!("timeGetTime");
+        assert!(multimedia_import_evidence(&imports,&contracts).is_err());
+        imports.remove(&0x10a756c);
+        assert!(multimedia_import_evidence(&imports,&contracts).is_err());
+    }
+
     #[test]
     fn production_string_constructor_keeps_the_original_reference_contract(){
         let policy=Policy::builtin();
