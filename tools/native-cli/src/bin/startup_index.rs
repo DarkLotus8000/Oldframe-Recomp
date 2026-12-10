@@ -359,7 +359,13 @@ mod tests{
         let focus_output=String::from_utf8(focus_output).unwrap();
         assert!(focus_output.contains("0x12 90 nop"));
         assert!(focus_output.contains("0x13 90 nop  [unsupported]"));
-        assert!(output.contains("NOT execution-verified"));
+        assert!(output.contains("; 20 instructions; 19 native lowered; 0 caller functions; NOT execution-verified"));
+        let mut single=Vec::new();
+        print_agent_packet(&focused,1,&mut single).unwrap();
+        let single=String::from_utf8(single).unwrap();
+        assert!(single.contains("0x12 90 nop"));
+        assert!(single.contains("19 instructions omitted"));
+        assert!(!single.contains("0x0 90 nop"));
         assert_eq!(report["instructions"].as_array().unwrap().len(),20);
     }
 }
