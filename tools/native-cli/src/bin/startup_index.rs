@@ -110,6 +110,11 @@ fn worklist_roots(report:&Value,index:&oldframe_tools::coverage::Index,limit:usi
     Ok((selected,missing,interior))
 }
 
+fn observed_unowned(report:&Value,missing:&[u64])->Vec<u64>{
+    let observed=report["observed_blocker"]["address"].as_str().and_then(|value|oldframe_tools::discovery_frontier::address(value).ok());
+    observed.filter(|pc|missing.contains(pc)).into_iter().collect()
+}
+
 fn run()->Result<(),Box<dyn std::error::Error>>{
     let mut args=env::args_os().skip(1);
     let installation=PathBuf::from(args.next().ok_or("usage: oldframe-startup-index INSTALLATION [--analysis-index PATH] [--output PATH] [--function ADDRESS]")?);
@@ -179,13 +184,13 @@ fn run()->Result<(),Box<dyn std::error::Error>>{
         let (roots,missing,resolved)=worklist_roots(&report,&index,worklist_limit)?;
         interior=resolved;
         for &(pc,owner) in &interior{println!("Interior candidate {pc:#010x}: indexed function {owner:#010x}");}
-        println!("Saved worklist: {} indexed candidates selected (ranking may predate local edits)",roots.len());
-        for root in missing.iter().take(8){
-            println!("Unindexed candidate {root:#010x}: inspect exact address in IDA");
-        }
-        if missing.len()>8{println!("{} additional unindexed candidates skipped",missing.len()-8);}
-        if roots.is_empty(){return Err("no indexed candidates in saved worklist".into());}
+        // An observed untranslated address outranks speculative indexed candidates.
+        // Include bounded disassembly even when IDA did not assign a function.
+        unowned=observed_unowned(&report,&missing);
         functions=roots;
+        functions.truncate(worklist_limit.saturating_sub(unowned.len()));
+        println!("Saved worklist: {} indexed candidates, {} exact runtime addresses (ranking may predate local edits)",functions.len(),unowned.len());
+        if functions.is_empty()&&unowned.is_empty(){return Err("no inspectable candidates in saved worklist".into());}
         packet=true;
         compact=true;
         agent_text=true;
@@ -204,10 +209,13 @@ fn run()->Result<(),Box<dyn std::error::Error>>{
                 if compact{startup_index::compact_packet(report);}
             }
         }
-        for pc in unowned {
+        let mut exact=Vec::with_capacity(unowned.len());
+        for pc in unowned{
             println!("Unowned address {pc:#010x}: bounded disassembly only");
-            reports.push(startup_index::exact_address_evidence(&image, pc)?);
+            exact.push(startup_index::exact_address_evidence(&image,pc)?);
         }
+        exact.append(&mut reports);
+        let mut reports=exact;
         let report=if reports.len()==1{reports.pop().unwrap()}else{serde_json::Value::Array(reports)};
         write_report(&output,&report)?;
         if agent_text{
@@ -242,6 +250,10 @@ mod tests{
         let mut report=json!({"executable_sha256":"same","candidates":[{"address":"0xff"},{"address":"0x20"},
             {"address":"0x20"},{"address":"0x10"}]});
         assert_eq!(worklist_roots(&report,&index,1).unwrap(),(vec![32],vec![255],vec![]));
+        assert!(observed_unowned(&report,&[255]).is_empty());
+        report["observed_blocker"]=json!({"address":"0xff"});
+        assert_eq!(observed_unowned(&report,&[255]),vec![255]);
+        assert!(observed_unowned(&report,&[16]).is_empty());
         assert_eq!(worklist_roots(&report,&index,2).unwrap(),(vec![32,16],vec![255],vec![]));
         let interior_index:oldframe_tools::coverage::Index=serde_json::from_value(json!({"executable_sha256":"same","functions":[
             {"start":16,"end":24,"instruction_count":3,"instruction_deltas":"AAQG","basic_blocks":[]}
