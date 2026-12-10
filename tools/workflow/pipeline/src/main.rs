@@ -390,7 +390,8 @@ fn wait_with_progress(child:&mut std::process::Child,path:&Path)->std::io::Resul
     std::thread::scope(|scope|{
         scope.spawn(move||{let _=send.send(child.wait());});
         loop{
-            match receive.recv_timeout(std::time::Duration::from_secs(2)){
+            // Keep complete progress in the stage log; sample the console less often.
+            match receive.recv_timeout(std::time::Duration::from_secs(8)){
                 Ok(status)=>return status,
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected)=>return Err(std::io::Error::other("process waiter disconnected")),
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout)=>{}
