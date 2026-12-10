@@ -207,7 +207,9 @@ fn plan(game: &Path, reuse: bool, _jobs: usize) -> Vec<Stage<Task>> {
 // Finish independent analysis first so the verifier can use the entire pool.
 fn defer_validation(stages:&mut [Stage<Task>]){
     let validation=stages.iter_mut().find(|stage|stage.name=="validation").unwrap();
-    validation.dependencies.extend(["tooling-tests","coverage","integration","ir-probe","bridge"]);
+    for dependency in ["tooling-tests","coverage","integration","ir-probe","bridge"]{
+        if !validation.dependencies.contains(&dependency){validation.dependencies.push(dependency);}
+    }
 }
 
 // Scheduling hint only. A costly runtime build must not compete with large
@@ -249,23 +251,27 @@ fn slow_artifact_history(history: &str, jobs: usize, reuse: bool, capacity: usiz
     let mut run = None;
     let mut slow = false;
     let mut cold = false;
+    let mut scanned = false;
     let mut latest = false;
     for line in history.lines().skip(1) {
         let fields: Vec<_> = line.split('\t').collect();
         if fields.len() < 9 || fields[1].parse::<usize>().ok()!=Some(jobs)
             || fields[2].parse::<bool>().ok()!=Some(reuse)
             || fields[8].parse::<usize>().ok()!=Some(capacity) { continue; }
-        if run != Some(fields[0]) { run=Some(fields[0]); slow=false; cold=false; }
+        if run != Some(fields[0]) { run=Some(fields[0]); slow=false; cold=false; scanned=false; }
         // A later production failure must not discard successful disk-scan measurements.
         if fields[3]=="total" {
-            if cold && matches!(fields[4],"passed"|"failed") { latest=slow; }
+            if cold && scanned && matches!(fields[4],"passed"|"failed") { latest=slow; }
             continue;
         }
         if fields[4] != "passed" { continue; }
         let Ok(seconds)=fields[5].parse::<f64>() else { continue; };
         if !seconds.is_finite() { continue; }
         if fields[3]=="build" && seconds>=2.0 { cold=true; }
-        if matches!(fields[3],"remill"|"objects"|"ir"|"audit"|"integration") && seconds>=15.0 { slow=true; }
+        if matches!(fields[3],"remill"|"objects"|"ir"|"audit"|"integration") {
+            scanned=true;
+            slow|=seconds>=15.0;
+        }
     }
     latest
 }
@@ -932,6 +938,7 @@ mod tests{
         assert!(slow_artifact_history(&history.replace("total\tpassed\t140","total\tfailed\t140"),12,true,12));
         assert!(!agent_line("Full worklist: target\\agent-worklist.json"));
         assert!(!agent_line("Oldframe production startup: D:\\game.exe"));
+        assert!(slow_artifact_history(&format!("{history}\n3\t12\ttrue\tbuild\tpassed\t30\t0\t12\t12\n3\t12\ttrue\ttotal\tfailed\t31\t0\t12\t12"),12,true,12));
         assert!(!slow_artifact_history(history,12,false,12));
         assert!(!slow_artifact_history(&history.replace("\t71\t","\t3\t"),12,true,12));
     }
