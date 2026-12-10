@@ -199,7 +199,7 @@ fn header_evidence(roots: &[PathBuf],names: &Names,workers:usize) -> Result<Evid
     }
     // Preserve root/file order and the first eight matches per symbol, even
     // when the individual source files are scanned on different workers.
-    let batches=crate::ir_generation_cache::parallel_map(&paths,workers,|path|{
+    let batches=crate::ir_generation_cache::parallel_map(&paths,crate::ir_generation_cache::artifact_io_workers(workers),|path|{
             let mut results=Evidence::new();
             let bytes = fs::read(path).map_err(|error|error.to_string())?;
             let text = String::from_utf8_lossy(&bytes);
@@ -244,7 +244,7 @@ fn dispatch_worklist(dependencies: &[Value],objects: &Value,ir: &Path,manifest:&
     if !batches.is_empty(){
         let cursor=AtomicUsize::new(0);
         thread::scope(|scope|->Result<()>{
-            let handles:Vec<_>=(0..workers.max(1).min(batches.len())).map(|_|{
+            let handles:Vec<_>=(0..crate::ir_generation_cache::artifact_io_workers(workers).min(batches.len())).map(|_|{
                 let (cursor,batches)=(&cursor,&batches);
                 scope.spawn(move||->std::result::Result<BTreeMap<u64,Value>,String>{
                 let mut entries=BTreeMap::new();
@@ -440,7 +440,7 @@ pub fn report(dependencies: &Value,objects: &Value,audit: &Value,bitcode: &Path,
         let query=ArchiveQuery::new(&other);
         let cursor=AtomicUsize::new(0);
         let rows=std::thread::scope(|scope|->Result<Vec<(usize,std::result::Result<Names,String>)>>{
-            let workers=workers.max(1).min(libraries.len());
+            let workers=crate::ir_generation_cache::artifact_io_workers(workers).min(libraries.len());
             let handles:Vec<_>=(0..workers).map(|_|{
                 let (cursor,query)=(&cursor,&query);
                 scope.spawn(move||{
@@ -464,7 +464,11 @@ pub fn report(dependencies: &Value,objects: &Value,audit: &Value,bitcode: &Path,
         for (index,result) in rows{
             let library=&libraries[index];
             match result{
-                Ok(symbols) => for symbol in symbols {providers.entry(symbol).or_default().push(library_name(library));},
+                Ok(symbols) if !symbols.is_empty()=>{
+                    let name=library_name(library);
+                    for symbol in symbols {providers.entry(symbol).or_default().push(name.clone());}
+                },
+                Ok(_)=>{},
                 Err(error) => library_errors.push(json!({"library":library_name(library),"error":error})),
             }
         }
