@@ -405,7 +405,7 @@ mod tests{
         }
         assert!(policy.automatic_roots.contains(&0xf17780));
         assert!(policy.automatic_roots.contains(&0xf18ad6));
-        for pc in [0xf22697,0xf226a6,0xf22704,0xf22707]{
+        for pc in [0xf22697,0xf226a6,0xf226f1,0xf22704,0xf22707]{
             assert!(resumed.contains(&pc));
         }
         assert_eq!(policy.stops.difference(&resumed).copied().collect::<Addresses>(),policy.production_resume_stops);
