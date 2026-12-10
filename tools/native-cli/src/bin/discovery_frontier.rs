@@ -59,9 +59,27 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             binary_sha=Some(file_hash(&binary)?);
             runtime_log=Some(path);
         }
+        let mut observed=None;
+        let mut console_log=None;
+        if let Some(path)=runtime_log{
+            if blocker.is_some(){return Err("--blocker and --runtime-log are mutually exclusive".into());}
+            let log=fs::read_to_string(path)?;
+            let (pc,kind)=discovery_frontier::production_blocker(&log).ok_or("no recognized production blocker in runtime log")?;
+            blocker=Some(pc);
+            let target = discovery_frontier::production_indirect_target(&log).map(|(_,target)| format!("{target:#010x}"));
+            let observation=serde_json::json!({"address":format!("{pc:#010x}"),"kind":kind,"target":target,
+                "binary_sha256":binary_sha,"log_sha256":format!("{:x}",Sha256::digest(log.as_bytes())),
+                "executable_sha256":startup["executable_sha256"],"analysis_index_sha256":startup["analysis_index_sha256"]});
+            observed=Some(observation);
+            if binary_sha.is_some(){console_log=Some(log);}
+        }
+        // A missing host API is not an instruction-ranking problem.
+        // Agent mode only needs the startup/index identity and blocker.
+        let import_only=agent_text&&observed.as_ref().is_some_and(|row|row["kind"]=="host_import");
+        let focused_ranking=startup_only||import_only;
         let inputs=oldframe_tools::ir_generation_cache::parallel_map(&[(&ida,true),(&cache,false),(&integration,false)],
             oldframe_tools::ir_generation_cache::artifact_io_workers(oldframe_tools::available_workers()),|(path,required)|{
-                let bytes=if !*required&&(startup_only||!path.exists()){b"null".to_vec()}
+                let bytes=if !*required&&(focused_ranking||!path.exists()){b"null".to_vec()}
                     else{fs::read(path).map_err(|error|error.to_string())?};
                 let hash=Sha256::digest(&bytes);
                 Ok((bytes,hash))
@@ -90,25 +108,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 evidence_digest=Sha256::digest(&evidence_bytes);
             }
         }
-        let mut observed=None;
-        let mut console_log=None;
-        if let Some(path)=runtime_log{
-            if blocker.is_some(){return Err("--blocker and --runtime-log are mutually exclusive".into());}
-            let log=fs::read_to_string(path)?;
-            let (pc,kind)=discovery_frontier::production_blocker(&log).ok_or("no recognized production blocker in runtime log")?;
-            blocker=Some(pc);
-            let target = discovery_frontier::production_indirect_target(&log).map(|(_,target)| format!("{target:#010x}"));
-            let observation=serde_json::json!({"address":format!("{pc:#010x}"),"kind":kind,"target":target,
-                "binary_sha256":binary_sha,"log_sha256":format!("{:x}",Sha256::digest(log.as_bytes())),
-                "executable_sha256":startup["executable_sha256"],"analysis_index_sha256":startup["analysis_index_sha256"]});
-            observed=Some(observation);
-            if binary_sha.is_some(){console_log=Some(log);}
-        }
         let output=output.unwrap_or_else(||oldframe_tools::logging::native_path("target/agent-worklist.json"));
         // The production process above always runs. Only deterministic ranking
         // is reusable, including the newly observed blocker in the key.
         let key=if reuse_report{
-            let options=serde_json::to_vec(&(blocker,&observed,startup_only))?;
+            let options=serde_json::to_vec(&(blocker,&observed,startup_only,import_only))?;
             Some(report_cache::key_from_digests([Sha256::digest(&startup_bytes).into(),index_digest.into(),
                 cache_digest.into(),evidence_digest.into(),Sha256::digest(&options).into()])?)
         }else{None};
@@ -128,7 +132,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             drop(evidence_bytes);
             let mut report=discovery_frontier::agent_worklist(&startup,&ida,&cache,&evidence,blocker)?;
             report["analysis_index_sha256"]=serde_json::json!(index_sha);
-            if startup_only{report["ranking_scope"]=serde_json::json!("startup_only");}
+            if import_only{report["ranking_scope"]=serde_json::json!("host_import");}
+            else if startup_only{report["ranking_scope"]=serde_json::json!("startup_only");}
             if let Some(observed)=&observed{
                 report["observed_blocker"]=observed.clone();
                 if let Some(target) = observed["target"].as_str() {
@@ -150,7 +155,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             if !rows.contains(&observation){rows.push(observation);write_report(&history,&serde_json::json!(rows))?;}
         }
         // An import blocker needs an ABI packet, not unrelated speculative
-        // function rankings. Keep the full persisted ranking available.
+        // function rankings. Non-agent ranking can still include all inputs.
         let host_import=agent_text&&report["observed_blocker"]["kind"]=="host_import";
         let compact=discovery_frontier::compact_worklist(&report,if host_import{1}else{limit})?;
         if agent_text{
@@ -170,7 +175,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     report["observed_blocker"]["target_is_indexed_entry"]);
                 println!("Inspect both addresses: tools\\function-evidence.cmd \"{site},{target}\"");
             }
-            if startup_only{println!("Worklist: startup boundaries and observed runtime; semantic/LLVM ranking omitted in focused mode");}
+            if host_import{println!("Worklist: observed host import; semantic/LLVM ranking omitted");}
+            else if startup_only{println!("Worklist: startup boundaries and observed runtime; semantic/LLVM ranking omitted in focused mode");}
             println!("Worklist: {} candidates; {} shown (not execution-verified)",compact["candidate_count"],compact["shown"]);
             for row in compact["next"].as_array().ok_or("missing compact worklist")?{
                 let address=row["address"].as_str().ok_or("missing candidate address")?;
