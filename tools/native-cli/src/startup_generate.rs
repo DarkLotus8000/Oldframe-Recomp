@@ -50,6 +50,13 @@ pub struct Policy{
 impl Policy{
     pub fn builtin()->Self{policy::builtin()}
 
+    pub(crate) fn fixture_stop_context(&self,sha:&str,pc:u64)->Option<Value>{
+        if self.executable_sha256!=sha||!self.stops.contains(&pc){return None;}
+        let range=self.ranges.iter().find(|&&[lo,hi]|lo<=pc&&pc<hi);
+        Some(json!({"known_fixture_stop":true,"production_resume_requested":self.production_resume_stops.contains(&pc),
+            "range":range.map(|&[lo,hi]|[format!("{lo:#010x}"),format!("{hi:#010x}")])}))
+    }
+
     pub fn compare_reference(&self,path:&Path)->Result<()>{
         let expected:Value=serde_json::from_slice(&fs::read(path)?)?;
         let mut actual=serde_json::to_value(self)?;
@@ -352,6 +359,10 @@ mod tests{
             assert!(resumed.contains(&pc));
         }
         assert_eq!(policy.stops.difference(&resumed).copied().collect::<Addresses>(),policy.production_resume_stops);
+        let context=policy.fixture_stop_context(&policy.executable_sha256,0xf226bd).unwrap();
+        assert_eq!(context["range"],json!(["0x00f22689","0x00f227c4"]));
+        assert_eq!(context["production_resume_requested"],true);
+        assert!(policy.fixture_stop_context("wrong image",0xf226bd).is_none());
     }
 
     #[test]
