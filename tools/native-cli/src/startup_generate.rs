@@ -134,6 +134,18 @@ fn multimedia_import_evidence(imports:&BTreeMap<u64,Value>,contracts:&BTreeMap<u
     }).collect()
 }
 
+fn synchronization_import_evidence(imports:&BTreeMap<u64,Value>,contracts:&BTreeMap<u64,usize>,cdecl:&Addresses)->Result<Vec<Value>>{
+    [(0x10a711c,"CreateIoCompletionPort",4),(0x10a71a0,"CreateSemaphoreW",4),
+        (0x10a7248,"CreateMutexW",3),(0x10a70d4,"CloseHandle",1)].into_iter().map(|(slot,name,argc)|{
+        let metadata=imports.get(&slot);
+        if !metadata.is_some_and(|row|row["name"]==name&&row["dll"]=="kernel32.dll")||
+            contracts.get(&slot)!=Some(&argc)||cdecl.contains(&slot){
+            return Err(format!("synchronization import identity or ABI mismatch: {slot:#x} {name}; PE metadata: {metadata:?}").into());
+        }
+        Ok(json!({"slot":format!("{slot:#010x}"),"pe_import":metadata,"contract_confirmed":true,"execution_verified":false}))
+    }).collect()
+}
+
 pub struct Inputs<'a>{
     pub executable:&'a Path,
     pub policy:&'a Policy,
@@ -165,6 +177,7 @@ pub fn generate_from_image(input:Inputs<'_>,image:&[u8])->Result<Value>{
         Some(crate::pe::imports(image)?)
     }else{None};
     let multimedia_imports=pe_imports.as_ref().map(|imports|multimedia_import_evidence(imports,&policy.imports)).transpose()?.unwrap_or_default();
+    let synchronization_imports=pe_imports.as_ref().map(|imports|synchronization_import_evidence(imports,&policy.imports,&policy.cdecl)).transpose()?.unwrap_or_default();
     let scan_config:startup_scan::Config=parse(&json!({"executable_sha256":digest,"byte_limit":policy.byte_limit,
         "constructor_table":policy.constructor_table,"ranges":policy.ranges,"assertion_roots":policy.assertion_roots,
         "factory_batches":policy.factory_batches}))?;
@@ -286,6 +299,7 @@ pub fn generate_from_image(input:Inputs<'_>,image:&[u8])->Result<Value>{
     }
     if let Some(timer_import) = timer_import { report["timer_frequency_import"] = timer_import; }
     if !multimedia_imports.is_empty(){report["multimedia_imports"]=json!(multimedia_imports);}
+    if !synchronization_imports.is_empty(){report["synchronization_imports"]=json!(synchronization_imports);}
     report["executable_sha256"]=json!(digest);
     report["analysis_index_sha256"]=json!(index_digest);
     report["production_discovered_instructions"]=json!(production["addresses"].as_array().unwrap().len());
@@ -333,6 +347,26 @@ mod tests{
         assert!(multimedia_import_evidence(&imports,&contracts).is_err());
         imports.remove(&0x10a756c);
         assert!(multimedia_import_evidence(&imports,&contracts).is_err());
+    }
+
+    #[test]
+    fn synchronization_contracts_require_exact_names_and_stdcall_widths(){
+        let mut imports=BTreeMap::from([
+            (0x10a711c,json!({"name":"CreateIoCompletionPort","dll":"kernel32.dll"})),
+            (0x10a71a0,json!({"name":"CreateSemaphoreW","dll":"kernel32.dll"})),
+            (0x10a7248,json!({"name":"CreateMutexW","dll":"kernel32.dll"})),
+            (0x10a70d4,json!({"name":"CloseHandle","dll":"kernel32.dll"}))
+        ]);
+        let policy=Policy::builtin();
+        assert_eq!(synchronization_import_evidence(&imports,&policy.imports,&policy.cdecl).unwrap().len(),4);
+        let mut cdecl=policy.cdecl.clone();
+        cdecl.insert(0x10a711c);
+        assert!(synchronization_import_evidence(&imports,&policy.imports,&cdecl).is_err());
+        let mut contracts=policy.imports.clone();
+        contracts.insert(0x10a711c,3);
+        assert!(synchronization_import_evidence(&imports,&contracts,&policy.cdecl).is_err());
+        imports.get_mut(&0x10a711c).unwrap()["name"]=json!("GetQueuedCompletionStatus");
+        assert!(synchronization_import_evidence(&imports,&policy.imports,&policy.cdecl).is_err());
     }
 
     #[test]
