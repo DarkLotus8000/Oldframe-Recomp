@@ -240,22 +240,13 @@ fn render_with_workers(image:&[u8],config:&Config,workers:usize)->Result<Files>{
         format!("pub(super) fn run(m: &mut Memory, stop: u32) -> Result<(), String> {{ run_from(m, {:#x}, stop) }}",config.entry),
         "pub(super) fn run_from(m: &mut Memory, start: u32, stop: u32) -> Result<(), String> {",
         "let mut r = Registers { esp: 0x20000, ..Default::default() };","let mut pc = start;",
-        format!("let budget = if m.production {{ super::production_startup_budget({})? }} else {{ {} }};",config.budget,config.budget),
-        "let mut remaining = budget;","while remaining != 0 {","remaining -= 1;",
+        format!("for _ in 0..{} {{",config.budget),
         "if pc == 0x401140 && m.dirty_baseline.as_ref().is_some_and(Vec::is_empty) { m.dirty_baseline = Some(m.bytes.clone()); }",
         format!("if pc == stop {{ {COMPLETE} }}")]);
     for &target in &config.production_roots{
         if config.imports.contains_key(&target)||config.fixture_imports.contains_key(&target){
             main.push(format!("if !m.production && pc == {target:#x} {{ r.eax = m.import(pc, r.esp + 4, r.ecx)?; pc = m.read32(r.esp); r.esp += {}; continue; }}",config.cleanup(target)?));
         }
-    }
-    // Admit the shortcut only for the exact original loop and complete
-    // discovered instruction sequence. Fixture tracing stays scalar.
-    if [0xe14261,0xe14263,0xe14265,0xe14268,0xe1426a,0xe1426c].iter().all(|pc|config.addresses.contains(pc)) &&
-        mapped.exact_body(0xe14261,0xe1426c)==Some(&[0x8b,0x32,0x89,0x30,0x83,0xc0,0x04,0x3b,0xc1,0x75,0xf5][..]){
-        main.extend(lines!["if m.production && pc == 0xe14261 && !(0xe14261..0xe1426c).contains(&stop) {",
-            "if let Some(steps) = m.repeat_dword_fill(&mut r, remaining + 1) {",
-            "remaining -= steps - 1;","pc = 0xe1426c;","continue;","}","}"]);
     }
     main.push("let dispatch = match pc >> 14 {".into());
     for bucket in buckets.keys(){
@@ -292,7 +283,7 @@ fn render_with_workers(image:&[u8],config:&Config,workers:usize)->Result<Files>{
     main.extend(lines!["_ => Ok(Dispatch::Miss),"," }?;","match dispatch {","Dispatch::Continue => {},",
         format!("Dispatch::Complete => {{ {COMPLETE} }},"),
         "Dispatch::Miss => return Err(format!(\"unresolved startup address {pc:#x}\")),","}",
-        "} Err(format!(\"startup execution budget exceeded at {pc:#x} after {budget} dispatches; eax={:#010x} ebx={:#010x} ecx={:#010x} edx={:#010x} esi={:#010x} edi={:#010x} esp={:#010x} ebp={:#010x}\", r.eax,r.ebx,r.ecx,r.edx,r.esi,r.edi,r.esp,r.ebp))","}"]);
+        "} Err(format!(\"startup execution budget exceeded at {pc:#x}\"))","}"]);
     let mut header=String::from("pub(super) const PE_HEADERS: &[u8] = &[");
     for (i,b) in mapped.headers().iter().enumerate(){if i!=0{header.push(',');}write!(header,"{b}").unwrap();}
     header.push_str("];");
@@ -320,6 +311,31 @@ pub fn instrument_dispatch(files:&mut Files)->Result<()>{
     let marker="if pc == 0x401140 &&";
     if text.matches(marker).count()!=1{return Err("unexpected startup dispatcher observation point".into());}
     *main=text.replacen(marker,&format!("m.observe_dispatch(pc);\n{marker}"),1).into_bytes();
+    Ok(())
+}
+
+/// Keep historical emission parity separate from production-only runtime
+/// optimizations, just as with dispatch observation.
+pub fn instrument_production(files:&mut Files,image:&[u8],config:&Config)->Result<()>{
+    let mapped=FileMappings::new(image)?;
+    let main=files.get_mut("startup_lifted.rs").ok_or("missing startup dispatcher")?;
+    let text=std::str::from_utf8(main).map_err(|error|error.to_string())?;
+    let original=format!("for _ in 0..{} {{",config.budget);
+    let loop_text=format!("let budget = if m.production {{ super::production_startup_budget({})? }} else {{ {} }};\nlet mut remaining = budget;\nwhile remaining != 0 {{\nremaining -= 1;",config.budget,config.budget);
+    let original_error="} Err(format!(\"startup execution budget exceeded at {pc:#x}\"))";
+    let expanded_error="} Err(format!(\"startup execution budget exceeded at {pc:#x} after {budget} dispatches; eax={:#010x} ebx={:#010x} ecx={:#010x} edx={:#010x} esi={:#010x} edi={:#010x} esp={:#010x} ebp={:#010x}\", r.eax,r.ebx,r.ecx,r.edx,r.esi,r.edi,r.esp,r.ebp))";
+    let dispatch="let dispatch = match pc >> 14 {";
+    if text.matches(&original).count()!=1||text.matches(original_error).count()!=1||text.matches(dispatch).count()!=1{
+        return Err("unexpected production dispatcher structure".into());
+    }
+    let mut text=text.replacen(&original,&loop_text,1).replacen(original_error,expanded_error,1);
+    // Exact bytes and discovered instruction boundaries are required.
+    if [0xe14261,0xe14263,0xe14265,0xe14268,0xe1426a,0xe1426c].iter().all(|pc|config.addresses.contains(pc)) &&
+        mapped.exact_body(0xe14261,0xe1426c)==Some(&[0x8b,0x32,0x89,0x30,0x83,0xc0,0x04,0x3b,0xc1,0x75,0xf5][..]){
+        let shortcut="if m.production && pc == 0xe14261 && !(0xe14261..0xe1426c).contains(&stop) {\nif let Some(steps) = m.repeat_dword_fill(&mut r, remaining + 1) {\nremaining -= steps - 1;\npc = 0xe1426c;\ncontinue;\n}\n}\n";
+        text=text.replacen(dispatch,&format!("{shortcut}{dispatch}"),1);
+    }
+    *main=text.into_bytes();
     Ok(())
 }
 
@@ -420,6 +436,13 @@ mod tests{
         let chunk=std::str::from_utf8(&files["startup_lifted/chunk_000100.rs"]).unwrap();
         assert!(chunk.contains("r.eax = m.import(0x402000, r.esp + 4, r.ecx)?;\nr.esp += 4;"));
         assert!(files["startup_data.bin"].is_empty());
+        let mut instrumented=files.clone();
+        instrument_production(&mut instrumented,&image,&config).unwrap();
+        let main=std::str::from_utf8(&instrumented["startup_lifted.rs"]).unwrap();
+        assert!(main.contains("super::production_startup_budget(100)"));
+        assert!(main.contains("after {budget} dispatches"));
+        assert!(!main.contains("repeat_dword_fill"));
+        assert_eq!(files["startup_lifted/chunk_000100.rs"],instrumented["startup_lifted/chunk_000100.rs"]);
         // Extend the executable section to cover a second dispatcher bucket.
         image.resize(0x4200,0);
         image[0x188..0x18c].copy_from_slice(&0x4000u32.to_le_bytes());
