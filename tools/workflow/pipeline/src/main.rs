@@ -315,7 +315,7 @@ fn verification_profile(reuse:bool,explicit:Option<std::ffi::OsString>)->std::ff
 
 fn worker_limit(name:&str,capacity:usize)->usize{
     match name{
-        "preflight"=>1,
+        "preflight"|"evidence"=>1,
         "coverage"=>capacity.min(2),
         // Link evidence hashes exactly three independent input files.
         "link"=>capacity.min(3),
@@ -820,7 +820,7 @@ fn main_result() -> Result<(), Box<dyn std::error::Error>> {
         if next_evidence{add_next_evidence(&mut stages,&game,evidence_count);}
         if startup_only{focus_startup(&mut stages);}
         for stage in &mut stages{
-            if let Some(workers)=io_workers{
+            if let Some(workers)=io_workers.or(if disk_override==Some(Some(true)){Some(1)}else{None}){
                 stage.task.environment.retain(|(key,_)|key!="OLDFRAME_ARTIFACT_IO_WORKERS");
                 stage.task.environment.push(("OLDFRAME_ARTIFACT_IO_WORKERS".into(),workers.to_string().into()));
             }
@@ -840,8 +840,10 @@ fn main_result() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     if !cfg!(windows) { return Err("the current recompilation pipeline requires Windows".into()); }
-    for path in [Path::new("tools/native-cli/Cargo.toml"), Path::new("target/ida-analysis.json"),
-        Path::new("target/winapi-bindings.json"), &game.join("Warframe.exe")] {
+    let executable=game.join("Warframe.exe");
+    let mut required=vec![Path::new("tools/native-cli/Cargo.toml"),Path::new("target/ida-analysis.json"),executable.as_path()];
+    if !startup_only{required.push(Path::new("target/winapi-bindings.json"));}
+    for path in required {
         if !path.is_file() { return Err(format!("missing {}; run the initial automation first", logging::path_text(path)).into()); }
     }
     let directory = native_path("target/pipeline");
@@ -1144,6 +1146,7 @@ mod tests{
         assert_eq!(worker_limit("link",12),3);
         assert_eq!(worker_limit("link",1),1);
         assert_eq!(worker_limit("production",12),12);
+        assert_eq!(worker_limit("evidence",12),1);
     }
 
     #[test]
