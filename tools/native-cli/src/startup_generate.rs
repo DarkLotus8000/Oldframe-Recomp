@@ -157,7 +157,8 @@ pub fn generate_from_image(input:Inputs<'_>,image:&[u8])->Result<Value>{
     if admissions.is_some()&&(fixture_only||compare.is_some()||compare_stages.is_some()){return Err("experimental admission requires indexed production generation without historical comparison".into());}
     let digest=format!("{:x}",Sha256::digest(image));
     if digest!=policy.executable_sha256{return Err("startup requires the verified U5.1 executable SHA-256".into());}
-    if FileMappings::new(image)?.entry_point()?!=policy.entry{return Err("unexpected PE entry point".into());}
+    let mapped=FileMappings::new(image)?;
+    if mapped.entry_point()?!=policy.entry{return Err("unexpected PE entry point".into());}
     // Reject invalid production import contracts before the expensive scans.
     let pe_imports=if !fixture_only&&compare.is_none()&&compare_stages.is_none()&&
         digest=="614c08f25b531d590c5aa6d9cf35b1e406e83d35fbd50e61188f19247fb176ae"{
@@ -238,7 +239,6 @@ pub fn generate_from_image(input:Inputs<'_>,image:&[u8])->Result<Value>{
     let mut timer_import = None;
     if let Some(pe_imports)=pe_imports.as_ref(){
         let metadata = pe_imports.get(&TIMER_FREQUENCY_SLOT);
-        let mapped = FileMappings::new(image)?;
         let confirmed = timer_frequency_import(pe_imports) &&
             mapped.address_bytes(0x41d075).starts_with(&[0xff,0x15,0x28,0x71,0x0a,0x01]);
         if confirmed {
