@@ -56,6 +56,15 @@ fn print_agent_packet(report:&Value,limit:usize,mut out:impl Write)->std::io::Re
     let additional:Vec<_>=(prefix..rows.len()).filter(|i|!selected.contains(i)&&
         (rows[*i]["translation_status"]=="unsupported"||rows[*i]["status"]=="decode_failure")).take(remaining).collect();
     selected.extend(additional);
+    // Include nearby instructions when a runtime address is inside a large function.
+    for i in 0..rows.len(){
+        if !focus.contains(&rows[i]["address"]){continue;}
+        for neighbor in i.saturating_sub(3)..(i+4).min(rows.len()){
+            if selected.len()==limit{break;}
+            if !selected.contains(&neighbor){selected.push(neighbor);}
+        }
+        if selected.len()==limit{break;}
+    }
     let remaining=limit.saturating_sub(selected.len());
     let additional:Vec<_>=(prefix..rows.len()).filter(|i|!selected.contains(i)&&
         rows[*i]["translation_status"]=="control_requires_cfg"&&rows[*i]["status"]!="decode_failure").take(remaining).collect();
@@ -198,7 +207,8 @@ fn run()->Result<(),Box<dyn std::error::Error>>{
         agent_text=true;
     }
     if !functions.is_empty() || !unowned.is_empty() {
-        let mut reports=startup_index::function_batch(&image,&index,&functions,packet)?;
+        let mut reports=if compact{startup_index::compact_function_batch(&image,&index,&functions)?}
+            else{startup_index::function_batch(&image,&index,&functions,packet)?};
         for report in &mut reports{
             if packet{
                 let focus:Vec<_>=interior.iter().filter(|(_,owner)|report["start"]==format!("{owner:#010x}"))
@@ -206,9 +216,8 @@ fn run()->Result<(),Box<dyn std::error::Error>>{
                 if !focus.is_empty(){report["focus_addresses"]=serde_json::json!(focus);}
                 if !agent_text{
                     println!("Function {}: {} indexed instructions, {} native lowered, {} caller functions",
-                        report["start"],report["indexed_instruction_count"],report["native_lowered_instructions"],report["direct_callers"].as_array().unwrap().len());
+                        report["start"],report["indexed_instruction_count"],report["native_lowered_instructions"],report["direct_caller_count"].as_u64().unwrap_or_else(||report["direct_callers"].as_array().map_or(0,|rows|rows.len() as u64)));
                 }
-                if compact{startup_index::compact_packet(report);}
             }
         }
         let mut exact=Vec::with_capacity(unowned.len());
