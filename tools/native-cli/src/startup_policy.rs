@@ -697,8 +697,8 @@ pub(super) fn builtin()->Policy{
         entry:ENTRY,budget:1048576,limit:65536,byte_limit:0x4000,
         ranges:RANGES.to_vec(),stops:STOPS.iter().copied().collect(),
         production_roots:PRODUCTION_ONLY_ROOTS.to_vec(),
-        // Resume the original quoted command-line path in production only.
-        production_resume_stops:BTreeSet::from([0xf226bd,0xf226d4]),
+        // Resume original quoted command-line and byte-string search branches in production only.
+        production_resume_stops:BTreeSet::from([0xf226bd,0xf226d4,0xf177a7,0xf177c7,0xf177f9,0xf17800]),
         automatic_roots:PRODUCTION_ONLY_ROOTS.iter().chain(AUTO_FUNCTION_ROOTS).copied().collect(),
         automatic_ends:AUTO_FUNCTION_ENDS.iter().copied().collect(),
         returning_call_sites:VERIFIED_RETURNING_CALL_SITES.iter().copied().collect(),
