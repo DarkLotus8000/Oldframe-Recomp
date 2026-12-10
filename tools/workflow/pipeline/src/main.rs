@@ -420,7 +420,7 @@ fn agent_line(line:&str)->bool{
     let line=line.trim_start();
     ["ERROR:","WARNING:","error:","error[","warning:","warning[","PASS:","INFO:",
         "Timing:","Bridge timing:","Integration timing:","LLVM object timing:","Remill timing:","Remill selection:","IR case selection:","Worklist:","0x",
-        "Shared failure ","Production budget:","Production indirect evidence:","Production checkpoint:",
+        "Shared failure ","Instruction priority:","Production budget:","Production indirect evidence:","Production checkpoint:","Production stack:",
         "Rust original-x86 ","Dispatch observations:","Native checkpoint plans:",
         "test result:","LLVM audit: reused","LLVM objects: reused complete",
         "Remill: reused","Translation IR: reused","Semantic census: reused","Startup generation: reused","Startup coverage:",
@@ -938,6 +938,8 @@ mod tests{
         assert!(slow_artifact_history(&history.replace("total\tpassed\t140","total\tfailed\t140"),12,true,12));
         assert!(!agent_line("Full worklist: target\\agent-worklist.json"));
         assert!(!agent_line("Oldframe production startup: D:\\game.exe"));
+        assert!(agent_line("Instruction priority: fadd mem:4; 1306 blocks; 15 functions; sample 0x00401884"));
+        assert!(agent_line("Production stack: 0x00000000"));
         assert!(slow_artifact_history(&format!("{history}\n3\t12\ttrue\tbuild\tpassed\t30\t0\t12\t12\n3\t12\ttrue\ttotal\tfailed\t31\t0\t12\t12"),12,true,12));
         assert!(!slow_artifact_history(history,12,false,12));
         assert!(!slow_artifact_history(&history.replace("\t71\t","\t3\t"),12,true,12));
