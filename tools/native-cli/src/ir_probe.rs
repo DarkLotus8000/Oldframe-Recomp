@@ -20,7 +20,7 @@ fn integer(op:&str)->bool {
         "inc"|"dec"|"neg"|"adc"|"sbb"|"and"|"or"|"xor"|"test"|"imul"|"mul"|"seto"|"setno"|"setb"|"setae"|"sete"|"setne"|"setbe"|"seta"|"sets"|"setns"|
         "setp"|"setnp"|"setl"|"setge"|"setle"|"setg"|
         "cmovo"|"cmovno"|"cmovb"|"cmovae"|"cmove"|"cmovne"|"cmovbe"|"cmova"|
-        "cmovs"|"cmovns"|"cmovp"|"cmovnp"|"cmovl"|"cmovge"|"cmovle"|"cmovg"|"bsf"|"bsr"|"popcnt"|"lzcnt"|"tzcnt"|"movbe"|"crc32"|"movnti"|"andn"|"bextr"|"bzhi"|"blsi"|"blsmsk"|"blsr"|"rorx"|"shlx"|"shrx"|"sarx"|"pdep"|"pext"|"mulx"|"adcx"|"adox"|"bt"|"bts"|"btr"|"btc"|"xadd"|"cmpxchg"|"cmpxchg8b"|"pause")
+        "cmovs"|"cmovns"|"cmovp"|"cmovnp"|"cmovl"|"cmovge"|"cmovle"|"cmovg"|"bsf"|"bsr"|"popcnt"|"lzcnt"|"tzcnt"|"movbe"|"crc32"|"movnti"|"bt"|"bts"|"btr"|"btc"|"xadd"|"cmpxchg"|"cmpxchg8b"|"pause")
 }
 pub(crate) fn shift(op:&str)->bool {matches!(op,"shl"|"shr"|"sar"|"shld"|"shrd"|"rol"|"ror"|"rcl"|"rcr")}
 fn stack(op:&str)->bool {matches!(op,"push"|"pop"|"leave")}
@@ -297,10 +297,6 @@ fn candidate_metadata(insn:&Instruction,body:&[u8],group:&str)->Option<Value> {
     if op=="palignr"{
         let OperandKind::Immediate(count)=&insn.operands.get(2)?.kind else{return None;};
         form.push_str(match *count as u8{0=>" count=0",1..=15=>" count=1-15",16=>" count=16",17..=31=>" count=17-31",_=>" count=32+"});
-    }
-    if op=="rorx" {
-        let OperandKind::Immediate(count)=&insn.operands.get(2)?.kind else{return None;};
-        write!(form," count={}",count&31).unwrap();
     }
     if shift(op) {
         let size=insn.operands.first()?.size;
