@@ -265,7 +265,7 @@ pub fn compile(manifest: &Value, audit: &Value, directory: &Path, output: &Path,
                     }
                     let done=completed.fetch_add(1,Ordering::Relaxed)+1;
                     if done%256==0||done==selected.len(){
-                        eprintln!("LLVM objects: {done}/{} | reused {}, unavailable {} | {:.1}s elapsed",
+                        eprintln!("LLVM objects: {done}/{}; reused {}; unavailable {}; {:.1}s elapsed",
                             selected.len(),reused.load(Ordering::Relaxed),failed.load(Ordering::Relaxed),start.elapsed().as_secs_f64());
                     }
                     rows.push((i,row));
