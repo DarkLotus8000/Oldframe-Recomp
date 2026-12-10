@@ -6,9 +6,9 @@ fn print_agent_packet(report:&Value,limit:usize,mut out:impl Write)->std::io::Re
     let string=|key:&str|report[key].as_str().unwrap_or("?");
     let count=|key:&str|report[key].as_array().map_or(0,Vec::len);
     if report["status"] == "unowned_address_disassembly_not_execution_verified" {
-        writeln!(out, "Exact address {}..{} | unowned disassembly only | NOT execution-verified", string("start"), string("end"))?;
+        writeln!(out, "Exact address {}..{}; unowned disassembly only; NOT execution-verified", string("start"), string("end"))?;
     } else {
-        writeln!(out,"Function {}..{} | {} instructions | {} native lowered | {} caller functions | NOT execution-verified",
+        writeln!(out,"Function {}..{}; {} instructions; {} native lowered; {} caller functions; NOT execution-verified",
             string("start"),string("end"),report["indexed_instruction_count"],report["native_lowered_instructions"],
             report["direct_caller_count"])?;
     }
@@ -47,13 +47,16 @@ fn print_agent_packet(report:&Value,limit:usize,mut out:impl Write)->std::io::Re
     let rows=report["instructions"].as_array().map(Vec::as_slice).unwrap_or_default();
     // Prefer complete small functions. For large ones retain the prefix
     // and reserve the remaining space for unresolved/control-flow sites.
-    let prefix=if rows.len()<=limit{rows.len()}else{limit.div_ceil(2)};
-    let mut selected:Vec<_>=(0..prefix).collect();
-    // Unsupported/decode failures outrank ordinary CFG instructions.
     let focus=report["focus_addresses"].as_array().map(Vec::as_slice).unwrap_or_default();
-    selected.extend((prefix..rows.len()).filter(|&i|focus.contains(&rows[i]["address"])).take(limit-prefix));
+    let mut selected:Vec<_>=(0..rows.len()).filter(|&i|focus.contains(&rows[i]["address"])).take(limit).collect();
+    let prefix=if rows.len()<=limit{rows.len()}else{limit.div_ceil(2)};
+    for i in 0..prefix{
+        if selected.len()==limit{break;}
+        if !selected.contains(&i){selected.push(i);}
+    }
+    // Unsupported/decode failures outrank ordinary CFG instructions.
     let remaining=limit.saturating_sub(selected.len());
-    let additional:Vec<_>=(prefix..rows.len()).filter(|i|!selected.contains(i)&&
+    let additional:Vec<_>=(0..rows.len()).filter(|i|!selected.contains(i)&&
         (rows[*i]["translation_status"]=="unsupported"||rows[*i]["status"]=="decode_failure")).take(remaining).collect();
     selected.extend(additional);
     // Include nearby instructions when a runtime address is inside a large function.
@@ -66,12 +69,12 @@ fn print_agent_packet(report:&Value,limit:usize,mut out:impl Write)->std::io::Re
         if selected.len()==limit{break;}
     }
     let remaining=limit.saturating_sub(selected.len());
-    let additional:Vec<_>=(prefix..rows.len()).filter(|i|!selected.contains(i)&&
+    let additional:Vec<_>=(0..rows.len()).filter(|i|!selected.contains(i)&&
         rows[*i]["translation_status"]=="control_requires_cfg"&&rows[*i]["status"]!="decode_failure").take(remaining).collect();
     selected.extend(additional);
     selected.sort_unstable();
     if selected.len()<limit{
-        let mut tail=prefix;
+        let mut tail=0;
         while selected.len()<limit&&tail<rows.len(){
             if selected.binary_search(&tail).is_err(){
                 let position=selected.partition_point(|&i|i<tail);
