@@ -319,6 +319,30 @@ mod tests{
     }
 
     #[test]
+    fn import_packet_reads_real_pe_import_name_and_ordinal(){
+        use sha2::{Digest,Sha256};
+        let mut image=crate::pe::tests::fixture();
+        let put=|image:&mut [u8],offset:usize,value:u32|image[offset..offset+4].copy_from_slice(&value.to_le_bytes());
+        put(&mut image,0x100,0x1000);
+        put(&mut image,0x104,40);
+        for (i,value) in [0x1040,0,0,0x1080,0x1060].into_iter().enumerate(){
+            put(&mut image,0x200+i*4,value);
+        }
+        put(&mut image,0x240,0x10a0);
+        put(&mut image,0x244,0x80000007);
+        image[0x280..0x28a].copy_from_slice(b"WINMM.dll\0");
+        image[0x2a2..0x2b1].copy_from_slice(b"timeGetDevCaps\0");
+        let index:Index=serde_json::from_value(json!({"executable_sha256":format!("{:x}",Sha256::digest(&image)),"functions":[]})).unwrap();
+        let named=import_evidence(&image,&index,0x401060).unwrap();
+        assert_eq!(named["pe_import"]["dll"],"winmm.dll");
+        assert_eq!(named["pe_import"]["name"],"timeGetDevCaps");
+        assert_eq!(named["indexed_caller_count"],0);
+        let ordinal=import_evidence(&image,&index,0x401064).unwrap();
+        assert_eq!(ordinal["pe_import"]["ordinal"],7);
+        assert!(ordinal["pe_import"]["name"].is_null());
+    }
+
+    #[test]
     fn exact_evidence_batch_preserves_order_and_binary_identity(){
         let mut image=crate::pe::tests::fixture();
         image[0x200..0x203].copy_from_slice(&[0x31,0xc0,0xc3]);
