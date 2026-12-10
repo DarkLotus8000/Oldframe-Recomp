@@ -19,7 +19,7 @@ fn unhex(body:&str)->Result<Vec<u8>> {
     (0..body.len()).step_by(2).map(|i|Ok(u8::from_str_radix(&body[i..i+2],16)?)).collect()
 }
 
-fn native_results(cases:&[Value],batches:&[Vec<Input>],output:&Path,memory:bool)->Result<NativeRows> {
+fn native_results(cases:&[Value],batches:&[std::borrow::Cow<'_,[Input]>],output:&Path,memory:bool)->Result<NativeRows> {
     let source=output.join("probe.rs");
     let binary=output.join(if cfg!(windows){"probe.exe"}else{"probe"});
     let stamp=output.join("probe.sha256");
@@ -84,7 +84,7 @@ fn native_results(cases:&[Value],batches:&[Vec<Input>],output:&Path,memory:bool)
     // instead of reporting only the resulting writer's broken pipe.
     if !completed.status.success(){return Err(format!("native probe failed: {}",String::from_utf8_lossy(&completed.stderr)).into());}
     write?;
-    NativeRows::new(completed.stdout,batches.iter().map(Vec::len).sum(),simd,memory)
+    NativeRows::new(completed.stdout,batches.iter().map(|batch|batch.len()).sum(),simd,memory)
 }
 
 // Compact little-endian wire format: eight GPRs, flags, optional XMMs and
@@ -511,7 +511,7 @@ fn horizontal_hardware_reference_has_known_results() {
     }
 }
 
-fn reference_results(cases:&[Value],batches:&[Vec<Input>],unicorn:&Path,memory:bool)->Result<Vec<NativeRows>>{
+fn reference_results(cases:&[Value],batches:&[std::borrow::Cow<'_,[Input]>],unicorn:&Path,memory:bool)->Result<Vec<NativeRows>>{
     let workers=std::env::var("OLDFRAME_IR_JOBS").ok().filter(|v|!v.is_empty()).map(|v|v.parse::<usize>()).transpose()?
         .unwrap_or_else(||crate::available_workers().min(32));
     if workers==0||workers>32{return Err("OLDFRAME_IR_JOBS must be 1..32".into());}
@@ -553,9 +553,11 @@ fn run_inner(options:Options<'_>,persist:bool)->Result<Value> {
     let memory=ir_probe::has_memory(group);
     let simd=ir_probe::is_simd(group);
     let inputs=probe_vectors::inputs(count,seed.unsigned_abs(),group=="shifts");
-    let batches:Vec<_>=cases.iter().map(|case|
-        if memory{inputs.iter().enumerate().map(|(i,input)|probe_vectors::memory_input(case,input,i)).collect()}
-        else{inputs.clone()}).collect();
+    // Register-only probes all share the same immutable input vectors.
+    // Allocate a per-case batch only when its memory operands require it.
+    let batches:Vec<std::borrow::Cow<'_,[Input]>>=cases.iter().map(|case|
+        if memory{std::borrow::Cow::Owned(inputs.iter().enumerate().map(|(i,input)|probe_vectors::memory_input(case,input,i)).collect())}
+        else{std::borrow::Cow::Borrowed(inputs.as_slice())}).collect();
     fs::create_dir_all(output)?;
     // Reference execution needs neither the generated source nor its compiled
     // executable. Let it run while the native probe compiles and executes.
