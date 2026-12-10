@@ -106,8 +106,13 @@ fn worklist_roots(report:&Value,index:&oldframe_tools::coverage::Index,limit:usi
     let mut interior=Vec::new();
     let mut seen=BTreeSet::new();
     let mut owners=BTreeSet::new();
-    for row in report["candidates"].as_array().ok_or("missing worklist candidates")?{
-        let root=oldframe_tools::discovery_frontier::address(row["address"].as_str().ok_or("missing candidate address")?)?;
+    let observed=observed_addresses(report);
+    let candidates=report["candidates"].as_array().ok_or("missing worklist candidates")?;
+    let ranked=candidates.iter().map(|row|{
+        oldframe_tools::discovery_frontier::address(row["address"].as_str().ok_or("missing candidate address")?)
+    });
+    for root in observed.into_iter().map(Ok).chain(ranked){
+        let root=root?;
         if !seen.insert(root){continue;}
         let owner=if indexed.contains(&root){Some(root)}else{index.instruction_owner(root)?};
         if let Some(owner)=owner{
@@ -119,11 +124,24 @@ fn worklist_roots(report:&Value,index:&oldframe_tools::coverage::Index,limit:usi
     Ok((selected,missing,interior))
 }
 
-fn observed_unowned(report:&Value,missing:&[u64])->Vec<u64>{
+fn observed_addresses(report:&Value)->Vec<u64>{
     let blocker=&report["observed_blocker"];
-    if !matches!(blocker["kind"].as_str(),Some("untranslated_address"|"indirect_call"|"indirect_jump")){return Vec::new();}
-    let observed=blocker["address"].as_str().and_then(|value|oldframe_tools::discovery_frontier::address(value).ok());
-    observed.filter(|pc|missing.contains(pc)).into_iter().collect()
+    let fields:&[&str]=match blocker["kind"].as_str(){
+        Some("untranslated_address")=>&["address"],
+        Some("indirect_call"|"indirect_jump")=>&["address","target"],
+        _=>&[],
+    };
+    let mut addresses=Vec::with_capacity(fields.len());
+    for field in fields{
+        if let Some(pc)=blocker[*field].as_str().and_then(|value|oldframe_tools::discovery_frontier::address(value).ok()){
+            if !addresses.contains(&pc){addresses.push(pc);}
+        }
+    }
+    addresses
+}
+
+fn observed_unowned(report:&Value,missing:&[u64])->Vec<u64>{
+    observed_addresses(report).into_iter().filter(|pc|missing.contains(pc)).collect()
 }
 
 fn run()->Result<(),Box<dyn std::error::Error>>{
@@ -211,7 +229,8 @@ fn run()->Result<(),Box<dyn std::error::Error>>{
             else{startup_index::function_batch(&image,&index,&functions,packet)?};
         for report in &mut reports{
             if packet{
-                let focus:Vec<_>=interior.iter().filter(|(_,owner)|report["start"]==format!("{owner:#010x}"))
+                let root=report["start"].as_str().and_then(|value|oldframe_tools::discovery_frontier::address(value).ok());
+                let focus:Vec<_>=interior.iter().filter(|(_,owner)|Some(*owner)==root)
                     .map(|(pc,_)|format!("{pc:#010x}")).collect();
                 if !focus.is_empty(){report["focus_addresses"]=serde_json::json!(focus);}
                 if !agent_text{
@@ -220,11 +239,8 @@ fn run()->Result<(),Box<dyn std::error::Error>>{
                 }
             }
         }
-        let mut exact=Vec::with_capacity(unowned.len());
-        for pc in unowned{
-            println!("Unowned address {pc:#010x}: bounded disassembly only");
-            exact.push(startup_index::exact_address_evidence(&image,pc)?);
-        }
+        for pc in &unowned{println!("Unowned address {pc:#010x}: bounded disassembly only");}
+        let mut exact=startup_index::exact_address_batch(&image,&unowned)?;
         exact.append(&mut reports);
         let mut reports=exact;
         let report=if reports.len()==1{reports.pop().unwrap()}else{serde_json::Value::Array(reports)};
@@ -276,6 +292,22 @@ mod tests{
         assert!(worklist_roots(&report,&index,0).is_err());
         report["executable_sha256"]=json!("other");
         assert!(worklist_roots(&report,&index,2).is_err());
+    }
+
+    #[test]
+    fn observed_indirect_target_precedes_unrelated_ranked_functions(){
+        let index:oldframe_tools::coverage::Index=serde_json::from_value(json!({"executable_sha256":"same","functions":[
+            {"start":16,"instruction_deltas":"","basic_blocks":[]},
+            {"start":32,"instruction_deltas":"","basic_blocks":[]},
+            {"start":48,"instruction_deltas":"","basic_blocks":[]}
+        ]})).unwrap();
+        let mut report=json!({"executable_sha256":"same","candidates":[{"address":"0x10"},{"address":"0x20"}],
+            "observed_blocker":{"kind":"indirect_call","address":"0x20","target":"0x30"}});
+        assert_eq!(worklist_roots(&report,&index,2).unwrap().0,vec![32,48]);
+        report["observed_blocker"]["target"]=json!("0xff");
+        let (roots,missing,_)=worklist_roots(&report,&index,2).unwrap();
+        assert_eq!(roots,vec![32,16]);
+        assert_eq!(observed_unowned(&report,&missing),vec![255]);
     }
 
     #[test]
