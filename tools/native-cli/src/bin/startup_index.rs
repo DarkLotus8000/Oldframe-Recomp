@@ -224,8 +224,15 @@ fn run()->Result<(),Box<dyn std::error::Error>>{
             if !packet["fixture_contract"].is_null(){
                 println!("Fixture ABI: {} arguments; cdecl: {}",packet["fixture_contract"]["argument_count"],packet["fixture_contract"]["cdecl"]);
             }
-            println!("PE import metadata: {}",packet["pe_import"]);
-            println!("Indexed call sites: {}",packet["indexed_indirect_sites"]);
+            if !packet["pe_import"].is_null(){
+                println!("PE import: delay-load {}; ordinal {}",packet["pe_import"]["delay"],packet["pe_import"]["ordinal"]);
+            }
+            let sites=packet["indexed_indirect_sites"].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>();
+            let total=packet["indexed_indirect_site_count"].as_u64().unwrap_or(sites.len() as u64);
+            if !sites.is_empty(){
+                println!("Indexed indirect sites: {total}; {}{}",sites.join(", "),
+                    if total>sites.len() as u64{" ... (sample)"}else{""});
+            }
             return Ok(());
         }
         let (roots,missing,resolved)=worklist_roots(&report,&index,worklist_limit)?;
