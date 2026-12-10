@@ -488,7 +488,7 @@ fn replay(path: &Path, stage:&str, compact: bool, agent:bool) -> std::io::Result
         let line = String::from_utf8_lossy(&bytes);
         let line = line.trim_end_matches(['\r','\n']);
         if compact && line.starts_with("LLVM objects: ") && !line.starts_with("LLVM objects: reused complete") { continue; }
-        if compact&&agent&&!agent_line(line)&&!agent_metric(stage,line){continue;}
+        if compact&&agent&&stage!="evidence"&&!agent_line(line)&&!agent_metric(stage,line){continue;}
         if agent&&line.starts_with("Oldframe production startup:"){continue;}
         if !keep_console_line(line,&mut previous_blank){continue;}
         if let Some((label, message)) = diagnostic(line) {
@@ -696,6 +696,53 @@ fn estimates(stages:&[Stage<Task>],previous:&str)->Vec<Duration>{
         }))).collect()
 }
 
+fn parse_startup_budget(value:&str)->Result<usize,String>{
+    let budget=if let Some(hex)=value.strip_prefix("0x").or_else(||value.strip_prefix("0X")){
+        usize::from_str_radix(hex,16)
+    }else{value.parse()}.map_err(|error|format!("invalid startup budget: {error}"))?;
+    if !(524288..=16777216).contains(&budget){return Err("startup budget must be 524288..16777216".into());}
+    Ok(budget)
+}
+
+fn disk_mode(value:&str)->Result<Option<bool>,String>{
+    match value{
+        "auto"=>Ok(None),"hdd"=>Ok(Some(true)),"ssd"=>Ok(Some(false)),
+        _=>Err("--disk must be auto, hdd or ssd".into()),
+    }
+}
+
+fn add_next_evidence(stages:&mut Vec<Stage<Task>>,game:&Path,count:usize){
+    let mut arguments=vec![game.as_os_str().to_owned()];
+    arguments.extend(args(&["--worklist","target/agent-worklist.json","--worklist-limit",&count.to_string(),
+        "--output","target/function-evidence.json"]));
+    stages.push(tool("evidence",&["production"],"startup-index",arguments));
+}
+
+fn focus_startup(stages:&mut Vec<Stage<Task>>){
+    stages.retain(|stage|matches!(stage.name,"build"|"preflight"|"runtime-build"|"validation"|"production"|"evidence"));
+    let names:Vec<_>=stages.iter().map(|stage|stage.name).collect();
+    for stage in stages.iter_mut(){
+        stage.dependencies.retain(|dependency|names.contains(dependency));
+        if stage.name=="runtime-build"{
+            if !stage.dependencies.contains(&"preflight"){stage.dependencies.push("preflight");}
+        }
+        if stage.name=="build"{
+            // The focused workflow needs only startup and evidence tools.
+            let keep=["oldframe-format","oldframe-startup-verification","oldframe-startup-generate",
+                "oldframe-startup-index","oldframe-log","oldframe-discovery-frontier"];
+            let mut original=std::mem::take(&mut stage.task.args).into_iter();
+            while let Some(argument)=original.next(){
+                if argument=="--bin"{
+                    let binary=original.next().expect("build plan bin");
+                    if binary.to_str().is_some_and(|name|keep.contains(&name)){
+                        stage.task.args.extend([argument,binary]);
+                    }
+                }else{stage.task.args.push(argument);}
+            }
+        }
+    }
+}
+
 fn main_result() -> Result<(), Box<dyn std::error::Error>> {
     let mut input = env::args_os().skip(1);
     let mut game = PathBuf::from(r"D:\Warframe 2012");
@@ -707,6 +754,12 @@ fn main_result() -> Result<(), Box<dyn std::error::Error>> {
     let mut reuse = true;
     let mut show_plan = false;
     let mut agent=false;
+    let mut disk_override=None;
+    let mut startup_budget=None;
+    let mut io_workers=None;
+    let mut startup_only=false;
+    let mut next_evidence=false;
+    let mut evidence_count=None;
     while let Some(arg) = input.next() {
         match arg.to_str() {
             Some("--jobs") => jobs = input.next().ok_or("missing job count")?.to_str().ok_or("invalid job count")?.parse()?,
@@ -715,12 +768,32 @@ fn main_result() -> Result<(), Box<dyn std::error::Error>> {
             Some("--fresh") => reuse = false,
             Some("--plan") => show_plan = true,
             Some("--agent")=>agent=true,
+            Some("--disk")=>disk_override=Some(disk_mode(input.next().ok_or("missing disk mode")?.to_str().ok_or("invalid disk mode")?)?),
+            Some("--startup-budget")=>startup_budget=Some(parse_startup_budget(input.next().ok_or("missing startup budget")?.to_str().ok_or("invalid startup budget")?)?),
+            Some("--io-workers")=>io_workers=Some(input.next().ok_or("missing I/O worker count")?.to_str().ok_or("invalid I/O worker count")?.parse::<usize>()?),
+            Some("--startup-only")=>startup_only=true,
+            Some("--next-evidence")=>next_evidence=true,
+            Some("--evidence-count")=>{
+                next_evidence=true;
+                evidence_count=Some(input.next().ok_or("missing evidence count")?.to_str().ok_or("invalid evidence count")?.parse::<usize>()?);
+            }
+            Some("--help"|"-h")=>{
+                println!("Usage: oldframe-pipeline [game-root] [--agent] [--disk auto|hdd|ssd] [--io-workers N] [--startup-budget N] [--jobs N] [--cpu-budget N] [--repeat N] [--fresh] [--plan] [--startup-only] [--next-evidence] [--evidence-count N]");
+                return Ok(());
+            }
             Some(value) if !value.starts_with("--") && !explicit_game => { game = arg.into(); explicit_game = true; }
+            Some(value) if explicit_game&&evidence_count.is_none()&&!value.starts_with("--")=>{
+                evidence_count=Some(value.parse::<usize>().map_err(|_|format!("unknown argument: {value}"))?);
+            }
             _ => return Err(format!("unknown option: {}", arg.to_string_lossy()).into()),
         }
     }
     if jobs==0||capacity==0||capacity>cpus{return Err("--jobs must be positive and --cpu-budget must be within available logical CPUs".into());}
     if !(1..=10).contains(&repeat){return Err("--repeat must be 1..10".into());}
+    if io_workers.is_some_and(|workers|workers==0||workers>capacity){return Err("--io-workers must be within the CPU budget".into());}
+    if evidence_count.is_some()&&!next_evidence{return Err("evidence count requires --next-evidence or --evidence-count".into());}
+    let evidence_count=evidence_count.unwrap_or(3);
+    if !(1..=64).contains(&evidence_count){return Err("evidence count must be 1..64".into());}
     let make_plan=||{
         let mut stages=plan(&game,reuse,jobs);
         // A cheap previous runtime generation can conceal a costly future
@@ -735,18 +808,28 @@ fn main_result() -> Result<(), Box<dyn std::error::Error>> {
         if reuse && runtime_rebuild {
             prioritize_runtime_build(&mut stages);
         }
-        let disk_serial = match env::var("OLDFRAME_DISK_SERIAL").as_deref() {
-            Ok("1") => true,
-            Ok("0") => false,
-            _ => slow_artifact_history(
-                &fs::read_to_string("target/pipeline/timings-budgeted-history.tsv").unwrap_or_default(),
-                jobs,reuse,capacity),
-        };
+        let disk_serial = disk_override.unwrap_or_else(||match env::var("OLDFRAME_DISK_SERIAL").as_deref(){
+            Ok("1")=>Some(true),Ok("0")=>Some(false),_=>None,
+        }).unwrap_or_else(|| slow_artifact_history(
+                &fs::read_to_string("target/pipeline/timings-budgeted-history.tsv").unwrap_or_default(),jobs,reuse,capacity));
         if disk_serial { serialize_cold_artifact_scans(&mut stages); }
         let reference=native_path("target/startup-verification");
         let fresh_reference=!reuse||!reference_available(&reference)||reference_sources_changed(&reference)||
             env::var("OLDFRAME_VERIFY_TRACE_DETAIL").ok().as_deref()==Some("1");
         if fresh_reference{defer_validation(&mut stages);}
+        if next_evidence{add_next_evidence(&mut stages,&game,evidence_count);}
+        if startup_only{focus_startup(&mut stages);}
+        for stage in &mut stages{
+            if let Some(workers)=io_workers{
+                stage.task.environment.retain(|(key,_)|key!="OLDFRAME_ARTIFACT_IO_WORKERS");
+                stage.task.environment.push(("OLDFRAME_ARTIFACT_IO_WORKERS".into(),workers.to_string().into()));
+            }
+            if stage.name=="production"{
+                if let Some(budget)=startup_budget{
+                    stage.task.environment.push(("OLDFRAME_PRODUCTION_STARTUP_BUDGET".into(),budget.to_string().into()));
+                }
+            }
+        }
         (stages,reuse&&runtime_rebuild,disk_serial,fresh_reference)
     };
     if show_plan {
@@ -762,23 +845,27 @@ fn main_result() -> Result<(), Box<dyn std::error::Error>> {
         if !path.is_file() { return Err(format!("missing {}; run the initial automation first", logging::path_text(path)).into()); }
     }
     let directory = native_path("target/pipeline");
-    let directory=directory.as_path();
-    fs::create_dir_all(directory)?;
+    fs::create_dir_all(&directory)?;
     let lock = fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(directory.join(".writer.lock"))?;
     lock.try_lock().map_err(|error| format!("pipeline already running: {error}"))?;
+    // Keep focused timing samples separate from complete verification runs.
+    let directory=if startup_only{directory.join("startup-only")}else{directory};
+    fs::create_dir_all(&directory)?;
+    let directory=directory.as_path();
+    if startup_only{println!("Focused startup verification: runtime tests and independent checkpoints only; not full pipeline");}
     println!("{}",capacity_text(jobs,capacity));
     let mut elapsed=Vec::with_capacity(repeat);
     for pass in 1..=repeat{
         if repeat>1{println!("=== Pipeline run {pass}/{repeat} ===");}
         let (stages,runtime_rebuild,disk_serial,fresh_reference)=make_plan();
         let limits:Vec<_>=stages.iter().map(|stage|worker_limit(stage.name,capacity)).collect();
-        if runtime_rebuild {
+        if runtime_rebuild&&!startup_only {
             println!("Scheduling: expected runtime rebuild; finish compilation before memory-intensive analysis");
         }
         if disk_serial {
             println!("Scheduling: HDD contention detected or requested; serialize large artifact scans");
         }
-        if fresh_reference{
+        if fresh_reference&&!startup_only{
             println!("Fresh reference scheduling: full worker budget after independent analysis");
         }
         elapsed.push(run_once(&stages,&limits,directory,jobs,capacity,reuse,agent)?);
@@ -922,6 +1009,29 @@ fn main() {
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn public_options_and_focused_graph_preserve_verification_dependencies(){
+        assert_eq!(parse_startup_budget("0x1000000").unwrap(),16777216);
+        assert!(parse_startup_budget("16777217").is_err());
+        assert!(parse_startup_budget("0").is_err());
+        assert_eq!(disk_mode("auto").unwrap(),None);
+        assert_eq!(disk_mode("hdd").unwrap(),Some(true));
+        assert_eq!(disk_mode("ssd").unwrap(),Some(false));
+        assert!(disk_mode("invalid").is_err());
+        let mut stages=plan(Path::new("fixture"),true,12);
+        serialize_cold_artifact_scans(&mut stages);
+        defer_validation(&mut stages);
+        add_next_evidence(&mut stages,Path::new("fixture"),3);
+        focus_startup(&mut stages);
+        assert_eq!(stages.len(),6);
+        assert_eq!(stages.iter().find(|stage|stage.name=="runtime-build").unwrap().dependencies,["preflight"]);
+        assert_eq!(stages.iter().find(|stage|stage.name=="production").unwrap().dependencies,["validation"]);
+        assert_eq!(stages.iter().find(|stage|stage.name=="evidence").unwrap().dependencies,["production"]);
+        assert!(stages[0].task.args.iter().any(|arg|arg=="oldframe-startup-index"));
+        assert!(!stages[0].task.args.iter().any(|arg|arg=="oldframe-remill-audit"));
+        assert!(run(&stages,12,|_|Ok(()),|_,_|{}).unwrap().iter().all(|row|row.state==State::Passed));
+    }
+
     #[test]
     fn cold_disk_schedule_keeps_artifact_scans_disjoint_without_cycles() {
         let mut stages=plan(Path::new("fixture"),true,12);
