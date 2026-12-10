@@ -103,12 +103,13 @@ fn config(policy:&Policy,stops:&Addresses,imports:&Addresses,roots:&[u64],target
 fn production_stops(policy:&Policy,mut stops:Addresses,roots:&Addresses,ends:&BTreeMap<u64,u64>)->Addresses{
     // Release specific observed production branches without changing fixture
     // discovery or adding unrelated functions to the expansion worklist.
-    stops.retain(|pc|!policy.production_resume_stops.contains(pc));
+    for pc in &policy.production_resume_stops{stops.remove(pc);}
     for root in roots{
         // Explicit startup ranges provide an exact fallback for already
         // mapped functions when the optional index has no matching entry.
-        if let Some(end)=ends.get(root).copied().or_else(||policy.ranges.iter().find_map(|&[lo,hi]|(lo==*root).then_some(hi))){
-            stops.retain(|pc|*pc<*root||*pc>=end);
+        if let Some(end)=ends.get(root).copied().or_else(||policy.ranges.iter().find_map(|&[lo,hi]|(lo==*root).then_some(hi))).filter(|end|end>root){
+            let removed:Vec<_>=stops.range(*root..end).copied().collect();
+            for pc in removed{stops.remove(&pc);}
         }
     }
     stops
@@ -344,6 +345,16 @@ mod tests{
         assert_eq!(policy.imports.get(&0x41d560),Some(&1));
         assert!(!policy.cdecl.contains(&0x41d560));
         assert!(policy.x87_i64.contains(&0xf18186));
+    }
+
+    #[test]
+    fn production_ranges_remove_only_contained_stops(){
+        let mut policy=Policy::builtin();
+        policy.production_resume_stops.clear();
+        let stops=Addresses::from([9,10,11,15,20,21,30]);
+        let roots=Addresses::from([10,15,30]);
+        let ends=BTreeMap::from([(10,15),(15,21),(30,29)]);
+        assert_eq!(production_stops(&policy,stops,&roots,&ends),Addresses::from([9,21,30]));
     }
 
     #[test]
