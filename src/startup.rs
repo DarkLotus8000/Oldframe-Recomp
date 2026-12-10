@@ -474,6 +474,36 @@ impl Memory {
         Ok(object)
     }
 
+    // sub_e14250 loop at e14261: repeatedly read [EDX], write [EAX],
+    // increment EAX by four, compare against ECX, and branch back.
+    // Only batch complete, in-bounds iterations with an invariant source.
+    fn repeat_dword_fill(&mut self, r: &mut crate::guest::CpuState, remaining: usize) -> Option<usize> {
+        let start = r.eax as usize;
+        let end = r.ecx as usize;
+        let source = r.edx as usize;
+        let length = end.checked_sub(start)?;
+        if length == 0 || length % 4 != 0 || end > self.bytes.len() ||
+            source.checked_add(4)? > self.bytes.len() || (source < end && start < source + 4) {
+            return None;
+        }
+        let steps = (length / 4).checked_mul(5)?;
+        if steps > remaining { return None; }
+        let value = self.read32(r.edx);
+        let pattern = value.to_le_bytes();
+        for word in self.bytes[start..end].chunks_exact_mut(4) {
+            word.copy_from_slice(&pattern);
+        }
+        r.eax = r.ecx;
+        r.esi = value;
+        // Final CMP compares EAX and ECX equal; preserve unrelated flags.
+        r.carry = false;
+        r.zero = true;
+        r.parity = true;
+        r.sign = false;
+        r.overflow = false;
+        Some(steps)
+    }
+
     fn guest_memset(&mut self, stack: u32) -> Result<u32, String> {
         let destination = self.read32(stack);
         let value = self.read32(stack + 4) as u8;
@@ -4460,6 +4490,35 @@ mod tests {
         assert_eq!(invoke(&mut m, 0x10a72ec, &[7]), 0x83000);
         m.write32(stack, 0xffffffff);
         assert!(m.import(0x10a72ec, stack, 0).is_err());
+    }
+
+    #[test]
+    fn repeat_dword_fill_matches_scalar_loop_and_preserves_budget() {
+        let mut m = Memory::new(false);
+        for count in [1, 2, 15, 257] {
+            for start in [0x21000u32, 0x21001] {
+                let mut r = crate::guest::CpuState { eax: start, ecx: start + count * 4,
+                    edx: 0x20000, esi: 9, direction: true, carry: true, overflow: true,
+                    sign: true, ..Default::default() };
+                m.write32(r.edx, 0x1234abcd);
+                assert_eq!(m.repeat_dword_fill(&mut r, count as usize * 5 - 1), None);
+                assert_eq!(r.eax, start);
+                assert_eq!(m.repeat_dword_fill(&mut r, count as usize * 5), Some(count as usize * 5));
+                for address in (start..r.ecx).step_by(4) { assert_eq!(m.read32(address), 0x1234abcd); }
+                assert_eq!(r.eax, r.ecx);
+                assert_eq!(r.esi, 0x1234abcd);
+                assert!(r.zero && r.parity && r.direction);
+                assert!(!r.carry && !r.overflow && !r.sign);
+            }
+        }
+        let mut r = crate::guest::CpuState { eax: 0x21000, ecx: 0x21008, edx: 0x21002,
+            ..Default::default() };
+        assert_eq!(m.repeat_dword_fill(&mut r, 100), None);
+        r.edx = 0x20000;
+        r.ecx = r.eax + 3;
+        assert_eq!(m.repeat_dword_fill(&mut r, 100), None);
+        r.ecx = u32::MAX;
+        assert_eq!(m.repeat_dword_fill(&mut r, usize::MAX), None);
     }
 
     #[test]
