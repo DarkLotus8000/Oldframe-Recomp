@@ -232,7 +232,10 @@ fn serialize_cold_artifact_scans(stages: &mut [Stage<Task>]) {
             stage.task.environment.push(("OLDFRAME_ARTIFACT_IO_WORKERS".into(),"1".into()));
         }
         let dependencies: &[&str] = match stage.name {
-            "ir" => &["objects"],
+            "semantic" => &["runtime-build"],
+            "coverage" => &["semantic"],
+            "remill" => &["coverage"],
+            "ir" => &["objects","link"],
             "bridge" => &["ir-probe"],
             "integration" => &["bridge","ir-probe"],
             "tooling-tests" => &["ir","ir-probe","integration"],
@@ -927,6 +930,9 @@ mod tests{
         assert!(stages.iter().find(|stage|stage.name=="ir").unwrap().dependencies.contains(&"objects"));
         assert!(stages.iter().find(|stage|stage.name=="integration").unwrap().dependencies.contains(&"bridge"));
         assert!(stages.iter().find(|stage|stage.name=="bridge").unwrap().dependencies.contains(&"ir-probe"));
+        assert!(stages.iter().find(|stage|stage.name=="semantic").unwrap().dependencies.contains(&"runtime-build"));
+        assert!(stages.iter().find(|stage|stage.name=="coverage").unwrap().dependencies.contains(&"semantic"));
+        assert!(stages.iter().find(|stage|stage.name=="remill").unwrap().dependencies.contains(&"coverage"));
         assert!(stages.iter().find(|stage|stage.name=="integration").unwrap().dependencies.contains(&"ir-probe"));
         for name in ["validation","tooling-tests"] {
             assert!(stages.iter().find(|stage|stage.name==name).unwrap().dependencies.contains(&"ir"));
