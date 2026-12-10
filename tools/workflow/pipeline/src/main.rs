@@ -284,6 +284,8 @@ fn runtime_generation_inputs_changed() -> bool {
     ["tools/native-cli/src/fallback_lower.rs", "tools/native-cli/src/semantic.rs",
         "tools/native_lower.rs", "tools/native-cli/src/startup_generate.rs",
         "tools/native-cli/src/startup_emit.rs", "tools/native-cli/src/startup_scan.rs",
+        "tools/native-cli/src/startup_discovery.rs", "tools/native-cli/src/worklist.rs",
+        "tools/native-cli/src/bin/startup_generate.rs", "tools/native-cli/src/generation_cache.rs",
         "tools/native-cli/src/startup_index.rs", "tools/native-cli/src/startup_policy.rs",
         "tools/fixture_imports.json", "target/ida-analysis.json"]
         .iter().any(|path| fs::metadata(path).and_then(|row| row.modified()).is_ok_and(|modified| modified > saved))
@@ -742,14 +744,13 @@ fn main_result() -> Result<(), Box<dyn std::error::Error>> {
         };
         if disk_serial { serialize_cold_artifact_scans(&mut stages); }
         let reference=native_path("target/startup-verification");
-        if !reuse||!reference_available(&reference)||reference_sources_changed(&reference)||
-            env::var("OLDFRAME_VERIFY_TRACE_DETAIL").ok().as_deref()==Some("1"){
-            defer_validation(&mut stages);
-        }
-        stages
+        let fresh_reference=!reuse||!reference_available(&reference)||reference_sources_changed(&reference)||
+            env::var("OLDFRAME_VERIFY_TRACE_DETAIL").ok().as_deref()==Some("1");
+        if fresh_reference{defer_validation(&mut stages);}
+        (stages,reuse&&runtime_rebuild,disk_serial,fresh_reference)
     };
     if show_plan {
-        let stages=make_plan();
+        let (stages,_,_,_)=make_plan();
         let limits:Vec<_>=stages.iter().map(|stage|worker_limit(stage.name,capacity)).collect();
         println!("{}",capacity_text(jobs,capacity));
         for (stage,limit) in stages.iter().zip(&limits){println!("{} (up to {limit} workers): {}",stage.name,stage.dependencies.join(", "));}
@@ -769,15 +770,15 @@ fn main_result() -> Result<(), Box<dyn std::error::Error>> {
     let mut elapsed=Vec::with_capacity(repeat);
     for pass in 1..=repeat{
         if repeat>1{println!("=== Pipeline run {pass}/{repeat} ===");}
-        let stages=make_plan();
+        let (stages,runtime_rebuild,disk_serial,fresh_reference)=make_plan();
         let limits:Vec<_>=stages.iter().map(|stage|worker_limit(stage.name,capacity)).collect();
-        if stages.iter().any(|stage| stage.name == "semantic" && stage.dependencies.contains(&"runtime-build")) {
+        if runtime_rebuild {
             println!("Scheduling: expected runtime rebuild; finish compilation before memory-intensive analysis");
         }
-        if stages.iter().any(|stage|stage.name=="ir" && stage.dependencies.contains(&"objects")) {
+        if disk_serial {
             println!("Scheduling: HDD contention detected or requested; serialize large artifact scans");
         }
-        if stages.iter().find(|stage|stage.name=="validation").is_some_and(|stage|stage.dependencies.contains(&"bridge")){
+        if fresh_reference{
             println!("Fresh reference scheduling: full worker budget after independent analysis");
         }
         elapsed.push(run_once(&stages,&limits,directory,jobs,capacity,reuse,agent)?);
