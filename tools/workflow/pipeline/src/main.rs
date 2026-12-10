@@ -257,21 +257,23 @@ fn slow_artifact_history(history: &str, jobs: usize, reuse: bool, capacity: usiz
     let mut scanned = false;
     let mut latest = false;
     for line in history.lines().skip(1) {
-        let fields: Vec<_> = line.split('\t').collect();
-        if fields.len() < 9 || fields[1].parse::<usize>().ok()!=Some(jobs)
-            || fields[2].parse::<bool>().ok()!=Some(reuse)
-            || fields[8].parse::<usize>().ok()!=Some(capacity) { continue; }
-        if run != Some(fields[0]) { run=Some(fields[0]); slow=false; cold=false; scanned=false; }
+        let mut fields=line.split('\t');
+        let (Some(id),Some(j),Some(r),Some(stage),Some(status),Some(seconds),Some(_start),Some(_workers),Some(budget))=
+            (fields.next(),fields.next(),fields.next(),fields.next(),fields.next(),fields.next(),fields.next(),fields.next(),fields.next())
+            else{continue;};
+        if j.parse::<usize>().ok()!=Some(jobs)||r.parse::<bool>().ok()!=Some(reuse)||
+            budget.parse::<usize>().ok()!=Some(capacity){continue;}
+        if run!=Some(id){run=Some(id);slow=false;cold=false;scanned=false;}
         // A later production failure must not discard successful disk-scan measurements.
-        if fields[3]=="total" {
-            if cold && scanned && matches!(fields[4],"passed"|"failed") { latest=slow; }
+        if stage=="total"{
+            if cold&&scanned&&matches!(status,"passed"|"failed"){latest=slow;}
             continue;
         }
-        if fields[4] != "passed" { continue; }
-        let Ok(seconds)=fields[5].parse::<f64>() else { continue; };
-        if !seconds.is_finite() { continue; }
-        if fields[3]=="build" && seconds>=2.0 { cold=true; }
-        if matches!(fields[3],"remill"|"objects"|"ir"|"audit"|"integration") {
+        if status!="passed"{continue;}
+        let Ok(seconds)=seconds.parse::<f64>()else{continue;};
+        if !seconds.is_finite()||seconds<0.0{continue;}
+        if stage=="build"&&seconds>=2.0{cold=true;}
+        if matches!(stage,"remill"|"objects"|"ir"|"audit"|"integration"){
             scanned=true;
             slow|=seconds>=15.0;
         }
