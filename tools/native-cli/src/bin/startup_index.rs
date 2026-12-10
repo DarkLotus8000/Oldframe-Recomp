@@ -111,7 +111,9 @@ fn worklist_roots(report:&Value,index:&oldframe_tools::coverage::Index,limit:usi
 }
 
 fn observed_unowned(report:&Value,missing:&[u64])->Vec<u64>{
-    let observed=report["observed_blocker"]["address"].as_str().and_then(|value|oldframe_tools::discovery_frontier::address(value).ok());
+    let blocker=&report["observed_blocker"];
+    if !matches!(blocker["kind"].as_str(),Some("untranslated_address"|"indirect_call"|"indirect_jump")){return Vec::new();}
+    let observed=blocker["address"].as_str().and_then(|value|oldframe_tools::discovery_frontier::address(value).ok());
     observed.filter(|pc|missing.contains(pc)).into_iter().collect()
 }
 
@@ -251,9 +253,11 @@ mod tests{
             {"address":"0x20"},{"address":"0x10"}]});
         assert_eq!(worklist_roots(&report,&index,1).unwrap(),(vec![32],vec![255],vec![]));
         assert!(observed_unowned(&report,&[255]).is_empty());
-        report["observed_blocker"]=json!({"address":"0xff"});
+        report["observed_blocker"]=json!({"address":"0xff","kind":"untranslated_address"});
         assert_eq!(observed_unowned(&report,&[255]),vec![255]);
         assert!(observed_unowned(&report,&[16]).is_empty());
+        report["observed_blocker"]["kind"]=json!("host_import");
+        assert!(observed_unowned(&report,&[255]).is_empty());
         assert_eq!(worklist_roots(&report,&index,2).unwrap(),(vec![32,16],vec![255],vec![]));
         let interior_index:oldframe_tools::coverage::Index=serde_json::from_value(json!({"executable_sha256":"same","functions":[
             {"start":16,"end":24,"instruction_count":3,"instruction_deltas":"AAQG","basic_blocks":[]}
