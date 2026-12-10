@@ -121,6 +121,14 @@ pub fn function_packet(image:&[u8],index:&Index,root:u64)->Result<Value>{
 
 /// Read multiple functions with one mapping, decoder and reverse-caller pass.
 pub fn function_batch(image:&[u8],index:&Index,roots:&[u64],packet:bool)->Result<Vec<Value>>{
+    function_batch_inner(image,index,roots,packet,false)
+}
+
+pub fn compact_function_batch(image:&[u8],index:&Index,roots:&[u64])->Result<Vec<Value>>{
+    function_batch_inner(image,index,roots,true,true)
+}
+
+fn function_batch_inner(image:&[u8],index:&Index,roots:&[u64],packet:bool,compact:bool)->Result<Vec<Value>>{
     if roots.is_empty(){return Ok(Vec::new());}
     let wanted:BTreeSet<_>=roots.iter().copied().collect();
     let mut selected=BTreeMap::new();
@@ -142,12 +150,12 @@ pub fn function_batch(image:&[u8],index:&Index,roots:&[u64],packet:bool)->Result
     let mut decoder=Decoder::with_details()?;
     roots.iter().map(|&root|{
         let function=selected.get(&root).ok_or_else(||format!("no indexed function at {root:#x}"))?;
-        evidence(&mapped,&mut decoder,index,function,packet,callers.get(&root).map_or(&[],Vec::as_slice))
+        evidence(&mapped,&mut decoder,index,function,packet,compact,callers.get(&root).map_or(&[],Vec::as_slice))
     }).collect()
 }
 
 fn evidence(mapped:&FileMappings<'_>,decoder:&mut Decoder,index:&Index,function:&crate::coverage::Function,
-    packet:bool,callers:&[u64])->Result<Value>{
+    packet:bool,compact:bool,callers:&[u64])->Result<Value>{
     let root=function.start;
     let mut instructions=Vec::with_capacity(function.instruction_count);
     let mut unsupported=BTreeMap::<String,usize>::new();
@@ -166,7 +174,7 @@ fn evidence(mapped:&FileMappings<'_>,decoder:&mut Decoder,index:&Index,function:
                 if crate::semantic::control(&insn.mnemonic){row["translation_status"]=json!("control_requires_cfg");}
                 else if let Some(lines)=crate::semantic::translate(&insn,pc){
                     row["translation_status"]=json!("rendered_unverified");
-                    row["rust"]=json!(lines);
+                    if !compact{row["rust"]=json!(lines);}
                     lowered+=1;
                 }else{
                     row["translation_status"]=json!("unsupported");
@@ -187,7 +195,8 @@ fn evidence(mapped:&FileMappings<'_>,decoder:&mut Decoder,index:&Index,function:
         "indexed_instruction_count":function.instruction_count,"direct_callees":function.direct_callees.iter().map(|pc|format!("{pc:#010x}")).collect::<Vec<_>>(),
         "indirect_sites":indirect_sites,"instructions":instructions});
     if packet{
-        let callers:Vec<_>=callers.iter().map(|pc|format!("{pc:#010x}")).collect();
+        if compact{report["direct_caller_count"]=json!(callers.len());}
+        let callers:Vec<_>=callers.iter().take(if compact{16}else{callers.len()}).map(|pc|format!("{pc:#010x}")).collect();
         report["status"]=json!("function_evidence_not_execution_verified");
         report["executable_sha256"]=json!(index.executable_sha256);
         report["basic_blocks"]=json!(function.basic_blocks);
@@ -295,6 +304,10 @@ mod tests{
         assert_eq!(batch[0],function_packet(&image,&index,roots[0]).unwrap());
         assert_eq!(batch[1]["direct_callers"].as_array().unwrap().len(),256);
         assert_eq!(batch[0],batch[2]);
+        let compact=compact_function_batch(&image,&index,&roots).unwrap();
+        let mut expected=batch;
+        for row in &mut expected{compact_packet(row);}
+        assert_eq!(compact,expected);
     }
 
     #[test]
