@@ -168,7 +168,7 @@ pub fn generate_from_image(input:Inputs<'_>,image:&[u8])->Result<Value>{
     let scan_config:startup_scan::Config=parse(&json!({"executable_sha256":digest,"byte_limit":policy.byte_limit,
         "constructor_table":policy.constructor_table,"ranges":policy.ranges,"assertion_roots":policy.assertion_roots,
         "factory_batches":policy.factory_batches}))?;
-    let scan=startup_scan::scan(image,&scan_config)?;
+    let scan=startup_scan::scan_mapped(&mapped,&digest,&scan_config)?;
     if let Some(directory)=compare_stages{
         compare_report(&directory.join("scan/reference.json"),&scan)?;
         println!("Integrated startup scan: MATCH");
@@ -223,7 +223,7 @@ pub fn generate_from_image(input:Inputs<'_>,image:&[u8])->Result<Value>{
     }
     let fixture_roots:Vec<_>=roots.iter().copied().filter(|pc|!production_roots.contains(pc)).collect();
     let fixture_imports:Addresses=imports.iter().copied().chain(policy.fixture_imports.keys().copied()).collect();
-    let fixture=startup_discovery::discover(image,&config(policy,&stops,&fixture_imports,&fixture_roots,&targets,&Addresses::new(),&BTreeMap::new())?)?;
+    let fixture=startup_discovery::discover_mapped(&mapped,&digest,&config(policy,&stops,&fixture_imports,&fixture_roots,&targets,&Addresses::new(),&BTreeMap::new())?)?;
     if fixture_only{
         let mut fixture=fixture;
         fixture["allowed"]=json!(policy.translated_unverified);
@@ -270,7 +270,7 @@ pub fn generate_from_image(input:Inputs<'_>,image:&[u8])->Result<Value>{
         roots=unique(roots.into_iter().chain(entries.iter().copied()));
         Some((additional,entries.len()))
     }else{None};
-    let production=startup_discovery::discover(image,&config(policy,&production_stops,&production_imports,&roots,&targets,&returning,&ends)?)?;
+    let production=startup_discovery::discover_mapped(&mapped,&digest,&config(policy,&production_stops,&production_imports,&roots,&targets,&returning,&ends)?)?;
     if let Some(directory)=compare_stages{
         compare_report(&directory.join("discovery/production-reference.json"),&production)?;
         println!("Integrated production discovery: MATCH");
