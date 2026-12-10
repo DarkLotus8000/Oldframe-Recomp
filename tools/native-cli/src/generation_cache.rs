@@ -5,13 +5,6 @@ use std::{collections::BTreeMap,fs,path::Path};
 
 type Result<T>=std::result::Result<T,Box<dyn std::error::Error>>;
 
-fn digest(path:&Path)->Result<String>{
-    use std::fmt::Write;
-    let mut text=String::with_capacity(64);
-    for byte in crate::report_cache::file_digest(path)?{write!(text,"{byte:02x}").unwrap();}
-    Ok(text)
-}
-
 fn inventory_paths(output: &Path, report: &Path) -> Result<BTreeMap<String, std::path::PathBuf>> {
     let mut files = BTreeMap::new();
     for name in ["lifted.rs","startup_lifted.rs","startup_data.bin"] {
@@ -31,7 +24,11 @@ fn inventory_paths(output: &Path, report: &Path) -> Result<BTreeMap<String, std:
 }
 
 fn inventory(output:&Path,report:&Path)->Result<BTreeMap<String,String>>{
-    inventory_paths(output,report)?.into_iter().map(|(name,path)| Ok((name,digest(&path)?))).collect()
+    let mut buffer=[0;65536];
+    inventory_paths(output,report)?.into_iter().map(|(name,path)|{
+        let hash=crate::report_cache::file_digest_buffered(&path,&mut buffer)?;
+        Ok((name,crate::report_cache::digest_hex(&hash)))
+    }).collect()
 }
 
 pub fn key(image:&[u8],policy:&impl serde::Serialize,index:Option<&Path>,expand:usize)->Result<String>{
@@ -61,8 +58,9 @@ pub fn valid(output:&Path,report:&Path,key:&str)->bool{
     if files.len() != expected.len() || files.keys().any(|name| !expected.contains_key(name)) {
         return false;
     }
+    let mut buffer=[0;65536];
     files.iter().all(|(name,path)| expected[name].as_str().is_some_and(|hash|
-        crate::report_cache::file_digest_matches(path, hash)))
+        crate::report_cache::file_digest_matches_buffered(path,hash,&mut buffer)))
 }
 
 pub fn save(output:&Path,report:&Path,key:&str)->Result<()>{
