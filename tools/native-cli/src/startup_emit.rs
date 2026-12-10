@@ -240,13 +240,22 @@ fn render_with_workers(image:&[u8],config:&Config,workers:usize)->Result<Files>{
         format!("pub(super) fn run(m: &mut Memory, stop: u32) -> Result<(), String> {{ run_from(m, {:#x}, stop) }}",config.entry),
         "pub(super) fn run_from(m: &mut Memory, start: u32, stop: u32) -> Result<(), String> {",
         "let mut r = Registers { esp: 0x20000, ..Default::default() };","let mut pc = start;",
-        format!("for _ in 0..{} {{",config.budget),
+        format!("let budget = if m.production {{ super::production_startup_budget({})? }} else {{ {} }};",config.budget,config.budget),
+        "let mut remaining = budget;","while remaining != 0 {","remaining -= 1;",
         "if pc == 0x401140 && m.dirty_baseline.as_ref().is_some_and(Vec::is_empty) { m.dirty_baseline = Some(m.bytes.clone()); }",
         format!("if pc == stop {{ {COMPLETE} }}")]);
     for &target in &config.production_roots{
         if config.imports.contains_key(&target)||config.fixture_imports.contains_key(&target){
             main.push(format!("if !m.production && pc == {target:#x} {{ r.eax = m.import(pc, r.esp + 4, r.ecx)?; pc = m.read32(r.esp); r.esp += {}; continue; }}",config.cleanup(target)?));
         }
+    }
+    // Admit the shortcut only for the exact original loop and complete
+    // discovered instruction sequence. Fixture tracing stays scalar.
+    if [0xe14261,0xe14263,0xe14265,0xe14268,0xe1426a,0xe1426c].iter().all(|pc|config.addresses.contains(pc)) &&
+        mapped.exact_body(0xe14261,0xe1426c)==Some(&[0x8b,0x32,0x89,0x30,0x83,0xc0,0x04,0x3b,0xc1,0x75,0xf5][..]){
+        main.extend(lines!["if m.production && pc == 0xe14261 && !(0xe14261..0xe1426c).contains(&stop) {",
+            "if let Some(steps) = m.repeat_dword_fill(&mut r, remaining + 1) {",
+            "remaining -= steps - 1;","pc = 0xe1426c;","continue;","}","}"]);
     }
     main.push("let dispatch = match pc >> 14 {".into());
     for bucket in buckets.keys(){
@@ -283,7 +292,7 @@ fn render_with_workers(image:&[u8],config:&Config,workers:usize)->Result<Files>{
     main.extend(lines!["_ => Ok(Dispatch::Miss),"," }?;","match dispatch {","Dispatch::Continue => {},",
         format!("Dispatch::Complete => {{ {COMPLETE} }},"),
         "Dispatch::Miss => return Err(format!(\"unresolved startup address {pc:#x}\")),","}",
-        "} Err(format!(\"startup execution budget exceeded at {pc:#x}\"))","}"]);
+        "} Err(format!(\"startup execution budget exceeded at {pc:#x} after {budget} dispatches; eax={:#010x} ebx={:#010x} ecx={:#010x} edx={:#010x} esi={:#010x} edi={:#010x} esp={:#010x} ebp={:#010x}\", r.eax,r.ebx,r.ecx,r.edx,r.esi,r.edi,r.esp,r.ebp))","}"]);
     let mut header=String::from("pub(super) const PE_HEADERS: &[u8] = &[");
     for (i,b) in mapped.headers().iter().enumerate(){if i!=0{header.push(',');}write!(header,"{b}").unwrap();}
     header.push_str("];");
