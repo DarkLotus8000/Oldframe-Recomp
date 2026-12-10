@@ -726,6 +726,7 @@ fn focus_startup(stages:&mut Vec<Stage<Task>>){
         if stage.name=="runtime-build"{
             if !stage.dependencies.contains(&"preflight"){stage.dependencies.push("preflight");}
         }
+        if stage.name=="production"{stage.task.args.push("--startup-only".into());}
         if stage.name=="build"{
             // The focused workflow needs only startup and evidence tools.
             let keep=["oldframe-format","oldframe-startup-verification","oldframe-startup-generate",
@@ -1031,6 +1032,7 @@ mod tests{
         assert_eq!(stages.iter().find(|stage|stage.name=="evidence").unwrap().dependencies,["production"]);
         assert!(stages[0].task.args.iter().any(|arg|arg=="oldframe-startup-index"));
         assert!(!stages[0].task.args.iter().any(|arg|arg=="oldframe-remill-audit"));
+        assert!(stages.iter().find(|stage|stage.name=="production").unwrap().task.args.iter().any(|arg|arg=="--startup-only"));
         assert!(run(&stages,12,|_|Ok(()),|_,_|{}).unwrap().iter().all(|row|row.state==State::Passed));
     }
 
