@@ -280,6 +280,7 @@ pub fn generate_from_image(input:Inputs<'_>,image:&[u8])->Result<Value>{
         println!("Rust startup orchestration/reference emission: MATCH ({} files; generator comment excluded)",files.len());
     }
     startup_emit::instrument_dispatch(&mut files)?;
+    startup_emit::instrument_production(&mut files,image,&emission)?;
     if compare.is_some(){println!("Native dispatcher observation added after historical emission comparison");}
     startup_emit::write_files(output,&files)?;
     println!("Startup: {} reachable instructions, PE {:#x} -> file table 0xf21e42",addresses.len(),policy.entry);
