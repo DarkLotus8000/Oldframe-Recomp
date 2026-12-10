@@ -60,18 +60,17 @@ fn scope(mapped:&FileMappings<'_>,decoder:&mut Decoder,cache:&mut BTreeMap<u64,I
     let(mut addresses,mut calls)=(Addresses::new(),Addresses::new());
     let end=root.checked_add(config.byte_limit).ok_or("automatic scope overflow")?;
     while let Some(pc)=pending.pop(){
-        if addresses.contains(&pc)||config.stops.contains(&pc)||config.automatic_ends.get(&root)==Some(&pc){continue;}
+        if config.stops.contains(&pc)||config.automatic_ends.get(&root)==Some(&pc)||!addresses.insert(pc){continue;}
         if pc<root||pc>=end{return Err(format!("automatic function scope escaped {root:#x} at {pc:#x}"));}
-        if mapped.address_bytes(pc).is_empty(){return Err(format!("automatic function scope reached unmapped address {pc:#x}"));}
         let insn=match cache.entry(pc){
             std::collections::btree_map::Entry::Occupied(entry)=>entry.into_mut(),
             std::collections::btree_map::Entry::Vacant(entry)=>{
+                if mapped.address_bytes(pc).is_empty(){return Err(format!("automatic function scope reached unmapped address {pc:#x}"));}
                 let insn=decode(mapped,decoder,pc,15,&format!("in automatic function {root:#x} "))?;
                 if !semantic::control(&insn.mnemonic){validate(&insn,pc)?;}
                 entry.insert(insn)
             }
         };
-        addresses.insert(pc);
         let op=insn.mnemonic.as_str();
         let following=pc+insn.size as u64;
         if matches!(op,"ret"|"int3"){continue;}
