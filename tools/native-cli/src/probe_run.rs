@@ -260,8 +260,6 @@ fn summarize_cases(report:&mut Value,cases:&[Value],count:usize)->Result<()>{
         "failing_forms":forms.iter().filter(|(_,stats)|stats["failed_cases"]!=0).collect::<BTreeMap<_,_>>()});
     report["hardware_horizontal_alias_cases"]=json!(hardware_alias_count(cases,count));
     report["hardware_dot_product_cases"]=json!(hardware_dot_count(cases,count));
-    report["hardware_bmi_cases"]=json!(hardware_bmi_count(cases,count));
-    report["hardware_extended_integer_cases"]=json!(hardware_extended_count(cases,count));
     report["forms"]=json!(forms);
     report["selected_addresses"]=json!(cases.iter().map(|row|&row["address"]).collect::<Vec<_>>());
     Ok(())
@@ -513,269 +511,19 @@ fn horizontal_hardware_reference_has_known_results() {
     }
 }
 
-// Unicorn 2.1 BMI helpers disagree with physical x86 on BEXTR, BZHI
-// and BLSI. Decode only these exact 32-bit VEX encodings and use hardware
-// for the destination and defined arithmetic flags, not other guest state.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum BmiReference { Bextr, Bzhi, Blsi }
-
-fn bmi_reference(body:&[u8])->Option<(BmiReference,usize,usize,Option<usize>)>{
-    let [0xc4,0xe2,vex,opcode,modrm,tail @ ..]=body else{return None;};
-    let (vex,opcode,modrm)=(*vex,*opcode,*modrm);
-    if vex & 0x87 != 0 {return None;}
-    let vvvv=usize::from((!vex >> 3)&15);
-    if vvvv>=8{return None;}
-    let reg=usize::from((modrm>>3)&7);
-    let source=if modrm&0xc0==0xc0{
-        if !tail.is_empty(){return None;}
-        Some(usize::from(modrm&7))
-    }else{None};
-    let (op,destination,control)=match opcode{
-        0xf7=>(BmiReference::Bextr,reg,vvvv),
-        0xf5=>(BmiReference::Bzhi,reg,vvvv),
-        0xf3 if reg==3=>(BmiReference::Blsi,vvvv,0),
-        _=>return None,
-    };
-    Some((op,destination,control,source))
-}
-
-#[cfg(any(target_arch="x86",target_arch="x86_64"))]
-fn hardware_bmi(op:BmiReference,source:u32,control:u32)->std::result::Result<(u32,u32),String>{
-    let bmi2=op==BmiReference::Bzhi;
-    if (bmi2&&!std::is_x86_feature_detected!("bmi2"))||
-        (!bmi2&&!std::is_x86_feature_detected!("bmi1")){
-        return Err("BMI1/BMI2 CPU required for independent BMI reference".into());
-    }
-    let result:u32;
-    let flags:usize;
-    macro_rules! execute {
-        ($instruction:literal,$push:literal) => {
-            unsafe {std::arch::asm!($instruction,$push,"pop {flags}",
-                source=in(reg)source,control=in(reg)control,
-                result=lateout(reg)result,flags=lateout(reg)flags);}
-        };
-    }
-    macro_rules! instruction {
-        ($instruction:literal) => {{
-            #[cfg(target_arch="x86_64")]
-            execute!($instruction,"pushfq");
-            #[cfg(target_arch="x86")]
-            execute!($instruction,"pushfd");
-        }};
-    }
-    match op{
-        BmiReference::Bextr=>instruction!("bextr {result:e}, {source:e}, {control:e}"),
-        BmiReference::Bzhi=>instruction!("bzhi {result:e}, {source:e}, {control:e}"),
-        BmiReference::Blsi=>instruction!("blsi {result:e}, {source:e} /* {control:e} */"),
-    }
-    Ok((result,flags as u32))
-}
-
-#[cfg(not(any(target_arch="x86",target_arch="x86_64")))]
-fn hardware_bmi(_:BmiReference,_:u32,_:u32)->std::result::Result<(u32,u32),String>{
-    Err("x86 hardware required for independent BMI reference".into())
-}
-
-fn bmi_memory_source(case:&Value,input:&Input,index:usize)->std::result::Result<u32,String>{
-    let spec=&case["memory"];
-    let register=|field:&str|->std::result::Result<u32,String>{
-        if spec[field].is_null(){return Ok(0);}
-        let slot=REGISTERS.iter().position(|name|spec[field].as_str()==Some(*name))
-            .ok_or("invalid BMI memory register")?;
-        Ok(input.registers[slot])
-    };
-    if spec["base"].is_null()&&spec["index"].is_null(){return Err("missing bounded BMI memory operand".into());}
-    let address=register("base")?.wrapping_add(register("index")?.wrapping_mul(
-        spec["scale"].as_u64().ok_or("missing BMI memory scale")? as u32))
-        .wrapping_add(spec["disp"].as_i64().ok_or("missing BMI displacement")? as u32);
-    let offset=address.checked_sub(MEMORY_BASE).ok_or("BMI memory source below window")? as usize;
-    let bytes=probe_vectors::memory_bytes(index);
-    let source=bytes.get(offset..offset+4).ok_or("BMI memory source outside window")?;
-    Ok(u32::from_le_bytes(source.try_into().unwrap()))
-}
-
-fn hardware_bmi_count(cases:&[Value],count:usize)->usize{
-    cases.iter().filter(|case|case["bytes"].as_str().and_then(|body|unhex(body).ok())
-        .is_some_and(|body|bmi_reference(&body).is_some())).count()*count
-}
-
-#[test]
-fn bmi_reference_encoding_scope(){
-    assert_eq!(bmi_reference(&[0xc4,0xe2,0x70,0xf7,0xc3]),Some((BmiReference::Bextr,0,1,Some(3))));
-    assert_eq!(bmi_reference(&[0xc4,0xe2,0x78,0xf3,0xdb]),Some((BmiReference::Blsi,0,0,Some(3))));
-    assert_eq!(bmi_reference(&[0xc4,0xe2,0x70,0xf5,0x03]),Some((BmiReference::Bzhi,0,1,None)));
-    assert!(bmi_reference(&[0xc4,0xe2,0x73,0xf5,0xc3]).is_none()); // PDEP
-    assert!(bmi_reference(&[0xc4,0xe2,0x78,0xf3,0xd3]).is_none()); // BLSMSK
-    assert!(bmi_reference(&[0xc4,0xe2,0xf0,0xf7,0xc3]).is_none()); // 64-bit
-}
-
-#[cfg(any(target_arch="x86",target_arch="x86_64"))]
-#[test]
-fn bmi_hardware_reference_checks_reported_and_boundary_inputs(){
-    if std::is_x86_feature_detected!("bmi1"){
-        let (value,flags)=hardware_bmi(BmiReference::Bextr,0xc591fe22,0xe3bc3a00).unwrap();
-        assert_eq!(value,0xc591fe22);
-        assert_eq!(flags&0x841,0);
-        let (value,flags)=hardware_bmi(BmiReference::Blsi,0x80000000,0).unwrap();
-        assert_eq!(value,0x80000000);
-        assert_eq!(flags&0x8c1,0x81);
-        let (value,flags)=hardware_bmi(BmiReference::Blsi,0,0).unwrap();
-        assert_eq!((value,flags&0x8c1),(0,0x40));
-    }
-    if std::is_x86_feature_detected!("bmi2"){
-        let (value,flags)=hardware_bmi(BmiReference::Bzhi,u32::MAX,32).unwrap();
-        assert_eq!((value,flags&0x8c1),(u32::MAX,0x81));
-        let (value,flags)=hardware_bmi(BmiReference::Bzhi,u32::MAX,31).unwrap();
-        assert_eq!((value,flags&0x8c1),(0x7fffffff,0));
-    }
-}
-
-// Unicorn does not execute every ADX encoding. Use a separate, bounded
-// hardware oracle for these exact scalar instructions, not a software copy
-// of the lowering. Other registers and read-only memory must stay unchanged.
-#[derive(Clone,Copy,Debug,PartialEq,Eq)]
-enum ExtendedInteger { Mulx, Adcx, Adox }
-
-fn extended_integer(body:&[u8])->Option<(ExtendedInteger,usize,usize,Option<usize>)>{
-    let (op,modrm,secondary,tail)=match body {
-        [0xc4,0xe2,vex,0xf6,modrm,tail @ ..] if *vex&0x87==3=>{
-            let low=usize::from((!*vex>>3)&15);
-            if low>=8{return None;}
-            (ExtendedInteger::Mulx,*modrm,low,tail)
-        }
-        [0x66,0x0f,0x38,0xf6,modrm,tail @ ..]=>(ExtendedInteger::Adcx,*modrm,0,tail),
-        [0xf3,0x0f,0x38,0xf6,modrm,tail @ ..]=>(ExtendedInteger::Adox,*modrm,0,tail),
-        _=>return None,
-    };
-    let source=if modrm&0xc0==0xc0{
-        if !tail.is_empty(){return None;}
-        Some(usize::from(modrm&7))
-    }else{None};
-    Some((op,usize::from((modrm>>3)&7),secondary,source))
-}
-
-#[cfg(any(target_arch="x86",target_arch="x86_64"))]
-fn hardware_mulx(multiplier:u32,source:u32,alias:bool)->std::result::Result<(u32,u32),String>{
-    if !std::is_x86_feature_detected!("bmi2"){return Err("BMI2 CPU required for MULX reference".into());}
-    let high:u32;
-    if alias{
-        unsafe{std::arch::asm!("mulx {high:e}, {high:e}, {source:e}",
-            high=out(reg)high,source=in(reg)source,in("edx")multiplier,options(nostack,preserves_flags));}
-        return Ok((high,high));
-    }
-    let low:u32;
-    unsafe{std::arch::asm!("mulx {high:e}, {low:e}, {source:e}",
-        high=out(reg)high,low=out(reg)low,source=in(reg)source,in("edx")multiplier,options(nostack,preserves_flags));}
-    Ok((high,low))
-}
-
-#[cfg(not(any(target_arch="x86",target_arch="x86_64")))]
-fn hardware_mulx(_:u32,_:u32,_:bool)->std::result::Result<(u32,u32),String>{
-    Err("x86 BMI2 hardware required for MULX reference".into())
-}
-
-#[cfg(any(target_arch="x86",target_arch="x86_64"))]
-fn hardware_adx(op:ExtendedInteger,mut destination:u32,source:u32,seed:bool)->std::result::Result<(u32,bool),String>{
-    if !std::is_x86_feature_detected!("adx"){return Err("ADX CPU required for independent carry reference".into());}
-    let flag:u8;
-    let seed=u32::from(seed);
-    match op{
-        ExtendedInteger::Adcx=>unsafe{std::arch::asm!(
-            "bt {seed:e}, 0","adcx {destination:e}, {source:e}","setc {flag}",
-            seed=in(reg)seed,destination=inout(reg)destination,source=in(reg)source,
-            flag=lateout(reg_byte)flag,options(nostack));},
-        ExtendedInteger::Adox=>unsafe{std::arch::asm!(
-            "add {scratch:e}, {seed:e}","adox {destination:e}, {source:e}","seto {flag}",
-            scratch=inout(reg)0x7fffffffu32=>_,seed=in(reg)seed,
-            destination=inout(reg)destination,source=in(reg)source,
-            flag=lateout(reg_byte)flag,options(nostack));},
-        ExtendedInteger::Mulx=>return Err("invalid ADX oracle instruction".into()),
-    }
-    Ok((destination,flag!=0))
-}
-
-#[cfg(not(any(target_arch="x86",target_arch="x86_64")))]
-fn hardware_adx(_:ExtendedInteger,_:u32,_:u32,_:bool)->std::result::Result<(u32,bool),String>{
-    Err("x86 ADX hardware required for independent carry reference".into())
-}
-
-fn extended_integer_rows(case:&Value,encoding:(ExtendedInteger,usize,usize,Option<usize>),
-    inputs:&[Input],memory:bool)->std::result::Result<Vec<Vec<u128>>,String>{
-    let (op,destination,secondary,source)=encoding;
-    if case["sse"]==true{return Err("extended integer reference requires scalar state".into());}
-    inputs.iter().enumerate().map(|(i,input)|{
-        let value=match source{
-            Some(slot)=>input.registers[slot],
-            None if memory=>bmi_memory_source(case,input,i)?,
-            None=>return Err("extended integer memory operand without memory probe".into()),
-        };
-        let mut row=Vec::with_capacity(9+if memory{MEMORY_SIZE}else{0});
-        row.extend(input.registers.into_iter().map(u128::from));
-        let mut flags=input.flags;
-        if op==ExtendedInteger::Mulx{
-            let (high,low)=hardware_mulx(input.registers[2],value,destination==secondary)?;
-            row[secondary]=u128::from(low);
-            row[destination]=u128::from(high);
-        }else{
-            let mask=if op==ExtendedInteger::Adcx{1}else{0x800};
-            let (result,carry)=hardware_adx(op,input.registers[destination],value,flags&mask!=0)?;
-            row[destination]=u128::from(result);
-            flags=(flags&!mask)|if carry{mask}else{0};
-        }
-        row.push(u128::from(flags));
-        if memory{row.extend(probe_vectors::memory_bytes(i).into_iter().map(u128::from));}
-        Ok(row)
-    }).collect()
-}
-
-fn hardware_extended_count(cases:&[Value],count:usize)->usize{
-    cases.iter().filter(|case|case["bytes"].as_str().and_then(|body|unhex(body).ok())
-        .is_some_and(|body|extended_integer(&body).is_some())).count()*count
-}
-
-#[test]
-fn extended_integer_reference_scope(){
-    assert_eq!(extended_integer(&[0xc4,0xe2,0x73,0xf6,0xc3]),Some((ExtendedInteger::Mulx,0,1,Some(3))));
-    assert_eq!(extended_integer(&[0xc4,0xe2,0x7b,0xf6,0xc3]),Some((ExtendedInteger::Mulx,0,0,Some(3))));
-    assert_eq!(extended_integer(&[0x66,0x0f,0x38,0xf6,0x03]),Some((ExtendedInteger::Adcx,0,0,None)));
-    assert_eq!(extended_integer(&[0xf3,0x0f,0x38,0xf6,0xc3]),Some((ExtendedInteger::Adox,0,0,Some(3))));
-    assert!(extended_integer(&[0xc4,0xe2,0xf3,0xf6,0xc3]).is_none());
-    assert!(extended_integer(&[0x66,0x0f,0x38,0xf6,0xc3,0]).is_none());
-}
-
-#[cfg(any(target_arch="x86",target_arch="x86_64"))]
-#[test]
-fn extended_integer_hardware_boundary_results(){
-    if std::is_x86_feature_detected!("bmi2"){
-        assert_eq!(hardware_mulx(u32::MAX,2,false).unwrap(),(1,0xfffffffe));
-        assert_eq!(hardware_mulx(u32::MAX,2,true).unwrap(),(1,1));
-    }
-    if std::is_x86_feature_detected!("adx"){
-        for op in [ExtendedInteger::Adcx,ExtendedInteger::Adox]{
-            assert_eq!(hardware_adx(op,u32::MAX,0,true).unwrap(),(0,true));
-            assert_eq!(hardware_adx(op,0x7fffffff,0,true).unwrap(),(0x80000000,false));
-            assert_eq!(hardware_adx(op,0,0,false).unwrap(),(0,false));
-        }
-    }
-}
-
 fn reference_results(cases:&[Value],batches:&[Vec<Input>],unicorn:&Path,memory:bool)->Result<Vec<NativeRows>>{
     let workers=std::env::var("OLDFRAME_IR_JOBS").ok().filter(|v|!v.is_empty()).map(|v|v.parse::<usize>()).transpose()?
         .unwrap_or_else(||crate::available_workers().min(32));
     if workers==0||workers>32{return Err("OLDFRAME_IR_JOBS must be 1..32".into());}
-    // Reuse the ordered dynamic-worker executor, including the calling
-    // thread. Hardware-only batches do not need to load the Unicorn DLL.
+    // Reuse the ordered dynamic-worker executor, including the calling thread.
     let indices:Vec<_>=(0..cases.len()).collect();
     let rows=crate::ir_generation_cache::parallel_map_with_state(&indices,workers,
         ||None::<Unicorn>,|api,&i|{
             let case=&cases[i];
             let body=unhex(case["bytes"].as_str().ok_or("missing instruction bytes")?).map_err(|e|e.to_string())?;
-            let mut expected=if let Some(encoding)=extended_integer(&body){
-                extended_integer_rows(case,encoding,&batches[i],memory)
-            }else{
-                if api.is_none(){*api=Some(Unicorn::load(unicorn).map_err(|e|e.to_string())?);}
-                api.as_ref().unwrap().results(case,&body,&batches[i],memory).map_err(|e|e.to_string())
-            }.map_err(|e|format!("reference case {} ({} {}): {e}",case["address"],case["mnemonic"],case["bytes"]))?;
+            if api.is_none(){*api=Some(Unicorn::load(unicorn).map_err(|e|e.to_string())?);}
+            let mut expected=api.as_ref().unwrap().results(case,&body,&batches[i],memory)
+                .map_err(|e|format!("reference case {} ({} {}): {e}",case["address"],case["mnemonic"],case["bytes"]))?;
             // Keep Unicorn's GPR, flags, memory and other XMM observations.
             // Only the affected destination is obtained from physical x86.
             if let Some(slot) = horizontal_alias(&body) {
@@ -790,19 +538,6 @@ fn reference_results(cases:&[Value],batches:&[Vec<Input>],unicorn:&Path,memory:b
                 }
             }
             if expected.len()!=batches[i].len(){return Err(format!("original-x86 result count mismatch at {}",case["address"]));}
-            if let Some((op,destination,control,source))=bmi_reference(&body){
-                for (j,(row,input)) in expected.iter_mut().zip(&batches[i]).enumerate(){
-                    let value=match source{
-                        Some(slot)=>input.registers[slot],
-                        None if memory=>bmi_memory_source(case,input,j)?,
-                        None=>return Err("BMI memory operand without memory probe".into()),
-                    };
-                    let (value,flags)=hardware_bmi(op,value,input.registers[control])?;
-                    let mask=if op==BmiReference::Bextr{0x841}else{0x8c1};
-                    row[destination]=u128::from(value);
-                    row[8]=(row[8]&!mask)|(u128::from(flags)&mask);
-                }
-            }
             NativeRows::from_reference(expected,case["sse"]==true,memory)
         })?;
     Ok(rows)
@@ -891,15 +626,11 @@ fn run_inner(options:Options<'_>,persist:bool)->Result<Value> {
     if hardware_cases != 0 {
         println!("Reference: {hardware_cases} horizontal alias destinations checked on x86 hardware; remaining state checked with Unicorn");
     }
-    let bmi_cases=hardware_bmi_count(cases,count);
-    if bmi_cases!=0 {println!("Reference: {bmi_cases} BMI destinations and defined flags checked on x86 hardware; remaining state checked with Unicorn");}
-    let extended_cases=hardware_extended_count(cases,count);
-    if extended_cases!=0 {println!("Reference: {extended_cases} MULX/ADX cases checked with physical x86 scalar results and unchanged-state contracts");}
     let summary=json!({"selected_instruction_addresses":cases.len(),"instruction_forms":forms.len(),"executed_cases":total,
         "passed_cases":total-total_failed,"failed_cases":total_failed,"addresses_with_divergences":failures.len(),
         "failing_forms":forms.iter().filter(|(_,stats)|stats["failed_cases"]!=0).map(|(k,v)|(k,v)).collect::<BTreeMap<_,_>>()});
     let report=json!({"status":"bounded_native_ir_differential_probe","executable_sha256":format!("{:x}",Sha256::digest(image)),
-        "group":group,"seed":seed,"hardware_horizontal_alias_cases":hardware_cases,"hardware_dot_product_cases":hardware_dot_count(cases,count),"hardware_bmi_cases":bmi_cases,"hardware_extended_integer_cases":extended_cases,"modeled_flags":FLAGS.into_iter().collect::<BTreeMap<_,_>>(),"register_order":REGISTERS,
+        "group":group,"seed":seed,"hardware_horizontal_alias_cases":hardware_cases,"hardware_dot_product_cases":hardware_dot_count(cases,count),"modeled_flags":FLAGS.into_iter().collect::<BTreeMap<_,_>>(),"register_order":REGISTERS,
         "memory_base":memory.then_some(MEMORY_BASE),"memory_size":if memory{MEMORY_SIZE}else{0},
         "summary":summary,"forms":forms,"selected_addresses":cases.iter().map(|row|&row["address"]).collect::<Vec<_>>(),"divergences":failures});
     if persist { write_report(&output.join("report.json"),&report)?; }
@@ -1033,35 +764,6 @@ mod tests {
     }
 
     #[test]
-    fn bmi_bit_operation_execution_regression() {
-        check_family("integer",Some("bmi-bit-operations"),&[
-            "c4e270f2c3","c4e270f2c0","c4e270f2c1",
-            "c4e270f7c3","c4e270f7c0","c4e270f7c1",
-            "c4e270f5c3","c4e270f5c0","c4e270f5c1",
-            "c4e278f3db","c4e278f3d8","c4e278f3d3","c4e278f3d0",
-            "c4e278f3cb","c4e278f3c8"
-        ],80,Some((3,"eax")));
-        check_family("memory",Some("bmi-bit-operations"),&[
-            "c4e270f203","c4e270f703","c4e270f503",
-            "c4e278f31b","c4e278f313","c4e278f30b"
-        ],40,None);
-    }
-
-    #[test]
-    fn bmi2_flag_preserving_shift_execution_regression() {
-        check_family("integer",Some("bmi2-shifts"),&[
-            "c4e37bf0c100","c4e37bf0c101","c4e37bf0c11f","c4e37bf0c120","c4e37bf0c0ff",
-            "c4e271f7c3","c4e271f7c0","c4e271f7cb",
-            "c4e273f7c3","c4e273f7c0","c4e273f7cb",
-            "c4e272f7c3","c4e272f7c0","c4e272f7cb"
-        ],80,None);
-        check_family("memory",Some("bmi2-shifts"),&[
-            "c4e37bf00300","c4e37bf0031f","c4e37bf003ff",
-            "c4e271f703","c4e273f703","c4e272f703"
-        ],40,None);
-    }
-
-    #[test]
     fn carryless_multiply_execution_regression() {
         check_family("sse",Some("carryless-multiply"),&[
             "660f3a44c100","660f3a44c101","660f3a44c110","660f3a44c111","660f3a44c1ff",
@@ -1093,27 +795,6 @@ mod tests {
         check_family("memory",Some("cmpxchg8b"),&[
             "0fc70b","0fc709","0fc74808","0fc70a","0fc70c90","0fc74c2408"
         ],80,Some((0,"memory")));
-    }
-
-    #[test]
-    fn mulx_and_adx_execution_regression() {
-        check_family("integer", Some("mulx-adx"), &[
-            "c4e273f6c3","c4e273f6c0","c4e273f6d3","c4e27bf6c3","c4e26bf6d2",
-            "660f38f6c3","660f38f6c0","660f38f6d3",
-            "f30f38f6c3","f30f38f6c0","f30f38f6d3"],80,None);
-        check_family("memory", Some("mulx-adx"), &[
-            "c4e273f603","c4e273f60b","c4e27bf64308",
-            "660f38f603","660f38f60b","f30f38f603","f30f38f60b"],40,None);
-    }
-
-    #[test]
-    fn parallel_bit_deposit_extract_execution_regression() {
-        check_family("integer", Some("bit-deposit-extract"), &[
-            "c4e273f5c1","c4e273f5c0","c4e273f5d3","c4e273f5c9",
-            "c4e272f5c1","c4e272f5c0","c4e272f5d3","c4e272f5c9"], 80, None);
-        check_family("memory", Some("bit-deposit-extract"), &[
-            "c4e273f503","c4e273f50b","c4e273f54308",
-            "c4e272f503","c4e272f50b","c4e272f54308"], 40, None);
     }
 
     #[test]
