@@ -73,10 +73,10 @@ pub fn key(image:&[u8],inputs:&[&Path],seeds:&[u64],limit:Option<usize>,workers:
     // Paths matter because the manifest contains the resolved Remill artifact paths.
     // Preserve input ordering and the existing content-key serialization.
     // Hash the original image in the same pool as the independent input files.
-    let hashes=parallel_map(&(0..=inputs.len()).collect::<Vec<_>>(),workers,|&i|{
+    let hashes=parallel_map_with_state(&(0..=inputs.len()).collect::<Vec<_>>(),artifact_io_workers(workers),||[0;65536],|buffer,&i|{
         if i==inputs.len(){return Ok(Some(Sha256::digest(image).into()));}
         let path=inputs[i];
-        if path.is_file(){crate::report_cache::file_digest(path).map(Some).map_err(|error|error.to_string())}
+        if path.is_file(){crate::report_cache::file_digest_buffered(path,buffer).map(Some).map_err(|error|error.to_string())}
         else{Ok(None)}
     })?;
     let image_hash=hashes.last().copied().flatten().ok_or("missing image digest")?;
