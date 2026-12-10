@@ -135,12 +135,14 @@ pub fn agent_worklist(startup:&Value,ida:&Value,cache:&Value,integration:&Value,
 pub enum ProductionOutcome{
     ExitedSuccessfully,
     Blocked{address:u64,kind:String},
+    BudgetExhausted{address:u64},
     UnrecognizedFailure,
     TimedOut,
 }
 
 pub fn classify_production(success:bool,output:&str)->ProductionOutcome{
     if success{return ProductionOutcome::ExitedSuccessfully;}
+    if let Some((address,_))=production_budget_error(output){return ProductionOutcome::BudgetExhausted{address};}
     match production_blocker(output){
         Some((address,kind))=>ProductionOutcome::Blocked{address,kind:kind.to_owned()},
         None=>ProductionOutcome::UnrecognizedFailure,
@@ -166,7 +168,7 @@ pub fn production_outcome(binary:&std::path::Path,log:&std::path::Path)->std::re
     if !output.is_empty()&&!output.ends_with('\n')&&!stderr.is_empty(){output.push('\n');}
     output.push_str(&String::from_utf8_lossy(&stderr));
     let outcome=classify_production(status.success(),&output);
-    if !status.success()&&matches!(outcome,ProductionOutcome::UnrecognizedFailure){
+    if !status.success()&&matches!(outcome,ProductionOutcome::UnrecognizedFailure|ProductionOutcome::BudgetExhausted{..}){
         if !output.ends_with('\n'){output.push('\n');}
         output.push_str(&format!("Production process exit: {status}\n"));
     }
@@ -177,21 +179,31 @@ pub fn production_outcome(binary:&std::path::Path,log:&std::path::Path)->std::re
 pub fn probe_production(binary:&std::path::Path,log:&std::path::Path)->std::result::Result<(),Box<dyn std::error::Error>>{
     let log=std::path::absolute(log)?;
     let outcome=production_outcome(binary,&log)?;
-    if !matches!(outcome,ProductionOutcome::Blocked{..}){
-        let output=std::fs::read_to_string(&log)?;
-        let mut blank=false;
-        for line in output.lines(){
-            let empty=line.trim().is_empty();
-            if !empty||!blank{println!("{line}");}
-            blank=empty;
-        }
-        println!("Production probe log: {}",crate::logging::path_text(&log));
-    }
     match outcome{
         ProductionOutcome::Blocked{..}=>Ok(()),
+        ProductionOutcome::BudgetExhausted{address}=>{
+            let output=std::fs::read_to_string(&log)?;
+            let (_,details)=production_budget_error(&output).ok_or("missing budget diagnostic")?;
+            for line in output.lines().filter(|line|line.starts_with("Production checkpoint:")||line.starts_with("Production stack:")){
+                println!("{line}");
+            }
+            println!("Production budget: {details}");
+            println!("Inspect runtime address {address:#x} with function-evidence; this is not a missing instruction or import.");
+            Err(format!("production dispatch budget exhausted; log: {}",crate::logging::path_text(&log)).into())
+        }
         ProductionOutcome::ExitedSuccessfully=>Err("production exited successfully; no unresolved startup blocker established".into()),
-        ProductionOutcome::TimedOut=>Err("production probe timed out; no blocker established".into()),
-        ProductionOutcome::UnrecognizedFailure=>Err(format!("unrecognized production failure; see {}",crate::logging::path_text(&log)).into()),
+        ProductionOutcome::TimedOut=>Err(format!("production probe timed out; log: {}",crate::logging::path_text(&log)).into()),
+        ProductionOutcome::UnrecognizedFailure=>{
+            let output=std::fs::read_to_string(&log)?;
+            let mut blank=false;
+            for line in output.lines(){
+                if line.starts_with("Oldframe production startup:"){continue;}
+                let empty=line.trim().is_empty();
+                if !empty||!blank{println!("{line}");}
+                blank=empty;
+            }
+            Err(format!("unrecognized production failure; log: {}",crate::logging::path_text(&log)).into())
+        }
     }
 }
 
@@ -207,6 +219,18 @@ pub fn production_indirect_target(log: &str) -> Option<(u64,u64)> {
         let Some((address_text, target_text)) = rest.split_once(": target ") else { continue; };
         if address(address_text).ok() == Some(site) {
             return Some((site, address(target_text.split(|c:char| c.is_whitespace() || c == '\u{1b}').next()?).ok()?));
+        }
+    }
+    None
+}
+
+// Budget exhaustion is a distinct diagnostic, not an unresolved code target.
+pub fn production_budget_error(log:&str)->Option<(u64,&str)>{
+    for line in log.lines().rev(){
+        let Some(error)=line.strip_prefix("ERROR: ").or_else(||line.strip_prefix("[Error] "))else{continue;};
+        let Some(rest)=error.strip_prefix("startup execution budget exceeded at ")else{continue;};
+        if let Some(pc)=rest.split_whitespace().next().and_then(|token|address(token).ok()){
+            return Some((pc,rest));
         }
     }
     None
@@ -257,6 +281,11 @@ mod tests {
         assert_eq!(classify_production(true,log),ProductionOutcome::ExitedSuccessfully);
         assert_eq!(classify_production(false,log),ProductionOutcome::Blocked{address:0x401000,kind:"untranslated_address".into()});
         assert_eq!(classify_production(false,"unexpected crash"),ProductionOutcome::UnrecognizedFailure);
+        let budget="ERROR: startup execution budget exceeded at 0xf19105 after 4194304 dispatches; eax=0x011dc03c";
+        assert_eq!(classify_production(false,budget),ProductionOutcome::BudgetExhausted{address:0xf19105});
+        assert_eq!(production_budget_error(budget),Some((0xf19105,"0xf19105 after 4194304 dispatches; eax=0x011dc03c")));
+        assert_eq!(production_blocker(budget),None);
+        assert_eq!(classify_production(true,budget),ProductionOutcome::ExitedSuccessfully);
     }
 
     #[test]
