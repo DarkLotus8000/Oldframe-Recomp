@@ -48,8 +48,17 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let startup:Value=serde_json::from_slice(&startup_bytes)?;
     if let Some(limit)=limit{
         if limit==0||compare.is_some(){return Err("--agent-limit must be positive and cannot be combined with --compare".into());}
+        // Probe first: budget exhaustion or a crash cannot produce a ranking.
+        let mut binary_sha=None;
+        if let Some(binary)=runtime_binary{
+            if runtime_log.is_some()||blocker.is_some(){return Err("choose only one runtime blocker source".into());}
+            let path=oldframe_tools::logging::native_path("target/production-probe.log");
+            discovery_frontier::probe_production(&binary,&path)?;
+            binary_sha=Some(file_hash(&binary)?);
+            runtime_log=Some(path);
+        }
         let inputs=oldframe_tools::ir_generation_cache::parallel_map(&[(&ida,true),(&cache,false),(&integration,false)],
-            oldframe_tools::available_workers(),|(path,required)|{
+            oldframe_tools::ir_generation_cache::artifact_io_workers(oldframe_tools::available_workers()),|(path,required)|{
                 let bytes=if !*required&&!path.exists(){b"null".to_vec()}
                     else{fs::read(path).map_err(|error|error.to_string())?};
                 let hash=Sha256::digest(&bytes);
@@ -71,21 +80,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 ("target/remill-audit.json","audit"),
                 ("target/translation-ir/manifest.json","ir")];
             let current=identity.source_sha256["analysis_index"]==index_sha&&
-                oldframe_tools::ir_generation_cache::parallel_map(&sources,oldframe_tools::available_workers(),|(path,field)|
+                oldframe_tools::ir_generation_cache::parallel_map(&sources,oldframe_tools::ir_generation_cache::artifact_io_workers(oldframe_tools::available_workers()),|(path,field)|
                     Ok(matches(path,field)))?.into_iter().all(|valid|valid);
             if !current{
                 oldframe_tools::logging::warning("Ignoring stale integration evidence; refresh with tools\\prepare-integration.cmd");
                 evidence_bytes=b"null".to_vec();
                 evidence_digest=Sha256::digest(&evidence_bytes);
             }
-        }
-        let mut binary_sha=None;
-        if let Some(binary)=runtime_binary{
-            if runtime_log.is_some()||blocker.is_some(){return Err("choose only one runtime blocker source".into());}
-            binary_sha=Some(file_hash(&binary)?);
-            let path=oldframe_tools::logging::native_path("target/production-probe.log");
-            discovery_frontier::probe_production(&binary,&path)?;
-            runtime_log=Some(path);
         }
         let mut observed=None;
         let mut console_log=None;
@@ -179,14 +180,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }else{
             println!("{}",serde_json::to_string_pretty(&compact)?);
         }
-        println!("Full worklist: {}",oldframe_tools::logging::path_text(&output));
+        if !agent_text{println!("Full worklist: {}",oldframe_tools::logging::path_text(&output));}
         if let Some(log)=console_log{
             for line in log.lines().filter(|line|!line.is_empty()){
                 if let Some(message)=line.strip_prefix("ERROR: ").or_else(||line.strip_prefix("[Error] ")){
                     oldframe_tools::logging::error(message);
                 }else if let Some(message)=line.strip_prefix("WARNING: "){
                     oldframe_tools::logging::warning(message);
-                }else{
+                }else if !agent_text||!line.starts_with("Oldframe production startup:"){
                     eprintln!("{line}");
                 }
             }
