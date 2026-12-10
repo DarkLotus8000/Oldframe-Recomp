@@ -48,7 +48,8 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
         }
     }
     let input_started = Instant::now();
-    let inputs=oldframe_tools::ir_generation_cache::parallel_map(&[installation.join("Warframe.exe"),index,cache],workers,|path|{
+    let io_workers=oldframe_tools::ir_generation_cache::artifact_io_workers(workers);
+    let inputs=oldframe_tools::ir_generation_cache::parallel_map(&[installation.join("Warframe.exe"),index,cache],io_workers,|path|{
         let bytes=fs::read(path).map_err(|error|error.to_string())?;
         let hash=Sha256::digest(&bytes);
         Ok((bytes,hash))
@@ -66,7 +67,7 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
     let input_elapsed = input_started.elapsed();
     let tool_started = Instant::now();
     eprintln!("Remill: checking installed toolchain and semantic cache");
-    let tool=remill_frontier::toolchain_digest(&remill,workers)?;
+    let tool=remill_frontier::toolchain_digest(&remill,io_workers)?;
     let tool_elapsed = tool_started.elapsed();
     let key=remill_frontier::selection_key(index_hash.into(),cache_hash.into(),&coverage,image_hash.into(),&tool,limit);
     let _writer=oldframe_tools::lock_output(&output)?;
