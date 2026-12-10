@@ -2239,6 +2239,28 @@ pub fn checkpoint(initial: u32, entropy: u32) -> Result<(u32, u32, u32, Vec<u32>
     Ok((m.read32(COOKIE), m.read32(COOKIE + 4), m.stack, calls))
 }
 
+// A runtime-only diagnostic override avoids rebuilding the generated game
+// whenever a legitimate startup needs a larger execution budget.
+fn production_startup_budget(default: usize) -> Result<usize, String> {
+    match std::env::var("OLDFRAME_PRODUCTION_STARTUP_BUDGET") {
+        Ok(value) => parse_production_startup_budget(&value),
+        Err(std::env::VarError::NotPresent) => Ok(default),
+        Err(error) => Err(format!("invalid OLDFRAME_PRODUCTION_STARTUP_BUDGET: {error}")),
+    }
+}
+
+fn parse_production_startup_budget(value: &str) -> Result<usize, String> {
+    let count = if let Some(hex) = value.strip_prefix("0x").or_else(|| value.strip_prefix("0X")) {
+        usize::from_str_radix(hex, 16)
+    } else {
+        value.parse()
+    }.map_err(|error| format!("invalid OLDFRAME_PRODUCTION_STARTUP_BUDGET: {error}"))?;
+    if !(524288..=16777216).contains(&count) {
+        return Err("OLDFRAME_PRODUCTION_STARTUP_BUDGET must be between 524288 and 16777216".into());
+    }
+    Ok(count)
+}
+
 /// Execute translated startup from the original PE entry with production host imports.
 pub fn run_production() -> Result<(), String> {
     let mut memory = Memory::new(true);
@@ -4490,6 +4512,15 @@ mod tests {
         assert_eq!(invoke(&mut m, 0x10a72ec, &[7]), 0x83000);
         m.write32(stack, 0xffffffff);
         assert!(m.import(0x10a72ec, stack, 0).is_err());
+    }
+
+    #[test]
+    fn production_budget_override_is_bounded_and_accepts_hex() {
+        assert_eq!(parse_production_startup_budget("4194304").unwrap(), 4194304);
+        assert_eq!(parse_production_startup_budget("0x400000").unwrap(), 4194304);
+        for value in ["0","524287","16777217","invalid"] {
+            assert!(parse_production_startup_budget(value).is_err());
+        }
     }
 
     #[test]
