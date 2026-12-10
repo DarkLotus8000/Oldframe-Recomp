@@ -123,6 +123,8 @@ struct Memory {
     production_encoded_pointers: Vec<(u32, u32)>,
     production_critical_sections: Vec<(u32, Box<[usize; 8]>)>,
     production_handles: Vec<(u32, isize)>,
+    #[cfg(windows)]
+    production_owned_handles: Vec<isize>,
     production_next_handle: u32,
     production_modules: Vec<isize>,
     production_fls_indices: Vec<u32>,
@@ -178,6 +180,8 @@ impl Memory {
             production_encoded_pointers: Vec::new(),
             production_critical_sections: Vec::new(),
             production_handles: Vec::new(),
+            #[cfg(windows)]
+            production_owned_handles: Vec::new(),
             production_next_handle: 0x71000000,
             production_modules: Vec::new(),
             production_fls_indices: Vec::new(),
@@ -252,6 +256,14 @@ impl Memory {
         self.production_handles.iter().find(|(candidate, _)| *candidate == token)
             .map(|(_, handle)| *handle)
             .ok_or_else(|| format!("unknown guest handle {token:#x}"))
+    }
+
+    #[cfg(windows)]
+    fn production_owned_handle_token(&mut self, handle: isize) -> u32 {
+        if handle != 0 && handle != -1 && !self.production_owned_handles.contains(&handle) {
+            self.production_owned_handles.push(handle);
+        }
+        self.production_handle_token(handle)
     }
 
     fn production_wide_string(&self, address: u32) -> Result<Vec<u16>, String> {
@@ -1530,6 +1542,10 @@ impl Memory {
             fn GetStartupInfoW(value: *mut StartupInfoW);
             fn GetStdHandle(kind: u32) -> isize;
             fn GetFileType(handle: isize) -> u32;
+            fn CreateIoCompletionPort(file: isize, existing: isize, key: usize, threads: u32) -> isize;
+            fn CreateSemaphoreW(attributes: *const std::ffi::c_void, initial: i32, maximum: i32, name: *const u16) -> isize;
+            fn CreateMutexW(attributes: *const std::ffi::c_void, initial_owner: i32, name: *const u16) -> isize;
+            fn CloseHandle(handle: isize) -> i32;
             fn SetHandleCount(count: u32) -> u32;
             fn GetModuleFileNameA(module: isize, filename: *mut u8, size: u32) -> u32;
             fn GetCommandLineA() -> *const u8;
@@ -1670,6 +1686,56 @@ impl Memory {
             0x10a72d8 => Ok(unsafe {
                 GetFileType(self.production_host_handle(self.read32(stack))?)
             }),
+            0x10a711c => {
+                let file = self.production_host_handle(self.read32(stack))?;
+                let existing = self.production_host_handle(self.read32(stack + 4))?;
+                let key = self.read32(stack + 8) as usize;
+                let threads = self.read32(stack + 12);
+                let handle = unsafe { CreateIoCompletionPort(file, existing, key, threads) };
+                let error = unsafe { GetLastError() };
+                // Association returns the existing port, not a new owned handle.
+                let token = if existing == 0 { self.production_owned_handle_token(handle) }
+                    else { self.production_handle_token(handle) };
+                unsafe { SetLastError(error) };
+                Ok(token)
+            }
+            0x10a71a0 | 0x10a7248 => {
+                if self.read32(stack) != 0 {
+                    return Err("guest synchronization security attributes are not implemented".into());
+                }
+                let name = self.read32(stack + if slot == 0x10a71a0 { 12 } else { 8 });
+                let name = if name == 0 { None } else { Some(self.production_wide_string(name)?) };
+                let name_ptr = name.as_ref().map_or(std::ptr::null(), |name| name.as_ptr());
+                let handle = unsafe {
+                    if slot == 0x10a71a0 {
+                        CreateSemaphoreW(std::ptr::null(), self.read32(stack + 4) as i32,
+                            self.read32(stack + 8) as i32, name_ptr)
+                    } else {
+                        CreateMutexW(std::ptr::null(), self.read32(stack + 4) as i32, name_ptr)
+                    }
+                };
+                let error = unsafe { GetLastError() };
+                let token = self.production_owned_handle_token(handle);
+                unsafe { SetLastError(error) };
+                Ok(token)
+            }
+            0x10a70d4 => {
+                let token = self.read32(stack);
+                let handle = self.production_host_handle(token).ok();
+                let Some(handle) = handle.filter(|handle| *handle != 0 && *handle != -1 &&
+                    !self.production_modules.contains(handle) && *handle != self.production_kernel32) else {
+                    unsafe { SetLastError(6) }; // ERROR_INVALID_HANDLE
+                    return Ok(0);
+                };
+                let result = unsafe { CloseHandle(handle) };
+                let error = unsafe { GetLastError() };
+                if result != 0 {
+                    self.production_owned_handles.retain(|candidate| *candidate != handle);
+                    self.production_handles.retain(|(candidate, _)| *candidate != token);
+                }
+                unsafe { SetLastError(error) };
+                Ok(result as u32)
+            }
             0x10a72d0 => Ok(unsafe { SetHandleCount(self.read32(stack)) }),
             0x10a72dc => {
                 let module = self.read32(stack);
@@ -2205,6 +2271,7 @@ impl Drop for Memory {
             extern "system" {
                 fn DeleteCriticalSection(section: *mut std::ffi::c_void);
                 fn HeapDestroy(heap: isize) -> i32;
+                fn CloseHandle(handle: isize) -> i32;
                 fn FreeLibrary(module: isize) -> i32;
                 fn FlsFree(index: u32) -> i32;
                 fn TlsFree(index: u32) -> i32;
@@ -2228,6 +2295,9 @@ impl Drop for Memory {
             }
             for index in self.production_tls_indices.drain(..) {
                 unsafe { TlsFree(index) };
+            }
+            for handle in self.production_owned_handles.drain(..) {
+                unsafe { CloseHandle(handle) };
             }
             for module in self.production_modules.drain(..) {
                 unsafe { FreeLibrary(module) };
@@ -4924,6 +4994,69 @@ mod tests {
         assert!(m.production_host_handle(first).is_err());
         assert_eq!(m.production_host_handle(second).unwrap(),456);
         assert_eq!(m.production_host_handle(third).unwrap(),789);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn production_completion_port_is_a_real_kernel_object_and_closes_once() {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn PostQueuedCompletionStatus(port: isize, bytes: u32, key: usize, overlapped: *mut std::ffi::c_void) -> i32;
+            fn GetQueuedCompletionStatus(port: isize, bytes: *mut u32, key: *mut usize,
+                overlapped: *mut *mut std::ffi::c_void, timeout: u32) -> i32;
+        }
+        let mut m = Memory::new(true);
+        let stack = INITIAL_STACK;
+        for (i, value) in [u32::MAX, 0, 0, 4].into_iter().enumerate() {
+            m.write32(stack + i as u32 * 4, value);
+        }
+        let token = m.import(0x10a711c, stack, 0).unwrap();
+        assert_ne!(token, 0);
+        let port = m.production_host_handle(token).unwrap();
+        assert_eq!(m.production_owned_handles, [port]);
+        let (mut bytes, mut key, mut overlapped) = (0, 0, std::ptr::null_mut());
+        assert_ne!(unsafe { PostQueuedCompletionStatus(port, 37, 0xfedcba98, std::ptr::null_mut()) }, 0);
+        assert_ne!(unsafe { GetQueuedCompletionStatus(port, &mut bytes, &mut key, &mut overlapped, 0) }, 0);
+        assert_eq!((bytes, key), (37, 0xfedcba98));
+        assert!(overlapped.is_null());
+        m.write32(stack, token);
+        assert_ne!(m.import(0x10a70d4, stack, 0).unwrap(), 0);
+        assert!(m.production_owned_handles.is_empty());
+        assert!(m.production_host_handle(token).is_err());
+        assert_eq!(m.import(0x10a70d4, stack, 0).unwrap(), 0);
+        assert_eq!(m.import(0x10a70dc, stack, 0).unwrap(), 6);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn production_synchronization_handles_support_real_wait_and_release() {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn WaitForSingleObject(handle: isize, timeout: u32) -> u32;
+            fn ReleaseSemaphore(handle: isize, count: i32, previous: *mut i32) -> i32;
+            fn ReleaseMutex(handle: isize) -> i32;
+        }
+        let mut m = Memory::new(true);
+        let stack = INITIAL_STACK;
+        for (i, value) in [0, 1, 1, 0].into_iter().enumerate() {
+            m.write32(stack + i as u32 * 4, value);
+        }
+        let semaphore = m.import(0x10a71a0, stack, 0).unwrap();
+        let host = m.production_host_handle(semaphore).unwrap();
+        assert_ne!(host, 0);
+        assert_eq!(unsafe { WaitForSingleObject(host, 0) }, 0);
+        assert_eq!(unsafe { WaitForSingleObject(host, 0) }, 258);
+        assert_ne!(unsafe { ReleaseSemaphore(host, 1, std::ptr::null_mut()) }, 0);
+        m.write32(stack + 8, 0);
+        let mutex = m.import(0x10a7248, stack, 0).unwrap();
+        let host = m.production_host_handle(mutex).unwrap();
+        assert_ne!(host, 0);
+        assert_ne!(unsafe { ReleaseMutex(host) }, 0);
+        for token in [semaphore, mutex] {
+            m.write32(stack, token);
+            assert_ne!(m.import(0x10a70d4, stack, 0).unwrap(), 0);
+        }
+        assert!(m.production_owned_handles.is_empty());
     }
 
     #[cfg(windows)]
