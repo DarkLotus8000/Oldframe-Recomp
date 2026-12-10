@@ -210,6 +210,21 @@ fn run()->Result<(),Box<dyn std::error::Error>>{
         if index_digest.as_deref() != Some(expected) {
             return Err("worklist index changed; refresh production worklist".into());
         }
+        if report["executable_sha256"]!=index.executable_sha256{return Err("worklist belongs to a different executable".into());}
+        if report["observed_blocker"]["kind"]=="host_import"{
+            let slot=oldframe_tools::discovery_frontier::address(report["observed_blocker"]["address"].as_str().ok_or("missing import slot")?)?;
+            let packet=startup_index::import_evidence(&image,&index,slot)?;
+            write_report(&output,&packet)?;
+            let name=packet["pe_import"]["name"].as_str().or_else(||packet["fixture_contract"]["name"].as_str()).unwrap_or("unknown");
+            let dll=packet["pe_import"]["dll"].as_str().unwrap_or("not identified in PE imports");
+            println!("Production import evidence: {slot:#010x} {name} ({dll}); {} indexed caller functions",packet["direct_caller_count"]);
+            if !packet["fixture_contract"].is_null(){
+                println!("Fixture ABI: {} arguments; cdecl: {}",packet["fixture_contract"]["argument_count"],packet["fixture_contract"]["cdecl"]);
+            }
+            println!("PE import metadata: {}",packet["pe_import"]);
+            println!("Indexed call sites: {}",packet["indexed_indirect_sites"]);
+            return Ok(());
+        }
         let (roots,missing,resolved)=worklist_roots(&report,&index,worklist_limit)?;
         interior=resolved;
         for &(pc,owner) in &interior{println!("Interior candidate {pc:#010x}: indexed function {owner:#010x}");}
