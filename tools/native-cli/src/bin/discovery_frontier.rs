@@ -149,7 +149,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             let mut rows:Vec<Value>=if history.exists(){serde_json::from_slice(&fs::read(&history)?)?}else{Vec::new()};
             if !rows.contains(&observation){rows.push(observation);write_report(&history,&serde_json::json!(rows))?;}
         }
-        let compact=discovery_frontier::compact_worklist(&report,limit)?;
+        // An import blocker needs an ABI packet, not unrelated speculative
+        // function rankings. Keep the full persisted ranking available.
+        let host_import=agent_text&&report["observed_blocker"]["kind"]=="host_import";
+        let compact=discovery_frontier::compact_worklist(&report,if host_import{1}else{limit})?;
         if agent_text{
             if let Some(confirmed) = startup["timer_frequency_import"]["contract_confirmed"].as_bool() {
                 let import = &startup["timer_frequency_import"]["pe_import"];
@@ -174,7 +177,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 let action=row["action"].as_str().ok_or("missing candidate action")?;
                 let reason=row["first_scan_error"].as_str().unwrap_or(action);
                 let count=row["indexed_instructions"].as_u64().map(|n|format!("{n} instructions")).unwrap_or_else(||"unindexed".into());
-                println!("{address} | {count} | {reason}");
+                if host_import{println!("{address} | host import | inspect PE metadata and ABI");}
+                else{println!("{address} | {count} | {reason}");}
                 let context=&row["fixture_stop_context"];
                 if context["known_fixture_stop"]==true{
                     let range=context["range"].as_array().and_then(|v|Some((v.first()?.as_str()?,v.get(1)?.as_str()?)));
@@ -183,7 +187,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     }else{println!("Production fixture boundary: {address}; resume requested: {}",context["production_resume_requested"]);}
                 }
             }
-            for group in compact["top_failure_groups"].as_array().into_iter().flatten(){
+            for group in compact["top_failure_groups"].as_array().into_iter().flatten().filter(|_|!host_import){
                 println!("Shared failure {}: {} functions, {} potential instructions",
                     group["form"].as_str().unwrap_or("unknown"),group["blocked_functions"],group["potential_instructions"]);
             }
