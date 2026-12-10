@@ -233,9 +233,9 @@ pub fn instruction_inventory(image:&[u8],index:&Index)->Result<Value>{
             let mut failures=0usize;
             for &pc in *batch{
                 if let Some(instruction)=decoder.decode_detail(mapped.address_bytes(pc),pc)?{
-                    *mnemonics.entry(instruction.mnemonic.clone()).or_default()+=1;
                     let row=forms.entry(instruction.form()).or_insert((0,pc));
                     row.0+=1;
+                    *mnemonics.entry(instruction.mnemonic).or_default()+=1;
                 }else{failures+=1;}
             }
             Ok((forms,mnemonics,failures))
@@ -255,12 +255,16 @@ pub fn instruction_inventory(image:&[u8],index:&Index)->Result<Value>{
     let mut vex_map2=0usize;
     let mut vex_map3_rorx=0usize;
     let mut adx_opcode=0usize;
-    for window in image.windows(4){
-        if window[0]==0xc4&&window[1]&31==2&&matches!(window[3],0xf2|0xf3|0xf5|0xf6|0xf7){vex_map2+=1;}
-        if window[0]==0xc4&&window[1]&31==3&&window[3]==0xf0{vex_map3_rorx+=1;}
-    }
-    for window in image.windows(3){
+    for (offset,window) in image.windows(3).enumerate(){
         if window==[0x0f,0x38,0xf6]{adx_opcode+=1;}
+        if window[0]!=0xc4{continue;}
+        if let Some(&opcode)=image.get(offset+3){
+            match window[1]&31{
+                2 if matches!(opcode,0xf2|0xf3|0xf5|0xf6|0xf7)=>vex_map2+=1,
+                3 if opcode==0xf0=>vex_map3_rorx+=1,
+                _=>{},
+            }
+        }
     }
     let candidates=["andn","bextr","bzhi","blsi","blsmsk","blsr","rorx","shlx","shrx","sarx","pdep","pext","mulx","adcx","adox"];
     let pruning:Vec<_>=candidates.iter().map(|name|json!({"mnemonic":name,
