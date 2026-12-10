@@ -151,7 +151,7 @@ const STOPS:&[u64]=&[0xf23011, 0xf23016, 0xf17c56, 0xf22eb4, 0xf17c67,
          // The factory allocation-failure return and continuation after the
          // first virtual setup call are not taken by the current bounded path.
          0xca912f, 0x6c4839,
-         // __wincmdln fixture variants not yet admitted: uninitialized ctype,
+         // __wincmdln fixture variants: uninitialized ctype,
          // missing process command line, quoted executable name, and DBCS lead.
          0xf22697, 0xf226a6, 0xf226bd, 0xf226d4,
          // Multimedia timer API failure diagnostics use the installed indirect
