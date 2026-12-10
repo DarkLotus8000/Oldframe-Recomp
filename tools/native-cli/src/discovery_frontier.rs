@@ -78,6 +78,21 @@ pub fn agent_worklist(startup:&Value,ida:&Value,cache:&Value,integration:&Value,
         .filter_map(|row|Some((row["start"].as_u64()?,row))).collect();
     let mut rows=Vec::new();
     let mut buffer=Vec::new();
+    // Only the observed blocker needs an interior lookup. Decode only ranges
+    // containing that address, and never infer ownership from a range alone.
+    let interior=if let Some(pc)=blocker.filter(|pc|!functions.contains_key(pc)){
+        let mut owner=None;
+        for (&root,row) in functions.range(..pc){
+            if row["end"].as_u64().is_some_and(|end|pc<end){
+                let Some(encoded)=row["instruction_deltas"].as_str() else{continue;};
+                if crate::coverage::decode(encoded,root)?.contains(&pc){
+                    if owner.is_some(){owner=None;break;}
+                    owner=Some(root);
+                }
+            }
+        }
+        owner
+    }else{None};
     let fixture_stop=blocker.and_then(|pc|crate::startup_generate::Policy::builtin().fixture_stop_context(sha,pc));
     for (pc,candidate) in candidates{
         let function=functions.get(&pc).copied();
@@ -93,7 +108,10 @@ pub fn agent_worklist(startup:&Value,ida:&Value,cache:&Value,integration:&Value,
         if !candidate.errors.is_empty(){reasons.push("automatic_scan_failure");}
         if candidate.integration.is_some(){reasons.push("remill_dispatch_dependency");}
         let integration_status=candidate.integration.as_ref().and_then(|v|v["status"].as_str()).unwrap_or("");
-        let action=if candidate.runtime&&function.is_none(){"inspect_exact_runtime_address"}
+        let owner=if candidate.runtime&&function.is_none(){interior}else{None};
+        let action=if candidate.runtime&&fixture_stop.as_ref().is_some_and(|v|v["production_resume_requested"]==false){"inspect_production_fixture_boundary"}
+            else if owner.is_some(){"inspect_indexed_interior_address"}
+            else if candidate.runtime&&function.is_none(){"inspect_exact_runtime_address"}
             else if !candidate.errors.is_empty(){"resolve_reported_scan_failure"}
             else if native_ready{"verify_native_admission_candidate"}
             else if matches!(integration_status,"native_ir_entry"|"remill_range_at_entry"){"verify_existing_entry_artifact_and_abi"}
@@ -107,6 +125,7 @@ pub fn agent_worklist(startup:&Value,ida:&Value,cache:&Value,integration:&Value,
             "scan_errors":candidate.errors,"semantic":semantic.map(|r|json!({"supported":r["supported"],"expected":r["expected"],
                 "unsupported":r["unsupported"],"unresolved_control":r["unresolved_control"]})),
             "integration_evidence":candidate.integration,"action":action,"execution_verified":false});
+        if let Some(owner)=owner{row["indexed_owner"]=json!(format!("{owner:#010x}"));}
         if candidate.runtime{
             if let Some(context)=&fixture_stop{row["fixture_stop_context"]=context.clone();}
         }
@@ -259,7 +278,7 @@ pub fn compact_worklist(report:&Value,limit:usize)->Result<Value>{
     let top:Vec<_>=rows.iter().take(limit).map(|row|{
         let first_error=row["scan_errors"].as_array().and_then(|v|v.first()).cloned();
         json!({"address":row["address"],"action":row["action"],"reasons":row["reasons"],
-            "indexed_instructions":row["indexed_instruction_count"],"first_scan_error":first_error,"fixture_stop_context":row["fixture_stop_context"]})
+            "indexed_instructions":row["indexed_instruction_count"],"indexed_owner":row["indexed_owner"],"first_scan_error":first_error,"fixture_stop_context":row["fixture_stop_context"]})
     }).collect();
     let groups:Vec<_>=report["failure_groups"].as_array().into_iter().flatten().take(6).collect();
     Ok(json!({"status":report["status"],"candidate_count":rows.len(),"shown":top.len(),"next":top,"top_failure_groups":groups,
@@ -306,6 +325,20 @@ mod tests {
         assert_eq!(report["candidates"][1]["reasons"].as_array().unwrap().len(),3);
         assert_eq!(report["candidates"][1]["execution_verified"],false);
         assert_eq!(compact_worklist(&report,1).unwrap()["shown"],1);
+    }
+
+    #[test]
+    fn runtime_interior_requires_an_exact_unambiguous_instruction(){
+        let startup=json!({"executable_sha256":"x","unresolved_direct_targets":[],"automatic_scan_errors":[]});
+        let mut index=json!({"executable_sha256":"x","functions":[{"start":16,"end":20,"instruction_count":2,"instruction_deltas":"AAQ="}]});
+        let run=|index:&Value,pc|agent_worklist(&startup,index,&Value::Null,&Value::Null,Some(pc)).unwrap();
+        let report=run(&index,18);
+        assert_eq!(report["candidates"][0]["indexed_owner"],"0x00000010");
+        assert_eq!(report["candidates"][0]["action"],"inspect_indexed_interior_address");
+        assert_eq!(compact_worklist(&report,1).unwrap()["next"][0]["indexed_owner"],"0x00000010");
+        assert!(run(&index,17)["candidates"][0]["indexed_owner"].is_null());
+        index["functions"].as_array_mut().unwrap().push(json!({"start":17,"end":20,"instruction_count":2,"instruction_deltas":"AAI="}));
+        assert!(run(&index,18)["candidates"][0]["indexed_owner"].is_null());
     }
 
     #[test]
