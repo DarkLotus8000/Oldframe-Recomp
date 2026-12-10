@@ -226,9 +226,9 @@ fn serialize_cold_artifact_scans(stages: &mut [Stage<Task>]) {
     for stage in stages {
         let dependencies: &[&str] = match stage.name {
             "ir" => &["objects"],
-            "tooling-tests" => &["ir"],
+            "tooling-tests" => &["ir","ir-probe"],
             "integration" => &["bridge","ir-probe"],
-            "validation" => &["integration","tooling-tests"],
+            "validation" => &["ir","integration","tooling-tests"],
             _ => &[],
         };
         for &dependency in dependencies {
@@ -913,6 +913,8 @@ mod tests{
         serialize_cold_artifact_scans(&mut stages);
         defer_validation(&mut stages);
         assert!(stages.iter().find(|stage|stage.name=="ir").unwrap().dependencies.contains(&"objects"));
+        assert!(stages.iter().find(|stage|stage.name=="integration").unwrap().dependencies.contains(&"bridge"));
+        assert!(stages.iter().find(|stage|stage.name=="integration").unwrap().dependencies.contains(&"ir-probe"));
         for name in ["validation","tooling-tests"] {
             assert!(stages.iter().find(|stage|stage.name==name).unwrap().dependencies.contains(&"ir"));
         }
