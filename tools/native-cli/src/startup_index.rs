@@ -90,13 +90,21 @@ pub fn exact_address_evidence(image: &[u8], root: u64) -> Result<Value> {
         let bytes = mapped.address_bytes(pc);
         if bytes.is_empty() { break; }
         let Some(insn) = decoder.decode_detail(bytes, pc)? else { break; };
-        let body = bytes[..insn.size].iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+        let mut body=String::with_capacity(insn.size*2);
+        const HEX:&[u8;16]=b"0123456789abcdef";
+        for &byte in &bytes[..insn.size]{
+            body.push(char::from(HEX[(byte>>4) as usize]));
+            body.push(char::from(HEX[(byte&15) as usize]));
+        }
+        let status=if crate::semantic::control(&insn.mnemonic){"control_requires_cfg"}
+            else if crate::semantic::translate(&insn,pc).is_some(){"rendered_unverified"}else{"unsupported"};
         instructions.push(json!({"address":format!("{pc:#010x}"),"bytes":body,
-            "mnemonic":insn.mnemonic,"operands":insn.operands_text}));
+            "mnemonic":insn.mnemonic,"operands":insn.operands_text,"translation_status":status}));
         pc += insn.size as u64;
         if matches!(insn.mnemonic.as_str(), "ret"|"retf"|"jmp"|"int3") { break; }
     }
     Ok(json!({"start":format!("{root:#010x}"),"end":format!("{pc:#010x}"),
+        "executable_sha256":format!("{:x}",Sha256::digest(image)),
         "status":"unowned_address_disassembly_not_execution_verified",
         "instructions":instructions}))
 }
