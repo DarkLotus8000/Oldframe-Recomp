@@ -711,6 +711,11 @@ fn disk_mode(value:&str)->Result<Option<bool>,String>{
     }
 }
 
+fn timing_directory(root:PathBuf,startup_only:bool,unbenchmarked:bool)->PathBuf{
+    let root=if startup_only{root.join("startup-only")}else{root};
+    if unbenchmarked{root.join("unbenchmarked")}else{root}
+}
+
 fn add_next_evidence(stages:&mut Vec<Stage<Task>>,game:&Path,count:usize){
     let mut arguments=vec![game.as_os_str().to_owned()];
     arguments.extend(args(&["--worklist","target/agent-worklist.json","--worklist-limit",&count.to_string(),
@@ -854,8 +859,7 @@ fn main_result() -> Result<(), Box<dyn std::error::Error>> {
     let lock = fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(directory.join(".writer.lock"))?;
     lock.try_lock().map_err(|error| format!("pipeline already running: {error}"))?;
     // Keep focused timing samples separate from complete verification runs.
-    let directory=if startup_only{directory.join("startup-only")}else{directory};
-    let directory=if unbenchmarked{directory.join("unbenchmarked")}else{directory};
+    let directory=timing_directory(directory,startup_only,unbenchmarked);
     fs::create_dir_all(&directory)?;
     let directory=directory.as_path();
     if unbenchmarked{println!("Timing history: isolated run (external disk activity); verification unchanged");}
@@ -1018,6 +1022,11 @@ mod tests{
     use super::*;
     #[test]
     fn public_options_and_focused_graph_preserve_verification_dependencies(){
+        let root=PathBuf::from("fixture");
+        assert_eq!(timing_directory(root.clone(),false,false),root);
+        assert_eq!(timing_directory(root.clone(),true,false),root.join("startup-only"));
+        assert_eq!(timing_directory(root.clone(),false,true),root.join("unbenchmarked"));
+        assert_eq!(timing_directory(root.clone(),true,true),root.join("startup-only").join("unbenchmarked"));
         assert_eq!(parse_startup_budget("0x1000000").unwrap(),16777216);
         assert!(parse_startup_budget("16777217").is_err());
         assert!(parse_startup_budget("0").is_err());
