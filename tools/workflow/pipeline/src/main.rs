@@ -224,10 +224,16 @@ fn prioritize_runtime_build(stages: &mut [Stage<Task>]) {
 // the same artifact tree while other large inventories are resident.
 fn serialize_cold_artifact_scans(stages: &mut [Stage<Task>]) {
     for stage in stages {
+        // One small-file scanner is preferable to competing seeks on a HDD.
+        // Honor an explicit override and retain the CPU worker budget.
+        if env::var_os("OLDFRAME_ARTIFACT_IO_WORKERS").is_none(){
+            stage.task.environment.push(("OLDFRAME_ARTIFACT_IO_WORKERS".into(),"1".into()));
+        }
         let dependencies: &[&str] = match stage.name {
             "ir" => &["objects"],
-            "tooling-tests" => &["ir","ir-probe"],
+            "bridge" => &["ir-probe"],
             "integration" => &["bridge","ir-probe"],
+            "tooling-tests" => &["ir","ir-probe","integration"],
             "validation" => &["ir","integration","tooling-tests"],
             _ => &[],
         };
@@ -914,6 +920,7 @@ mod tests{
         defer_validation(&mut stages);
         assert!(stages.iter().find(|stage|stage.name=="ir").unwrap().dependencies.contains(&"objects"));
         assert!(stages.iter().find(|stage|stage.name=="integration").unwrap().dependencies.contains(&"bridge"));
+        assert!(stages.iter().find(|stage|stage.name=="bridge").unwrap().dependencies.contains(&"ir-probe"));
         assert!(stages.iter().find(|stage|stage.name=="integration").unwrap().dependencies.contains(&"ir-probe"));
         for name in ["validation","tooling-tests"] {
             assert!(stages.iter().find(|stage|stage.name==name).unwrap().dependencies.contains(&"ir"));
