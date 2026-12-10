@@ -66,7 +66,7 @@ set "OLDFRAME_COMPARE_STARTUP_STAGES="
 set "OLDFRAME_COMPARE_STARTUP_POLICY="
 
 echo === Runtime tests and build ===
-cargo test %CARGO_QUIET% --offline --locked --lib -- --quiet || exit /b 1
+cargo test --quiet --offline --locked --lib || exit /b 1
 if "%RUNTIME_PROFILE%"=="release" (
     cargo build %CARGO_QUIET% --release --offline --locked --bin warframe-u51-decoder-recomp || exit /b 1
     cargo build %CARGO_QUIET% --offline --locked --bin oldframe-game || exit /b 1
