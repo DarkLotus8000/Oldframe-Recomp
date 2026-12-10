@@ -66,16 +66,17 @@ pub fn cached_metadata(image:&[u8],index:&Index,index_digest:&str,path:Option<&s
     }
     let key=format!("{:x}",hash.finalize());
     if let Some(path)=path{
-        if let Some(row)=std::fs::read(path).ok().and_then(|bytes|serde_json::from_slice::<Value>(&bytes).ok()){
+        if let Some(mut row)=std::fs::read(path).ok().and_then(|bytes|serde_json::from_slice::<Value>(&bytes).ok()){
             let data=&row["metadata"];
-            if row["key"]==key && row["metadata_sha256"]==format!("{:x}",Sha256::digest(serde_json::to_vec(data)?)) &&
+            if row["key"]==key && row["metadata_sha256"]==crate::report_cache::digest_hex(&crate::report_cache::json_digest(data)?) &&
                 data["function_ends"].as_array().is_some_and(|v|v.len()==index.functions.len()) &&
                 data["returning_functions"].is_array() && data["indirect_sites"].is_array(){
-                return Ok((data.clone(),true));
+                return Ok((row["metadata"].take(),true));
             }
         }
         let data=metadata(image,index)?;
-        crate::write_report(path,&json!({"key":key,"metadata_sha256":format!("{:x}",Sha256::digest(serde_json::to_vec(&data)?)),"metadata":data}))?;
+        let digest=crate::report_cache::digest_hex(&crate::report_cache::json_digest(&data)?);
+        crate::write_report(path,&json!({"key":key,"metadata_sha256":digest,"metadata":data}))?;
         Ok((data,false))
     }else{Ok((metadata(image,index)?,false))}
 }
