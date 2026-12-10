@@ -220,9 +220,16 @@ pub fn generate_from_image(input:Inputs<'_>,image:&[u8])->Result<Value>{
     roots=unique(roots.into_iter().chain(indexed_indirect_roots.iter().copied()));
     let mut production_contracts = policy.imports.clone();
     let mut timer_import = None;
+    let mut multimedia_imports=Vec::new();
     if compare.is_none() && compare_stages.is_none() &&
         digest == "614c08f25b531d590c5aa6d9cf35b1e406e83d35fbd50e61188f19247fb176ae" {
         let pe_imports = crate::pe::imports(image)?;
+        for (slot,name,argc) in [(0x10a7558,"timeGetDevCaps",2),(0x10a756c,"timeBeginPeriod",1)]{
+            let metadata=pe_imports.get(&slot);
+            let confirmed=metadata.is_some_and(|row|row["name"]==name&&row["dll"]=="winmm.dll")&&production_contracts.get(&slot)==Some(&argc);
+            multimedia_imports.push(json!({"slot":format!("{slot:#010x}"),"pe_import":metadata,"contract_confirmed":confirmed,"execution_verified":false}));
+            if !confirmed{return Err(format!("multimedia import identity or ABI mismatch: {slot:#x} {name}"));}
+        }
         let metadata = pe_imports.get(&TIMER_FREQUENCY_SLOT);
         let mapped = FileMappings::new(image)?;
         let confirmed = timer_frequency_import(&pe_imports) &&
@@ -271,6 +278,7 @@ pub fn generate_from_image(input:Inputs<'_>,image:&[u8])->Result<Value>{
         addresses.extend(additional);
     }
     if let Some(timer_import) = timer_import { report["timer_frequency_import"] = timer_import; }
+    if !multimedia_imports.is_empty(){report["multimedia_imports"]=json!(multimedia_imports);}
     report["executable_sha256"]=json!(digest);
     report["analysis_index_sha256"]=json!(index_digest);
     report["production_discovered_instructions"]=json!(production["addresses"].as_array().unwrap().len());
