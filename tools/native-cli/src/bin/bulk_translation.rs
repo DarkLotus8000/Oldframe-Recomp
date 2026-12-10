@@ -44,7 +44,7 @@ fn stage_report(cache:&Path,report:&Path,stamp:&Value,key:&str,workers:usize)->O
     if stamp["key"]!=key{return None;}
     // The function cache is not parsed on a complete hit. Stream its digest
     // while reading and checking the smaller report on another available worker.
-    let results=oldframe_tools::ir_generation_cache::parallel_map(&[false,true],workers,|report_only|{
+    let results=oldframe_tools::ir_generation_cache::parallel_map(&[false,true],oldframe_tools::ir_generation_cache::artifact_io_workers(workers),|report_only|{
         if *report_only{
             let bytes=fs::read(report).map_err(|error|error.to_string())?;
             if stamp["report_sha256"]!=digest(&bytes){return Err("semantic report changed".into());}
@@ -60,6 +60,17 @@ fn stage_report(cache:&Path,report:&Path,stamp:&Value,key:&str,workers:usize)->O
 }
 
 fn print_summary(mut result:Value)->Result<(),Box<dyn std::error::Error>>{
+    // The full ranking is already persisted. Include only three useful
+    // original-executable candidates in the compact agent output.
+    if env::var("OLDFRAME_COMPACT_LOG").as_deref()==Ok("1"){
+        for row in result["unsupported_forms"].as_array().into_iter().flatten().take(3){
+            if let Some(form)=row["form"].as_str(){
+                let sample=row["sample_addresses"].get(0).and_then(Value::as_str).unwrap_or("unknown");
+                println!("Instruction priority: {form}; {} blocks; {} functions; sample {sample}",
+                    row["unlockable_blocks"],row["unlockable_functions"]);
+            }
+        }
+    }
     for field in ["unsupported_forms","unresolved_indirect_forms","pe_imports"] {result.as_object_mut().ok_or("invalid semantic report")?.remove(field);}
     println!("{}",serde_json::to_string_pretty(&result)?);
     Ok(())
@@ -87,7 +98,7 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
             _=>return Err(format!("unknown option: {}",flag.to_string_lossy()).into()),
         }
     }
-    let inputs=oldframe_tools::ir_generation_cache::parallel_map(&[installation.join("Warframe.exe"),index],workers,|path|{
+    let inputs=oldframe_tools::ir_generation_cache::parallel_map(&[installation.join("Warframe.exe"),index],oldframe_tools::ir_generation_cache::artifact_io_workers(workers),|path|{
         let bytes=fs::read(path).map_err(|error|error.to_string())?;
         let hash=digest(&bytes);
         Ok((bytes,hash))
