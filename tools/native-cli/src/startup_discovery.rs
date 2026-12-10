@@ -79,6 +79,12 @@ fn scope(mapped:&FileMappings<'_>,decoder:&mut Decoder,cache:&mut BTreeMap<u64,I
             continue;
         }
         let Some(target)=immediate(insn) else{
+            // Match the explicit discovery pass: a confirmed absolute IAT
+            // call is a returning import, not an unknown indirect guest call.
+            if op=="call"&&absolute_import(insn,&config.imports){
+                pending.push(following);
+                continue;
+            }
             if matches!(op,"call"|"jmp")&&config.indirect_imports.contains(&pc){
                 if op=="call"{pending.push(following);}
                 continue;
@@ -276,6 +282,25 @@ mod tests{
         let production=discover(&image,&config).unwrap();
         assert_eq!(production["addresses"],json!([0x401000,0x401002,0x401004,0x401006,0x40100b]));
         assert!(production["report"]["execution_verified_instructions"].is_null());
+    }
+
+    #[test]
+    fn automatic_scope_accepts_only_confirmed_absolute_import_calls(){
+        // CALL DWORD PTR [0x402000]; RET.
+        let(image,mut config)=fixture(&[0xff,0x15,0x00,0x20,0x40,0x00,0xc3]);
+        let root=0x401000;
+        let mapped=FileMappings::new(&image).unwrap();
+        let mut decoder=Decoder::with_details().unwrap();
+        let mut cache=BTreeMap::new();
+        assert!(scope(&mapped,&mut decoder,&mut cache,&config,root,&Addresses::new()).is_err());
+        config.imports.insert(0x402000);
+        let (addresses,calls)=scope(&mapped,&mut decoder,&mut cache,&config,root,&config.imports).unwrap();
+        assert_eq!(addresses,Addresses::from([root,root+6]));
+        assert!(calls.is_empty());
+        config.auto_function_roots.push(root);
+        let report=discover(&image,&config).unwrap();
+        assert_eq!(report["addresses"],json!([root,root+6]));
+        assert_eq!(report["report"]["completed_automatic_functions"],1);
     }
 
     #[test]
