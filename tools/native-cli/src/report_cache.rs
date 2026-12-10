@@ -5,7 +5,7 @@ use std::{fs,io::Read,path::Path};
 
 type Result<T>=std::result::Result<T,Box<dyn std::error::Error>>;
 
-fn digest(bytes:&[u8])->String{format!("{:x}",Sha256::digest(bytes))}
+fn digest(bytes:&[u8])->String{digest_hex(&Sha256::digest(bytes).into())}
 
 // Compare canonical hexadecimal SHA-256 without allocating a temporary string.
 fn hash_matches(hash: &[u8;32], expected: &str) -> bool {
@@ -136,6 +136,8 @@ mod tests{
     fn digest_comparison_rejects_all_noncanonical_or_changed_hashes(){
         let bytes=b"fixture artifact";
         let hash=digest(bytes);
+        assert_eq!(hash,format!("{:x}",Sha256::digest(bytes)));
+        assert_eq!(digest_hex(&[0xff;32]),"ff".repeat(32));
         assert!(digest_matches(bytes,&hash));
         assert!(!digest_matches(bytes,&hash.to_uppercase()));
         assert!(!digest_matches(bytes,&hash[..63]));
