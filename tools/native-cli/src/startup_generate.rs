@@ -390,7 +390,7 @@ mod tests{
     }
 
     #[test]
-    fn command_line_production_resumes_quoted_path_only(){
+    fn production_resumes_evidenced_command_line_and_string_search_paths(){
         let policy=Policy::builtin();
         let resumed=production_stops(&policy,policy.stops.clone(),&Addresses::new(),&BTreeMap::new());
         for pc in [0xf226bd,0xf226d4]{
@@ -398,7 +398,14 @@ mod tests{
             assert!(!resumed.contains(&pc));
             assert!(policy.ranges.iter().any(|&[lo,hi]|lo<=pc&&pc<hi));
         }
-        for pc in [0xf22697,0xf226a6,0xf226f1,0xf22704,0xf22707]{
+        for pc in [0xf177a7,0xf177c7,0xf177f9,0xf17800]{
+            assert!(policy.stops.contains(&pc));
+            assert!(!resumed.contains(&pc));
+            assert_eq!(policy.fixture_stop_context(&policy.executable_sha256,pc).unwrap()["production_resume_requested"],true);
+        }
+        assert!(policy.automatic_roots.contains(&0xf17780));
+        assert!(policy.automatic_roots.contains(&0xf18ad6));
+        for pc in [0xf22697,0xf226a6,0xf22704,0xf22707]{
             assert!(resumed.contains(&pc));
         }
         assert_eq!(policy.stops.difference(&resumed).copied().collect::<Addresses>(),policy.production_resume_stops);
