@@ -115,15 +115,20 @@ fn factory_roots(mapped:&FileMappings<'_>,decoder:&mut Decoder,batches:&[Factory
 }
 
 pub fn scan(image:&[u8],config:&Config)->Result<Value>{
-    if format!("{:x}",Sha256::digest(image))!=config.executable_sha256{
+    let digest=format!("{:x}",Sha256::digest(image));
+    let mapped=FileMappings::new(image)?;
+    scan_mapped(&mapped,&digest,config)
+}
+
+pub(crate) fn scan_mapped(mapped:&FileMappings<'_>,digest:&str,config:&Config)->Result<Value>{
+    if digest!=config.executable_sha256{
         return Err("startup scan configuration belongs to a different executable".into());
     }
-    let mapped=FileMappings::new(image)?;
     let mut decoder=Decoder::with_details()?;
     Ok(json!({
-        "constructor_targets":constructors(&mapped,config.constructor_table,&config.ranges)?,
-        "assertion_stops":assertion_stops(&mapped,&mut decoder,&config.assertion_roots,config.byte_limit)?,
-        "factory_roots":factory_roots(&mapped,&mut decoder,&config.factory_batches,config.byte_limit)?,
+        "constructor_targets":constructors(mapped,config.constructor_table,&config.ranges)?,
+        "assertion_stops":assertion_stops(mapped,&mut decoder,&config.assertion_roots,config.byte_limit)?,
+        "factory_roots":factory_roots(mapped,&mut decoder,&config.factory_batches,config.byte_limit)?,
     }))
 }
 
