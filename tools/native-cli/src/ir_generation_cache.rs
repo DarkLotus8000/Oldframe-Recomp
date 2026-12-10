@@ -18,8 +18,9 @@ pub fn parallel_map<T:Sync,R:Send>(items:&[T],workers:usize,
 // claiming new work after an error and join every worker before returning.
 pub fn parallel_map_with_state<T:Sync,R:Send,S>(items:&[T],workers:usize,
     init:impl Fn()->S+Sync,work:impl Fn(&mut S,&T)->std::result::Result<R,String>+Sync)->std::result::Result<Vec<R>,String>{
+    if items.is_empty(){return Ok(Vec::new());}
     let workers=workers.max(1).min(items.len());
-    if workers<=1{
+    if workers==1{
         let mut state=init();
         return items.iter().map(|item|work(&mut state,item)).collect();
     }
@@ -132,18 +133,18 @@ fn inventory(output:&Path,manifest:&Value,manifest_hash:String,remill:Option<&Pa
     // Avoid mixing long sequential reads with thousands of small seeks. Bound
     // both passes so large shards do not compete for HDD head position.
     let rows = parallel_map_with_state(&files,artifact_io_workers(workers),||[0;65536],|buffer,(name,expected)|{
-        let hash = crate::report_cache::file_digest_buffered(&output.join(name),buffer)
-            .map(|hash|{
-                use std::fmt::Write;
-                let mut text=String::with_capacity(64);
-                for byte in hash{write!(text,"{byte:02x}").unwrap();}
-                text
-            })
-            .map_err(|error|error.to_string())?;
-        if expected.is_some_and(|expected| expected != hash) {
-            return Err(format!("IR artifact changed: {name}"));
-        }
-        Ok((name.clone(), Some(hash)))
+        let path=output.join(name);
+        let hash=if let Some(expected)=expected{
+            if !crate::report_cache::file_digest_matches_buffered(&path,expected,buffer){
+                return Err(format!("IR artifact changed: {name}"));
+            }
+            (*expected).to_owned()
+        }else{
+            crate::report_cache::file_digest_buffered(&path,buffer)
+                .map(|hash|crate::report_cache::digest_hex(&hash))
+                .map_err(|error|error.to_string())?
+        };
+        Ok((name.clone(),Some(hash)))
     })?;
     result.extend(rows);
     let batches: Vec<_> = selected.chunks(64).collect();
