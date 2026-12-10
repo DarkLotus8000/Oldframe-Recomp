@@ -227,8 +227,13 @@ fn render_chunk(mapped:&FileMappings<'_>,config:&Config,decoder:&mut Decoder,add
 }
 
 fn render_with_workers(image:&[u8],config:&Config,workers:usize)->Result<Files>{
-    if format!("{:x}",Sha256::digest(image))!=config.executable_sha256{return Err("emission configuration belongs to a different executable".into());}
+    let digest=format!("{:x}",Sha256::digest(image));
     let mapped=FileMappings::new(image)?;
+    render_mapped(&mapped,&digest,config,workers)
+}
+
+pub(crate) fn render_mapped(mapped:&FileMappings<'_>,digest:&str,config:&Config,workers:usize)->Result<Files>{
+    if digest!=config.executable_sha256{return Err("emission configuration belongs to a different executable".into());}
     let mut buckets=BTreeMap::<u64,Vec<u64>>::new();
     for &pc in &config.addresses{buckets.entry(pc>>14).or_default().push(pc);}
     let mut files=Files::new();
@@ -261,7 +266,7 @@ fn render_with_workers(image:&[u8],config:&Config,workers:usize)->Result<Files>{
         let next=std::sync::atomic::AtomicUsize::new(0);
         std::thread::scope(|scope|->Result<()>{
             let handles:Vec<_>=(0..workers).map(|_|{
-                let (mapped,tasks,next)=(&mapped,&tasks,&next);
+                let (tasks,next)=(&tasks,&next);
                 scope.spawn(move||->Result<Files>{
                     let mut decoder=Decoder::with_details()?;
                     let mut chunks=Files::new();
@@ -318,6 +323,10 @@ pub fn instrument_dispatch(files:&mut Files)->Result<()>{
 /// optimizations, just as with dispatch observation.
 pub fn instrument_production(files:&mut Files,image:&[u8],config:&Config)->Result<()>{
     let mapped=FileMappings::new(image)?;
+    instrument_production_mapped(files,&mapped,config)
+}
+
+pub(crate) fn instrument_production_mapped(files:&mut Files,mapped:&FileMappings<'_>,config:&Config)->Result<()>{
     let main=files.get_mut("startup_lifted.rs").ok_or("missing startup dispatcher")?;
     let text=std::str::from_utf8(main).map_err(|error|error.to_string())?;
     let original=format!("for _ in 0..{} {{",config.budget);
