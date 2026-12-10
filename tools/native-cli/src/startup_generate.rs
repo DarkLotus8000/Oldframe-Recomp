@@ -21,6 +21,8 @@ pub struct Policy{
     ranges:Vec<[u64;2]>,
     stops:Addresses,
     production_roots:Vec<u64>,
+    #[serde(default)]
+    production_resume_stops:Addresses,
     automatic_roots:Vec<u64>,
     automatic_ends:BTreeMap<u64,u64>,
     returning_call_sites:Addresses,
@@ -52,7 +54,7 @@ impl Policy{
         let expected:Value=serde_json::from_slice(&fs::read(path)?)?;
         let mut actual=serde_json::to_value(self)?;
         // The historical generation policy predates the verification exception fields.
-        for key in ["returning_targets","translated_unverified","translated_unverified_ranges"]{
+        for key in ["returning_targets","translated_unverified","translated_unverified_ranges","production_resume_stops"]{
             if expected.get(key).is_none(){actual.as_object_mut().unwrap().remove(key);}
         }
         crate::compare_values(&expected,&actual)?;
@@ -92,6 +94,9 @@ fn config(policy:&Policy,stops:&Addresses,imports:&Addresses,roots:&[u64],target
 }
 
 fn production_stops(policy:&Policy,mut stops:Addresses,roots:&Addresses,ends:&BTreeMap<u64,u64>)->Addresses{
+    // Release specific observed production branches without changing fixture
+    // discovery or adding unrelated functions to the expansion worklist.
+    stops.retain(|pc|!policy.production_resume_stops.contains(pc));
     for root in roots{
         // Explicit startup ranges provide an exact fallback for already
         // mapped functions when the optional index has no matching entry.
@@ -332,6 +337,21 @@ mod tests{
         assert_eq!(policy.imports.get(&0x41d560),Some(&1));
         assert!(!policy.cdecl.contains(&0x41d560));
         assert!(policy.x87_i64.contains(&0xf18186));
+    }
+
+    #[test]
+    fn command_line_production_resumes_quoted_path_only(){
+        let policy=Policy::builtin();
+        let resumed=production_stops(&policy,policy.stops.clone(),&Addresses::new(),&BTreeMap::new());
+        for pc in [0xf226bd,0xf226d4]{
+            assert!(policy.stops.contains(&pc));
+            assert!(!resumed.contains(&pc));
+            assert!(policy.ranges.iter().any(|&[lo,hi]|lo<=pc&&pc<hi));
+        }
+        for pc in [0xf22697,0xf226a6,0xf226f1,0xf22704,0xf22707]{
+            assert!(resumed.contains(&pc));
+        }
+        assert_eq!(policy.stops.difference(&resumed).copied().collect::<Addresses>(),policy.production_resume_stops);
     }
 
     #[test]
