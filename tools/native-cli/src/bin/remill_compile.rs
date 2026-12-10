@@ -225,7 +225,8 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
             _ => return Err(format!("unknown option: {}",flag.to_string_lossy()).into()),
         }
     }
-    let inputs=oldframe_tools::ir_generation_cache::parallel_map(&[&manifest,&audit],workers,|path|
+    let io_workers=oldframe_tools::ir_generation_cache::artifact_io_workers(workers);
+    let inputs=oldframe_tools::ir_generation_cache::parallel_map(&[&manifest,&audit],io_workers,|path|
         fs::read(path).map_err(|error|error.to_string()))?;
     let [input_bytes,audit_bytes]:[Vec<u8>;2]=inputs.try_into().map_err(|_|"incomplete object inputs")?;
     let audit_view:AuditView=serde_json::from_slice(&audit_bytes)?;
@@ -240,7 +241,7 @@ fn run() -> Result<(),Box<dyn std::error::Error>> {
         let options=serde_json::to_vec(&(directory,&output,&llc,&nm,limit))?;
         // Read the previous report alongside the independent receipt hashes.
         // Do not create an additional worker beyond the assigned budget.
-        let results=oldframe_tools::ir_generation_cache::parallel_map(&[0,1,2,3,4],workers,|kind|{
+        let results=oldframe_tools::ir_generation_cache::parallel_map(&[0,1,2,3,4],io_workers,|kind|{
             let hash:[u8;32]=match kind{
                 0=>{
                     let input: FrontierView = serde_json::from_slice(&input_bytes).map_err(|error|error.to_string())?;
