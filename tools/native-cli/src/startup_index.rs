@@ -80,6 +80,33 @@ pub fn cached_metadata(image:&[u8],index:&Index,index_digest:&str,path:Option<&s
     }else{Ok((metadata(image,index)?,false))}
 }
 
+/// Report an actual import slot or guest helper contract, never disassemble
+/// an IAT entry as though it were an instruction address.
+pub fn import_evidence(image:&[u8],index:&Index,slot:u64)->Result<Value>{
+    use sha2::{Digest,Sha256};
+    let digest=format!("{:x}",Sha256::digest(image));
+    if index.executable_sha256!=digest{return Err("analysis index belongs to a different executable".into());}
+    let imports=crate::pe::imports(image)?;
+    let contracts:Vec<(u64,String,usize,bool)>=serde_json::from_str(include_str!("../../fixture_imports.json")).map_err(|error|error.to_string())?;
+    let contract=contracts.iter().find(|row|row.0==slot).map(|row|
+        json!({"name":row.1,"argument_count":row.2,"cdecl":row.3}));
+    let mut callers=BTreeSet::new();
+    let mut sites=BTreeSet::new();
+    for function in &index.functions{
+        if function.direct_callees.contains(&slot){callers.insert(function.start);}
+        for site in &function.indirect_sites{
+            if site.resolved_targets.contains(&slot){
+                callers.insert(function.start);
+                sites.insert(site.address);
+            }
+        }
+    }
+    Ok(json!({"status":"import_evidence_not_execution_verified","start":format!("{slot:#010x}"),
+        "executable_sha256":digest,"pe_import":imports.get(&slot),"fixture_contract":contract,
+        "direct_caller_count":callers.len(),"direct_callers":callers.iter().take(16).map(|pc|format!("{pc:#010x}")).collect::<Vec<_>>(),
+        "indexed_indirect_site_count":sites.len(),"indexed_indirect_sites":sites.iter().take(16).map(|pc|format!("{pc:#010x}")).collect::<Vec<_>>() }))
+}
+
 /// Inspect an unowned address without asserting that it begins a function.
 pub fn exact_address_evidence(image: &[u8], root: u64) -> Result<Value> {
     Ok(exact_address_batch(image,&[root])?.pop().unwrap())
@@ -267,6 +294,23 @@ pub fn rank_unsupported(index:&Index,failures:&[Value])->Result<Value>{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn import_evidence_distinguishes_contracts_from_pe_imports(){
+        use sha2::{Digest,Sha256};
+        let image=crate::pe::tests::fixture();
+        let index:Index=serde_json::from_value(json!({"executable_sha256":format!("{:x}",Sha256::digest(&image)),
+            "functions":[{"start":0x401000,"instruction_deltas":"","basic_blocks":[],
+            "indirect_sites":[{"address":0x401004,"resolved_targets":[0x10a7558]}]}]})).unwrap();
+        let row=import_evidence(&image,&index,0x10a7558).unwrap();
+        assert_eq!(row["fixture_contract"]["name"],"timeGetDevCaps");
+        assert_eq!(row["fixture_contract"]["argument_count"],2);
+        assert!(row["pe_import"].is_null());
+        assert_eq!(row["indexed_indirect_site_count"],1);
+        assert_eq!(row["direct_caller_count"],1);
+        assert!(row["instructions"].is_null());
+        assert!(import_evidence(&[0],&index,0x10a7558).is_err());
+    }
+
     #[test]
     fn exact_evidence_batch_preserves_order_and_binary_identity(){
         let mut image=crate::pe::tests::fixture();
