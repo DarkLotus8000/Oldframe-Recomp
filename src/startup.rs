@@ -128,6 +128,8 @@ struct Memory {
     production_fls_indices: Vec<u32>,
     production_tls_indices: Vec<u32>,
     production_exception_filter: u32,
+    #[cfg(windows)]
+    production_timer_periods: Vec<u32>,
 }
 impl Memory {
     fn new(production: bool) -> Self {
@@ -181,6 +183,8 @@ impl Memory {
             production_fls_indices: Vec::new(),
             production_tls_indices: Vec::new(),
             production_exception_filter: 0,
+            #[cfg(windows)]
+            production_timer_periods: Vec::new(),
         };
         memory
     }
@@ -1567,7 +1571,35 @@ impl Memory {
             fn LeaveCriticalSection(section: *mut std::ffi::c_void);
             fn TryEnterCriticalSection(section: *mut std::ffi::c_void) -> i32;
         }
+        #[link(name = "winmm")]
+        extern "system" {
+            fn timeGetDevCaps(caps: *mut u32, size: u32) -> u32;
+            fn timeBeginPeriod(period: u32) -> u32;
+        }
         match slot {
+            0x10a7558 => {
+                let destination = self.read32(stack);
+                let size = self.read32(stack + 4);
+                if destination == 0 || size != 8 {
+                    return Err("unsupported guest timeGetDevCaps buffer".into());
+                }
+                self.guest_range(destination, 8, true);
+                let mut caps = [0u32; 2];
+                let result = unsafe { timeGetDevCaps(caps.as_mut_ptr(), size) };
+                if result == 0 {
+                    self.write32(destination, caps[0]);
+                    self.write32(destination + 4, caps[1]);
+                }
+                Ok(result)
+            }
+            0x10a756c => {
+                let period = self.read32(stack);
+                let result = unsafe { timeBeginPeriod(period) };
+                if result == 0 {
+                    self.production_timer_periods.push(period);
+                }
+                Ok(result)
+            }
             0x43fd40 => self.guest_bounded_copy(stack),
             0x4a4ec0 => self.guest_registry_lower_bound(stack),
             0x415e10 => self.guest_concat_two_strings(stack),
@@ -2176,6 +2208,13 @@ impl Drop for Memory {
                 fn FreeLibrary(module: isize) -> i32;
                 fn FlsFree(index: u32) -> i32;
                 fn TlsFree(index: u32) -> i32;
+            }
+            #[link(name = "winmm")]
+            extern "system" {
+                fn timeEndPeriod(period: u32) -> u32;
+            }
+            for period in self.production_timer_periods.drain(..) {
+                unsafe { timeEndPeriod(period) };
             }
             for (_, mut storage) in self.production_critical_sections.drain(..) {
                 unsafe { DeleteCriticalSection(storage.as_mut_ptr().cast()) };
@@ -4728,6 +4767,39 @@ mod tests {
         production.write32(stack+4, 8);
         production.write32(stack+8, 0x300);
         assert!(production.import(0x43fd40,stack,0).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn production_timer_caps_match_winmm_and_preserve_guest_neighbors() {
+        #[link(name = "winmm")]
+        extern "system" {
+            fn timeGetDevCaps(caps: *mut u32, size: u32) -> u32;
+        }
+        let mut expected = [0u32; 2];
+        let result = unsafe { timeGetDevCaps(expected.as_mut_ptr(), 8) };
+        let mut m = Memory::new(true);
+        let destination = 0x22000u32;
+        m.write32(INITIAL_STACK, destination);
+        m.write32(INITIAL_STACK + 4, 8);
+        m.write32(destination - 4, 0x11223344);
+        m.write64(destination, u64::MAX);
+        m.write32(destination + 8, 0x55667788);
+        assert_eq!(m.import(0x10a7558, INITIAL_STACK, 0).unwrap(), result);
+        if result == 0 {
+            assert_eq!(m.read32(destination), expected[0]);
+            assert_eq!(m.read32(destination + 4), expected[1]);
+            m.write32(INITIAL_STACK, expected[0]);
+            let begin = m.import(0x10a756c, INITIAL_STACK, 0).unwrap();
+            assert_eq!(m.production_timer_periods.len(), usize::from(begin == 0));
+        } else {
+            assert_eq!(m.read64(destination), u64::MAX);
+        }
+        assert_eq!(m.read32(destination - 4), 0x11223344);
+        assert_eq!(m.read32(destination + 8), 0x55667788);
+        m.write32(INITIAL_STACK, destination);
+        m.write32(INITIAL_STACK + 4, 4);
+        assert!(m.import(0x10a7558, INITIAL_STACK, 0).is_err());
     }
 
     #[cfg(windows)]
