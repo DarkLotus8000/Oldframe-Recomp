@@ -228,7 +228,7 @@ pub fn generate_from_image(input:Inputs<'_>,image:&[u8])->Result<Value>{
             let metadata=pe_imports.get(&slot);
             let confirmed=metadata.is_some_and(|row|row["name"]==name&&row["dll"]=="winmm.dll")&&production_contracts.get(&slot)==Some(&argc);
             multimedia_imports.push(json!({"slot":format!("{slot:#010x}"),"pe_import":metadata,"contract_confirmed":confirmed,"execution_verified":false}));
-            if !confirmed{return Err(format!("multimedia import identity or ABI mismatch: {slot:#x} {name}"));}
+            if !confirmed{return Err(format!("multimedia import identity or ABI mismatch: {slot:#x} {name}").into());}
         }
         let metadata = pe_imports.get(&TIMER_FREQUENCY_SLOT);
         let mapped = FileMappings::new(image)?;
