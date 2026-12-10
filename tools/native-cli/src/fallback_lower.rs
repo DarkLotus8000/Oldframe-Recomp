@@ -216,74 +216,6 @@ pub(crate) fn translate(insn:&Instruction,pc:u64) -> Option<Vec<String>> {
     let two=args.len()==2;
     let all_xmm=||args.iter().all(Operand::xmm);
     let result=match op {
-        "andn"|"bextr"|"bzhi" if args.len()==3 && reg(0).is_some() && size(0)==4 &&
-            size(1)==4 && size(2)==4 => {
-            let mut rows = lines![format!("let lhs = {};",v(1)?),format!("let rhs = {};",v(2)?)];
-            match op {
-                "andn" => rows.extend(lines!["let result = !lhs & rhs;", "r.carry = false;"]),
-                "bextr" => rows.extend(lines!["let start = rhs & 255;",
-                    "let length = ((rhs >> 8) & 255).min(32u32.saturating_sub(start));",
-                    "let result = if length == 0 { 0 } else { (lhs >> start) & (u32::MAX >> (32 - length)) };",
-                    "r.carry = false;"]),
-                _ => rows.extend(lines!["let index = rhs & 255;",
-                    "let result = if index >= 32 { lhs } else { lhs & ((1u32 << index) - 1) };",
-                    "r.carry = index >= 32;"]),
-            }
-            rows.extend(lines!["r.zero = result == 0;", "r.overflow = false;"]);
-            if op!="bextr" { rows.push("r.sign = (result & 0x80000000) != 0;".into()); }
-            rows.push(s(0,"result")?);
-            rows
-        }
-        "blsi"|"blsmsk"|"blsr" if two && reg(0).is_some() && size(0)==4 && size(1)==4 => {
-            let operation = match op { "blsi"=>"value & value.wrapping_neg()",
-                "blsmsk"=>"value ^ value.wrapping_sub(1)", _=>"value & value.wrapping_sub(1)" };
-            lines![format!("let value = {};",v(1)?),format!("let result = {operation};"),
-                if op=="blsi" { "r.carry = value != 0;" } else { "r.carry = value == 0;" },
-                "r.zero = result == 0;", "r.overflow = false;", "r.sign = (result & 0x80000000) != 0;",
-                s(0,"result")?]
-        }
-        "rorx"|"shlx"|"shrx"|"sarx" if args.len()==3 && reg(0).is_some() &&
-            size(0)==4 && size(1)==4 => {
-            let count = if op=="rorx" { format!("{}",imm(2)? as u32 & 31) }
-                else if reg(2).is_some() && size(2)==4 { format!("({}) & 31",v(2)?) }
-                else { return None; };
-            let value=v(1)?;
-            let result=match op {
-                "rorx"=>format!("({value}).rotate_right({count})"),
-                "shlx"=>format!("({value}) << ({count})"),
-                "shrx"=>format!("({value}) >> ({count})"),
-                _=>format!("(({value} as i32) >> ({count})) as u32"),
-            };
-            lines![s(0,&result)?]
-        }
-        "mulx" if args.len()==3 && reg(0).is_some() && reg(1).is_some() &&
-            size(0)==4 && size(1)==4 && size(2)==4 => {
-            // MULX reads implicit EDX and its explicit source before either
-            // destination changes. When destinations alias, the high half wins.
-            lines![format!("let product = u64::from(r.edx) * u64::from({});",v(2)?),
-                s(1,"product as u32")?,s(0,"(product >> 32) as u32")?]
-        }
-        "adcx"|"adox" if two && reg(0).is_some() && size(0)==4 && size(1)==4 => {
-            // Independent carry chains: only CF (ADCX) or OF (ADOX) changes.
-            let flag=if op=="adcx"{"carry"}else{"overflow"};
-            lines![format!("let sum = u64::from({}) + u64::from({}) + u64::from(r.{flag});",v(0)?,v(1)?),
-                format!("r.{flag} = sum >> 32 != 0;"),s(0,"sum as u32")?]
-        }
-        "pdep"|"pext" if args.len()==3 && reg(0).is_some() && reg(1).is_some() &&
-            size(0)==4 && size(1)==4 && size(2)==4 => {
-            // Snapshot both inputs before the destination is modified. Walk
-            // only selected mask bits, in ascending order; flags are unchanged.
-            let (source_bit, destination_bit) = if op=="pdep" {
-                ("packed_bit", "mask_bit")
-            } else { ("mask_bit", "packed_bit") };
-            lines![format!("let source = {};",v(1)?),
-                format!("let mut mask = {};",v(2)?),
-                "let mut result = 0u32;", "let mut packed_bit = 1u32;",
-                "while mask != 0 {", "    let mask_bit = mask & mask.wrapping_neg();",
-                format!("    if source & {source_bit} != 0 {{ result |= {destination_bit}; }}"),
-                "    mask &= mask - 1;", "    packed_bit <<= 1;", "}",
-                s(0,"result")?]
-        }
         "crc32" if two && reg(0).is_some() && size(0)==4 && matches!(size(1),1|2|4) => {
             // CRC32C uses the reflected Castagnoli polynomial, no initial
             // complement or final XOR. Read the source before writing dest.
@@ -1945,31 +1877,6 @@ mod tests {
     }
 
     #[test]
-    fn bmi_bit_operations_preserve_defined_flag_contracts() {
-        for body in [&[0xc4,0xe2,0x70,0xf2,0xc3][..], &[0xc4,0xe2,0x70,0xf7,0xc3],
-            &[0xc4,0xe2,0x70,0xf5,0xc3], &[0xc4,0xe2,0x78,0xf3,0xdb],
-            &[0xc4,0xe2,0x78,0xf3,0xd3], &[0xc4,0xe2,0x78,0xf3,0xcb]] {
-            let rows=lower(body).unwrap().join("\n");
-            assert!(rows.contains("r.zero = result == 0;"));
-            assert!(rows.contains("r.overflow = false;"));
-            assert!(!rows.contains("r.parity"));
-        }
-    }
-
-    #[test]
-    fn bmi2_shifts_preserve_flags_and_mask_counts() {
-        for (prefix,operator) in [(0x71," << "), (0x73," >> "), (0x72,"as i32")] {
-            for modrm in [0xc3,0xc0,0x03] {
-                let rows=lower(&[0xc4,0xe2,prefix,0xf7,modrm]).unwrap().join("\n");
-                assert!(rows.contains(operator));
-                assert!(rows.contains("& 31"));
-                assert!(!rows.contains("r.carry"));
-            }
-        }
-        assert!(lower(&[0xc4,0xe3,0x7b,0xf0,0xc1,0xff]).unwrap()[0].contains("rotate_right(31)"));
-    }
-
-    #[test]
     fn carryless_multiply_selects_both_qword_lanes() {
         for control in [0,1,16,17,0xff] {
             for modrm in [0xc1,0xc0,0x03] {
@@ -1977,43 +1884,6 @@ mod tests {
                 assert!(rows[0].contains(&format!(">> {}", (control&1)*64)));
                 assert!(rows[1].contains(&format!(">> {}", ((control>>4)&1)*64)));
                 assert!(rows.join("\n").contains("remaining.trailing_zeros()"));
-            }
-        }
-    }
-
-    #[test]
-    fn mulx_and_independent_carry_chains_lower() {
-        for modrm in [0xc1,0xc0,0xd3,0x03,0x0b] {
-            let rows=lower(&[0xc4,0xe2,0x73,0xf6,modrm]).unwrap();
-            assert!(rows[0].contains("u64::from(r.edx)"));
-            assert!(rows[1].contains("product as u32"));
-            assert!(rows[2].contains("(product >> 32) as u32"));
-            for (prefix,flag,other) in [(0x66,"carry","overflow"),(0xf3,"overflow","carry")] {
-                let rows=lower(&[prefix,0x0f,0x38,0xf6,modrm]).unwrap().join("\n");
-                assert!(rows.contains(&format!("u64::from(r.{flag})")));
-                assert!(rows.contains(&format!("r.{flag} = sum >> 32 != 0;")));
-                assert!(!rows.contains(&format!("r.{other}")));
-            }
-        }
-        let alias=lower(&[0xc4,0xe2,0x7b,0xf6,0xc3]).unwrap();
-        assert_eq!(alias[1],"r.eax = product as u32;");
-        assert_eq!(alias[2],"r.eax = (product >> 32) as u32;");
-    }
-
-    #[test]
-    fn parallel_bit_deposit_extract_snapshot_inputs_and_preserve_flags() {
-        for prefix in [0x73,0x72] {
-            for modrm in [0xc1,0xc0,0xd3,0x03,0x0b,0x43] {
-                let mut bytes=vec![0xc4,0xe2,prefix,0xf5,modrm];
-                if modrm==0x43 {bytes.push(8);}
-                let rows=lower(&bytes).unwrap().join("\n");
-                let mapping=if prefix==0x73 {
-                    "source & packed_bit != 0 { result |= mask_bit; }"
-                } else { "source & mask_bit != 0 { result |= packed_bit; }" };
-                assert!(rows.contains(mapping));
-                assert!(rows.contains("mask &= mask - 1;"));
-                assert!(!rows.contains("r.carry"));
-                assert!(!rows.contains("r.zero"));
             }
         }
     }
