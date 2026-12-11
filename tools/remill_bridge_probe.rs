@@ -92,7 +92,7 @@ extern "C" {
 }
 
 fn main() {
-    assert_eq!(std::mem::size_of::<usize>(), 4);
+    assert_eq!(std::mem::size_of::<usize>(), if cfg!(oldframe_x64_probe) { 8 } else { 4 });
     for line in io::stdin().lock().lines() {
         let line = line.unwrap();
         let values: Vec<u32> = line.split_whitespace().map(|n| n.parse().unwrap()).collect();
