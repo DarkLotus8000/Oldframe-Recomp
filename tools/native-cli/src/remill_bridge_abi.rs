@@ -48,18 +48,24 @@ fn check_bitcode(path:&Path)->Result<Vec<u8>>{
 }
 
 fn module_evidence(ir:&str,name:&str)->Result<Value>{
+    module_evidence_for(ir,name,false)
+}
+
+pub(crate) fn module_evidence_for(ir:&str,name:&str,host_x64:bool)->Result<Value>{
     let field=|key:&str|ir.lines().find_map(|line|line.strip_prefix(key).and_then(|line|line.strip_prefix('"'))
         .and_then(|line|line.split_once('"')).map(|(value,_)|value));
     let triple=field("target triple = ").ok_or("missing target triple")?;
     let layout=field("target datalayout = ").ok_or("missing target data layout")?;
-    if !["i386-","i486-","i586-","i686-"].iter().any(|prefix|triple.starts_with(prefix))||
-        !(triple.contains("windows")||triple.contains("win32")){
-        return Err("expected an x86 Windows bitcode target and data layout".into());
+    let architecture=if host_x64{triple.starts_with("x86_64-")}
+        else{["i386-","i486-","i586-","i686-"].iter().any(|prefix|triple.starts_with(prefix))};
+    if !architecture||!(triple.contains("windows")||triple.contains("win32")){
+        return Err("unexpected Windows bitcode host target".into());
     }
     // This verifier intentionally links COFF-x86. A matching triple alone
     // does not establish a matching LLVM default address-space pointer ABI.
     let mut fields=layout.split('-');
     if fields.next()!=Some("e"){return Err("expected little-endian x86 data layout".into());}
+    let width=if host_x64{"64"}else{"32"};
     let mut default_pointer=None;
     for field in fields{
         if let Some(pointer)=field.strip_prefix("p:").or_else(||field.strip_prefix("p0:")){
@@ -68,14 +74,14 @@ fn module_evidence(ir:&str,name:&str)->Result<Value>{
             let alignment=values.next();
             let preferred=values.next();
             let index=values.next();
-            if size!=Some("32")||alignment!=Some("32")||index.is_some_and(|width|width!="32")||
+            if size!=Some(width)||alignment!=Some(width)||index.is_some_and(|index_width|index_width!=width)||
                 preferred.is_some_and(|width|width.parse::<u32>().is_err())||values.next().is_some()||
                 default_pointer.replace(()).is_some(){
-                return Err("x86 bridge requires a single 32-bit default pointer layout".into());
+                return Err("bridge requires a single native-width default pointer layout".into());
             }
         }
     }
-    if default_pointer.is_none(){return Err("x86 bridge is missing its explicit 32-bit default pointer layout".into());}
+    if default_pointer.is_none(){return Err("bridge is missing its explicit default pointer layout".into());}
     let entry=signature(ir,name,"define","ptr",&["ptr","i32","ptr"])?;
     let boundary=signature(ir,"__remill_missing_block","declare","ptr",&["ptr","i32","ptr"])?;
     let declared:BTreeSet<_>=ir.lines().filter_map(function_name).filter_map(|(kind,name)|(kind=="declare").then_some(name)).collect();
@@ -169,6 +175,10 @@ mod tests{
         assert_eq!(evidence["memory_signatures"]["__remill_read_memory_32"],"declare i32 @__remill_read_memory_32(ptr, i32)");
         assert_eq!(evidence["guest_signatures"]["sub_402000"],"declare ptr @sub_402000(ptr, i32, ptr)");
         assert!(module_evidence(&ir.replace("i686","x86_64"),"sub_401000").is_err());
+        let x64=ir.replace("i686","x86_64").replace("p:32:32","p:64:64");
+        assert!(module_evidence_for(&x64,"sub_401000",true).is_ok());
+        assert!(module_evidence_for(&x64.replace("i32 %pc","i64 %pc"),"sub_401000",true).is_err());
+        assert!(module_evidence_for(&x64.replace("p:64:64","p:32:32"),"sub_401000",true).is_err());
         assert!(module_evidence(&ir.replace("p:32:32","p:64:64"),"sub_401000").is_err());
         assert!(module_evidence(&ir.replace("p:32:32","p:32:32:32:64"),"sub_401000").is_err());
         assert!(module_evidence(&ir.replace("e-p:32:32","E-p:32:32"),"sub_401000").is_err());
