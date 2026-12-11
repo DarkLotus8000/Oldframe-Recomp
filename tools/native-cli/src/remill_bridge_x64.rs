@@ -1,0 +1,196 @@
+//! Experimental native x64 execution of the bounded, already audited x86 bridge.
+//! A host retarget is not a guest ISA change or a general lifting proof.
+use crate::{remill_bridge_abi::module_evidence_for,remill_bridge_build::run,
+    remill_compile::{external_symbols,object_format},winapi_abi::library_name};
+use serde_json::{json,Value};
+use sha2::{Digest,Sha256};
+use std::{collections::BTreeSet,fs,path::{Path,PathBuf},process::Command};
+
+type Result<T>=std::result::Result<T,Box<dyn std::error::Error>>;
+const TARGET:&str="x86_64-pc-windows-msvc";
+
+fn sha(path:&Path)->Result<String>{Ok(format!("{:x}",Sha256::digest(fs::read(path)?)))}
+
+fn field<'a>(ir:&'a str,key:&str)->Result<&'a str>{
+    ir.lines().find_map(|line|line.strip_prefix(key)?.strip_prefix('"')?.split_once('"').map(|(value,_)|value))
+        .ok_or_else(||format!("missing LLVM field {key}").into())
+}
+
+// This intentionally accepts only bounded bridge modules without operations
+// that encode the original native pointer representation or special call ABI.
+// Even accepted modules MUST be executed against the independent x86 oracle.
+fn retarget(ir:&str,name:&str,layout:&str)->Result<String>{
+    module_evidence_for(ir,name,false)?;
+    for line in ir.lines(){
+        let line=line.split(';').next().unwrap_or("").trim();
+        if line.starts_with('!'){continue;}
+        for marker in ["ptrtoint","inttoptr","addrspacecast","addrspace("," asm ","x86_fp80",
+            "x86_mmx","x86_stdcallcc","x86_fastcallcc","x86_thiscallcc","inalloca",
+            "load ptr","store ptr","alloca ptr","llvm.x86.","llvm.frameaddress","llvm.returnaddress",
+            "llvm.stacksave","llvm.stackrestore","llvm.va_","musttail"]{
+            if line.contains(marker){return Err(format!("bounded x64 retarget rejected {name}: {marker}").into());}
+        }
+    }
+    let mut output=String::with_capacity(ir.len());
+    for line in ir.lines(){
+        if line.starts_with("target triple = "){
+            output.push_str(&format!("target triple = \"{TARGET}\"\n"));
+        }else if line.starts_with("target datalayout = "){
+            output.push_str(&format!("target datalayout = \"{layout}\"\n"));
+        }else{
+            let mut line=line.to_owned();
+            // The original guest decoding/semantics have already been fixed in
+            // the IR. Do not retain a 32-bit compiler subtarget on native code.
+            if line.starts_with("attributes #"){
+                for key in ["target-cpu","target-features","tune-cpu"]{
+                    let marker=format!("\"{key}\"=\"");
+                    while let Some(start)=line.find(&marker){
+                        let end=line[start+marker.len()..].find('"').ok_or("malformed LLVM target attribute")?;
+                        line.replace_range(start..start+marker.len()+end+1,"");
+                    }
+                }
+            }
+            output.push_str(&line);
+            output.push('\n');
+        }
+    }
+    module_evidence_for(&output,name,true)?;
+    Ok(output)
+}
+
+fn layout_witness(ir:&str)->Result<Vec<u64>>{
+    let line=ir.lines().find(|line|line.starts_with("@oldframe_layout = ")).ok_or("missing native state layout witness")?;
+    let (_,values)=line.split_once("[i64 ").ok_or("missing state layout values")?;
+    let (values,_)=values.split_once(']').ok_or("unterminated state layout values")?;
+    let values=values.split(", i64 ").map(str::parse).collect::<std::result::Result<Vec<u64>,_>>()?;
+    if values.len()!=19{return Err("incomplete state layout witness".into());}
+    Ok(values)
+}
+
+pub struct Inputs<'a>{
+    pub reference:&'a Value,pub remill_root:&'a Path,pub output:&'a Path,
+    pub clang:&'a Path,pub llc:&'a Path,pub dis:&'a Path,pub nm:&'a Path,
+}
+
+pub fn build(input:Inputs<'_>)->Result<Value>{
+    let Inputs{reference,remill_root,output,clang,llc,dis,nm}=input;
+    if reference["target"]!=crate::remill_bridge_build::TARGET{return Err("expected independently audited x86 bridge build".into());}
+    let reference_binary=Path::new(reference["binary"].as_str().ok_or("missing x86 bridge executable")?);
+    let source_dir=reference_binary.parent().ok_or("missing bridge source directory")?;
+    fs::create_dir_all(output)?;
+    let output=fs::canonicalize(output)?;
+    let root=Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let source_dir=fs::canonicalize(source_dir)?;
+    let remill_root=fs::canonicalize(remill_root)?;
+    let clang_command=|target:&str|{
+        let mut command=Command::new(clang);
+        command.arg(format!("--target={target}")).args(["-std=c++17","-DADDRESS_SIZE_BITS=32","-DREMILL_DISABLE_INT128"])
+            .arg("-I").arg(remill_root.join("install/include")).arg("-I").arg(remill_root.join("include"))
+            .arg("-I").arg(&source_dir);
+        command
+    };
+    // Compile the actual installed State declaration on both hosts. These are
+    // the fields the bounded bridge reads/writes; the full state ABI is still
+    // not certified for general production use.
+    let witness=output.join("layout.cpp");
+    fs::write(&witness,r#"#include <cstddef>
+#include "remill/Arch/X86/Runtime/State.h"
+#include "remill/Arch/Runtime/Intrinsics.h"
+static_assert(sizeof(addr_t)==4, "PE32 guest address width changed");
+extern "C" const unsigned long long oldframe_layout[] = {
+ sizeof(State), alignof(State), sizeof(addr_t),
+ offsetof(State,gpr.rax.dword), offsetof(State,gpr.rcx.dword),
+ offsetof(State,gpr.rdx.dword), offsetof(State,gpr.rbx.dword),
+ offsetof(State,gpr.rsp.dword), offsetof(State,gpr.rbp.dword),
+ offsetof(State,gpr.rsi.dword), offsetof(State,gpr.rdi.dword),
+ offsetof(State,gpr.rip.dword), offsetof(State,rflag),
+ offsetof(State,aflag), sizeof(((State*)0)->aflag),
+ offsetof(State,vec[0].xmm), offsetof(State,vec[1].xmm),
+ sizeof(((State*)0)->vec[0].xmm), sizeof(((State*)0)->vec[0])
+};
+"#)?;
+    let mut layouts=Vec::new();
+    for (target,name) in [(crate::remill_bridge_build::TARGET,"layout-x86.ll"),(TARGET,"layout-x64.ll")]{
+        let path=output.join(name);
+        run(clang_command(target).args(["-S","-emit-llvm"]).arg(&witness).arg("-o").arg(&path))?;
+        layouts.push(fs::read_to_string(path)?);
+    }
+    let x86=layout_witness(&layouts[0])?;
+    let x64=layout_witness(&layouts[1])?;
+    if x86!=x64{return Err(format!("native state layout differs from x86 bridge: {x86:?}; {x64:?}").into());}
+    let native_layout=field(&layouts[1],"target datalayout = ")?;
+    // LLVM x64's implicit address space zero is 64-bit. Make that explicit
+    // for the common ABI inspector; retain the compiler's other layout rules.
+    let layout=if native_layout.split('-').any(|part|part.starts_with("p:")||part.starts_with("p0:")){
+        native_layout.to_owned()
+    }else{format!("{native_layout}-p:64:64")};
+    let mut blocks=reference["blocks"].as_array().ok_or("missing x86 bridge blocks")?.clone();
+    let mut evidence=reference["evidence"].as_array().ok_or("missing x86 ABI evidence")?.clone();
+    if blocks.len()!=evidence.len()||blocks.is_empty(){return Err("incomplete x86 bridge inventory".into());}
+    for (i,(block,row)) in blocks.iter_mut().zip(&mut evidence).enumerate(){
+        let name=block["name"].as_str().ok_or("missing bridge entry")?;
+        let bitcode=Path::new(block["bitcode"].as_str().ok_or("missing x86 bitcode")?);
+        let x86_object=Path::new(block["object"].as_str().ok_or("missing x86 object")?);
+        if object_format(&fs::read(x86_object)?)!="COFF-x86"{return Err("wrong input object architecture".into());}
+        let ir=run(Command::new(dis).arg(bitcode).args(["-o","-"]))?;
+        let native=retarget(&ir,name,&layout)?;
+        let ll=output.join(format!("{i}-{name}.ll"));
+        let obj=output.join(format!("{i}-{name}.obj"));
+        fs::write(&ll,&native)?;
+        run(Command::new(llc).args(["-O2","-filetype=obj"]).arg(&ll).arg("-o").arg(&obj))?;
+        if object_format(&fs::read(&obj)?)!="COFF-x64"{return Err("native bridge object is not AMD64 COFF".into());}
+        let undefined=external_symbols(nm,&obj,"undefined")?;
+        let expected:BTreeSet<_>=external_symbols(nm,x86_object,"undefined")?.into_iter()
+            .map(|symbol|symbol.strip_prefix('_').unwrap_or(&symbol).to_owned()).collect();
+        let actual:BTreeSet<_>=undefined.iter().cloned().collect();
+        if actual!=expected{return Err(format!("native symbol dependencies differ for {name}: {expected:?}; {actual:?}").into());}
+        if !external_symbols(nm,&obj,"defined")?.contains(&name.to_owned()){return Err(format!("native bridge entry missing: {name}").into());}
+        let abi=module_evidence_for(&native,name,true)?;
+        row.as_object_mut().ok_or("invalid evidence row")?.extend(abi.as_object().unwrap().clone());
+        row["original_bitcode_sha256"]=json!(sha(bitcode)?);
+        row["native_ir_sha256"]=json!(sha(&ll)?);
+        row["native_object_sha256"]=json!(sha(&obj)?);
+        row["undefined_symbols"]=json!(undefined);
+        row["object"]=json!(library_name(&obj));
+        block["object"]=json!(library_name(&obj));
+    }
+    let size=reference["state_bytes"].as_u64().ok_or("missing state byte contract")?;
+    let alignment=reference["state_alignment"].as_u64().ok_or("missing state alignment contract")?;
+    let shim=output.join("bridge.obj");
+    run(clang_command(TARGET).args(["-O2","-DPROBE_HOST_POINTER_BYTES=8"])
+        .arg(format!("-DPROBE_STATE_BYTES={size}")).arg(format!("-DPROBE_STATE_ALIGN={alignment}"))
+        .arg("-c").arg(root.join("tools/remill_bridge_probe.cpp")).arg("-o").arg(&shim))?;
+    if object_format(&fs::read(&shim)?)!="COFF-x64"{return Err("native bridge shim is not AMD64 COFF".into());}
+    let binary=output.join("bridge.exe");
+    let mut rust=Command::new("rustc");
+    rust.args(["--edition=2021","--target",TARGET,"--cfg","oldframe_x64_probe","-O"])
+        .arg(root.join("tools/remill_bridge_probe.rs")).arg("-C")
+        .arg(format!("link-arg={}",crate::logging::path_text(&shim)));
+    for block in &blocks{
+        rust.arg(format!("-Clink-arg={}",block["object"].as_str().ok_or("missing native object")?));
+    }
+    run(rust.arg("-o").arg(&binary).env("OLDFRAME_NATIVE_PROBE",source_dir.join("native_steps.rs")))?;
+    let bytes=fs::read(&binary)?;
+    let offset=bytes.get(60..64).and_then(|b|b.try_into().ok()).map(u32::from_le_bytes).ok_or("invalid native PE header")? as usize;
+    let header=bytes.get(offset..offset.saturating_add(26)).ok_or("truncated native PE")?;
+    if !bytes.starts_with(b"MZ")||&header[..6]!=b"PE\0\0\x64\x86"||header[24..26]!=[0x0b,0x02]{
+        return Err("native probe is not AMD64 PE32+".into());
+    }
+    Ok(json!({"target":TARGET,"guest_address_bits":32,"experimental":true,"production_admitted":false,
+        "binary":library_name(&binary),"binary_sha256":sha(&binary)?,
+        "state_layout":x64,"state_bytes":size,"state_alignment":alignment,
+        "blocks":blocks,"evidence":evidence}))
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]
+    fn retarget_preserves_i32_guest_abi_and_rejects_pointer_casts(){
+        let ir="target triple = \"i686-pc-windows-msvc\"\ntarget datalayout = \"e-p:32:32\"\ndefine ptr @sub_401000(ptr %state, i32 %pc, ptr %memory) {\n ret ptr %memory\n}\ndeclare ptr @__remill_missing_block(ptr, i32, ptr)\n";
+        let result=retarget(ir,"sub_401000","e-p:64:64").unwrap();
+        assert!(result.contains("i32 %pc"));
+        assert!(result.contains("p:64:64"));
+        assert!(retarget(&ir.replace(" ret ptr"," %bad = ptrtoint ptr %memory to i32\n ret ptr"),"sub_401000","e-p:64:64").is_err());
+    }
+}
