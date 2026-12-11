@@ -345,7 +345,20 @@ pub fn generate_from_image(input:Inputs<'_>,image:&[u8])->Result<Value>{
     if !multimedia_imports.is_empty(){report["multimedia_imports"]=json!(multimedia_imports);}
     if !synchronization_imports.is_empty(){report["synchronization_imports"]=json!(synchronization_imports);}
     if let Some(ole_import)=ole_import{report["ole_import"]=ole_import;}
-    if let Some(activation_fallback)=activation_fallback{report["activation_fallback_import"]=activation_fallback;}
+    if let Some(activation_fallback)=activation_fallback{
+        report["activation_fallback_import"]=activation_fallback;
+        match mapped.manifest_resources(){
+            Ok(rows)=>{
+                let ids=rows.as_array().unwrap().iter().filter_map(|row|row["resource_id"].as_u64()).collect::<BTreeSet<_>>();
+                println!("Original manifest resources: {}; IDs {:?}",rows.as_array().unwrap().len(),ids);
+                report["original_manifest_resources"]=rows;
+            }
+            Err(error)=>{
+                crate::logging::warning(format!("original manifest inventory unavailable: {error}"));
+                report["original_manifest_error"]=json!(error.to_string());
+            }
+        }
+    }
     report["executable_sha256"]=json!(digest);
     report["analysis_index_sha256"]=json!(index_digest);
     report["production_discovered_instructions"]=json!(production["addresses"].as_array().unwrap().len());
