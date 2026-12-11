@@ -154,7 +154,7 @@ fn run()->Result<bool,Box<dyn std::error::Error>>{
         report["targeted_leaf"]=json!({"address":format!("{root:#x}"),"bounded_cases":count,
             "passed":passed,"production_admitted":false,"candidate":selection["native_leaves"][0]});
     }
-    write_report(&output.join("report.json"),&report)?;
+    let reference_report_sha256=oldframe_tools::write_report_digest(&output.join("report.json"),&report)?;
     if let Some(expected)=expected{
         // Compiler discovery may express the same path using a different spelling.
         let mut a=comparable(expected);
@@ -189,7 +189,7 @@ fn run()->Result<bool,Box<dyn std::error::Error>>{
             "cases_per_block":count}))?;
         let native=oldframe_tools::remill_bridge_x64::build(oldframe_tools::remill_bridge_x64::Inputs{
             reference:&build,remill_root:&root,output:&directory,clang:&clang,llc:&llc,dis:&dis,nm:&nm})?;
-        write_report(&directory.join("build.json"),&native)?;
+        let native_build_sha256=oldframe_tools::write_report_digest(&directory.join("build.json"),&native)?;
         let native_results=remill_bridge_run::execute(&native,&unicorn,count)?;
         let (passed,failed)=native_comparison_counts(results,&native_results,count)?;
         let mut native_report=json!({"target":native["target"],"guest_address_bits":32,
@@ -198,7 +198,7 @@ fn run()->Result<bool,Box<dyn std::error::Error>>{
             "unicorn_sha256":oldframe_tools::production_admission::digest(&fs::read(&unicorn)?),
             "reference_binary_sha256":oldframe_tools::production_admission::digest(&fs::read(
                 build["binary"].as_str().ok_or("missing reference binary path")?)?),
-            "reference_report_sha256":oldframe_tools::production_admission::digest(&serde_json::to_vec(&report)?),
+            "reference_report_sha256":reference_report_sha256,"native_build_report_sha256":native_build_sha256,
             "binary_sha256":native["binary_sha256"],"cases_per_block":count,"expanded_register_arithmetic":expand_arithmetic,
             "original_caller_blocks":native_results.iter().filter(|row|row["kind"]=="original_leaf_call").count(),
             "original_standalone_blocks":native_results.iter().filter(|row|row["kind"]=="existing").count(),
