@@ -198,7 +198,10 @@ fn x86_executable(data:&[u8])->bool{
     if !data.starts_with(b"MZ"){return false;}
     let Some(offset)=data.get(60..64).and_then(|b|b.try_into().ok()).map(u32::from_le_bytes)else{return false;};
     let offset=offset as usize;
-    data.get(offset..offset.saturating_add(6))==Some(&b"PE\0\0\x4c\x01"[..])
+    let Some(header)=data.get(offset..offset.saturating_add(26))else{return false;};
+    &header[..6]==b"PE\0\0\x4c\x01" &&
+        u16::from_le_bytes(header[20..22].try_into().unwrap())>=2 &&
+        header[24..26]==[0x0b,0x01]
 }
 
 pub struct Inputs<'a>{
@@ -328,13 +331,19 @@ mod tests{
         assert_eq!(clang_version("clang version 21.1.0 (build)"),(21,1,0));
         assert!(clang_version("clang version 20.0.0")>clang_version("clang version 17.0.6"));
         assert_eq!(clang_version("unknown compiler"),(0,0,0));
-        let mut pe=vec![0;70];
+        let mut pe=vec![0;90];
         pe[..2].copy_from_slice(b"MZ");
         pe[60]=64;
-        pe[64..].copy_from_slice(b"PE\0\0\x4c\x01");
+        pe[64..70].copy_from_slice(b"PE\0\0\x4c\x01");
+        pe[84..86].copy_from_slice(&0xe0u16.to_le_bytes());
+        pe[88..90].copy_from_slice(&0x10bu16.to_le_bytes());
         assert!(x86_executable(&pe));
-        pe[69]=0x86;
+        pe[88..90].copy_from_slice(&0x20bu16.to_le_bytes());
         assert!(!x86_executable(&pe));
+        pe[88..90].copy_from_slice(&0x10bu16.to_le_bytes());
+        pe[68..70].copy_from_slice(&0x8664u16.to_le_bytes());
+        assert!(!x86_executable(&pe));
+        assert!(!x86_executable(&pe[..70]));
         assert!(!x86_executable(b"MZ"));
     }
 
