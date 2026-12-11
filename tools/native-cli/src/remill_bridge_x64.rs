@@ -28,7 +28,7 @@ fn retarget(ir:&str,name:&str,layout:&str)->Result<String>{
             "x86_mmx","x86_stdcallcc","x86_fastcallcc","x86_thiscallcc","inalloca",
             "load ptr","store ptr","alloca ptr","llvm.x86.","llvm.frameaddress","llvm.returnaddress",
             "llvm.stacksave","llvm.stackrestore","llvm.va_","musttail"]{
-            if line.contains(marker){return Err(format!("bounded x64 retarget rejected {name}: {marker}").into());}
+            if line.contains(marker){return Err(format!("bounded x64 retarget rejected {name}: {marker}; IR: {}",line.chars().take(240).collect::<String>()).into());}
         }
     }
     let mut output=String::with_capacity(ir.len());
@@ -127,16 +127,25 @@ extern "C" const unsigned long long oldframe_layout[] = {
     let mut blocks=reference["blocks"].as_array().ok_or("missing x86 bridge blocks")?.clone();
     let mut evidence=reference["evidence"].as_array().ok_or("missing x86 ABI evidence")?.clone();
     if blocks.len()!=evidence.len()||blocks.is_empty(){return Err("incomplete x86 bridge inventory".into());}
+    // Promote nonescaping stack slots under the original data layout.
+    // Residual pointer-sensitive operations still fail closed.
+    let opt=crate::remill_compile::find_tool("opt",Some(llc)).ok_or("LLVM opt not found next to llc or on PATH")?;
+    println!("Native x64 bridge: promoting original LLVM stack slots; {} blocks",blocks.len());
     for (i,(block,row)) in blocks.iter_mut().zip(&mut evidence).enumerate(){
         let name=block["name"].as_str().ok_or("missing bridge entry")?;
         let bitcode=Path::new(block["bitcode"].as_str().ok_or("missing x86 bitcode")?);
         let x86_object=Path::new(block["object"].as_str().ok_or("missing x86 object")?);
         if object_format(&fs::read(x86_object)?)!="COFF-x86"{return Err("wrong input object architecture".into());}
         let ir=run(Command::new(dis).arg(bitcode).args(["-o","-"]))?;
-        let native=retarget(&ir,name,&layout)?;
+        module_evidence_for(&ir,name,false)?;
+        let promoted=run(Command::new(&opt).args(["-passes=mem2reg,verify","-S"]).arg(bitcode).args(["-o","-"]))?;
+        let promoted_path=output.join(format!("{i}-{name}-promoted-x86.ll"));
+        fs::write(&promoted_path,&promoted)?;
+        let native=retarget(&promoted,name,&layout)?;
         let ll=output.join(format!("{i}-{name}.ll"));
         let obj=output.join(format!("{i}-{name}.obj"));
         fs::write(&ll,&native)?;
+        run(Command::new(&opt).args(["-passes=verify","-disable-output"]).arg(&ll))?;
         run(Command::new(llc).args(["-O2","-filetype=obj"]).arg(&ll).arg("-o").arg(&obj))?;
         if object_format(&fs::read(&obj)?)!="COFF-x64"{return Err("native bridge object is not AMD64 COFF".into());}
         let undefined=external_symbols(nm,&obj,"undefined")?;
@@ -148,6 +157,7 @@ extern "C" const unsigned long long oldframe_layout[] = {
         let abi=module_evidence_for(&native,name,true)?;
         row.as_object_mut().ok_or("invalid evidence row")?.extend(abi.as_object().unwrap().clone());
         row["original_bitcode_sha256"]=json!(sha(bitcode)?);
+        row["promoted_x86_ir_sha256"]=json!(sha(&promoted_path)?);
         row["native_ir_sha256"]=json!(sha(&ll)?);
         row["native_object_sha256"]=json!(sha(&obj)?);
         row["undefined_symbols"]=json!(undefined);
