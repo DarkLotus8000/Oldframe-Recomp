@@ -2354,7 +2354,11 @@ impl Memory {
                 let mut data: ActCtxKeyedData = unsafe { std::mem::zeroed() };
                 data.size = std::mem::size_of::<ActCtxKeyedData>() as u32;
                 // Flags zero: no additional activation context reference.
+                debug_assert_eq!(std::mem::size_of::<ActCtxKeyedData>(), if cfg!(target_pointer_width = "64") { 112 } else { 64 });
                 let result = unsafe { FindActCtxSectionStringW(0, std::ptr::null(), 2, key.as_ptr(), &mut data) };
+                let error = unsafe { GetLastError() };
+                drop(key);
+                unsafe { SetLastError(error) };
                 Ok(result as u32)
             }
             0x50080 => {
