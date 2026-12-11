@@ -33,10 +33,12 @@ fn run()->Result<bool,Box<dyn std::error::Error>>{
     let (mut clang,mut reference)=(None,None);
     let(mut count,mut limit,mut leaves,mut callers)=(64,32,8,16);
     let mut build_only=false;
+    let mut x64_experimental=false;
     let mut leaf=None;
     let mut explicit_output=false;
     while let Some(flag)=args.next(){
         if flag=="--build-only"{build_only=true;continue;}
+        if flag=="--x64-experimental"{x64_experimental=true;continue;}
         let value=args.next().ok_or("missing option value")?;
         match flag.to_str(){
             Some("--objects")=>objects=value.into(),Some("--audit")=>audit=value.into(),
@@ -52,6 +54,7 @@ fn run()->Result<bool,Box<dyn std::error::Error>>{
             _=>return Err(format!("unknown option: {}",flag.to_string_lossy()).into()),
         }
     }
+    if x64_experimental&&(build_only||leaf.is_some()||reference.is_some()){return Err("--x64-experimental requires a full bounded differential run, not leaf admission, build-only or historical comparison".into());}
     if count==0{return Err("case count must be positive".into());}
     if build_only&&reference.is_some(){return Err("--compare requires execution, not --build-only".into());}
     let expected=reference.as_deref().map(read).transpose()?;
@@ -103,6 +106,24 @@ fn run()->Result<bool,Box<dyn std::error::Error>>{
     let build_seconds=build_started.elapsed().as_secs_f64();
     let execution_started=Instant::now();
     let results=remill_bridge_run::execute(&build,&unicorn,count)?;
+    if x64_experimental{
+        if results.as_array().ok_or("missing x86 bridge results")?.iter().any(|row|row["failed"]!=0){
+            return Err("x86 reference bridge failed; native experiment not started".into());
+        }
+        let directory=output.join("x64-experimental");
+        let native=oldframe_tools::remill_bridge_x64::build(oldframe_tools::remill_bridge_x64::Inputs{
+            reference:&build,remill_root:&root,output:&directory,clang:&clang,llc:&llc,dis:&dis,nm:&nm})?;
+        write_report(&directory.join("build.json"),&native)?;
+        let native_results=remill_bridge_run::execute(&native,&unicorn,count)?;
+        let rows=native_results.as_array().ok_or("missing native bridge results")?;
+        let passed=rows.iter().map(|row|row["passed"].as_u64().unwrap_or(0)).sum::<u64>();
+        let failed=rows.iter().map(|row|row["failed"].as_u64().unwrap_or(0)).sum::<u64>();
+        write_report(&directory.join("report.json"),&json!({"target":native["target"],"guest_address_bits":32,
+            "status":"experimental_x64_host_x86_guest_differential","production_admitted":false,
+            "binary_sha256":native["binary_sha256"],"results":native_results,"passed":passed,"failed":failed}))?;
+        if failed!=0{return Err(format!("native x64 Remill differential: {failed} failed").into());}
+        oldframe_tools::logging::pass(format!("experimental native x64 Remill; {passed} original-x86 comparisons; no production admission"));
+    }
     println!("Bridge timing: selection {:.3}s, build/ABI {:.3}s, execution {:.3}s",
         selection_seconds,build_seconds,execution_started.elapsed().as_secs_f64());
     let existing=selection["existing"].as_array().unwrap().len();
@@ -147,5 +168,5 @@ fn run()->Result<bool,Box<dyn std::error::Error>>{
 }
 
 fn main(){
-    match run(){Ok(true)=>{},Ok(false)=>std::process::exit(1),Err(error)=>{eprintln!("{error}");std::process::exit(1);}}
+    match run(){Ok(true)=>{},Ok(false)=>std::process::exit(1),Err(error)=>{oldframe_tools::logging::error(error);std::process::exit(1);}}
 }
