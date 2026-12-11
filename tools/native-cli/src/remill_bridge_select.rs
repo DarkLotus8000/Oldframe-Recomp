@@ -374,14 +374,11 @@ fn select_prefixes(image:&[u8],index:&crate::coverage::Index,selection:&Value,li
                     if !matches!(insn.mnemonic.as_str(),"mov"|"movdqa"|"movdqu"|"movaps"|"movups"){break;}
                     let row=Decoded{pc,instruction:insn.clone(),writes:Vec::new()};
                     memory_operand=bounded_memory(&[row]);
-                    if memory_operand.is_none(){break;}
+                    let Some(operand)=memory_operand.as_mut()else{break;};
+                    operand["aligned"]=json!(matches!(insn.mnemonic.as_str(),"movdqa"|"movaps"));
                 }else if !(register_arithmetic(&insn)||register_instruction(&insn)&&!has_xmm(&insn)){break;}
                 if memory||register_arithmetic(&insn){
-                    let operands=insn.operands.iter().map(|arg|{
-                        let kind=match &arg.kind{OperandKind::Register(_)=>"reg",OperandKind::Immediate(_)=>"imm",OperandKind::Memory{..}=>"mem",_=>"other"};
-                        format!("{kind}:{}",arg.size)
-                    }).collect::<Vec<_>>().join(",");
-                    signatures.push(format!("{} {operands}",insn.mnemonic));
+                    signatures.push(insn.form());
                 }
                 pcs.push(pc);
                 pc+=insn.size as u64;
