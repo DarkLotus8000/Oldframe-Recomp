@@ -259,13 +259,27 @@ pub fn production_budget_error(log:&str)->Option<(u64,&str)>{
     None
 }
 
+pub fn production_import_dispatch(log:&str)->Option<u64>{
+    let (slot,kind)=production_blocker(log)?;
+    if kind!="host_import"{return None;}
+    for line in log.lines().rev(){
+        let Some(error)=line.strip_prefix("ERROR: ").or_else(||line.strip_prefix("[Error] "))else{continue;};
+        let Some(rest)=error.strip_prefix("unimplemented production import slot ")else{continue;};
+        let (reported,dispatch)=rest.split_once(": dispatch ")?;
+        if address(reported).ok()==Some(slot){
+            return address(dispatch.split(|c:char|c.is_whitespace()||c=='\u{1b}').next()?).ok();
+        }
+    }
+    None
+}
+
 pub fn production_blocker(log:&str)->Option<(u64,&str)>{
     for line in log.lines().rev(){
         let Some(error)=line.strip_prefix("ERROR: ").or_else(||line.strip_prefix("[Error] "))else{continue;};
         for (prefix,kind) in [("unresolved startup address ","untranslated_address"),("unimplemented production import slot ","host_import"),
             ("unresolved indirect call at ","indirect_call"),("unresolved indirect jump at ","indirect_jump")]{
             if let Some(rest)=error.strip_prefix(prefix){
-                let token=rest.split(|c:char|c.is_whitespace()||c==':').next()?;
+                let token=rest.split(|c:char|c.is_whitespace()||c==':'||c=='\u{1b}').next()?;
                 if let Ok(pc)=address(token){return Some((pc,kind));}
             }
         }
@@ -339,6 +353,16 @@ mod tests {
         assert!(run(&index,17)["candidates"][0]["indexed_owner"].is_null());
         index["functions"].as_array_mut().unwrap().push(json!({"start":17,"end":20,"instruction_count":2,"instruction_deltas":"AAI="}));
         assert!(run(&index,18)["candidates"][0]["indexed_owner"].is_null());
+    }
+
+    #[test]
+    fn import_dispatch_preserves_actual_runtime_location(){
+        let log="ERROR: unimplemented production import slot 0x10a75f8: dispatch 0xcb8c26";
+        assert_eq!(production_blocker(log),Some((0x10a75f8,"host_import")));
+        assert_eq!(production_import_dispatch(log),Some(0xcb8c26));
+        assert_eq!(production_import_dispatch("ERROR: unimplemented production import slot 0x10a75f8"),None);
+        assert_eq!(production_import_dispatch(&format!("{log}\u{1b}[0m")),Some(0xcb8c26));
+        assert_eq!(production_import_dispatch(&format!("{log}\nERROR: unresolved startup address 0x401000")),None);
     }
 
     #[test]
