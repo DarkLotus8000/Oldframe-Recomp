@@ -537,6 +537,8 @@ mod tests{
         }
         assert!(policy.stops.contains(&0x418c12));
         assert!(!resumed.contains(&0x418c12));
+        assert!(policy.stops.contains(&0x418d12));
+        assert!(!resumed.contains(&0x418d12));
         assert_eq!(policy.indirect_imports.get(&0x418c39),Some(&ACTCTX_MODULE_SLOT));
         assert_eq!(policy.indirect_imports.get(&0x418acc),Some(&CREATE_ACTCTX_SLOT));
         assert_eq!(policy.imports.get(&0x10a70bc),Some(&3));
