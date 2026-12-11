@@ -413,6 +413,8 @@ const PRODUCTION_ONLY_ROOTS:&[u64]=&[0xf180b1, 0xf18111, 0xf25852, 0xf256b8, 0xf
                          0xf18390, 0xf196d0, 0xf1a754, 0xf1a94e, 0xf1abc0, 0xf1abf0,
                          0xf1ccd7, 0xf1cd65,
                          0xf1cede, 0xf23cff, 0xf2ab5d,
+                         // Runtime reaches the original SIMD zero-fill continuation at the end of [f23d32,f23d41).
+                         0xf23d41,
                          0xf227c4, 0xf22b2e, 0xf22c70, 0xf22ce9,
                          0xf2521f, 0xf253af, 0xf25453, 0xf254cf, 0xf25ba9, 0xf25d90,
                          0xf26470, 0xf264b0, 0xf26500, 0xf26890, 0xf28c15,
