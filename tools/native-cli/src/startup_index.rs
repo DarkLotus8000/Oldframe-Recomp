@@ -123,6 +123,10 @@ pub fn import_evidence_with_dispatch(image:&[u8],index:&Index,slot:u64,dispatch:
         digest=="614c08f25b531d590c5aa6d9cf35b1e406e83d35fbd50e61188f19247fb176ae"{
         report["production_contract"]=crate::startup_generate::activation_fallback_contract(&FileMappings::new(image)?,&imports).map_err(|error|error.to_string())?;
     }
+    if slot==crate::startup_generate::CREATE_ACTCTX_SLOT &&
+        digest=="614c08f25b531d590c5aa6d9cf35b1e406e83d35fbd50e61188f19247fb176ae"{
+        report["production_contract"]=crate::startup_generate::create_actctx_contract(&FileMappings::new(image)?).map_err(|error|error.to_string())?;
+    }
     if let Some(pc)=dispatch{
         report["observed_dispatch"]=json!(format!("{pc:#010x}"));
         report["observed_dispatch_owner"]=json!(index.instruction_owner(pc)?.map(|root|format!("{root:#010x}")));
