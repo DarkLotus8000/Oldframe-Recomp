@@ -140,7 +140,7 @@ impl<'a> FileMappings<'a> {
     }
 
     /// Inventory numeric RT_MANIFEST resources from the original PE32 image.
-    /// Keep exact bytes and language identity for subsequent activation-context
+    /// Keep byte digests, decoded XML and language identity for activation-context
     /// work; do not assume resource 1, 2 or 3 exists.
     pub(crate) fn manifest_resources(&self) -> Result<Value> {
         use sha2::{Digest,Sha256};
