@@ -216,16 +216,11 @@ fn run()->Result<(),Box<dyn std::error::Error>>{
         if report["executable_sha256"]!=index.executable_sha256{return Err("worklist belongs to a different executable".into());}
         if report["observed_blocker"]["kind"]=="host_import"{
             let slot=oldframe_tools::discovery_frontier::address(report["observed_blocker"]["address"].as_str().ok_or("missing import slot")?)?;
-            let mut packet=startup_index::import_evidence(&image,&index,slot)?;
-            if let Some(dispatch)=report["observed_blocker"]["dispatch"].as_str(){
-                let pc=oldframe_tools::discovery_frontier::address(dispatch)?;
-                packet["observed_dispatch"]=serde_json::json!(format!("{pc:#010x}"));
-                packet["observed_dispatch_owner"]=serde_json::json!(index.instruction_owner(pc)?.map(|owner|format!("{owner:#010x}")));
+            let dispatch=report["observed_blocker"]["dispatch"].as_str().map(oldframe_tools::discovery_frontier::address).transpose()?;
+            let packet=startup_index::import_evidence_with_dispatch(&image,&index,slot,dispatch)?;
+            if let Some(pc)=dispatch{
                 println!("Observed import dispatch: {pc:#010x}; indexed owner: {}",packet["observed_dispatch_owner"].as_str().unwrap_or("unknown"));
-                // Decode the observed instruction, not the synthetic import slot.
-                let exact=startup_index::exact_address_evidence(&image,pc)?;
-                if let Some(instruction)=exact["instructions"].as_array().and_then(|rows|rows.first()){
-                    packet["observed_dispatch_instruction"]=instruction.clone();
+                if let Some(instruction)=packet.get("observed_dispatch_instruction"){
                     println!("Import instruction: {} {} {} {}",instruction["address"].as_str().unwrap_or("?"),
                         instruction["bytes"].as_str().unwrap_or(""),instruction["mnemonic"].as_str().unwrap_or(""),
                         instruction["operands"].as_str().unwrap_or(""));
