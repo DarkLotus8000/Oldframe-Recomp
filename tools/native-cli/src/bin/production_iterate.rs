@@ -74,6 +74,9 @@ fn run()->Result<()>{
         }
     }
     if !(1..=32).contains(&steps)||expand==0{return Err("steps must be 1..32 and expansion must be positive".into());}
+    if oldframe_tools::remill_bridge_build::TARGET!=admission::PRODUCTION_TARGET{
+        return Err("experimental production leaf admission requires the x64 bridge; use the normal iterate-next pipeline or verify-leaf for x86 reference evidence".into());
+    }
     for key in ["OLDFRAME_COMPARE_STARTUP","OLDFRAME_COMPARE_STARTUP_STAGES","OLDFRAME_COMPARE_STARTUP_POLICY"]{
         if env::var_os(key).is_some_and(|v|!v.is_empty()){return Err(format!("clear {key} before experimental iteration").into());}
     }
