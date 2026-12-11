@@ -27,6 +27,7 @@ pub mod remill_bridge_abi;
 pub mod remill_bridge_sources;
 pub mod remill_bridge_build;
 pub mod remill_bridge_run;
+pub mod remill_bridge_x64;
 pub mod remill_compile;
 pub mod remill_frontier;
 pub mod remill_integration_evidence;
