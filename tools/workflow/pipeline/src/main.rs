@@ -562,7 +562,7 @@ fn rebuilt(elapsed:Duration)->bool{elapsed>=Duration::from_secs(2)}
 fn recent_work_mode(history:&str,jobs:usize,reuse:bool,capacity:usize,cold_only:bool)->std::collections::BTreeMap<&str,Duration>{
     use std::collections::{BTreeMap,VecDeque};
     let mut runs=VecDeque::new();
-    let mut latest_cold=None;
+    let mut cold_runs=VecDeque::new();
     let mut runtime_rebuilds=VecDeque::new();
     let mut current=BTreeMap::new();
     let mut summed=0.0;
@@ -589,7 +589,10 @@ fn recent_work_mode(history:&str,jobs:usize,reuse:bool,capacity:usize,cold_only:
             }
             if status=="passed"&&!interrupted_timing(seconds,summed){
                 let completed=std::mem::take(&mut current);
-                if cold{latest_cold=Some(completed);}
+                if cold{
+                    cold_runs.push_back(completed);
+                    if cold_runs.len()>5{cold_runs.pop_front();}
+                }
                 else if !cold_only{
                     runs.push_back(completed);
                     if runs.len()>4{runs.pop_front();}
@@ -605,7 +608,16 @@ fn recent_work_mode(history:&str,jobs:usize,reuse:bool,capacity:usize,cold_only:
     // Cold and warm samples have different work profiles. Do not mix
     // them merely because they share the same command-line settings.
     if cold_only||runs.is_empty(){
-        let mut estimates=latest_cold.unwrap_or_default();
+        // Use the median of recent cold runs rather than treating the most
+        // recent wall time as a stable measure of work on an actively used PC.
+        let mut samples=BTreeMap::<&str,Vec<Duration>>::new();
+        for run in cold_runs{
+            for (stage,work) in run{samples.entry(stage).or_default().push(work);}
+        }
+        let mut estimates:BTreeMap<_,_>=samples.into_iter().map(|(stage,mut values)|{
+            values.sort_unstable();
+            (stage,values[values.len()/2])
+        }).collect();
         if cold_only&&!runtime_rebuilds.is_empty(){
             let samples=runtime_rebuilds.make_contiguous();
             samples.sort_unstable();
@@ -1275,6 +1287,19 @@ mod tests{
         let faster_cold=history.replace("objects\tpassed\t18\t20\t4","objects\tpassed\t0.5\t20\t4");
         assert_eq!(recent_work(&faster_cold,12,true,12)["objects"],Duration::from_secs(8));
         assert_eq!(recent_work_mode(&faster_cold,12,true,12,true)["objects"],Duration::from_secs(2));
+    }
+
+    #[test]
+    fn cold_scheduler_estimates_resist_background_activity_outliers(){
+        let mut history=String::from("run_id\tjobs\treuse\tstage\tstatus\twall_seconds\tstart_seconds\tworkers\tcpu_budget\n");
+        for (id,objects) in [(1,10),(2,12),(3,11),(4,9),(5,100)]{
+            history.push_str(&format!("{id}\t12\ttrue\tbuild\tpassed\t20\t0\t12\t12\n"));
+            history.push_str(&format!("{id}\t12\ttrue\tobjects\tpassed\t{objects}\t20\t2\t12\n"));
+            history.push_str(&format!("{id}\t12\ttrue\ttotal\tpassed\t{}\t0\t12\t12\n",20+objects));
+        }
+        assert_eq!(recent_work_mode(&history,12,true,12,true)["objects"],Duration::from_secs(22));
+        // The raw timing comparison still reports the actual latest run.
+        assert_eq!(comparable_history(&history,12,true,12)["objects"],100.0);
     }
 
     #[test]
