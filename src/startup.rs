@@ -1694,6 +1694,7 @@ impl Memory {
             fn SetHandleCount(count: u32) -> u32;
             fn GetModuleFileNameA(module: isize, filename: *mut u8, size: u32) -> u32;
             fn GetModuleFileNameW(module: isize, filename: *mut u16, size: u32) -> u32;
+            fn GetFullPathNameW(input: *const u16, capacity: u32, output: *mut u16, file_part: *mut *mut u16) -> u32;
             fn GetCommandLineA() -> *const u8;
             fn GetEnvironmentStringsW() -> *mut u16;
             fn FreeEnvironmentStringsW(value: *mut u16) -> i32;
@@ -2286,6 +2287,32 @@ impl Memory {
                 }
                 unsafe { SetLastError(error) };
                 Ok(result as u32)
+            }
+            0x10a70b8 => {
+                let (input, capacity, output, file_part) = (self.read32(stack), self.read32(stack + 4),
+                    self.read32(stack + 8), self.read32(stack + 12));
+                // Observed caller passes a null file-part output. A nonnull
+                // output requires separate guest-pointer marshalling evidence.
+                if input == 0 || output == 0 || capacity == 0 || file_part != 0 {
+                    return Err(format!("unsupported production GetFullPathNameW arguments [{input:#x}, {capacity}, {output:#x}, {file_part:#x}]"));
+                }
+                let source = self.production_wide_string(input)?;
+                let length = usize::try_from(capacity).map_err(|_| "path capacity exceeds host size")?;
+                let range = self.guest_range(output, length.checked_mul(2).ok_or("path buffer overflow")?, true);
+                let mut buffer: Vec<u16> = self.bytes[range.clone()].chunks_exact(2)
+                    .map(|pair| u16::from_le_bytes([pair[0],pair[1]])).collect();
+                let result = unsafe { GetFullPathNameW(source.as_ptr(), capacity, buffer.as_mut_ptr(), std::ptr::null_mut()) };
+                let error = unsafe { GetLastError() };
+                // On short buffers the result is the required capacity, not
+                // a count of initialized output characters. Copy only the
+                // bounded native buffer, preserving bytes Windows left alone.
+                for (dst, unit) in self.bytes[range].chunks_exact_mut(2).zip(&buffer) {
+                    dst.copy_from_slice(&unit.to_le_bytes());
+                }
+                drop(buffer);
+                drop(source);
+                unsafe { SetLastError(error) };
+                Ok(result)
             }
             0x10a70bc => {
                 let (token, output, capacity) = (self.read32(stack), self.read32(stack + 4), self.read32(stack + 8));
@@ -5452,6 +5479,35 @@ mod tests {
         assert!(m.read32(output + 12) <= pe32_maximum_application_address(translated::PE_HEADERS));
         assert!(m.read32(output + 20) <= 32);
         assert_eq!(m.read32(output + 36), 0xa5a5a5a5);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn production_full_path_preserves_utf16_width_and_required_capacity() {
+        let mut m = Memory::new(true);
+        let input = 0x300u32;
+        let output = 0x500u32;
+        let capacity = 260u32;
+        let source = "C:\\oldframe\\..\\test-\u{00e4}.txt";
+        for (i, unit) in source.encode_utf16().chain(std::iter::once(0)).enumerate() {
+            m.write16(input + i as u32 * 2, u32::from(unit));
+        }
+        m.bytes[output as usize - 4..(output + capacity * 2 + 4) as usize].fill(0xa5);
+        for (i, value) in [input, capacity, output, 0].into_iter().enumerate() {
+            m.write32(INITIAL_STACK + i as u32 * 4, value);
+        }
+        let count = m.import(0x10a70b8, INITIAL_STACK, 0).unwrap();
+        let expected: Vec<u16> = "C:\\test-\u{00e4}.txt".encode_utf16().collect();
+        assert_eq!(count as usize, expected.len());
+        assert_eq!(m.production_wide_string(output).unwrap(), expected.into_iter().chain([0]).collect::<Vec<_>>());
+        assert_eq!(m.read32(output - 4), 0xa5a5a5a5);
+        assert_eq!(m.read32(output + capacity * 2), 0xa5a5a5a5);
+        m.write32(INITIAL_STACK + 4, 2);
+        m.write32(output + 4, 0x12345678);
+        assert_eq!(m.import(0x10a70b8, INITIAL_STACK, 0).unwrap(), count + 1);
+        assert_eq!(m.read32(output + 4), 0x12345678);
+        m.write32(INITIAL_STACK + 12, 0x800);
+        assert!(m.import(0x10a70b8, INITIAL_STACK, 0).is_err());
     }
 
     #[cfg(windows)]
