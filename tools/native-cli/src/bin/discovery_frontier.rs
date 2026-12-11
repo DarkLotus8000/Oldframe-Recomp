@@ -179,6 +179,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     import["dll"].as_str().unwrap_or("unknown"),import["name"].as_str().unwrap_or("unknown"),
                     if confirmed { "confirmed" } else { "not confirmed" });
             }
+            if let Some(rows)=startup["original_manifest_resources"].as_array(){
+                let ids=rows.iter().filter_map(|row|row["resource_id"].as_u64()).collect::<std::collections::BTreeSet<_>>();
+                println!("Original manifest resources: {}; IDs {:?}",rows.len(),ids);
+            }
             if let (Some(total),Some(fixture),Some(production))=(startup["discovered_instructions"].as_u64(),
                 startup["fixture_discovered_instructions"].as_u64(),startup["production_discovered_instructions"].as_u64()){
                 println!("Startup coverage: {total} generated unique addresses; {fixture} fixture discovery, {production} production discovery (overlapping, not execution-verified)");
