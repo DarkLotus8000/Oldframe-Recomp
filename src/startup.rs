@@ -2272,7 +2272,7 @@ impl Memory {
                 self.production_virtual_allocations.push((pointer, size));
                 Ok(pointer)
             }
-            _ => Err(format!("unimplemented production import slot {slot:#x}")),
+            _ => Err(format!("unimplemented production import slot {slot:#x}: dispatch {:#x}", self.production_pc.get())),
         }
     }
 
