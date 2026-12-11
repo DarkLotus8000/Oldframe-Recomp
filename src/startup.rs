@@ -150,6 +150,8 @@ struct Memory {
     production_owned_actctx: Vec<isize>,
     #[cfg(windows)]
     production_actctx_cookies: Vec<(u32, usize)>,
+    #[cfg(windows)]
+    production_init_common_controls: Option<(isize, unsafe extern "system" fn(*const [u32; 2]) -> i32)>,
 }
 impl Memory {
     fn new(production: bool) -> Self {
@@ -216,6 +218,8 @@ impl Memory {
             production_owned_actctx: Vec::new(),
             #[cfg(windows)]
             production_actctx_cookies: Vec::new(),
+            #[cfg(windows)]
+            production_init_common_controls: None,
         };
         memory
     }
@@ -2147,6 +2151,9 @@ impl Memory {
                         let loaded = unsafe { GetModuleHandleExW(6, module as *const u16, &mut current) };
                         if loaded == 0 || current != module {
                             self.production_module_tokens.retain(|(_, handle)| *handle != module);
+                            if self.production_init_common_controls.is_some_and(|(owner, _)| owner == module) {
+                                self.production_init_common_controls = None;
+                            }
                         }
                     }
                 }
@@ -2192,6 +2199,13 @@ impl Memory {
                                        String::from_utf8_lossy(name)));
                 };
                 let address = unsafe { GetProcAddress(module,bytes.as_ptr()) };
+                if !address.is_null() && *guest == 0x50090 {
+                    // Keep the real resolved host function, not a guest
+                    // address cast or an eagerly linked comctl32 dependency.
+                    let function = unsafe { std::mem::transmute::<*const std::ffi::c_void,
+                        unsafe extern "system" fn(*const [u32; 2]) -> i32>(address) };
+                    self.production_init_common_controls = Some((module, function));
+                }
                 Ok(if address.is_null(){0}else{*guest})
             }
             0x10a70dc => Ok(unsafe { GetLastError() }),
@@ -2371,6 +2385,18 @@ impl Memory {
                 let result = unsafe { DeactivateActCtx(flags, cookie) };
                 if result != 0 { self.production_actctx_cookies.pop(); }
                 Ok(result as u32)
+            }
+            0x50090 => {
+                let input = self.read32(stack);
+                if input == 0 { return Err("null InitCommonControlsEx guest structure".into()); }
+                self.guest_range(input, 8, false);
+                let controls = [self.read32(input), self.read32(input + 4)];
+                if controls != [8, 0x6ff] {
+                    return Err(format!("unsupported production InitCommonControlsEx arguments {controls:?}"));
+                }
+                let (_, function) = self.production_init_common_controls.ok_or("InitCommonControlsEx not resolved by guest GetProcAddress")?;
+                // INITCOMMONCONTROLSEX is exactly two DWORDs on both hosts.
+                Ok(unsafe { function(&controls) } as u32)
             }
             0x50040 => {
                 let handle=self.production_host_handle(self.read32(stack))?;
@@ -5426,6 +5452,37 @@ mod tests {
         assert!(m.read32(output + 12) <= pe32_maximum_application_address(translated::PE_HEADERS));
         assert!(m.read32(output + 20) <= 32);
         assert_eq!(m.read32(output + 36), 0xa5a5a5a5);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn production_common_controls_resolves_native_function_and_preserves_guest_structure() {
+        let mut m = Memory::new(true);
+        let stack = INITIAL_STACK;
+        let name = 0x300u32;
+        let procedure = 0x18000u32;
+        let input = 0x400u32;
+        for (i, unit) in "comctl32.dll\0".encode_utf16().enumerate() {
+            m.write16(name + i as u32 * 2, u32::from(unit));
+        }
+        m.write32(stack, name);
+        let module = m.import(0x10a70d8, stack, 0).unwrap();
+        assert_ne!(module, 0);
+        let api = b"InitCommonControlsEx\0";
+        m.bytes[procedure as usize..procedure as usize + api.len()].copy_from_slice(api);
+        m.write32(stack, module);
+        m.write32(stack + 4, procedure);
+        assert_eq!(m.import(0x10a70a8, stack, 0).unwrap(), 0x50090);
+        m.write32(input - 4, 0xa5a5a5a5);
+        m.write32(input, 8);
+        m.write32(input + 4, 0x6ff);
+        m.write32(input + 8, 0xa5a5a5a5);
+        m.write32(stack, input);
+        assert_ne!(m.import(0x50090, stack, 0).unwrap(), 0);
+        assert_eq!([m.read32(input - 4),m.read32(input),m.read32(input + 4),m.read32(input + 8)],
+            [0xa5a5a5a5,8,0x6ff,0xa5a5a5a5]);
+        m.write32(input, 16);
+        assert!(m.import(0x50090, stack, 0).is_err());
     }
 
     #[cfg(windows)]
