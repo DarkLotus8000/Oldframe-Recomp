@@ -146,6 +146,16 @@ fn synchronization_import_evidence(imports:&BTreeMap<u64,Value>,contracts:&BTree
     }).collect()
 }
 
+fn ole_import_evidence(imports:&BTreeMap<u64,Value>,contracts:&BTreeMap<u64,usize>,cdecl:&Addresses)->Result<Value>{
+    let slot=0x10a75f8;
+    let metadata=imports.get(&slot);
+    if !metadata.is_some_and(|row|row["name"]=="OleInitialize"&&row["dll"]=="ole32.dll")||
+        contracts.get(&slot)!=Some(&1)||cdecl.contains(&slot){
+        return Err(format!("OLE import identity or ABI mismatch: {slot:#x}; PE metadata: {metadata:?}").into());
+    }
+    Ok(json!({"slot":format!("{slot:#010x}"),"pe_import":metadata,"contract_confirmed":true,"execution_verified":false}))
+}
+
 pub struct Inputs<'a>{
     pub executable:&'a Path,
     pub policy:&'a Policy,
@@ -178,6 +188,7 @@ pub fn generate_from_image(input:Inputs<'_>,image:&[u8])->Result<Value>{
     }else{None};
     let multimedia_imports=pe_imports.as_ref().map(|imports|multimedia_import_evidence(imports,&policy.imports)).transpose()?.unwrap_or_default();
     let synchronization_imports=pe_imports.as_ref().map(|imports|synchronization_import_evidence(imports,&policy.imports,&policy.cdecl)).transpose()?.unwrap_or_default();
+    let ole_import=pe_imports.as_ref().map(|imports|ole_import_evidence(imports,&policy.imports,&policy.cdecl)).transpose()?;
     let scan_config:startup_scan::Config=parse(&json!({"executable_sha256":digest,"byte_limit":policy.byte_limit,
         "constructor_table":policy.constructor_table,"ranges":policy.ranges,"assertion_roots":policy.assertion_roots,
         "factory_batches":policy.factory_batches}))?;
@@ -300,6 +311,7 @@ pub fn generate_from_image(input:Inputs<'_>,image:&[u8])->Result<Value>{
     if let Some(timer_import) = timer_import { report["timer_frequency_import"] = timer_import; }
     if !multimedia_imports.is_empty(){report["multimedia_imports"]=json!(multimedia_imports);}
     if !synchronization_imports.is_empty(){report["synchronization_imports"]=json!(synchronization_imports);}
+    if let Some(ole_import)=ole_import{report["ole_import"]=ole_import;}
     report["executable_sha256"]=json!(digest);
     report["analysis_index_sha256"]=json!(index_digest);
     report["production_discovered_instructions"]=json!(production["addresses"].as_array().unwrap().len());
@@ -367,6 +379,21 @@ mod tests{
         assert!(synchronization_import_evidence(&imports,&contracts,&policy.cdecl).is_err());
         imports.get_mut(&0x10a711c).unwrap()["name"]=json!("GetQueuedCompletionStatus");
         assert!(synchronization_import_evidence(&imports,&policy.imports,&policy.cdecl).is_err());
+    }
+
+    #[test]
+    fn ole_contract_requires_original_pe_identity_and_stdcall_width(){
+        let mut imports=BTreeMap::from([(0x10a75f8,json!({"name":"OleInitialize","dll":"ole32.dll"}))]);
+        let policy=Policy::builtin();
+        assert_eq!(ole_import_evidence(&imports,&policy.imports,&policy.cdecl).unwrap()["contract_confirmed"],true);
+        let mut cdecl=policy.cdecl.clone();
+        cdecl.insert(0x10a75f8);
+        assert!(ole_import_evidence(&imports,&policy.imports,&cdecl).is_err());
+        let mut contracts=policy.imports.clone();
+        contracts.insert(0x10a75f8,2);
+        assert!(ole_import_evidence(&imports,&contracts,&policy.cdecl).is_err());
+        imports.get_mut(&0x10a75f8).unwrap()["dll"]=json!("kernel32.dll");
+        assert!(ole_import_evidence(&imports,&policy.imports,&policy.cdecl).is_err());
     }
 
     #[test]
