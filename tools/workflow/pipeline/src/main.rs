@@ -765,6 +765,18 @@ fn focus_startup(stages:&mut Vec<Stage<Task>>){
 }
 
 fn main_result() -> Result<(), Box<dyn std::error::Error>> {
+    // Check the architecture of the actual Cargo-built executable, not
+    // localized or line-ending-sensitive rustc command output in CMD.
+    #[cfg(windows)]
+    {
+        if !cfg!(all(target_arch = "x86_64", target_env = "msvc")) {
+            return Err(format!("scheduled verification requires x86-64 MSVC; actual pipeline architecture: {}; run rustc -vV and rustup show active-toolchain", env::consts::ARCH).into());
+        }
+        if env::var_os("CARGO_BUILD_TARGET").is_some_and(|target| !target.is_empty()) {
+            return Err("unset CARGO_BUILD_TARGET; the pipeline uses host-default Cargo output paths".into());
+        }
+        println!("Architecture: x86-64 Windows host; original PE32 x86 guest; i686 Remill reference");
+    }
     let mut input = env::args_os().skip(1);
     let mut game = PathBuf::from(r"D:\Warframe 2012");
     let mut explicit_game = false;
