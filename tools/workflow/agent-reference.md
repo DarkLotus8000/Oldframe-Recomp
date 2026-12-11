@@ -6,6 +6,10 @@ Read only the section needed for the current task. The concise root AGENTS.md is
 
 Discover, translate and differentially verify 100% of actual executable instructions of Warframe U5.1, including uncommon/failure paths; exclude padding/data without code evidence. The final executable must not require the original Warframe.exe or reverse-engineering/translation tools at runtime. Original caches, assets and DLLs may remain runtime dependencies. Retain the native Rust backend and statically link Remill-generated code with a shared runtime. Title screen and playable tutorial (movement/combat) are intermediate milestones. Historical preservation for independent local use, not online cheating or official live services. Respect applicable rights and tool restrictions. Use local SpaceNinjaServer only for server-dependent tests, not title-screen verification.
 
+## Architecture
+
+Production target: `x86_64-pc-windows-msvc`. Guest target: original x86/PE32, including four-byte pointers and stack slots. Keep x86 SDK ABI evidence and Unicorn x86 instruction execution even when the verifier itself is x64. The bundled Unicorn DLL is x64; the existing Remill bridge uses `i686-pc-windows-msvc` and COFF-x86 as an independent bounded verification backend. Do not link those objects into the x64 runtime. Migrate Remill in separate target-specific outputs, verify x86 guest semantics, host pointer layout, native calling conventions, state alignment, symbol resolution and PE machine type, then independently compare execution before admitting production code. Rebuild incompatible artifacts when necessary; no cache shortcut. See the architecture section of the root INTERNALS.md.
+
 ## Environment
 
 Use Windows CMD in `D:\GitHub\Oldframe-Recomp`. Original installation `D:\Warframe 2012` is read-only.
@@ -14,14 +18,14 @@ Use Windows CMD in `D:\GitHub\Oldframe-Recomp`. Original installation `D:\Warfra
 - REA 6.10.1: `REA_ANALYSIS_PROVIDER=ida`, `REA_IDA_MCP_CONFIG=C:\Users\Arch\rea\ida-mcp.json`, adapter `idalib-mcp --stdio --max-workers 1`; provider check `binary_session(refresh_candidates=true)`.
 - Ghidra: `GHIDRA_INSTALL_DIR=C:\Tools\ghidra_12.2_PUBLIC`, JDK 25 via `JAVA_HOME`.
 - Remill/LLVM 17: `C:\Tools\remill\install`, dependencies `C:\Tools\remill\dependencies\install`; lifter `bin\remill-lift-17.exe`.
-- Windows SDK `D:\Windows Kits\10`: WinMD metadata and x86 import ABI evidence. Cache the official `Windows.Win32.winmd` under ignored `target\win32metadata`.
+- Windows SDK `D:\Windows Kits\10`: WinMD metadata and x86 guest import ABI evidence; x64 SDK libraries for native production bindings. Cache the official `Windows.Win32.winmd` under ignored `target\win32metadata`.
 - ProcMon: `C:\Tools\Procmon\Procmon64.exe`; bounded, filtered traces for real runtime/loader/filesystem diagnostics, not known incomplete boots.
 
 Reuse cached analysis and batch address worklists; query only relevant functions/shards, not full reports or decompilations. Decompilation is evidence, not proof.
 
 ## Development
 
-- Inspect the working tree and [INTERNALS.md](INTERNALS.md). Preserve existing work; no concurrent edits to the same checkout.
+- Inspect the working tree and [INTERNALS.md](../../INTERNALS.md). Preserve existing work; no concurrent edits to the same checkout.
 - Prioritize executable integration and batched differential verification of existing IR/Remill artifacts, while continuing code discovery. Maximize verified throughput per agent usage; do not repeat lifting or manual translation where reusable artifacts suffice.
 - Track unique instruction addresses and indexed instances separately; distinguish discovered, semantic-supported, generated, executable and execution-verified coverage. Retain unresolved paths/imports/edges and regression coverage.
 - Rust is the required language for project-owned runtime, translation, generation, analysis, verification, tests and build tooling. Use Rust bindings or native APIs for IDA, Capstone and Unicorn. Preserve complete index and execution evidence. Full retesting and artifact regeneration are acceptable. Replace the C++ Remill bridge only with verified bindings matching the installed headers, state layout, alignment and calling convention. External native libraries are not project-owned code. Preserve the executable integration goal throughout.
