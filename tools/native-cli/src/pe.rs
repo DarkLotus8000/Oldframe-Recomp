@@ -139,6 +139,50 @@ impl<'a> FileMappings<'a> {
         Ok(self.pe.base+u64::from(dword(self.pe.data,self.pe.optional+16)?))
     }
 
+    /// Inventory numeric RT_MANIFEST resources from the original PE32 image.
+    /// Keep exact bytes and language identity for subsequent activation-context
+    /// work; do not assume resource 1, 2 or 3 exists.
+    pub(crate) fn manifest_resources(&self) -> Result<Value> {
+        use sha2::{Digest,Sha256};
+        let (rva,size)=self.pe.directory(2)?;
+        if rva==0{return Ok(json!([]));}
+        let tree=bytes(self.pe.region(rva)?,0,size)?;
+        let entries=|offset:usize|->Result<Vec<(u32,u32)>>{
+            let header=bytes(tree,offset,16)?;
+            let named=usize::from(word(header,12)?);
+            let ids=usize::from(word(header,14)?);
+            let rows=bytes(tree,offset+16,(named+ids)*8)?;
+            rows.chunks_exact(8).skip(named).map(|row|Ok((dword(row,0)?,dword(row,4)?))).collect()
+        };
+        let mut manifests=Vec::new();
+        for (kind,offset) in entries(0)?{
+            if kind!=24{continue;}
+            if offset&0x80000000==0{return Err("manifest type is not a resource directory".into());}
+            for (id,language_dir) in entries((offset&0x7fffffff) as usize)?{
+                if language_dir&0x80000000==0{return Err("manifest resource has no language directory".into());}
+                for (language,leaf) in entries((language_dir&0x7fffffff) as usize)?{
+                    if leaf&0x80000000!=0{return Err("manifest language entry is not resource data".into());}
+                    let data=bytes(tree,leaf as usize,16)?;
+                    let address=u64::from(dword(data,0)?);
+                    let length=dword(data,4)? as usize;
+                    let code_page=dword(data,8)?;
+                    let body=bytes(self.pe.region(address)?,0,length)?;
+                    let xml=if body.starts_with(&[0xff,0xfe]){
+                        let pairs=body[2..].chunks_exact(2);
+                        if !pairs.remainder().is_empty(){None}else{
+                            String::from_utf16(&pairs.map(|p|u16::from_le_bytes([p[0],p[1]])).collect::<Vec<_>>()).ok()
+                        }
+                    }else{
+                        std::str::from_utf8(body).ok().map(str::to_owned)
+                    };
+                    manifests.push(json!({"resource_id":id,"language":language,"rva":address,
+                        "size":length,"code_page":code_page,"sha256":format!("{:x}",Sha256::digest(body)),"xml":xml}));
+                }
+            }
+        }
+        Ok(json!(manifests))
+    }
+
     pub(crate) fn headers(&self) -> &'a [u8] {
         &self.pe.data[..self.pe.headers.min(self.pe.data.len())]
     }
@@ -375,6 +419,30 @@ pub(crate) mod tests {
                 assert_eq!(mapped.address_bytes(pc),previous(&mapped.pe,pc),"{pc:#x}");
             }
         }
+    }
+
+    #[test]
+    fn manifest_inventory_keeps_numeric_resource_and_language_identity(){
+        let mut image=fixture();
+        // Resource directory at RVA 0x1000, with RT_MANIFEST/3/1033.
+        put(&mut image,0x108,0x1000);
+        put(&mut image,0x10c,0x80);
+        for (offset,id,child) in [(0x200,24,0x80000020),(0x220,3,0x80000040),(0x240,1033,0x60)]{
+            image[offset+14..offset+16].copy_from_slice(&1u16.to_le_bytes());
+            put(&mut image,offset+16,id);
+            put(&mut image,offset+20,child);
+        }
+        let xml=b"<assembly/>";
+        put(&mut image,0x260,0x1080);
+        put(&mut image,0x264,xml.len() as u32);
+        put(&mut image,0x268,65001);
+        image[0x280..0x280+xml.len()].copy_from_slice(xml);
+        let rows=FileMappings::new(&image).unwrap().manifest_resources().unwrap();
+        assert_eq!(rows[0]["resource_id"],3);
+        assert_eq!(rows[0]["language"],1033);
+        assert_eq!(rows[0]["xml"],"<assembly/>");
+        put(&mut image,0x264,0xffff);
+        assert!(FileMappings::new(&image).unwrap().manifest_resources().is_err());
     }
 
     #[test]
