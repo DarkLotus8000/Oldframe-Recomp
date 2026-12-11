@@ -172,8 +172,26 @@ pub fn classify_production(success:bool,output:&str)->ProductionOutcome{
     }
 }
 
+// Inspect only the native executable's headers, never the original PE32
+// input or the separately verified i686 Remill probe.
+fn validate_production_image(reader:&mut (impl std::io::Read+std::io::Seek))->std::io::Result<()>{
+    let invalid=||std::io::Error::new(std::io::ErrorKind::InvalidData,
+        "production executable must be AMD64 PE32+; rebuild for x86_64-pc-windows-msvc");
+    let mut dos=[0u8;64];
+    reader.read_exact(&mut dos)?;
+    if &dos[..2]!=b"MZ"{return Err(invalid());}
+    let offset=u32::from_le_bytes(dos[60..64].try_into().unwrap());
+    reader.seek(std::io::SeekFrom::Start(u64::from(offset)))?;
+    let mut pe=[0u8;26];
+    reader.read_exact(&mut pe)?;
+    if &pe[..6]!=b"PE\0\0\x64\x86"||u16::from_le_bytes(pe[20..22].try_into().unwrap())<2||
+        pe[24..26]!=[0x0b,0x02]{return Err(invalid());}
+    Ok(())
+}
+
 pub fn production_outcome(binary:&std::path::Path,log:&std::path::Path)->std::result::Result<ProductionOutcome,Box<dyn std::error::Error>>{
     let binary=binary.canonicalize()?;
+    validate_production_image(&mut std::fs::File::open(&binary)?)?;
     if let Some(parent)=log.parent().filter(|p|!p.as_os_str().is_empty()){std::fs::create_dir_all(parent)?;}
     let (status,stdout,stderr)=match crate::remill_audit::execute_input_status(
         std::process::Command::new(&binary).current_dir(binary.parent().ok_or("missing runtime directory")?),None,30){
@@ -353,6 +371,24 @@ mod tests {
         assert!(run(&index,17)["candidates"][0]["indexed_owner"].is_null());
         index["functions"].as_array_mut().unwrap().push(json!({"start":17,"end":20,"instruction_count":2,"instruction_deltas":"AAI="}));
         assert!(run(&index,18)["candidates"][0]["indexed_owner"].is_null());
+    }
+
+    #[test]
+    fn production_probe_rejects_wrong_machine_or_optional_header(){
+        let mut image=vec![0u8;154];
+        image[..2].copy_from_slice(b"MZ");
+        image[60..64].copy_from_slice(&128u32.to_le_bytes());
+        image[128..134].copy_from_slice(b"PE\0\0\x64\x86");
+        image[148..150].copy_from_slice(&0xf0u16.to_le_bytes());
+        image[152..154].copy_from_slice(&0x20bu16.to_le_bytes());
+        let check=|bytes:&[u8]|validate_production_image(&mut std::io::Cursor::new(bytes)).is_ok();
+        assert!(check(&image));
+        image[132..134].copy_from_slice(&0x14cu16.to_le_bytes());
+        assert!(!check(&image));
+        image[132..134].copy_from_slice(&0x8664u16.to_le_bytes());
+        image[152..154].copy_from_slice(&0x10bu16.to_le_bytes());
+        assert!(!check(&image));
+        assert!(!check(&image[..64]));
     }
 
     #[test]
