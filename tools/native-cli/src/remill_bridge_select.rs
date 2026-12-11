@@ -372,10 +372,8 @@ pub fn select_original_prefixes(image:&[u8],index:&crate::coverage::Index,select
             if signatures.is_empty()||signatures.iter().all(|form|forms.contains(form)){continue;}
             let Some(body)=mapped.exact_body(start,pc)else{continue;};
             if bodies.contains(body){continue;}
-            let addresses=match &indexed{
-                Some(addresses)=>addresses,
-                None=>indexed.insert(crate::coverage::decode(&function.instruction_deltas,function.start)?),
-            };
+            if indexed.is_none(){indexed=Some(crate::coverage::decode(&function.instruction_deltas,function.start)?);}
+            let addresses=indexed.as_ref().unwrap();
             if !pcs.iter().all(|pc|addresses.contains(pc)){continue;}
             let name=format!("sub_{start:x}");
             selected.push(json!({"kind":"original_prefix","start":start,"end":pc,"name":name,
