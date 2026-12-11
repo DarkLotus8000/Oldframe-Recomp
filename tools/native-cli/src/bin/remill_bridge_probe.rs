@@ -106,24 +106,6 @@ fn run()->Result<bool,Box<dyn std::error::Error>>{
     let build_seconds=build_started.elapsed().as_secs_f64();
     let execution_started=Instant::now();
     let results=remill_bridge_run::execute(&build,&unicorn,count)?;
-    if x64_experimental{
-        if results.as_array().ok_or("missing x86 bridge results")?.iter().any(|row|row["failed"]!=0){
-            return Err("x86 reference bridge failed; native experiment not started".into());
-        }
-        let directory=output.join("x64-experimental");
-        let native=oldframe_tools::remill_bridge_x64::build(oldframe_tools::remill_bridge_x64::Inputs{
-            reference:&build,remill_root:&root,output:&directory,clang:&clang,llc:&llc,dis:&dis,nm:&nm})?;
-        write_report(&directory.join("build.json"),&native)?;
-        let native_results=remill_bridge_run::execute(&native,&unicorn,count)?;
-        let rows=native_results.as_array().ok_or("missing native bridge results")?;
-        let passed=rows.iter().map(|row|row["passed"].as_u64().unwrap_or(0)).sum::<u64>();
-        let failed=rows.iter().map(|row|row["failed"].as_u64().unwrap_or(0)).sum::<u64>();
-        write_report(&directory.join("report.json"),&json!({"target":native["target"],"guest_address_bits":32,
-            "status":"experimental_x64_host_x86_guest_differential","production_admitted":false,
-            "binary_sha256":native["binary_sha256"],"results":native_results,"passed":passed,"failed":failed}))?;
-        if failed!=0{return Err(format!("native x64 Remill differential: {failed} failed").into());}
-        oldframe_tools::logging::pass(format!("experimental native x64 Remill; {passed} original-x86 comparisons; no production admission"));
-    }
     println!("Bridge timing: selection {:.3}s, build/ABI {:.3}s, execution {:.3}s",
         selection_seconds,build_seconds,execution_started.elapsed().as_secs_f64());
     let existing=selection["existing"].as_array().unwrap().len();
@@ -164,6 +146,24 @@ fn run()->Result<bool,Box<dyn std::error::Error>>{
     let passed=results.iter().map(|row|row["passed"].as_u64().unwrap()).sum::<u64>();
     let failed=results.iter().map(|row|row["failed"].as_u64().unwrap()).sum::<u64>();
     println!("{}",serde_json::to_string_pretty(&json!({"entries":results.len(),"passed":passed,"failed":failed,"elapsed_seconds":report["elapsed_seconds"]}))?);
+    if x64_experimental{
+        if failed!=0{
+            return Err("x86 reference bridge failed; native experiment not started".into());
+        }
+        let directory=output.join("x64-experimental");
+        let native=oldframe_tools::remill_bridge_x64::build(oldframe_tools::remill_bridge_x64::Inputs{
+            reference:&build,remill_root:&root,output:&directory,clang:&clang,llc:&llc,dis:&dis,nm:&nm})?;
+        write_report(&directory.join("build.json"),&native)?;
+        let native_results=remill_bridge_run::execute(&native,&unicorn,count)?;
+        let rows=native_results.as_array().ok_or("missing native bridge results")?;
+        let passed=rows.iter().map(|row|row["passed"].as_u64().unwrap_or(0)).sum::<u64>();
+        let failed=rows.iter().map(|row|row["failed"].as_u64().unwrap_or(0)).sum::<u64>();
+        write_report(&directory.join("report.json"),&json!({"target":native["target"],"guest_address_bits":32,
+            "status":"experimental_x64_host_x86_guest_differential","production_admitted":false,
+            "binary_sha256":native["binary_sha256"],"results":native_results,"passed":passed,"failed":failed}))?;
+        if failed!=0{return Err(format!("native x64 Remill differential: {failed} failed").into());}
+        oldframe_tools::logging::pass(format!("experimental native x64 Remill; {passed} original-x86 comparisons; no production admission"));
+    }
     Ok(failed==0)
 }
 
