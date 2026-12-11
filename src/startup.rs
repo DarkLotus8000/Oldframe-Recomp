@@ -2079,7 +2079,8 @@ impl Memory {
                 }
                 Ok(index)
             }
-            0x50010 => Ok(unsafe { FlsGetValue(self.read32(stack)) } as usize as u32),
+            0x50010 => u32::try_from(unsafe { FlsGetValue(self.read32(stack)) } as usize)
+                .map_err(|_| "FlsGetValue returned a value outside the PE32 guest address space".into()),
             0x50020 => Ok(unsafe {
                 FlsSetValue(self.read32(stack), self.read32(stack + 4) as usize as *mut _)
             } as u32),
@@ -2174,7 +2175,8 @@ impl Memory {
                 }
                 Ok(index)
             }
-            0x10a72ec => Ok(unsafe { TlsGetValue(self.read32(stack)) } as usize as u32),
+            0x10a72ec => u32::try_from(unsafe { TlsGetValue(self.read32(stack)) } as usize)
+                .map_err(|_| "TlsGetValue returned a value outside the PE32 guest address space".into()),
             0x10a72f0 => Ok(unsafe {
                 TlsSetValue(self.read32(stack), self.read32(stack + 4) as usize as *mut _)
             } as u32),
@@ -2365,7 +2367,17 @@ impl Memory {
                 self.production_virtual_allocations.push((pointer, size));
                 Ok(pointer)
             }
-            _ => Err(format!("unimplemented production import slot {slot:#x}: dispatch {:#x}", self.production_pc.get())),
+            _ => {
+                let pc = self.production_pc.get();
+                // Bounded raw stack evidence, not an assumed ABI or argument count.
+                if let Some(bytes) = self.bytes.get(stack as usize..) {
+                    let words = bytes.chunks_exact(4).take(8).map(|word|
+                        format!("{:#010x}", u32::from_le_bytes(word.try_into().unwrap())))
+                        .collect::<Vec<_>>().join(" ");
+                    eprintln!("Production import stack: slot {slot:#x}; dispatch {pc:#x}; ecx {ecx:#010x}; {words}");
+                }
+                Err(format!("unimplemented production import slot {slot:#x}: dispatch {pc:#x}"))
+            },
         }
     }
 
