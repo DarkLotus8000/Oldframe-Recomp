@@ -433,7 +433,7 @@ fn agent_line(line:&str)->bool{
         "test result:","LLVM audit: reused","LLVM objects: reused complete",
         "Remill: reused","Translation IR: reused","Semantic census: reused","Startup generation: reused","Startup coverage:",
         "Remill link dependencies: reused","Index coverage: reused",
-        "LLVM signatures:","Bridge ABI inspections:","Remill bridge executable:"]
+        "LLVM signatures:","Bridge ABI inspections:","Bridge selection:","Remill bridge executable:"]
         .into_iter().any(|prefix|line.starts_with(prefix))||
         line.contains(" passed, 0 failed, ")
 }
