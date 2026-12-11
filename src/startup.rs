@@ -128,7 +128,8 @@ struct Memory {
     production_command_line: Option<u32>,
     production_virtual_allocations: Vec<(u32, u32)>,
     production_virtual_top: u32,
-    production_kernel32: isize,
+    #[cfg(windows)]
+    production_module_tokens: Vec<(u32, isize)>,
     production_encoded_pointers: Vec<(u32, u32)>,
     production_critical_sections: Vec<(u32, Box<[usize; 8]>)>,
     production_handles: Vec<(u32, isize)>,
@@ -191,7 +192,8 @@ impl Memory {
             production_command_line: None,
             production_virtual_allocations: Vec::new(),
             production_virtual_top: 0x400000,
-            production_kernel32: 0,
+            #[cfg(windows)]
+            production_module_tokens: Vec::new(),
             production_encoded_pointers: Vec::new(),
             production_critical_sections: Vec::new(),
             production_handles: Vec::new(),
@@ -300,6 +302,23 @@ impl Memory {
         self.production_handles.iter().find(|(candidate, _)| *candidate == token)
             .map(|(_, handle)| *handle)
             .ok_or_else(|| format!("unknown guest handle {token:#x}"))
+    }
+
+    #[cfg(windows)]
+    fn production_module_token(&mut self, module: isize) -> u32 {
+        if module == 0 { return 0; }
+        if let Some((token, _)) = self.production_module_tokens.iter().find(|(_, value)| *value == module) {
+            return *token;
+        }
+        let token = self.production_new_token();
+        self.production_module_tokens.push((token, module));
+        token
+    }
+
+    #[cfg(windows)]
+    fn production_host_module(&self, token: u32) -> Result<isize, String> {
+        self.production_module_tokens.iter().find(|(candidate, _)| *candidate == token)
+            .map(|(_, module)| *module).ok_or_else(|| format!("unknown guest module {token:#x}"))
     }
 
     #[cfg(windows)]
@@ -1647,6 +1666,7 @@ impl Memory {
             fn GetStringTypeW(info_type: u32, source: *const u16,
                               source_length: i32, character_types: *mut u16) -> i32;
             fn GetModuleHandleW(name: *const u16) -> isize;
+            fn GetModuleHandleExW(flags: u32, address: *const u16, module: *mut isize) -> i32;
             fn LoadLibraryW(name: *const u16) -> isize;
             fn FreeLibrary(module: isize) -> i32;
             fn GetFinalPathNameByHandleW(handle: isize, path: *mut u16, length: u32,
@@ -1838,8 +1858,7 @@ impl Memory {
             0x10a70d4 => {
                 let token = self.read32(stack);
                 let handle = self.production_host_handle(token).ok();
-                let Some(handle) = handle.filter(|handle| *handle != 0 && *handle != -1 &&
-                    !self.production_modules.contains(handle) && *handle != self.production_kernel32) else {
+                let Some(handle) = handle.filter(|handle| *handle != 0 && *handle != -1) else {
                     unsafe { SetLastError(6) }; // ERROR_INVALID_HANDLE
                     return Ok(0);
                 };
@@ -2055,62 +2074,60 @@ impl Memory {
                 Ok(unsafe { HeapSetInformation(0, class, std::ptr::null(), size) } as u32)
             }
             0x418e10 | 0x10a70d8 => {
-                let name=self.production_wide_string(self.read32(stack))?;
-                let module=unsafe { LoadLibraryW(name.as_ptr()) };
-                if module==0{return Ok(0);}
+                let name = self.production_wide_string(self.read32(stack))?;
+                let module = unsafe { LoadLibraryW(name.as_ptr()) };
+                let error = unsafe { GetLastError() };
+                if module == 0 {
+                    if error == 193 {
+                        eprintln!("WARNING: native LoadLibraryW rejected {}; ERROR_BAD_EXE_FORMAT (check DLL architecture)", String::from_utf16_lossy(&name[..name.len()-1]));
+                    }
+                    unsafe { SetLastError(error) };
+                    return Ok(0);
+                }
                 self.production_modules.push(module);
-                Ok(self.production_handle_token(module))
+                let token = self.production_module_token(module);
+                unsafe { SetLastError(error) };
+                Ok(token)
             }
             0x10a70e4 => {
-                let module=self.production_host_handle(self.read32(stack))?;
-                let index=self.production_modules.iter().position(|candidate|*candidate==module)
+                let module = self.production_host_module(self.read32(stack))?;
+                let index = self.production_modules.iter().position(|candidate| *candidate == module)
                     .ok_or("FreeLibrary received a module without an owned reference")?;
-                let result=unsafe { FreeLibrary(module) };
-                if result!=0 {
+                let result = unsafe { FreeLibrary(module) };
+                let error = unsafe { GetLastError() };
+                if result != 0 {
                     self.production_modules.swap_remove(index);
-                    if !self.production_modules.contains(&module){
-                        self.production_handles.retain(|(_,handle)|*handle!=module);
+                    if !self.production_modules.contains(&module) {
+                        // A DLL may still be loaded through an independent native
+                        // reference. Check without acquiring another reference.
+                        let mut current = 0;
+                        let loaded = unsafe { GetModuleHandleExW(6, module as *const u16, &mut current) };
+                        if loaded == 0 || current != module {
+                            self.production_module_tokens.retain(|(_, handle)| *handle != module);
+                        }
                     }
                 }
+                unsafe { SetLastError(error) };
                 Ok(result as u32)
             }
             0x10a70a4 => {
                 let source = self.read32(stack);
-                let mut name = Vec::new();
-                if source != 0 {
-                    for index in 0..32768 {
-                        let character = self.read16(source + index * 2) as u16;
-                        name.push(character);
-                        if character == 0 {
-                            break;
-                        }
-                    }
-                    if name.last() != Some(&0) {
-                        return Err("unterminated module name".into());
-                    }
-                }
-                let handle = unsafe {
-                    GetModuleHandleW(if source == 0 { std::ptr::null() } else { name.as_ptr() })
-                };
-                if handle == 0 {
-                    return Ok(0);
-                }
-                self.production_kernel32 = handle;
-                Ok(0x70000000)
+                let name = if source == 0 { None } else { Some(self.production_wide_string(source)?) };
+                let handle = unsafe { GetModuleHandleW(name.as_ref().map_or(std::ptr::null(), |name| name.as_ptr())) };
+                let error = unsafe { GetLastError() };
+                let token = self.production_module_token(handle);
+                unsafe { SetLastError(error) };
+                Ok(token)
             }
             0x10a70a8 => {
-                let token=self.read32(stack);
-                let module=if token==0x70000000 && self.production_kernel32!=0 {
-                    self.production_kernel32
-                }else{
-                    self.production_host_handle(token)?
-                };
-                let source = self.read32(stack + 4) as usize;
-                let length = self.bytes[source..]
-                    .iter()
-                    .position(|byte| *byte == 0)
-                    .ok_or("unterminated API name")?;
-                let name = &self.bytes[source..source + length];
+                let module = self.production_host_module(self.read32(stack))?;
+                let source = self.read32(stack + 4);
+                if source <= 0xffff {
+                    return Err(format!("unimplemented production dynamic import ordinal {source:#x}"));
+                }
+                let bytes = self.bytes.get(source as usize..).ok_or("dynamic import name outside guest memory")?;
+                let length = bytes.iter().position(|byte| *byte == 0).ok_or("unterminated API name")?;
+                let name = &bytes[..length];
                 let candidates:[(&[u8],u32);10]=[(b"FlsAlloc",0x50000),(b"FlsGetValue",0x50010),
                     (b"FlsSetValue",0x50020),(b"FlsFree",0x50030),(b"QueryActCtxW",0x50050),
                     (b"ActivateActCtx",0x50060),(b"FindActCtxSectionStringW",0x50070),
@@ -2120,7 +2137,7 @@ impl Memory {
                     return Err(format!("unimplemented production dynamic import {}",
                                        String::from_utf8_lossy(name)));
                 };
-                let address = unsafe { GetProcAddress(module,self.bytes[source..].as_ptr()) };
+                let address = unsafe { GetProcAddress(module,bytes.as_ptr()) };
                 Ok(if address.is_null(){0}else{*guest})
             }
             0x10a70dc => Ok(unsafe { GetLastError() }),
@@ -5412,12 +5429,15 @@ mod tests {
             m.write16(name + index as u32 * 2,u32::from(character));
         }
         m.write32(stack,name);
+        let borrowed=m.import(0x10a70a4,stack,0).unwrap();
+        assert_ne!(borrowed,0);
+        assert!(m.production_host_handle(borrowed).is_err());
         let token=m.import(0x418e10,stack,0).unwrap();
-        assert_ne!(token,0);
+        assert_eq!(token,borrowed);
         assert_eq!(m.production_modules.len(),1);
         assert_eq!(m.import(0x418e10,stack,0).unwrap(),token);
         assert_eq!(m.production_modules.len(),2);
-        let procedure=0x380;
+        let procedure=0x18000;
         m.bytes[procedure as usize..procedure as usize + 8].copy_from_slice(b"FlsFree\0");
         m.write32(stack,token);
         m.write32(stack + 4,procedure);
@@ -5425,10 +5445,18 @@ mod tests {
         m.write32(stack,token);
         assert_ne!(m.import(0x10a70e4,stack,0).unwrap(),0);
         assert_eq!(m.production_modules.len(),1);
-        assert!(m.production_host_handle(token).is_ok());
+        assert!(m.production_host_module(token).is_ok());
         assert_ne!(m.import(0x10a70e4,stack,0).unwrap(),0);
         assert!(m.production_modules.is_empty());
-        assert!(m.production_handles.iter().all(|(candidate,_)|*candidate!=token));
+        // kernel32 is still loaded by the Rust process.
+        assert!(m.production_host_module(token).is_ok());
+        assert!(m.import(0x10a70e4,stack,0).is_err());
+        assert_eq!(m.import(0x10a70d4,stack,0).unwrap(),0);
+        m.write32(stack,0);
+        let main=m.import(0x10a70a4,stack,0).unwrap();
+        assert_ne!(main,token);
+        m.write32(stack,name);
+        assert_eq!(m.import(0x10a70a4,stack,0).unwrap(),token);
     }
 
     #[cfg(windows)]
