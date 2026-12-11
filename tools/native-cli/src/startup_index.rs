@@ -121,7 +121,7 @@ pub fn import_evidence_with_dispatch(image:&[u8],index:&Index,slot:u64,dispatch:
         "indexed_indirect_site_count":sites.len(),"indexed_indirect_sites":sites.iter().take(16).map(|pc|format!("{pc:#010x}")).collect::<Vec<_>>() });
     if slot==crate::startup_generate::ACTCTX_MODULE_SLOT &&
         digest=="614c08f25b531d590c5aa6d9cf35b1e406e83d35fbd50e61188f19247fb176ae"{
-        report["production_contract"]=crate::startup_generate::activation_fallback_contract(&FileMappings::new(image)?,&imports)?;
+        report["production_contract"]=crate::startup_generate::activation_fallback_contract(&FileMappings::new(image)?,&imports).map_err(|error|error.to_string())?;
     }
     if let Some(pc)=dispatch{
         report["observed_dispatch"]=json!(format!("{pc:#010x}"));
