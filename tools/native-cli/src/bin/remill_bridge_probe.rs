@@ -56,6 +56,7 @@ fn run()->Result<bool,Box<dyn std::error::Error>>{
     let mut build_only=false;
     let mut x64_experimental=false;
     let mut expand_arithmetic=false;
+    let mut original_prefixes=24usize;
     let mut leaf=None;
     let mut explicit_output=false;
     while let Some(flag)=args.next(){
@@ -71,6 +72,7 @@ fn run()->Result<bool,Box<dyn std::error::Error>>{
             Some("--compare")=>reference=Some(PathBuf::from(value)),
             Some("--leaf")=>leaf=Some(oldframe_tools::discovery_frontier::address(value.to_str().ok_or("invalid leaf address")?)?),
             Some("--limit")=>limit=value.to_str().ok_or("invalid limit")?.parse()?,
+            Some("--original-prefixes")=>original_prefixes=value.to_str().ok_or("invalid prefix count")?.parse()?,
             Some("--native-leaves")=>leaves=value.to_str().ok_or("invalid leaf count")?.parse()?,
             Some("--original-callers")=>callers=value.to_str().ok_or("invalid caller count")?.parse()?,
             Some("--cases")=>count=value.to_str().ok_or("invalid case count")?.parse()?,
@@ -99,7 +101,7 @@ fn run()->Result<bool,Box<dyn std::error::Error>>{
     })?;
     let [_,object_report,audit_report]:[Value;3]=inputs.try_into().map_err(|_|"incomplete bridge input inventory")?;
     let selection_started=Instant::now();
-    let selection=if let Some(root)=leaf{
+    let mut selection=if let Some(root)=leaf{
         if reference.is_some(){return Err("targeted leaf verification does not use a historical report".into());}
         if !explicit_output{output=PathBuf::from(format!("target/remill-bridge-leaf-{root:x}"));}
         remill_bridge_select::select_leaf(&image,&ir,root)?
@@ -107,6 +109,23 @@ fn run()->Result<bool,Box<dyn std::error::Error>>{
         remill_bridge_select::select_with_register_arithmetic(SelectionInputs{image:&image,objects:&object_report,audit:&audit_report,
             object_dir:objects.parent().unwrap_or(Path::new(".")),bitcode_dir:&bitcode,ir:&ir,limit,native_leaves:leaves,original_callers:callers},expand_arithmetic)?
     };
+    if expand_arithmetic{
+        let bytes=fs::read(&index)?;
+        let manifest=oldframe_tools::ir_probe::checked_manifest(&image,&ir,&index)?;
+        if manifest["analysis_index_sha256"]!=oldframe_tools::production_admission::digest(&bytes){
+            return Err("original prefix index identity mismatch".into());
+        }
+        let analysis:oldframe_tools::coverage::Index=serde_json::from_slice(&bytes)?;
+        let prefixes=remill_bridge_select::select_original_prefixes(&image,&analysis,&selection,original_prefixes)?;
+        println!("Bridge original prefixes: {} selected; {} requested",prefixes.len(),original_prefixes);
+        selection["original_prefixes"]=json!(prefixes);
+    }
+    println!("Bridge selection: {} standalone artifacts; {} original prefixes; {} original callers; {} of {} eligible leaves",
+        selection["existing"].as_array().unwrap().len(),
+        selection["original_prefixes"].as_array().map_or(0,Vec::len),
+        selection["original_callers"].as_array().unwrap().len(),
+        selection["native_leaves"].as_array().unwrap().len(),
+        selection["eligible_native_leaves"].as_array().unwrap().len());
     let selection_seconds=selection_started.elapsed().as_secs_f64();
     let llc=PathBuf::from(object_report["llc"].as_str().ok_or("missing llc path")?);
     let nm=PathBuf::from(object_report["llvm_nm"].as_str().ok_or("missing llvm-nm path")?);
@@ -141,6 +160,7 @@ fn run()->Result<bool,Box<dyn std::error::Error>>{
         "bridge_compiler":clang.to_string_lossy(),"bridge_compiler_version":version,
         "existing_candidate_found":existing!=0,"existing_artifacts":existing,
         "original_callers":selection["original_callers"].as_array().unwrap().len(),
+        "original_prefixes":selection["original_prefixes"].as_array().map_or(0,Vec::len),
         "eligible_native_leaves":selection["eligible_native_leaves"].as_array().unwrap().len(),
         "original_caller_selection":selection["original_caller_selection"],"results":results,
         "elapsed_seconds":(started.elapsed().as_secs_f64()*1000.0).round()/1000.0});
@@ -201,7 +221,8 @@ fn run()->Result<bool,Box<dyn std::error::Error>>{
             "reference_report_sha256":reference_report_sha256,"native_build_report_sha256":native_build_sha256,
             "binary_sha256":native["binary_sha256"],"cases_per_block":count,"expanded_register_arithmetic":expand_arithmetic,
             "original_caller_blocks":native_results.iter().filter(|row|row["kind"]=="original_leaf_call").count(),
-            "original_standalone_blocks":native_results.iter().filter(|row|row["kind"]=="existing").count(),
+            "original_standalone_blocks":native_results.iter().filter(|row|matches!(row["kind"].as_str(),Some("existing"|"original_prefix"))).count(),
+            "original_prefix_blocks":native_results.iter().filter(|row|row["kind"]=="original_prefix").count(),
             "synthetic_blocks":native_results.iter().filter(|row|matches!(row["kind"].as_str(),Some("synthetic"|"synthetic_call"|"native_leaf_call"))).count(),
             "results":native_results,"passed":passed,"failed":failed});
         if leaf.is_some(){
