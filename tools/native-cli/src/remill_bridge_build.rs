@@ -229,8 +229,15 @@ pub fn build(input:Inputs<'_>)->Result<Value>{
     for digest in [llc_sha,dis_sha]{hash.update(digest.as_bytes());}
     for source in [include_bytes!("remill_bridge_build.rs").as_slice(),include_bytes!("remill_bridge_abi.rs").as_slice(),include_bytes!("../Cargo.lock").as_slice()]{hash.update(Sha256::digest(source));}
     let tool_key=format!("{:x}",hash.finalize());
-    let mut blocks=Vec::new();
-    for row in sources["synthetic_artifacts"].as_array().ok_or("missing synthetic plan")?{
+    let lifts=sources["synthetic_artifacts"].as_array().ok_or("missing bridge lift plan")?;
+    // Each Remill subprocess loads LLVM and architecture semantics. Limit the
+    // new independent lift batch rather than multiply those resident images by
+    // all logical CPUs on an actively used 16 GiB desktop.
+    let workers=if selection["original_prefixes"].as_array().is_some_and(|rows|!rows.is_empty()){
+        crate::available_workers().min(4)
+    }else{1};
+    let mut blocks=crate::ir_generation_cache::parallel_map(lifts,workers,|row|{
+        let lift=||->Result<Value>{
         let directory=match row["kind"].as_str(){
             Some("synthetic")=>output.join("synthetic"),
             Some("synthetic_call")=>output.join("synthetic-call"),
@@ -238,8 +245,10 @@ pub fn build(input:Inputs<'_>)->Result<Value>{
             Some("original_prefix")=>output.join(format!("original-prefix-{:x}",row["start"].as_u64().ok_or("missing prefix address")?)),
             _=>return Err("invalid synthetic kind".into()),
         };
-        blocks.push(lift_synthetic(row,&lifter,llc,dis,&directory,&tool_key)?);
-    }
+        lift_synthetic(row,&lifter,llc,dis,&directory,&tool_key)
+        };
+        lift().map_err(|error|format!("bridge lift {}: {error}",row["name"]))
+    })?;
     for field in ["existing","original_callers"]{
         blocks.extend(selection[field].as_array().ok_or("missing selected blocks")?.iter().cloned());
     }
