@@ -216,7 +216,13 @@ fn run()->Result<(),Box<dyn std::error::Error>>{
         if report["executable_sha256"]!=index.executable_sha256{return Err("worklist belongs to a different executable".into());}
         if report["observed_blocker"]["kind"]=="host_import"{
             let slot=oldframe_tools::discovery_frontier::address(report["observed_blocker"]["address"].as_str().ok_or("missing import slot")?)?;
-            let packet=startup_index::import_evidence(&image,&index,slot)?;
+            let mut packet=startup_index::import_evidence(&image,&index,slot)?;
+            if let Some(dispatch)=report["observed_blocker"]["dispatch"].as_str(){
+                let pc=oldframe_tools::discovery_frontier::address(dispatch)?;
+                packet["observed_dispatch"]=serde_json::json!(format!("{pc:#010x}"));
+                packet["observed_dispatch_owner"]=serde_json::json!(index.instruction_owner(pc)?.map(|owner|format!("{owner:#010x}")));
+                println!("Observed import dispatch: {pc:#010x}; indexed owner: {}",packet["observed_dispatch_owner"].as_str().unwrap_or("unknown"));
+            }
             write_report(&output,&packet)?;
             let name=packet["pe_import"]["name"].as_str().or_else(||packet["fixture_contract"]["name"].as_str()).unwrap_or("unknown");
             let dll=packet["pe_import"]["dll"].as_str().unwrap_or("not identified in PE imports");
