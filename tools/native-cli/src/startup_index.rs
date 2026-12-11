@@ -93,6 +93,10 @@ fn fixture_import_contract(digest:&str,slot:u64)->Result<Option<Value>>{
 /// Report an actual import slot or guest helper contract, never disassemble
 /// an IAT entry as though it were an instruction address.
 pub fn import_evidence(image:&[u8],index:&Index,slot:u64)->Result<Value>{
+    import_evidence_with_dispatch(image,index,slot,None)
+}
+
+pub fn import_evidence_with_dispatch(image:&[u8],index:&Index,slot:u64,dispatch:Option<u64>)->Result<Value>{
     use sha2::{Digest,Sha256};
     let digest=format!("{:x}",Sha256::digest(image));
     if index.executable_sha256!=digest{return Err("analysis index belongs to a different executable".into());}
@@ -110,11 +114,23 @@ pub fn import_evidence(image:&[u8],index:&Index,slot:u64)->Result<Value>{
         }
     }
     let policy_sites=crate::startup_generate::Policy::builtin().import_sites(&digest,slot);
-    Ok(json!({"status":"import_evidence_not_execution_verified","start":format!("{slot:#010x}"),
+    let mut report=json!({"status":"import_evidence_not_execution_verified","start":format!("{slot:#010x}"),
         "policy_indirect_sites":policy_sites.iter().map(|pc|format!("{pc:#010x}")).collect::<Vec<_>>(),
         "executable_sha256":digest,"pe_import":imports.get(&slot),"fixture_contract":contract,
         "indexed_caller_count":callers.len(),"indexed_callers":callers.iter().take(16).map(|pc|format!("{pc:#010x}")).collect::<Vec<_>>(),
-        "indexed_indirect_site_count":sites.len(),"indexed_indirect_sites":sites.iter().take(16).map(|pc|format!("{pc:#010x}")).collect::<Vec<_>>() }))
+        "indexed_indirect_site_count":sites.len(),"indexed_indirect_sites":sites.iter().take(16).map(|pc|format!("{pc:#010x}")).collect::<Vec<_>>() });
+    if let Some(pc)=dispatch{
+        report["observed_dispatch"]=json!(format!("{pc:#010x}"));
+        report["observed_dispatch_owner"]=json!(index.instruction_owner(pc)?.map(|root|format!("{root:#010x}")));
+        let mapped=FileMappings::new(image)?;
+        let mut decoder=Decoder::with_details()?;
+        // Decode just the observed instruction, not a speculative function
+        // or a second window of instructions. The executable is already hashed.
+        if let Some((row,_,_))=exact_instruction(&mapped,&mut decoder,pc)?{
+            report["observed_dispatch_instruction"]=row;
+        }
+    }
+    Ok(report)
 }
 
 /// Inspect an unowned address without asserting that it begins a function.
@@ -131,25 +147,31 @@ pub fn exact_address_batch(image:&[u8],roots:&[u64])->Result<Vec<Value>>{
     roots.iter().map(|&root|exact_evidence(&mapped,&mut decoder,&digest,root)).collect()
 }
 
+fn exact_instruction(mapped:&FileMappings<'_>,decoder:&mut Decoder,pc:u64)->Result<Option<(Value,usize,bool)>>{
+    let bytes = mapped.address_bytes(pc);
+    if bytes.is_empty() { return Ok(None); }
+    let Some(insn) = decoder.decode_detail(bytes, pc)? else { return Ok(None); };
+    let mut body=String::with_capacity(insn.size*2);
+    const HEX:&[u8;16]=b"0123456789abcdef";
+    for &byte in &bytes[..insn.size]{
+        body.push(char::from(HEX[(byte>>4) as usize]));
+        body.push(char::from(HEX[(byte&15) as usize]));
+    }
+    let status=if crate::semantic::control(&insn.mnemonic){"control_requires_cfg"}
+        else if crate::semantic::translate(&insn,pc).is_some(){"rendered_unverified"}else{"unsupported"};
+    let row=json!({"address":format!("{pc:#010x}"),"bytes":body,
+        "mnemonic":insn.mnemonic,"operands":insn.operands_text,"translation_status":status});
+    Ok(Some((row,insn.size,matches!(insn.mnemonic.as_str(),"ret"|"retf"|"jmp"|"int3"))))
+}
+
 fn exact_evidence(mapped:&FileMappings<'_>,decoder:&mut Decoder,digest:&str,root:u64)->Result<Value>{
     let mut instructions = Vec::with_capacity(16);
     let mut pc = root;
     for _ in 0..16 {
-        let bytes = mapped.address_bytes(pc);
-        if bytes.is_empty() { break; }
-        let Some(insn) = decoder.decode_detail(bytes, pc)? else { break; };
-        let mut body=String::with_capacity(insn.size*2);
-        const HEX:&[u8;16]=b"0123456789abcdef";
-        for &byte in &bytes[..insn.size]{
-            body.push(char::from(HEX[(byte>>4) as usize]));
-            body.push(char::from(HEX[(byte&15) as usize]));
-        }
-        let status=if crate::semantic::control(&insn.mnemonic){"control_requires_cfg"}
-            else if crate::semantic::translate(&insn,pc).is_some(){"rendered_unverified"}else{"unsupported"};
-        instructions.push(json!({"address":format!("{pc:#010x}"),"bytes":body,
-            "mnemonic":insn.mnemonic,"operands":insn.operands_text,"translation_status":status}));
-        pc += insn.size as u64;
-        if matches!(insn.mnemonic.as_str(), "ret"|"retf"|"jmp"|"int3") { break; }
+        let Some((row,size,terminal))=exact_instruction(mapped,decoder,pc)? else{break;};
+        instructions.push(row);
+        pc += size as u64;
+        if terminal{break;}
     }
     Ok(json!({"start":format!("{root:#010x}"),"end":format!("{pc:#010x}"),
         "executable_sha256":digest,
@@ -325,6 +347,14 @@ mod tests{
         assert_eq!(policy.import_sites("614c08f25b531d590c5aa6d9cf35b1e406e83d35fbd50e61188f19247fb176ae",0x50050),vec![0x418bfd]);
         assert!(policy.import_sites("other",0x50050).is_empty());
         assert!(import_evidence(&[0],&index,0x10a7558).is_err());
+        let mut image=crate::pe::tests::fixture();
+        image[0x200..0x202].copy_from_slice(&[0xff,0xd0]); // call eax
+        let index:Index=serde_json::from_value(json!({"executable_sha256":format!("{:x}",Sha256::digest(&image)),
+            "functions":[{"start":0x401000,"end":0x401002,"instruction_deltas":"AA==","basic_blocks":[]}]})).unwrap();
+        let packet=import_evidence_with_dispatch(&image,&index,0x50050,Some(0x401000)).unwrap();
+        assert_eq!(packet["observed_dispatch_owner"],"0x00401000");
+        assert_eq!(packet["observed_dispatch_instruction"]["mnemonic"],"call");
+        assert_eq!(packet["observed_dispatch_instruction"]["bytes"],"ffd0");
     }
 
     #[test]
