@@ -161,6 +161,25 @@ fn ole_import_evidence(imports:&BTreeMap<u64,Value>,contracts:&BTreeMap<u64,usiz
     Ok(json!({"slot":format!("{slot:#010x}"),"pe_import":metadata,"contract_confirmed":true,"execution_verified":false}))
 }
 
+// The original fallback resolves the module containing a guest image address.
+// Confirm the resolver string and call instructions from the hash-checked PE.
+const ACTCTX_MODULE_SLOT:u64=0x500a0;
+fn activation_fallback_contract(mapped:&FileMappings<'_>,imports:&BTreeMap<u64,Value>)->Result<Value>{
+    let name=mapped.region(0x10abce0).and_then(|bytes|{
+        let end=bytes.iter().position(|&b|b==0)?;
+        std::str::from_utf8(&bytes[..end]).ok()
+    }).ok_or("missing activation fallback resolver name")?;
+    if !matches!(name,"GetModuleHandleExW"|"GetModuleHandleExA")||
+        !mapped.address_bytes(0x418c12).starts_with(&[0x68,0xe0,0xbc,0x0a,0x01])||
+        !mapped.address_bytes(0x418c39).starts_with(&[0xff,0xd0])||
+        !mapped.address_bytes(0x418c58).starts_with(&[0xff,0x15,0xbc,0x70,0x0a,0x01])||
+        !imports.get(&0x10a70bc).is_some_and(|row|row["name"]=="GetModuleFileNameW"&&row["dll"]=="kernel32.dll"){
+        return Err(format!("activation fallback original-byte or PE import mismatch: {name}").into());
+    }
+    Ok(json!({"slot":format!("{ACTCTX_MODULE_SLOT:#010x}"),"name":name,
+        "call_site":"0x00418c39","argument_count":3,"cdecl":false,"execution_verified":false}))
+}
+
 pub struct Inputs<'a>{
     pub executable:&'a Path,
     pub policy:&'a Policy,
@@ -265,6 +284,15 @@ pub fn generate_from_image(input:Inputs<'_>,image:&[u8])->Result<Value>{
     }
     roots=unique(roots.into_iter().chain(indexed_indirect_roots.iter().copied()));
     let mut production_contracts = policy.imports.clone();
+    let activation_fallback=if digest==Policy::builtin().executable_sha256{
+        let contract=if let Some(imports)=pe_imports.as_ref(){activation_fallback_contract(&mapped,imports)?}
+            else{activation_fallback_contract(&mapped,&crate::pe::imports(image)?)?};
+        production_contracts.insert(ACTCTX_MODULE_SLOT,3);
+        // The fallback directly calls this original wrapper. Discover it
+        // only for production; unsupported descendants remain explicit.
+        roots=unique(roots.into_iter().chain([0x418aa0]));
+        Some(contract)
+    }else{None};
     let mut timer_import = None;
     if let Some(pe_imports)=pe_imports.as_ref(){
         let metadata = pe_imports.get(&TIMER_FREQUENCY_SLOT);
@@ -317,6 +345,7 @@ pub fn generate_from_image(input:Inputs<'_>,image:&[u8])->Result<Value>{
     if !multimedia_imports.is_empty(){report["multimedia_imports"]=json!(multimedia_imports);}
     if !synchronization_imports.is_empty(){report["synchronization_imports"]=json!(synchronization_imports);}
     if let Some(ole_import)=ole_import{report["ole_import"]=ole_import;}
+    if let Some(activation_fallback)=activation_fallback{report["activation_fallback_import"]=activation_fallback;}
     report["executable_sha256"]=json!(digest);
     report["analysis_index_sha256"]=json!(index_digest);
     report["production_discovered_instructions"]=json!(production["addresses"].as_array().unwrap().len());
@@ -474,6 +503,10 @@ mod tests{
         for pc in [0xf22697,0xf226a6,0xf226f1,0xf22704,0xf22707]{
             assert!(resumed.contains(&pc));
         }
+        assert!(policy.stops.contains(&0x418c12));
+        assert!(!resumed.contains(&0x418c12));
+        assert_eq!(policy.indirect_imports.get(&0x418c39),Some(&ACTCTX_MODULE_SLOT));
+        assert_eq!(policy.imports.get(&0x10a70bc),Some(&3));
         assert_eq!(policy.stops.difference(&resumed).copied().collect::<Addresses>(),policy.production_resume_stops);
         let context=policy.fixture_stop_context(&policy.executable_sha256,0xf226bd).unwrap();
         assert_eq!(context["range"],json!(["0x00f22689","0x00f227c4"]));
