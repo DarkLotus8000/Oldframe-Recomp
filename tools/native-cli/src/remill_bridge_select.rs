@@ -324,6 +324,71 @@ fn artifact(row:&Value,proof:&Value,object_dir:&Path,bitcode_dir:&Path)->Result<
     Ok((library_name(&object),library_name(&bitcode)))
 }
 
+/// Select bounded, exact original register-arithmetic prefixes independently
+/// of the Remill frontier (which prioritizes unsupported instruction blocks).
+/// Each prefix begins at an indexed basic-block start and has no control-flow
+/// or data-memory operations. Lift and compare it as its own fallthrough test.
+pub fn select_original_prefixes(image:&[u8],index:&crate::coverage::Index,selection:&Value,limit:usize)->Result<Vec<Value>>{
+    if index.executable_sha256!=digest(image){return Err("prefix index belongs to a different executable".into());}
+    if limit==0{return Ok(Vec::new());}
+    let mapped=FileMappings::new(image)?;
+    let mut decoder=Decoder::with_details()?;
+    let mut reserved=BTreeSet::from(RESERVED);
+    for field in ["existing","original_callers","eligible_native_leaves"]{
+        for row in selection[field].as_array().into_iter().flatten(){
+            reserved.insert(number(row,"start"));
+        }
+    }
+    let mut functions:Vec<_>=index.functions.iter().collect();
+    functions.sort_unstable_by_key(|function|function.start);
+    let mut bodies=BTreeSet::new();
+    let mut forms=BTreeSet::new();
+    let mut selected=Vec::new();
+    for function in functions{
+        let mut indexed=None;
+        for &(lo,hi,_) in &function.basic_blocks{
+            let start=crate::coverage::address(function.start,lo)?;
+            let end=crate::coverage::address(function.start,hi)?;
+            if start<function.start||end>function.end||start>=end||reserved.contains(&start){continue;}
+            let mut pc=start;
+            let mut pcs=Vec::new();
+            let mut signatures=Vec::new();
+            for _ in 0..4{
+                if pc>=end{break;}
+                let bytes=mapped.address_bytes(pc);
+                let Some(insn)=decoder.decode_detail(&bytes[..bytes.len().min(15)],pc)? else{break;};
+                if insn.size==0||pc+insn.size as u64>end||
+                    !(register_instruction(&insn)||register_arithmetic(&insn)){break;}
+                if register_arithmetic(&insn){
+                    let operands=insn.operands.iter().map(|arg|{
+                        let kind=match &arg.kind{OperandKind::Register(_)=>"reg",OperandKind::Immediate(_)=>"imm",_=>"other"};
+                        format!("{kind}:{}",arg.size)
+                    }).collect::<Vec<_>>().join(",");
+                    signatures.push(format!("{} {operands}",insn.mnemonic));
+                }
+                pcs.push(pc);
+                pc+=insn.size as u64;
+            }
+            if signatures.is_empty()||signatures.iter().all(|form|forms.contains(form)){continue;}
+            let Some(body)=mapped.exact_body(start,pc)else{continue;};
+            if bodies.contains(body){continue;}
+            let addresses=match &indexed{
+                Some(addresses)=>addresses,
+                None=>indexed.insert(crate::coverage::decode(&function.instruction_deltas,function.start)?),
+            };
+            if !pcs.iter().all(|pc|addresses.contains(pc)){continue;}
+            let name=format!("sub_{start:x}");
+            selected.push(json!({"kind":"original_prefix","start":start,"end":pc,"name":name,
+                "body":hex(body),"indexed_owner":function.start,"instruction_addresses":pcs,"arithmetic_forms":signatures}));
+            forms.extend(signatures);
+            bodies.insert(body);
+            reserved.insert(start);
+            if selected.len()==limit{return Ok(selected);}
+        }
+    }
+    Ok(selected)
+}
+
 pub struct Inputs<'a>{
     pub image:&'a [u8],pub objects:&'a Value,pub audit:&'a Value,pub object_dir:&'a Path,
     pub bitcode_dir:&'a Path,pub ir:&'a Path,pub limit:usize,pub native_leaves:usize,pub original_callers:usize,
