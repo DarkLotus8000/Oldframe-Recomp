@@ -1,3 +1,8 @@
+// The original instructions and guest memory remain PE32. Only the native
+// production executable uses x86-64; the independent i686 bridge is separate.
+#[cfg(all(windows, not(target_arch = "x86_64")))]
+compile_error!("oldframe-game requires x86_64-pc-windows-msvc; the i686 Remill bridge is verification-only");
+
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
