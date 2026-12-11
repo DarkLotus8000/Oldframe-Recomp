@@ -626,6 +626,7 @@ const INDIRECT_IMPORTS:&[(u64,u64)]=&[
     (0x418041,0x10a70a4),
     (0x41804c,0x10a70a8),
     (0x418bfd,0x50050),
+    (0x418acc,0x500b0), // CreateActCtxW tail call; original name checked before production emission
     (0x418c39,0x500a0), // original GetModuleHandleExW fallback; validated before production emission
     (0x418af9,0x50060),
     (0x418b59,0x50070),
