@@ -134,6 +134,10 @@ struct Memory {
     production_timer_periods: Vec<u32>,
     #[cfg(windows)]
     production_ole_initializations: usize,
+    #[cfg(windows)]
+    production_actctx_handles: Vec<(u32, isize)>,
+    #[cfg(windows)]
+    production_actctx_cookies: Vec<(u32, usize)>,
 }
 impl Memory {
     fn new(production: bool) -> Self {
@@ -193,6 +197,10 @@ impl Memory {
             production_timer_periods: Vec::new(),
             #[cfg(windows)]
             production_ole_initializations: 0,
+            #[cfg(windows)]
+            production_actctx_handles: Vec::new(),
+            #[cfg(windows)]
+            production_actctx_cookies: Vec::new(),
         };
         memory
     }
@@ -247,10 +255,33 @@ impl Memory {
             return *token;
         }
         // A released token must never alias a still-live or subsequently opened handle.
-        let token = self.production_next_handle;
-        self.production_next_handle = token.checked_add(1).expect("guest handle token space exhausted");
+        let token = self.production_new_token();
         self.production_handles.push((token, handle));
         token
+    }
+
+    fn production_new_token(&mut self) -> u32 {
+        let token = self.production_next_handle;
+        self.production_next_handle = token.checked_add(1).expect("guest handle token space exhausted");
+        token
+    }
+
+    #[cfg(windows)]
+    fn production_actctx_token(&mut self, handle: isize) -> u32 {
+        if handle == 0 || handle == -1 { return handle as u32; }
+        if let Some((token, _)) = self.production_actctx_handles.iter().find(|(_, value)| *value == handle) {
+            return *token;
+        }
+        let token = self.production_new_token();
+        self.production_actctx_handles.push((token, handle));
+        token
+    }
+
+    #[cfg(windows)]
+    fn production_actctx_handle(&self, token: u32) -> Result<isize, String> {
+        if token == 0 || token == u32::MAX { return Ok(token as i32 as isize); }
+        self.production_actctx_handles.iter().find(|(candidate, _)| *candidate == token)
+            .map(|(_, handle)| *handle).ok_or_else(|| format!("unknown guest activation context {token:#x}"))
     }
 
     fn production_host_handle(&self, token: u32) -> Result<isize, String> {
@@ -1506,6 +1537,12 @@ impl Memory {
             stdout_handle: isize,
             stderr_handle: isize,
         }
+        // Native host structure; the PE32 guest result is always two DWORDs.
+        #[repr(C)]
+        struct ActCtxBasic {
+            handle: isize,
+            flags: u32,
+        }
         #[repr(C)]
         struct CpInfo {
             max_character_size: u32,
@@ -1573,6 +1610,10 @@ impl Memory {
             fn GetFinalPathNameByHandleW(handle: isize, path: *mut u16, length: u32,
                                          flags: u32) -> u32;
             fn GetProcAddress(module: isize, name: *const u8) -> *const std::ffi::c_void;
+            fn QueryActCtxW(flags: u32, context: isize, sub: *const std::ffi::c_void,
+                class: u32, buffer: *mut ActCtxBasic, size: usize, written: *mut usize) -> i32;
+            fn ActivateActCtx(context: isize, cookie: *mut usize) -> i32;
+            fn DeactivateActCtx(flags: u32, cookie: usize) -> i32;
             fn HeapSetInformation(heap: isize, class: u32, value: *const u8, size: usize) -> i32;
             fn HeapCreate(options: u32, initial_size: usize, maximum_size: usize) -> isize;
             fn FlsAlloc(callback: *const std::ffi::c_void) -> u32;
@@ -2050,6 +2091,58 @@ impl Memory {
                 }
                 Ok(result)
             }
+            0x50050 => {
+                let args: [u32; 7] = std::array::from_fn(|i| self.read32(stack + i as u32 * 4));
+                // Original call at 0x418bfd: module address, NO_ADDREF,
+                // basic information, eight-byte x86 result, no length output.
+                if args[..4] != [0x8000_0010, 0x128b000, 0, 1] ||
+                    args[4] == 0 || args[5..] != [8, 0] {
+                    return Err(format!("unsupported production QueryActCtxW arguments {args:?}"));
+                }
+                self.guest_range(args[4], 8, true);
+                let mut info = ActCtxBasic { handle: 0, flags: 0 };
+                // The original address denotes the main image, not a host
+                // pointer into the guest heap. Query the corresponding loaded
+                // recompiled module; never cast the PE32 virtual address.
+                let module_address = translated::PE_HEADERS.as_ptr() as isize;
+                let result = unsafe { QueryActCtxW(args[0], module_address, std::ptr::null(),
+                    args[3], &mut info, std::mem::size_of::<ActCtxBasic>(), std::ptr::null_mut()) };
+                let error = unsafe { GetLastError() };
+                if result != 0 {
+                    let token = self.production_actctx_token(info.handle);
+                    self.write32(args[4], token);
+                    self.write32(args[4] + 4, info.flags);
+                }
+                unsafe { SetLastError(error) };
+                Ok(result as u32)
+            }
+            0x50060 => {
+                let handle = self.production_actctx_handle(self.read32(stack))?;
+                let destination = self.read32(stack + 4);
+                if destination == 0 { return Err("null guest activation cookie output".into()); }
+                self.guest_range(destination, 4, true);
+                let mut cookie = 0usize;
+                let result = unsafe { ActivateActCtx(handle, &mut cookie) };
+                let error = unsafe { GetLastError() };
+                if result != 0 {
+                    let token = self.production_new_token();
+                    self.production_actctx_cookies.push((token, cookie));
+                    self.write32(destination, token);
+                }
+                unsafe { SetLastError(error) };
+                Ok(result as u32)
+            }
+            0x50080 => {
+                let flags = self.read32(stack);
+                let token = self.read32(stack + 4);
+                if flags != 0 { return Err(format!("unsupported DeactivateActCtx flags {flags:#x}")); }
+                let Some(&(_, cookie)) = self.production_actctx_cookies.last().filter(|(candidate, _)| *candidate == token) else {
+                    return Err(format!("invalid or out-of-order activation cookie {token:#x}"));
+                };
+                let result = unsafe { DeactivateActCtx(flags, cookie) };
+                if result != 0 { self.production_actctx_cookies.pop(); }
+                Ok(result as u32)
+            }
             0x50040 => {
                 let handle=self.production_host_handle(self.read32(stack))?;
                 let destination=self.read32(stack + 4);
@@ -2294,6 +2387,7 @@ impl Drop for Memory {
                 fn FreeLibrary(module: isize) -> i32;
                 fn FlsFree(index: u32) -> i32;
                 fn TlsFree(index: u32) -> i32;
+                fn DeactivateActCtx(flags: u32, cookie: usize) -> i32;
             }
             #[link(name = "winmm")]
             extern "system" {
@@ -2302,6 +2396,11 @@ impl Drop for Memory {
             #[link(name = "ole32")]
             extern "system" {
                 fn OleUninitialize();
+            }
+            // The NO_ADDREF query yields borrowed context handles. Only
+            // successfully activated cookies require cleanup, in LIFO order.
+            while let Some((_, cookie)) = self.production_actctx_cookies.pop() {
+                unsafe { DeactivateActCtx(0, cookie) };
             }
             // Production startup and its Memory are owned by the calling
             // thread. Release only this runtime's successful OLE references.
@@ -5022,6 +5121,57 @@ mod tests {
         assert!(m.production_host_handle(first).is_err());
         assert_eq!(m.production_host_handle(second).unwrap(),456);
         assert_eq!(m.production_host_handle(third).unwrap(),789);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn production_actctx_query_marshals_exactly_two_guest_dwords() {
+        #[repr(C)]
+        struct Info { handle: isize, flags: u32 }
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn QueryActCtxW(flags: u32, context: isize, sub: *const std::ffi::c_void,
+                class: u32, buffer: *mut Info, size: usize, written: *mut usize) -> i32;
+        }
+        let mut m = Memory::new(true);
+        let stack = INITIAL_STACK;
+        let output = 0x300u32;
+        let mut info = Info { handle: 0, flags: 0 };
+        let expected = unsafe { QueryActCtxW(0x8000_0010, translated::PE_HEADERS.as_ptr() as isize,
+            std::ptr::null(), 1, &mut info, std::mem::size_of::<Info>(), std::ptr::null_mut()) };
+        for (i, value) in [0x8000_0010, 0x128b000, 0, 1, output, 8, 0].into_iter().enumerate() {
+            m.write32(stack + i as u32 * 4, value);
+        }
+        m.bytes[output as usize - 4..output as usize + 12].fill(0xa5);
+        assert_eq!(m.import(0x50050, stack, 0).unwrap(), expected as u32);
+        assert_eq!(m.read32(output - 4), 0xa5a5a5a5);
+        assert_eq!(m.read32(output + 8), 0xa5a5a5a5);
+        if expected != 0 {
+            let token = m.read32(output);
+            assert_eq!(m.production_actctx_handle(token).unwrap(), info.handle);
+            assert_eq!(m.read32(output + 4), info.flags);
+            if token != 0 && token != u32::MAX {
+                assert!(m.production_host_handle(token).is_err());
+            }
+        } else {
+            assert_eq!(m.read32(output), 0xa5a5a5a5);
+            assert_eq!(m.read32(output + 4), 0xa5a5a5a5);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn production_activation_cookies_never_truncate_host_values() {
+        let mut m = Memory::new(true);
+        let native = if usize::BITS > 32 { (u32::MAX as usize).saturating_add(123) } else { 123 };
+        let token = m.production_new_token();
+        m.production_actctx_cookies.push((token, native));
+        assert_eq!(m.production_actctx_cookies.pop(), Some((token, native)));
+        let handle = native as isize;
+        let token = m.production_actctx_token(handle);
+        assert_eq!(m.production_actctx_handle(token).unwrap(), handle);
+        assert!(m.production_host_handle(token).is_err());
+        assert_eq!(m.production_actctx_token(handle), token);
     }
 
     #[cfg(windows)]
