@@ -4,7 +4,7 @@ use crate::{remill_bridge_abi::module_evidence_for,remill_bridge_build::run,
     remill_compile::{external_symbols,object_format},winapi_abi::library_name};
 use serde_json::{json,Value};
 use sha2::{Digest,Sha256};
-use std::{collections::BTreeSet,fs,path::{Path,PathBuf},process::Command};
+use std::{collections::BTreeSet,fs,path::Path,process::Command};
 
 type Result<T>=std::result::Result<T,Box<dyn std::error::Error>>;
 const TARGET:&str="x86_64-pc-windows-msvc";
