@@ -23,6 +23,7 @@ pub fn proof_identity(image:&[u8],index_sha256:&str)->Value{
     let mut hash=Sha256::new();
     for source in [include_bytes!("production_admission.rs").as_slice(),include_bytes!("remill_bridge_select.rs"),
         include_bytes!("remill_bridge_build.rs"),include_bytes!("remill_bridge_abi.rs"),include_bytes!("remill_bridge_run.rs"),
+        include_bytes!("remill_bridge_x64.rs"),
         include_bytes!("remill_bridge_sources.rs"),include_bytes!("unicorn_probe.rs"),include_bytes!("probe_vectors.rs"),
         include_bytes!("startup_emit.rs"),include_bytes!("bin/remill_bridge_probe.rs"),
         include_bytes!("../../remill_bridge_probe.rs"),include_bytes!("../../remill_bridge_probe.cpp"),
