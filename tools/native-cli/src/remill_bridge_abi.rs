@@ -142,6 +142,11 @@ pub(crate) fn inspect(block:&Value,dis:&Path,nm:&Path)->Result<Value>{
         "object":block["object"],"entry":name,"undefined_symbols":undefined,
         "native_before":"f7d3","native_after":"89c6","body":block["body"]});
     evidence.as_object_mut().unwrap().extend(metadata.as_object().unwrap().clone());
+    if block["kind"]=="original_prefix"{
+        for field in ["indexed_owner","instruction_addresses","arithmetic_forms"]{
+            evidence[field]=block[field].clone();
+        }
+    }
     Ok(evidence)
 }
 
