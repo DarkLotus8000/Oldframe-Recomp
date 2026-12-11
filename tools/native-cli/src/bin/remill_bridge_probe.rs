@@ -55,11 +55,13 @@ fn run()->Result<bool,Box<dyn std::error::Error>>{
     let(mut count,mut limit,mut leaves,mut callers)=(64,32,8,16);
     let mut build_only=false;
     let mut x64_experimental=false;
+    let mut expand_arithmetic=false;
     let mut leaf=None;
     let mut explicit_output=false;
     while let Some(flag)=args.next(){
         if flag=="--build-only"{build_only=true;continue;}
         if flag=="--x64-experimental"{x64_experimental=true;continue;}
+        if flag=="--expand-register-arithmetic"{expand_arithmetic=true;continue;}
         let value=args.next().ok_or("missing option value")?;
         match flag.to_str(){
             Some("--objects")=>objects=value.into(),Some("--audit")=>audit=value.into(),
@@ -76,6 +78,10 @@ fn run()->Result<bool,Box<dyn std::error::Error>>{
         }
     }
     if x64_experimental&&(build_only||reference.is_some()){return Err("--x64-experimental requires differential execution, not build-only or historical comparison".into());}
+    if expand_arithmetic&&(!x64_experimental||leaf.is_some()){
+        return Err("--expand-register-arithmetic requires a non-targeted --x64-experimental run".into());
+    }
+    if expand_arithmetic&&!explicit_output{output=oldframe_tools::logging::native_path("target/remill-bridge-expanded");}
     if count==0{return Err("case count must be positive".into());}
     if build_only&&reference.is_some(){return Err("--compare requires execution, not --build-only".into());}
     let expected=reference.as_deref().map(read).transpose()?;
@@ -98,8 +104,8 @@ fn run()->Result<bool,Box<dyn std::error::Error>>{
         if !explicit_output{output=PathBuf::from(format!("target/remill-bridge-leaf-{root:x}"));}
         remill_bridge_select::select_leaf(&image,&ir,root)?
     }else{
-        remill_bridge_select::select(SelectionInputs{image:&image,objects:&object_report,audit:&audit_report,
-            object_dir:objects.parent().unwrap_or(Path::new(".")),bitcode_dir:&bitcode,ir:&ir,limit,native_leaves:leaves,original_callers:callers})?
+        remill_bridge_select::select_with_register_arithmetic(SelectionInputs{image:&image,objects:&object_report,audit:&audit_report,
+            object_dir:objects.parent().unwrap_or(Path::new(".")),bitcode_dir:&bitcode,ir:&ir,limit,native_leaves:leaves,original_callers:callers},expand_arithmetic)?
     };
     let selection_seconds=selection_started.elapsed().as_secs_f64();
     let llc=PathBuf::from(object_report["llc"].as_str().ok_or("missing llc path")?);
@@ -193,7 +199,7 @@ fn run()->Result<bool,Box<dyn std::error::Error>>{
             "reference_binary_sha256":oldframe_tools::production_admission::digest(&fs::read(
                 build["binary"].as_str().ok_or("missing reference binary path")?)?),
             "reference_report_sha256":oldframe_tools::production_admission::digest(&serde_json::to_vec(&report)?),
-            "binary_sha256":native["binary_sha256"],"cases_per_block":count,
+            "binary_sha256":native["binary_sha256"],"cases_per_block":count,"expanded_register_arithmetic":expand_arithmetic,
             "original_caller_blocks":native_results.iter().filter(|row|row["kind"]=="original_leaf_call").count(),
             "original_standalone_blocks":native_results.iter().filter(|row|row["kind"]=="existing").count(),
             "synthetic_blocks":native_results.iter().filter(|row|matches!(row["kind"].as_str(),Some("synthetic"|"synthetic_call"|"native_leaf_call"))).count(),
