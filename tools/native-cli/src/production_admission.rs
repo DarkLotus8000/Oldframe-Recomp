@@ -8,6 +8,17 @@ type Result<T>=std::result::Result<T,Box<dyn std::error::Error>>;
 
 pub fn digest(bytes:&[u8])->String{format!("{:x}",Sha256::digest(bytes))}
 
+// An i686 bridge result is useful original-x86 differential evidence, but
+// does not prove execution through the native x64 production ABI.
+pub const PRODUCTION_TARGET:&str="x86_64-pc-windows-msvc";
+
+fn require_production_target(report:&Value)->Result<()>{
+    if report["target"]!=PRODUCTION_TARGET{
+        return Err("leaf admission requires x64-native execution evidence; the i686 bridge remains reference-only".into());
+    }
+    Ok(())
+}
+
 pub fn proof_identity(image:&[u8],index_sha256:&str)->Value{
     let mut hash=Sha256::new();
     for source in [include_bytes!("production_admission.rs").as_slice(),include_bytes!("remill_bridge_select.rs"),
@@ -47,6 +58,7 @@ pub fn validated_addresses(image:&[u8],index_sha256:&str,ir:&Path,manifest:&Valu
     let mut decoder=Decoder::with_details()?;
     for receipt in leaves{
         let report=&receipt["report"];
+        require_production_target(report)?;
         if receipt["report_sha256"]!=digest(&serde_json::to_vec(report)?)||report["admission_identity"]!=identity||report["admission_unicorn_sha256"]!=unicorn_sha256{
             return Err("targeted leaf evidence integrity or identity mismatch".into());
         }
@@ -97,6 +109,12 @@ pub fn check_overlap(image:&[u8],existing:&BTreeSet<u64>,additional:&BTreeSet<u6
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn production_admission_does_not_accept_i686_execution_as_x64_proof(){
+        assert!(require_production_target(&json!({"target":"i686-pc-windows-msvc"})).is_err());
+        assert!(require_production_target(&json!({})).is_err());
+        assert!(require_production_target(&json!({"target":PRODUCTION_TARGET})).is_ok());
+    }
     #[test]
     fn rejects_duplicate_proofs(){
         let mut manifest=json!({"leaves":[]});
