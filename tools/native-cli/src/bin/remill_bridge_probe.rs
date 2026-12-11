@@ -87,6 +87,7 @@ fn run()->Result<bool,Box<dyn std::error::Error>>{
     }
     if memory_prefixes!=0&&!expand_arithmetic{return Err("--memory-prefixes requires --expand-register-arithmetic".into());}
     if expand_arithmetic&&!explicit_output{output=oldframe_tools::logging::native_path("target/remill-bridge-expanded");}
+    let native_report_name=if expand_arithmetic{"x64-expanded-report.json"}else{"report.json"};
     if count==0{return Err("case count must be positive".into());}
     if build_only&&reference.is_some(){return Err("--compare requires execution, not --build-only".into());}
     let expected=reference.as_deref().map(read).transpose()?;
@@ -151,7 +152,7 @@ fn run()->Result<bool,Box<dyn std::error::Error>>{
     if x64_experimental{
         let directory=output.join("x64-experimental");
         fs::create_dir_all(&directory)?;
-        write_report(&directory.join("report.json"),&json!({"target":"x86_64-pc-windows-msvc","guest_address_bits":32,
+        write_report(&directory.join(native_report_name),&json!({"target":"x86_64-pc-windows-msvc","guest_address_bits":32,
             "status":"pending_reference_build_or_execution","production_admitted":false,
             "executable_sha256":executable_sha256,"requested_leaf":leaf.map(|pc|format!("{pc:#x}")),
             "cases_per_block":count}))?;
@@ -223,7 +224,7 @@ fn run()->Result<bool,Box<dyn std::error::Error>>{
         }
         let directory=output.join("x64-experimental");
         fs::create_dir_all(&directory)?;
-        let report_path=directory.join("report.json");
+        let report_path=directory.join(native_report_name);
         // A failed new build must not leave the old report looking like the
         // latest run completed successfully.
         write_report(&report_path,&json!({"target":"x86_64-pc-windows-msvc","guest_address_bits":32,
