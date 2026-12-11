@@ -124,14 +124,18 @@ extern "C" const unsigned long long oldframe_layout[] = {
     let layout=if native_layout.split('-').any(|part|part.starts_with("p:")||part.starts_with("p0:")){
         native_layout.to_owned()
     }else{format!("{native_layout}-p:64:64")};
-    let mut blocks=reference["blocks"].as_array().ok_or("missing x86 bridge blocks")?.clone();
-    let mut evidence=reference["evidence"].as_array().ok_or("missing x86 ABI evidence")?.clone();
+    let blocks=reference["blocks"].as_array().ok_or("missing x86 bridge blocks")?.clone();
+    let evidence=reference["evidence"].as_array().ok_or("missing x86 ABI evidence")?.clone();
     if blocks.len()!=evidence.len()||blocks.is_empty(){return Err("incomplete x86 bridge inventory".into());}
     // Promote nonescaping stack slots under the original data layout.
     // Residual pointer-sensitive operations still fail closed.
     let opt=crate::remill_compile::find_tool("opt",Some(llc)).ok_or("LLVM opt not found next to llc or on PATH")?;
-    println!("Native x64 bridge: promoting original LLVM stack slots; {} blocks",blocks.len());
-    for (i,(block,row)) in blocks.iter_mut().zip(&mut evidence).enumerate(){
+    let inputs:Vec<_>=blocks.into_iter().zip(evidence).enumerate().collect();
+    let workers=crate::available_workers().min(inputs.len());
+    println!("Native x64 bridge: promoting original LLVM stack slots; {} blocks; {workers} workers",inputs.len());
+    let converted=crate::ir_generation_cache::parallel_map(&inputs,workers,|(i,(block,row))|{
+        let convert=||->Result<(Value,Value)>{
+        let(mut block,mut row)=(block.clone(),row.clone());
         let name=block["name"].as_str().ok_or("missing bridge entry")?;
         let bitcode=Path::new(block["bitcode"].as_str().ok_or("missing x86 bitcode")?);
         let x86_object=Path::new(block["object"].as_str().ok_or("missing x86 object")?);
@@ -147,7 +151,8 @@ extern "C" const unsigned long long oldframe_layout[] = {
         fs::write(&ll,&native)?;
         run(Command::new(&opt).args(["-passes=verify","-disable-output"]).arg(&ll))?;
         run(Command::new(llc).args(["-O2","-filetype=obj"]).arg(&ll).arg("-o").arg(&obj))?;
-        if object_format(&fs::read(&obj)?)!="COFF-x64"{return Err("native bridge object is not AMD64 COFF".into());}
+        let object_bytes=fs::read(&obj)?;
+        if object_format(&object_bytes)!="COFF-x64"{return Err("native bridge object is not AMD64 COFF".into());}
         let undefined=external_symbols(nm,&obj,"undefined")?;
         let expected:BTreeSet<_>=external_symbols(nm,x86_object,"undefined")?.into_iter()
             .map(|symbol|symbol.strip_prefix('_').unwrap_or(&symbol).to_owned()).collect();
@@ -157,13 +162,17 @@ extern "C" const unsigned long long oldframe_layout[] = {
         let abi=module_evidence_for(&native,name,true)?;
         row.as_object_mut().ok_or("invalid evidence row")?.extend(abi.as_object().unwrap().clone());
         row["original_bitcode_sha256"]=json!(sha(bitcode)?);
-        row["promoted_x86_ir_sha256"]=json!(sha(&promoted_path)?);
-        row["native_ir_sha256"]=json!(sha(&ll)?);
-        row["native_object_sha256"]=json!(sha(&obj)?);
+        row["promoted_x86_ir_sha256"]=json!(format!("{:x}",Sha256::digest(promoted.as_bytes())));
+        row["native_ir_sha256"]=json!(format!("{:x}",Sha256::digest(native.as_bytes())));
+        row["native_object_sha256"]=json!(format!("{:x}",Sha256::digest(&object_bytes)));
         row["undefined_symbols"]=json!(undefined);
         row["object"]=json!(library_name(&obj));
         block["object"]=json!(library_name(&obj));
-    }
+        Ok((block,row))
+        };
+        convert().map_err(|error|format!("native x64 block {i}: {error}"))
+    })?;
+    let (blocks,evidence):(Vec<_>,Vec<_>)=converted.into_iter().unzip();
     let size=reference["state_bytes"].as_u64().ok_or("missing state byte contract")?;
     let alignment=reference["state_alignment"].as_u64().ok_or("missing state alignment contract")?;
     let shim=output.join("bridge.obj");
