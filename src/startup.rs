@@ -132,6 +132,8 @@ struct Memory {
     production_exception_filter: u32,
     #[cfg(windows)]
     production_timer_periods: Vec<u32>,
+    #[cfg(windows)]
+    production_ole_initializations: usize,
 }
 impl Memory {
     fn new(production: bool) -> Self {
@@ -189,6 +191,8 @@ impl Memory {
             production_exception_filter: 0,
             #[cfg(windows)]
             production_timer_periods: Vec::new(),
+            #[cfg(windows)]
+            production_ole_initializations: 0,
         };
         memory
     }
@@ -1592,7 +1596,22 @@ impl Memory {
             fn timeGetDevCaps(caps: *mut u32, size: u32) -> u32;
             fn timeBeginPeriod(period: u32) -> u32;
         }
+        #[link(name = "ole32")]
+        extern "system" {
+            fn OleInitialize(reserved: *mut std::ffi::c_void) -> i32;
+        }
         match slot {
+            0x10a75f8 => {
+                if self.read32(stack) != 0 {
+                    return Err("OleInitialize reserved argument must be null".into());
+                }
+                let result = unsafe { OleInitialize(std::ptr::null_mut()) };
+                // Both S_OK and S_FALSE acquire a reference on this apartment.
+                if result >= 0 {
+                    self.production_ole_initializations += 1;
+                }
+                Ok(result as u32)
+            }
             0x10a7558 => {
                 let destination = self.read32(stack);
                 let size = self.read32(stack + 4);
@@ -2279,6 +2298,15 @@ impl Drop for Memory {
             #[link(name = "winmm")]
             extern "system" {
                 fn timeEndPeriod(period: u32) -> u32;
+            }
+            #[link(name = "ole32")]
+            extern "system" {
+                fn OleUninitialize();
+            }
+            // Production startup and its Memory are owned by the calling
+            // thread. Release only this runtime's successful OLE references.
+            for _ in 0..std::mem::take(&mut self.production_ole_initializations) {
+                unsafe { OleUninitialize() };
             }
             for period in self.production_timer_periods.drain(..) {
                 unsafe { timeEndPeriod(period) };
@@ -4994,6 +5022,36 @@ mod tests {
         assert!(m.production_host_handle(first).is_err());
         assert_eq!(m.production_host_handle(second).unwrap(),456);
         assert_eq!(m.production_host_handle(third).unwrap(),789);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn production_ole_initialization_balances_successful_calls() {
+        #[link(name = "ole32")]
+        extern "system" {
+            fn CoInitializeEx(reserved: *mut std::ffi::c_void, flags: u32) -> i32;
+            fn CoUninitialize();
+        }
+        // Fresh thread: no test harness COM apartment state.
+        std::thread::spawn(|| {
+            let mut m = Memory::new(true);
+            let stack = INITIAL_STACK;
+            m.write32(stack, 1);
+            assert!(m.import(0x10a75f8, stack, 0).is_err());
+            m.write32(stack, 0);
+            assert_eq!(m.import(0x10a75f8, stack, 0).unwrap(), 0);
+            assert_eq!(m.import(0x10a75f8, stack, 0).unwrap(), 1);
+            assert_eq!(m.production_ole_initializations, 2);
+            drop(m);
+            // MTA initialization succeeds only after the STA is uninitialized.
+            assert_eq!(unsafe { CoInitializeEx(std::ptr::null_mut(), 0) }, 0);
+            let mut m = Memory::new(true);
+            m.write32(stack, 0);
+            assert_eq!(m.import(0x10a75f8, stack, 0).unwrap(), 0x80010106);
+            assert_eq!(m.production_ole_initializations, 0);
+            drop(m);
+            unsafe { CoUninitialize() };
+        }).join().unwrap();
     }
 
     #[cfg(windows)]
