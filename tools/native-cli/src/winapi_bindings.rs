@@ -8,6 +8,13 @@ type Result<T> = std::result::Result<T,Box<dyn std::error::Error>>;
 
 fn marshal_kind(name: &str) -> &'static str {
     if name.starts_with("fnptr") {"guest_callback"}
+    // Native-sized integer aliases occupy one DWORD in the guest ABI but
+    // use native pointer width at the host boundary. They are not necessarily
+    // dereferenceable pointers; the actual API contract determines conversion.
+    else if matches!(name.rsplit('.').next().unwrap_or(name),
+        "IntPtr"|"UIntPtr"|"SIZE_T"|"SSIZE_T"|"DWORD_PTR"|"ULONG_PTR"|"LONG_PTR"|"UINT_PTR"|"INT_PTR"|"WPARAM"|"LPARAM"|"LRESULT") {
+        "guest_pointer_sized_value"
+    }
     else if ["*","&","PWSTR","PSTR","HANDLE","PROC","LP"].iter().any(|marker| name.contains(*marker)) {"guest_pointer_or_handle"}
     else if matches!(name,"Single"|"Double") {"floating"}
     else if ["Int","UInt","Boolean","Char"].iter().any(|prefix| name.starts_with(*prefix)) {"scalar"}
@@ -215,6 +222,13 @@ mod tests {
         assert!(report["bindings"][0]["winmd_contract"].is_null());
         assert_eq!(report["bindings"][0]["winmd_candidates"],2);
         assert_eq!(marshal_kind("fnptr[StdCall](UInt32)->Void"),"guest_callback");
+        for name in ["IntPtr","UIntPtr","Windows.Win32.Foundation.WPARAM","Windows.Win32.Foundation.LPARAM","SIZE_T","DWORD_PTR"] {
+            assert_eq!(marshal_kind(name),"guest_pointer_sized_value");
+        }
+        assert_eq!(marshal_kind("UInt32"),"scalar");
+        assert_eq!(marshal_kind("UInt64"),"scalar");
+        assert_eq!(marshal_kind("UIntPtr*"),"guest_pointer_or_handle");
+        assert_eq!(marshal_kind("Windows.Win32.Foundation.HANDLE"),"guest_pointer_or_handle");
     }
 
     #[test]
