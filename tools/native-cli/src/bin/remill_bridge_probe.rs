@@ -91,7 +91,7 @@ fn run()->Result<bool,Box<dyn std::error::Error>>{
     let executable_sha256=x64_experimental.then(||oldframe_tools::production_admission::digest(&image));
     let inputs=oldframe_tools::ir_generation_cache::parallel_map(&[0,1,2],oldframe_tools::available_workers(),|kind|{
         let result=match kind{
-            0=>oldframe_tools::ir_probe::checked_manifest(&image,&ir,&index).map(|_|Value::Null).map_err(|error|error.to_string()),
+            0=>oldframe_tools::ir_probe::checked_manifest(&image,&ir,&index).map_err(|error|error.to_string()),
             1=>fs::read(&objects).map_err(|error|error.to_string()).and_then(|bytes|
                 oldframe_tools::object_report_view(&bytes).map_err(|error|error.to_string())),
             _=>fs::read(&audit).map_err(|error|error.to_string()).and_then(|bytes|
@@ -99,7 +99,7 @@ fn run()->Result<bool,Box<dyn std::error::Error>>{
         };
         result
     })?;
-    let [_,object_report,audit_report]:[Value;3]=inputs.try_into().map_err(|_|"incomplete bridge input inventory")?;
+    let [ir_manifest,object_report,audit_report]:[Value;3]=inputs.try_into().map_err(|_|"incomplete bridge input inventory")?;
     let selection_started=Instant::now();
     let mut selection=if let Some(root)=leaf{
         if reference.is_some(){return Err("targeted leaf verification does not use a historical report".into());}
@@ -111,14 +111,16 @@ fn run()->Result<bool,Box<dyn std::error::Error>>{
     };
     if expand_arithmetic{
         let bytes=fs::read(&index)?;
-        let manifest=oldframe_tools::ir_probe::checked_manifest(&image,&ir,&index)?;
-        if manifest["analysis_index_sha256"]!=oldframe_tools::production_admission::digest(&bytes){
+        if ir_manifest["analysis_index_sha256"]!=oldframe_tools::production_admission::digest(&bytes){
             return Err("original prefix index identity mismatch".into());
         }
         let analysis:oldframe_tools::coverage::Index=serde_json::from_slice(&bytes)?;
         let prefixes=remill_bridge_select::select_original_prefixes(&image,&analysis,&selection,original_prefixes)?;
         println!("Bridge original prefixes: {} selected; {} requested",prefixes.len(),original_prefixes);
+        if original_prefixes!=0&&prefixes.is_empty(){return Err("no exact indexed arithmetic prefixes found".into());}
         selection["original_prefixes"]=json!(prefixes);
+        println!("Bridge standalone selection: {}",selection["existing_selection"]);
+        println!("Bridge original caller selection: {}",selection["original_caller_selection"]);
     }
     println!("Bridge selection: {} standalone artifacts; {} original prefixes; {} original callers; {} of {} eligible leaves",
         selection["existing"].as_array().unwrap().len(),
@@ -126,6 +128,7 @@ fn run()->Result<bool,Box<dyn std::error::Error>>{
         selection["original_callers"].as_array().unwrap().len(),
         selection["native_leaves"].as_array().unwrap().len(),
         selection["eligible_native_leaves"].as_array().unwrap().len());
+    drop(ir_manifest);
     let selection_seconds=selection_started.elapsed().as_secs_f64();
     let llc=PathBuf::from(object_report["llc"].as_str().ok_or("missing llc path")?);
     let nm=PathBuf::from(object_report["llvm_nm"].as_str().ok_or("missing llvm-nm path")?);
@@ -134,6 +137,16 @@ fn run()->Result<bool,Box<dyn std::error::Error>>{
     // before allocating build and execution buffers.
     drop(object_report);
     drop(audit_report);
+    // Invalidate the previous experimental success before the reference
+    // build, which can fail even before the native build starts.
+    if x64_experimental{
+        let directory=output.join("x64-experimental");
+        fs::create_dir_all(&directory)?;
+        write_report(&directory.join("report.json"),&json!({"target":"x86_64-pc-windows-msvc","guest_address_bits":32,
+            "status":"pending_reference_build_or_execution","production_admitted":false,
+            "executable_sha256":executable_sha256,"requested_leaf":leaf.map(|pc|format!("{pc:#x}")),
+            "cases_per_block":count}))?;
+    }
     let build_started=Instant::now();
     let (clang,version)=if let Some(clang)=clang{
         let version=Command::new(&clang).arg("--version").output()?;
@@ -161,6 +174,7 @@ fn run()->Result<bool,Box<dyn std::error::Error>>{
         "existing_candidate_found":existing!=0,"existing_artifacts":existing,
         "original_callers":selection["original_callers"].as_array().unwrap().len(),
         "original_prefixes":selection["original_prefixes"].as_array().map_or(0,Vec::len),
+        "existing_selection":selection["existing_selection"],
         "eligible_native_leaves":selection["eligible_native_leaves"].as_array().unwrap().len(),
         "original_caller_selection":selection["original_caller_selection"],"results":results,
         "elapsed_seconds":(started.elapsed().as_secs_f64()*1000.0).round()/1000.0});
@@ -223,6 +237,7 @@ fn run()->Result<bool,Box<dyn std::error::Error>>{
             "original_caller_blocks":native_results.iter().filter(|row|row["kind"]=="original_leaf_call").count(),
             "original_standalone_blocks":native_results.iter().filter(|row|matches!(row["kind"].as_str(),Some("existing"|"original_prefix"))).count(),
             "original_prefix_blocks":native_results.iter().filter(|row|row["kind"]=="original_prefix").count(),
+            "existing_selection":selection["existing_selection"],"original_caller_selection":selection["original_caller_selection"],
             "synthetic_blocks":native_results.iter().filter(|row|matches!(row["kind"].as_str(),Some("synthetic"|"synthetic_call"|"native_leaf_call"))).count(),
             "results":native_results,"passed":passed,"failed":failed});
         if leaf.is_some(){
@@ -232,6 +247,7 @@ fn run()->Result<bool,Box<dyn std::error::Error>>{
             native_report["verification_identity"]=report["admission_identity"].clone();
         }
         write_report(&report_path,&native_report)?;
+        println!("Native x64 report: {}",oldframe_tools::logging::path_text(&report_path));
         if failed!=0{return Err(format!("native x64 Remill differential: {failed} failed").into());}
         oldframe_tools::logging::pass(format!("experimental native x64 Remill; {passed} original-x86 comparisons; no production admission"));
     }
