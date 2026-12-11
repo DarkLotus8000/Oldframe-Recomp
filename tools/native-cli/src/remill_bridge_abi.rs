@@ -32,7 +32,7 @@ fn signature<'a>(ir:&'a str,name:&str,kind:&str,result:&str,types:&[&str])->Resu
         return Err(format!("unsupported parameters for {name}: {parameters}").into());
     }
     if parameters.split(|c:char|!(c.is_ascii_alphanumeric()||c=='_')).any(|word|
-        matches!(word,"sret"|"byval"|"byref"|"inalloca"|"preallocated"|"nest"|"swiftself"|"swifterror"|"inreg")){
+        matches!(word,"sret"|"byval"|"byref"|"inalloca"|"preallocated"|"nest"|"swiftself"|"swifterror"|"inreg"|"addrspace")){
         return Err(format!("unsupported ABI attributes for {name}").into());
     }
     let open=line.find('@').unwrap()+1+name.len();
@@ -156,7 +156,7 @@ mod tests{
     fn signatures_require_ordinary_c_abi_and_exact_parameters(){
         let ir="define dso_local ptr @sub_401000(ptr noalias align 16 dereferenceable(3584) %state, i32 %pc, ptr %memory) {";
         assert_eq!(signature(ir,"sub_401000","define","ptr",&["ptr","i32","ptr"]).unwrap(),ir.trim_end_matches(" {"));
-        for bad in [ir.replace("dso_local","fastcc"),ir.replace("i32","i64"),ir.replace("ptr noalias","ptr inreg")]{
+        for bad in [ir.replace("dso_local","fastcc"),ir.replace("i32","i64"),ir.replace("ptr noalias","ptr inreg"),ir.replace("ptr %memory","ptr addrspace(272) %memory")]{
             assert!(signature(&bad,"sub_401000","define","ptr",&["ptr","i32","ptr"]).is_err());
         }
         assert_eq!(signature("declare i32 @read(ptr, i32)","read","declare","i32",&["ptr","i32"]).unwrap(),"declare i32 @read(ptr, i32)");
