@@ -70,6 +70,25 @@ fn decode_all(decoder:&mut Decoder,body:&[u8],start:u64)->Result<Option<Vec<Deco
 
 fn register_only(rows:&[Decoded])->bool {rows.iter().all(|row|register_instruction(&row.instruction))}
 
+// Additional independently auditable original blocks for native-host
+// migration. These operations have defined arithmetic flags (INC/DEC retain
+// CF); exclude logical/shift/multiply forms with undefined flag results.
+fn register_arithmetic(insn:&Instruction)->bool{
+    insn.address_size==4 &&
+        matches!(insn.mnemonic.as_str(),"add"|"adc"|"sub"|"sbb"|"cmp"|"inc"|"dec"|"neg") &&
+        !insn.operands.is_empty() &&
+        insn.operands.iter().all(|arg|matches!(arg.size,1|2|4)&&match &arg.kind{
+            OperandKind::Register(name)=>gpr(name),
+            OperandKind::Immediate(_)=>true,
+            _=>false,
+        })
+}
+
+fn expanded_register_only(rows:&[Decoded])->bool{
+    rows.iter().any(|row|register_arithmetic(&row.instruction))&&
+        rows.iter().all(|row|register_instruction(&row.instruction)||register_arithmetic(&row.instruction))
+}
+
 fn bounded_memory(rows:&[Decoded])->Option<Value> {
     if rows.len()!=1 {return None;}
     let insn=&rows[0].instruction;
@@ -311,6 +330,10 @@ pub struct Inputs<'a>{
 }
 
 pub fn select(input:Inputs<'_>)->Result<Value>{
+    select_with_register_arithmetic(input,false)
+}
+
+pub fn select_with_register_arithmetic(input:Inputs<'_>,expand:bool)->Result<Value>{
     let Inputs{image,objects,audit,object_dir,bitcode_dir,ir,limit,native_leaves,original_callers}=input;
     let sha=digest(image);
     if objects["executable_sha256"]!=sha||audit["executable_sha256"]!=sha{return Err("reports belong to a different executable".into());}
@@ -339,7 +362,10 @@ pub fn select(input:Inputs<'_>)->Result<Value>{
         if bodies.contains(body)||body.len()>128{continue;}
         let Some(rows)=decode_all(&mut decoder,body,start)? else{continue;};
         let memory=bounded_memory(&rows);
-        if memory.is_none()&&(!register_only(&rows)||undefined.iter().any(|s|!matches!(*s,MISSING|"__fltused"))){continue;}
+        let basic=register_only(&rows)&&undefined.iter().all(|s|matches!(*s,MISSING|"__fltused"));
+        let arithmetic=expand&&expanded_register_only(&rows)&&undefined.iter().all(|s|
+            matches!(*s,MISSING|"__fltused")||s.starts_with("___remill_flag_computation_")&&helpers(s));
+        if memory.is_none()&&!basic&&!arithmetic{continue;}
         let Some(proof)=evidence.get(&(start,end)).filter(|proof|proof["llvm_status"]=="verified") else{continue;};
         let (object,bitcode)=artifact(row,proof,object_dir,bitcode_dir)?;
         existing.push(json!({"kind":"existing","start":start,"end":end,"name":name,"body":hex(body),
@@ -410,6 +436,12 @@ mod tests{
     fn bounded_register_and_memory_admission(){
         assert!(register_only(&rows(&[0x0f,0xc8,0x91,0x8d,0x44,0x08,0x04],0x401000)));
         assert!(!register_only(&rows(&[0x8b,0x00],0x401000)));
+        assert!(expanded_register_only(&rows(&[0x01,0xc8,0x83,0xd0,0x01,0x48],0x401000)));
+        assert!(!register_only(&rows(&[0x01,0xc8],0x401000)));
+        assert!(!expanded_register_only(&rows(&[0x01,0x08],0x401000)));
+        assert!(!expanded_register_only(&rows(&[0x01,0xc8,0x31,0xc0],0x401000)));
+        assert!(!expanded_register_only(&rows(&[0x01,0xc8,0xd1,0xe0],0x401000)));
+        assert!(!expanded_register_only(&rows(&[0x01,0xc8,0xc3],0x401000)));
         assert!(!register_only(&rows(&[0x0f,0x58,0xc1],0x401000)));
         assert_eq!(bounded_memory(&rows(&[0x8b,0x43,4],0x401000)),Some(json!({"base":"ebx","disp":4,"aligned":false})));
         assert_eq!(bounded_memory(&rows(&[0x0f,0x28,0x00],0x401000)),Some(json!({"base":"eax","disp":0,"aligned":true})));
