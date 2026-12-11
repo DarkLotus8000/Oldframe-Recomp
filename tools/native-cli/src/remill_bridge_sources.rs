@@ -108,6 +108,10 @@ pub fn plan(selection:&Value)->Result<Value>{
         blocks.push(json!({"kind":"native_leaf_call","start":pc,"name":format!("sub_{pc:x}"),
             "body":hex(&synthetic_call(pc,target)?),"leaf":leaf}));
     }
+    for row in selection["original_prefixes"].as_array().into_iter().flatten(){
+        if row["kind"]!="original_prefix"{return Err("invalid original prefix selection".into());}
+        blocks.push(row.clone());
+    }
     let synthetic_count=blocks.len();
     for field in ["existing","original_callers"]{
         blocks.extend(selection[field].as_array().ok_or("missing selected blocks")?.iter().cloned());
