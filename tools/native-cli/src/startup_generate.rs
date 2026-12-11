@@ -163,8 +163,8 @@ fn ole_import_evidence(imports:&BTreeMap<u64,Value>,contracts:&BTreeMap<u64,usiz
 
 // The original fallback resolves the module containing a guest image address.
 // Confirm the resolver string and call instructions from the hash-checked PE.
-const ACTCTX_MODULE_SLOT:u64=0x500a0;
-fn activation_fallback_contract(mapped:&FileMappings<'_>,imports:&BTreeMap<u64,Value>)->Result<Value>{
+pub(crate) const ACTCTX_MODULE_SLOT:u64=0x500a0;
+pub(crate) fn activation_fallback_contract(mapped:&FileMappings<'_>,imports:&BTreeMap<u64,Value>)->Result<Value>{
     let name=mapped.region(0x10abce0).and_then(|bytes|{
         let end=bytes.iter().position(|&b|b==0)?;
         std::str::from_utf8(&bytes[..end]).ok()
@@ -284,7 +284,7 @@ pub fn generate_from_image(input:Inputs<'_>,image:&[u8])->Result<Value>{
     }
     roots=unique(roots.into_iter().chain(indexed_indirect_roots.iter().copied()));
     let mut production_contracts = policy.imports.clone();
-    let activation_fallback=if digest==Policy::builtin().executable_sha256{
+    let activation_fallback=if digest=="614c08f25b531d590c5aa6d9cf35b1e406e83d35fbd50e61188f19247fb176ae"{
         let contract=if let Some(imports)=pe_imports.as_ref(){activation_fallback_contract(&mapped,imports)?}
             else{activation_fallback_contract(&mapped,&crate::pe::imports(image)?)?};
         production_contracts.insert(ACTCTX_MODULE_SLOT,3);
