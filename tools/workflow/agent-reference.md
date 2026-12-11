@@ -12,7 +12,7 @@ Production target: `x86_64-pc-windows-msvc`. Guest target: original x86/PE32, in
 
 ## Environment
 
-Use Windows CMD in `D:\GitHub\Oldframe-Recomp`. Original installation `D:\Warframe 2012` is read-only.
+Use Windows CMD in `D:\GitHub\Oldframe-Recomp`. Original installation `D:\Warframe 2012` is read-only. Use an x86-64 MSVC Rust host toolchain for the regular Cargo build and production executable (verify with `rustc -vV`). Install the separate i686 Rust standard library only for the existing reference bridge. The normal scripts use the host-default Cargo target and existing output paths; do not globally override them to i686.
 
 - IDA Pro 9.5: reuse `C:\Tools\IDA-Databases\Warframe-U5.1.i64` and symbolized donor `C:\Tools\IDA-Databases\EE.i64`; close IDA/MCP leases before reopening.
 - REA 6.10.1: `REA_ANALYSIS_PROVIDER=ida`, `REA_IDA_MCP_CONFIG=C:\Users\Arch\rea\ida-mcp.json`, adapter `idalib-mcp --stdio --max-workers 1`; provider check `binary_session(refresh_candidates=true)`.
