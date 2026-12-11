@@ -1,8 +1,12 @@
 # Oldframe Recomp
 
-Static recompilation and preservation of Warframe U5.1 (32-bit closed beta, build `2012.12.31.16.20`, December 31, 2012) as a standalone native Windows client, including cache and asset tools. Original game files are supplied locally.
+Static recompilation and preservation of Warframe U5.1 (32-bit closed beta, build `2012.12.31.16.20`, December 31, 2012) as a standalone native x86-64 Windows client, including cache and asset tools. Original game files are supplied locally.
 
-**Not yet bootable or playable.** Tested cache decoding and asset preview work. Bounded startup reaches part of engine initialization; `oldframe-game` now executes production startup continuously from the original PE entry and stops explicitly at the next untranslated CRT runtime boundary.
+**Not yet bootable or playable.** Tested cache decoding and asset preview work. Bounded startup reaches part of engine initialization; `oldframe-game` now executes production startup continuously from the original PE entry and stops explicitly at the next unresolved runtime boundary.
+
+## Architecture
+
+The production target is `x86_64-pc-windows-msvc` (PE32+), executing the original x86/PE32 game semantics with 32-bit guest addresses, registers, pointers, stack and structure layouts. Windows host APIs use native-width values behind explicit marshalling. Current Remill COFF-x86 objects and the i686 differential bridge are verification artifacts, not linkable x64 production code. Migrating that backend requires x64-native code generation with x86 guest semantics and fresh ABI/execution verification; the game is not yet a complete linked x64 port.
 
 ## Build and verify
 
