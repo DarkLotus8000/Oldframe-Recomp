@@ -170,7 +170,7 @@ pub fn execute(build:&Value,unicorn:&Path,count:usize)->Result<Vec<Value>>{
                 loop{
                     let i=cursor.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
                     let Some(block)=blocks.get(i)else{break;};
-                    rows.push((i,api.bridge_results(block,&batches[i]).map_err(|e|e.to_string())?));
+                    rows.push((i,api.bridge_results(block,&batches[i]).map_err(|e|format!("reference block {} ({}): {e}",block["name"],block["kind"]))?));
                 }
                 Ok(rows)
             })
