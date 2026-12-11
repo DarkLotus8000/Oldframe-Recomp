@@ -67,7 +67,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             let (pc,kind)=discovery_frontier::production_blocker(&log).ok_or("no recognized production blocker in runtime log")?;
             blocker=Some(pc);
             let target = discovery_frontier::production_indirect_target(&log).map(|(_,target)| format!("{target:#010x}"));
-            let observation=serde_json::json!({"address":format!("{pc:#010x}"),"kind":kind,"target":target,
+            let dispatch=discovery_frontier::production_import_dispatch(&log).map(|site|format!("{site:#010x}"));
+            let observation=serde_json::json!({"address":format!("{pc:#010x}"),"kind":kind,"target":target,"dispatch":dispatch,
                 "binary_sha256":binary_sha,"log_sha256":format!("{:x}",Sha256::digest(log.as_bytes())),
                 "executable_sha256":startup["executable_sha256"],"analysis_index_sha256":startup["analysis_index_sha256"]});
             observed=Some(observation);
@@ -124,13 +125,26 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             println!("Worklist: reused content-checked ranking");
             report
         }else{
-            let ida:Value=serde_json::from_slice(&index_bytes)?;
+            // The import packet resolves actual call sites separately. Avoid
+            // allocating the executable-wide function JSON just to rank a slot.
+            #[derive(Deserialize)]
+            struct IndexIdentity{executable_sha256:String}
+            let ida:Value=if import_only{
+                let identity:IndexIdentity=serde_json::from_slice(&index_bytes)?;
+                serde_json::json!({"executable_sha256":identity.executable_sha256})
+            }else{serde_json::from_slice(&index_bytes)?};
             drop(index_bytes);
             let cache:Value=serde_json::from_slice(&cache_bytes)?;
             drop(cache_bytes);
             let evidence:Value=serde_json::from_slice(&evidence_bytes)?;
             drop(evidence_bytes);
-            let mut report=discovery_frontier::agent_worklist(&startup,&ida,&cache,&evidence,blocker)?;
+            let mut report=if import_only{
+                if ida["executable_sha256"]!=startup["executable_sha256"]{return Err("startup report belongs to a different executable".into());}
+                let slot=blocker.ok_or("missing observed import slot")?;
+                serde_json::json!({"executable_sha256":ida["executable_sha256"],"status":"observed_host_import_not_execution_verified",
+                    "candidate_count":1,"failure_groups":[],"candidates":[{"address":format!("{slot:#010x}"),
+                    "priority":0,"action":"inspect_import_abi","reasons":["observed_runtime_blocker"],"execution_verified":false}]})
+            }else{discovery_frontier::agent_worklist(&startup,&ida,&cache,&evidence,blocker)?};
             report["analysis_index_sha256"]=serde_json::json!(index_sha);
             if import_only{report["ranking_scope"]=serde_json::json!("host_import");}
             else if startup_only{report["ranking_scope"]=serde_json::json!("startup_only");}
