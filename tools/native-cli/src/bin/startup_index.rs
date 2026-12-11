@@ -227,13 +227,16 @@ fn run()->Result<(),Box<dyn std::error::Error>>{
                 }
             }
             write_report(&output,&packet)?;
-            let name=packet["pe_import"]["name"].as_str().or_else(||packet["fixture_contract"]["name"].as_str()).unwrap_or("unknown");
+            let name=packet["pe_import"]["name"].as_str().or_else(||packet["production_contract"]["name"].as_str()).or_else(||packet["fixture_contract"]["name"].as_str()).unwrap_or("unknown");
             let policy_sites=packet["policy_indirect_sites"].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>();
             let dll=packet["pe_import"]["dll"].as_str().unwrap_or_else(||
                 if !policy_sites.is_empty(){"indirect import contract; not a PE IAT slot"}else{"not identified in PE imports"});
             println!("Production import evidence: {slot:#010x} {name} ({dll}); {} indexed caller functions",packet["indexed_caller_count"]);
             if !policy_sites.is_empty(){
                 println!("Policy indirect sites: {}; {}",policy_sites.len(),policy_sites.join(", "));
+            }
+            if !packet["production_contract"].is_null(){
+                println!("Production ABI: {} arguments; cdecl: {}",packet["production_contract"]["argument_count"],packet["production_contract"]["cdecl"]);
             }
             if !packet["fixture_contract"].is_null(){
                 println!("Fixture ABI: {} arguments; cdecl: {}",packet["fixture_contract"]["argument_count"],packet["fixture_contract"]["cdecl"]);
