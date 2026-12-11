@@ -235,6 +235,7 @@ pub fn build(input:Inputs<'_>)->Result<Value>{
             Some("synthetic")=>output.join("synthetic"),
             Some("synthetic_call")=>output.join("synthetic-call"),
             Some("native_leaf_call")=>output.join(format!("native-leaf-{:x}",row["leaf"]["start"].as_u64().ok_or("missing leaf address")?)),
+            Some("original_prefix")=>output.join(format!("original-prefix-{:x}",row["start"].as_u64().ok_or("missing prefix address")?)),
             _=>return Err("invalid synthetic kind".into()),
         };
         blocks.push(lift_synthetic(row,&lifter,llc,dis,&directory,&tool_key)?);
