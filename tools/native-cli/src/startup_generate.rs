@@ -50,6 +50,11 @@ pub struct Policy{
 impl Policy{
     pub fn builtin()->Self{policy::builtin()}
 
+    pub(crate) fn import_sites(&self,sha:&str,slot:u64)->Vec<u64>{
+        if self.executable_sha256!=sha{return Vec::new();}
+        self.indirect_imports.iter().filter_map(|(&site,&target)|(target==slot).then_some(site)).collect()
+    }
+
     pub(crate) fn fixture_stop_context(&self,sha:&str,pc:u64)->Option<Value>{
         if self.executable_sha256!=sha||!self.stops.contains(&pc){return None;}
         let range=self.ranges.iter().find(|&&[lo,hi]|lo<=pc&&pc<hi);
