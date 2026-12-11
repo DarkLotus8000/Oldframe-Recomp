@@ -109,7 +109,9 @@ pub fn import_evidence(image:&[u8],index:&Index,slot:u64)->Result<Value>{
             }
         }
     }
+    let policy_sites=crate::startup_generate::Policy::builtin().import_sites(&digest,slot);
     Ok(json!({"status":"import_evidence_not_execution_verified","start":format!("{slot:#010x}"),
+        "policy_indirect_sites":policy_sites.iter().map(|pc|format!("{pc:#010x}")).collect::<Vec<_>>(),
         "executable_sha256":digest,"pe_import":imports.get(&slot),"fixture_contract":contract,
         "indexed_caller_count":callers.len(),"indexed_callers":callers.iter().take(16).map(|pc|format!("{pc:#010x}")).collect::<Vec<_>>(),
         "indexed_indirect_site_count":sites.len(),"indexed_indirect_sites":sites.iter().take(16).map(|pc|format!("{pc:#010x}")).collect::<Vec<_>>() }))
@@ -318,6 +320,10 @@ mod tests{
         assert_eq!(row["indexed_indirect_site_count"],1);
         assert_eq!(row["indexed_caller_count"],1);
         assert!(row["instructions"].is_null());
+        assert_eq!(row["policy_indirect_sites"],json!([]));
+        let policy=crate::startup_generate::Policy::builtin();
+        assert_eq!(policy.import_sites("614c08f25b531d590c5aa6d9cf35b1e406e83d35fbd50e61188f19247fb176ae",0x50050),vec![0x418bfd]);
+        assert!(policy.import_sites("other",0x50050).is_empty());
         assert!(import_evidence(&[0],&index,0x10a7558).is_err());
     }
 
