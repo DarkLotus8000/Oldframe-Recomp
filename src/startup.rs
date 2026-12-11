@@ -1609,6 +1609,29 @@ impl Memory {
             flags: u32,
         }
         #[repr(C)]
+        struct ActCtxAssemblyMetadata {
+            information: *mut std::ffi::c_void,
+            section_base: *mut std::ffi::c_void,
+            section_length: u32,
+            global_data_base: *mut std::ffi::c_void,
+            global_data_length: u32,
+        }
+        #[repr(C)]
+        struct ActCtxKeyedData {
+            size: u32,
+            format_version: u32,
+            data: *mut std::ffi::c_void,
+            length: u32,
+            global_data: *mut std::ffi::c_void,
+            global_length: u32,
+            section_base: *mut std::ffi::c_void,
+            section_length: u32,
+            context: isize,
+            roster_index: u32,
+            flags: u32,
+            metadata: ActCtxAssemblyMetadata,
+        }
+        #[repr(C)]
         struct NativeActCtxW {
             size: u32,
             flags: u32,
@@ -1692,6 +1715,8 @@ impl Memory {
             fn QueryActCtxW(flags: u32, context: isize, sub: *const std::ffi::c_void,
                 class: u32, buffer: *mut ActCtxBasic, size: usize, written: *mut usize) -> i32;
             fn CreateActCtxW(context: *const NativeActCtxW) -> isize;
+            fn FindActCtxSectionStringW(flags: u32, extension: *const std::ffi::c_void,
+                section: u32, key: *const u16, data: *mut ActCtxKeyedData) -> i32;
             fn ActivateActCtx(context: isize, cookie: *mut usize) -> i32;
             fn DeactivateActCtx(flags: u32, cookie: usize) -> i32;
             fn HeapSetInformation(heap: isize, class: u32, value: *const u8, size: usize) -> i32;
@@ -2310,6 +2335,26 @@ impl Memory {
                     self.write32(destination, token);
                 }
                 unsafe { SetLastError(error) };
+                Ok(result as u32)
+            }
+            0x50070 => {
+                let args: [u32; 5] = std::array::from_fn(|i| self.read32(stack + i as u32 * 4));
+                // 0x418d09 calls the tail wrapper at 0x418b59 with a
+                // 64-byte x86 ACTCTX_SECTION_KEYED_DATA. It tests EAX,
+                // conditionally loads the DLL and never reads the output.
+                // This narrow adapter implements the evidenced predicate;
+                // do not expose native section pointers to guest memory.
+                if self.production_pc.get() != 0x418b59 || args[..4] != [0, 0, 2, 0x10abcc4]
+                    || args[4] == 0 || self.read32(args[4]) != 64 {
+                    return Err(format!("unsupported production FindActCtxSectionStringW arguments {args:?}"));
+                }
+                self.guest_range(args[4], 64, true);
+                let key = self.production_wide_string(args[3])?;
+                // All fields are integers or nullable raw pointers.
+                let mut data: ActCtxKeyedData = unsafe { std::mem::zeroed() };
+                data.size = std::mem::size_of::<ActCtxKeyedData>() as u32;
+                // Flags zero: no additional activation context reference.
+                let result = unsafe { FindActCtxSectionStringW(0, std::ptr::null(), 2, key.as_ptr(), &mut data) };
                 Ok(result as u32)
             }
             0x50080 => {
@@ -5377,6 +5422,30 @@ mod tests {
         assert!(m.read32(output + 12) <= pe32_maximum_application_address(translated::PE_HEADERS));
         assert!(m.read32(output + 20) <= 32);
         assert_eq!(m.read32(output + 36), 0xa5a5a5a5);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn production_find_actctx_only_uses_evidenced_boolean_and_preserves_guest_buffer() {
+        let mut m = Memory::new(true);
+        let output = 0x300u32;
+        m.production_pc.set(0x418b59);
+        m.bytes[output as usize - 4..output as usize + 68].fill(0xa5);
+        m.write32(output, 64);
+        // Guaranteed absent key, independent of the test executable manifest.
+        let key: Vec<u16> = "oldframe-nonexistent-activation-context-key.dll\0".encode_utf16().collect();
+        for (i, unit) in key.into_iter().enumerate() {
+            m.write16(0x10abcc4 + i as u32 * 2, u32::from(unit));
+        }
+        for (i, value) in [0, 0, 2, 0x10abcc4, output].into_iter().enumerate() {
+            m.write32(INITIAL_STACK + i as u32 * 4, value);
+        }
+        assert_eq!(m.import(0x50070, INITIAL_STACK, 0).unwrap(), 0);
+        assert_eq!(m.read32(output), 64);
+        assert!(m.bytes[output as usize + 4..output as usize + 68].iter().all(|&b| b == 0xa5));
+        assert_eq!(m.read32(output - 4), 0xa5a5a5a5);
+        m.write32(output, 128);
+        assert!(m.import(0x50070, INITIAL_STACK, 0).is_err());
     }
 
     #[cfg(windows)]
