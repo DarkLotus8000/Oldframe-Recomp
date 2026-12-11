@@ -147,6 +147,8 @@ struct Memory {
     #[cfg(windows)]
     production_actctx_handles: Vec<(u32, isize)>,
     #[cfg(windows)]
+    production_owned_actctx: Vec<isize>,
+    #[cfg(windows)]
     production_actctx_cookies: Vec<(u32, usize)>,
 }
 impl Memory {
@@ -210,6 +212,8 @@ impl Memory {
             production_ole_initializations: 0,
             #[cfg(windows)]
             production_actctx_handles: Vec::new(),
+            #[cfg(windows)]
+            production_owned_actctx: Vec::new(),
             #[cfg(windows)]
             production_actctx_cookies: Vec::new(),
         };
@@ -1605,6 +1609,18 @@ impl Memory {
             flags: u32,
         }
         #[repr(C)]
+        struct NativeActCtxW {
+            size: u32,
+            flags: u32,
+            source: *const u16,
+            processor_architecture: u16,
+            language: u16,
+            assembly_directory: *const u16,
+            resource_name: *const u16,
+            application_name: *const u16,
+            module: isize,
+        }
+        #[repr(C)]
         struct CpInfo {
             max_character_size: u32,
             default_character: [u8; 2],
@@ -1675,6 +1691,7 @@ impl Memory {
             fn GetProcAddress(module: isize, name: *const u8) -> *const std::ffi::c_void;
             fn QueryActCtxW(flags: u32, context: isize, sub: *const std::ffi::c_void,
                 class: u32, buffer: *mut ActCtxBasic, size: usize, written: *mut usize) -> i32;
+            fn CreateActCtxW(context: *const NativeActCtxW) -> isize;
             fn ActivateActCtx(context: isize, cookie: *mut usize) -> i32;
             fn DeactivateActCtx(flags: u32, cookie: usize) -> i32;
             fn HeapSetInformation(heap: isize, class: u32, value: *const u8, size: usize) -> i32;
@@ -2136,6 +2153,10 @@ impl Memory {
                     let address = unsafe { GetProcAddress(module, bytes.as_ptr()) };
                     return Ok(if address.is_null() { 0 } else { 0x500a0 });
                 }
+                if source == 0x10abc64 && name == b"CreateActCtxW" {
+                    let address = unsafe { GetProcAddress(module, bytes.as_ptr()) };
+                    return Ok(if address.is_null() { 0 } else { 0x500b0 });
+                }
                 let candidates:[(&[u8],u32);10]=[(b"FlsAlloc",0x50000),(b"FlsGetValue",0x50010),
                     (b"FlsSetValue",0x50020),(b"FlsFree",0x50030),(b"QueryActCtxW",0x50050),
                     (b"ActivateActCtx",0x50060),(b"FindActCtxSectionStringW",0x50070),
@@ -2172,6 +2193,39 @@ impl Memory {
                     self.production_fls_indices.retain(|candidate| *candidate != index);
                 }
                 Ok(result)
+            }
+            0x500b0 => {
+                let input = self.read32(stack);
+                self.guest_range(input, 32, false);
+                let size = self.read32(input);
+                let flags = self.read32(input + 4);
+                let source = self.read32(input + 8);
+                let resource = self.read32(input + 20);
+                let token = self.read32(input + 28);
+                // Only the original 32-byte ACTCTXW, resource ID 3,
+                // HMODULE_VALID | RESOURCE_NAME_VALID form is evidenced.
+                if size != 32 || flags != 0x88 || resource != 3 || source == 0 {
+                    return Err(format!("unsupported production CreateActCtxW arguments: size {size}; flags {flags:#x}; resource {resource:#x}"));
+                }
+                let module = self.production_host_module(token)?;
+                let source = self.production_wide_string(source)?;
+                // Unflagged guest fields are not initialized by the caller.
+                // Never read them or copy guest pointers directly to Windows.
+                let context = NativeActCtxW {
+                    size: std::mem::size_of::<NativeActCtxW>() as u32,
+                    flags, source: source.as_ptr(), processor_architecture: 0,
+                    language: 0, assembly_directory: std::ptr::null(),
+                    resource_name: resource as usize as *const u16,
+                    application_name: std::ptr::null(), module,
+                };
+                let handle = unsafe { CreateActCtxW(&context) };
+                let error = unsafe { GetLastError() };
+                let token = if handle == -1 { u32::MAX } else {
+                    if handle != 0 { self.production_owned_actctx.push(handle); }
+                    self.production_actctx_token(handle)
+                };
+                unsafe { SetLastError(error) };
+                Ok(token)
             }
             0x500a0 => {
                 let (flags, address, output) = (self.read32(stack), self.read32(stack + 4), self.read32(stack + 8));
@@ -2532,6 +2586,7 @@ impl Drop for Memory {
                 fn FlsFree(index: u32) -> i32;
                 fn TlsFree(index: u32) -> i32;
                 fn DeactivateActCtx(flags: u32, cookie: usize) -> i32;
+                fn ReleaseActCtx(context: isize);
             }
             #[link(name = "winmm")]
             extern "system" {
@@ -2545,6 +2600,9 @@ impl Drop for Memory {
             // successfully activated cookies require cleanup, in LIFO order.
             while let Some((_, cookie)) = self.production_actctx_cookies.pop() {
                 unsafe { DeactivateActCtx(0, cookie) };
+            }
+            for handle in self.production_owned_actctx.drain(..) {
+                unsafe { ReleaseActCtx(handle) };
             }
             // Production startup and its Memory are owned by the calling
             // thread. Release only this runtime's successful OLE references.
@@ -5319,6 +5377,40 @@ mod tests {
         assert!(m.read32(output + 12) <= pe32_maximum_application_address(translated::PE_HEADERS));
         assert!(m.read32(output + 20) <= 32);
         assert_eq!(m.read32(output + 36), 0xa5a5a5a5);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn production_create_actctx_checks_pe32_structure_and_preserves_native_failure() {
+        let mut m = Memory::new(true);
+        let stack = INITIAL_STACK;
+        let input = 0x300u32;
+        let source = 0x400u32;
+        let output = 0x280u32;
+        for (i, value) in [6, 0x128b000, output].into_iter().enumerate() {
+            m.write32(stack + i as u32 * 4, value);
+        }
+        assert_ne!(m.import(0x500a0, stack, 0).unwrap(), 0);
+        let module = m.read32(output);
+        for (i, value) in [module, source, 512].into_iter().enumerate() {
+            m.write32(stack + i as u32 * 4, value);
+        }
+        assert_ne!(m.import(0x10a70bc, stack, 0).unwrap(), 0);
+        // Unflagged fields deliberately contain invalid guest values.
+        for (i, value) in [32, 0x88, source, u32::MAX, u32::MAX, 3, u32::MAX, module].into_iter().enumerate() {
+            m.write32(input + i as u32 * 4, value);
+        }
+        m.write32(stack, input);
+        let result = m.import(0x500b0, stack, 0).unwrap();
+        if result == u32::MAX {
+            assert!(m.production_owned_actctx.is_empty());
+            assert_ne!(m.import(0x10a70dc, stack, 0).unwrap(), 0);
+        } else {
+            assert_eq!(m.production_owned_actctx.len(), 1);
+            assert_eq!(m.production_actctx_handle(result).unwrap(), m.production_owned_actctx[0]);
+        }
+        m.write32(input, 56);
+        assert!(m.import(0x500b0, stack, 0).is_err());
     }
 
     #[cfg(windows)]
