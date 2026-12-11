@@ -1650,6 +1650,7 @@ impl Memory {
             fn CloseHandle(handle: isize) -> i32;
             fn SetHandleCount(count: u32) -> u32;
             fn GetModuleFileNameA(module: isize, filename: *mut u8, size: u32) -> u32;
+            fn GetModuleFileNameW(module: isize, filename: *mut u16, size: u32) -> u32;
             fn GetCommandLineA() -> *const u8;
             fn GetEnvironmentStringsW() -> *mut u16;
             fn FreeEnvironmentStringsW(value: *mut u16) -> i32;
@@ -2128,6 +2129,13 @@ impl Memory {
                 let bytes = self.bytes.get(source as usize..).ok_or("dynamic import name outside guest memory")?;
                 let length = bytes.iter().position(|byte| *byte == 0).ok_or("unterminated API name")?;
                 let name = &bytes[..length];
+                // The original fallback resolves this exact address-based API.
+                // A/W are equivalent for FROM_ADDRESS, and only the verified
+                // original string location is admitted.
+                if source == 0x10abce0 && matches!(name, b"GetModuleHandleExW" | b"GetModuleHandleExA") {
+                    let address = unsafe { GetProcAddress(module, bytes.as_ptr()) };
+                    return Ok(if address.is_null() { 0 } else { 0x500a0 });
+                }
                 let candidates:[(&[u8],u32);10]=[(b"FlsAlloc",0x50000),(b"FlsGetValue",0x50010),
                     (b"FlsSetValue",0x50020),(b"FlsFree",0x50030),(b"QueryActCtxW",0x50050),
                     (b"ActivateActCtx",0x50060),(b"FindActCtxSectionStringW",0x50070),
@@ -2163,6 +2171,47 @@ impl Memory {
                 if result != 0 {
                     self.production_fls_indices.retain(|candidate| *candidate != index);
                 }
+                Ok(result)
+            }
+            0x500a0 => {
+                let (flags, address, output) = (self.read32(stack), self.read32(stack + 4), self.read32(stack + 8));
+                if flags != 6 || address != 0x128b000 || output == 0 {
+                    return Err(format!("unsupported production GetModuleHandleEx arguments [{flags:#x}, {address:#x}, {output:#x}]"));
+                }
+                self.guest_range(output, 4, true);
+                // FROM_ADDRESS | UNCHANGED_REFCOUNT: map the original image
+                // address to the loaded native main module without taking
+                // ownership or writing a native pointer into guest memory.
+                let base = unsafe { GetModuleHandleW(std::ptr::null()) };
+                if base == 0 { return Err("cannot identify the native main module".into()); }
+                let mut module = 0;
+                let result = unsafe { GetModuleHandleExW(flags, base as *const u16, &mut module) };
+                let error = unsafe { GetLastError() };
+                if result != 0 {
+                    let token = self.production_module_token(module);
+                    self.write32(output, token);
+                }
+                unsafe { SetLastError(error) };
+                Ok(result as u32)
+            }
+            0x10a70bc => {
+                let (token, output, capacity) = (self.read32(stack), self.read32(stack + 4), self.read32(stack + 8));
+                let module = if token == 0 || token == 0x400000 { 0 } else { self.production_host_module(token)? };
+                if capacity == 0 || output == 0 {
+                    return Err("unsupported empty production GetModuleFileNameW buffer".into());
+                }
+                let length = usize::try_from(capacity).map_err(|_| "filename capacity exceeds host size")?;
+                let range = self.guest_range(output, length.checked_mul(2).ok_or("filename buffer overflow")?, true);
+                let mut buffer = vec![0u16; length];
+                let result = unsafe { GetModuleFileNameW(module, buffer.as_mut_ptr(), capacity) };
+                let error = unsafe { GetLastError() };
+                if result != 0 {
+                    let written = (result as usize + 1).min(length);
+                    for (dst, unit) in self.bytes[range].chunks_exact_mut(2).zip(&buffer[..written]) {
+                        dst.copy_from_slice(&unit.to_le_bytes());
+                    }
+                }
+                unsafe { SetLastError(error) };
                 Ok(result)
             }
             0x50050 => {
@@ -5270,6 +5319,36 @@ mod tests {
         assert!(m.read32(output + 12) <= pe32_maximum_application_address(translated::PE_HEADERS));
         assert!(m.read32(output + 20) <= 32);
         assert_eq!(m.read32(output + 36), 0xa5a5a5a5);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn production_activation_fallback_uses_native_module_without_widening_guest_output() {
+        let mut m = Memory::new(true);
+        let stack = INITIAL_STACK;
+        let output = 0x300u32;
+        m.bytes[output as usize - 4..output as usize + 8].fill(0xa5);
+        for (i, value) in [6, 0x128b000, output].into_iter().enumerate() {
+            m.write32(stack + i as u32 * 4, value);
+        }
+        assert_ne!(m.import(0x500a0, stack, 0).unwrap(), 0);
+        let token = m.read32(output);
+        assert_ne!(token, 0);
+        assert!(m.production_host_module(token).is_ok());
+        assert!(m.production_modules.is_empty());
+        assert_eq!(m.read32(output - 4), 0xa5a5a5a5);
+        assert_eq!(m.read32(output + 4), 0xa5a5a5a5);
+        let path = 0x400u32;
+        let capacity = 261u32;
+        m.bytes[path as usize - 2..(path + capacity * 2 + 2) as usize].fill(0xa5);
+        for (i, value) in [token, path, capacity].into_iter().enumerate() {
+            m.write32(stack + i as u32 * 4, value);
+        }
+        let count = m.import(0x10a70bc, stack, 0).unwrap();
+        assert!(count > 0 && count < capacity);
+        assert_eq!(m.read16(path + count * 2), 0);
+        assert_eq!(m.read16(path - 2), 0xa5a5);
+        assert_eq!(m.read16(path + capacity * 2), 0xa5a5);
     }
 
     #[cfg(windows)]
