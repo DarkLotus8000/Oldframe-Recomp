@@ -317,8 +317,9 @@ impl Memory {
         // x86 CRT requires the same count/flags and four-byte guest handles.
         let count = u32::from_le_bytes(data.get(..4).ok_or("short inherited CRT descriptor block")?
             .try_into().unwrap()) as usize;
-        let width = if data.len() == 4 + count.saturating_mul(5) { 4 }
-            else if data.len() == 4 + count.saturating_mul(9) { 8 }
+        if count > (data.len() - 4) / 5 { return Err("invalid inherited CRT descriptor count".into()); }
+        let width = if data.len() == 4 + count * 5 { 4 }
+            else if data.len() == 4 + count * 9 { 8 }
             else { return Err("unrecognized inherited CRT descriptor layout".into()); };
         let size = u16::try_from(4 + count * 5).map_err(|_| "inherited PE32 descriptors exceed WORD size")?;
         let (prefix, handles) = data.split_at(4 + count);
@@ -5204,6 +5205,7 @@ mod tests {
     #[test]
     fn production_inherited_descriptors_preserve_flags_and_guest_handle_width() {
         let mut m = Memory::new(true);
+        assert!(m.production_inherited_file_block(&u32::MAX.to_le_bytes()).is_err());
         for width in [4, 8] {
             let mut data = vec![3, 0, 0, 0, 0x81, 0, 0];
             for handle in [0x1234i64, -1, -2] {
