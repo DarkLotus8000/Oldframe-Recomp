@@ -10,7 +10,11 @@ extern "C" bool __remill_flag_computation_sign(bool result, ...) { return result
 extern "C" bool __remill_flag_computation_zero(bool result, ...) { return result; }
 extern "C" uint8_t __remill_undefined_8(void) { return 0; }
 
-static_assert(sizeof(void *) == 4 && sizeof(addr_t) == 4, "requires x86 host and guest");
+#ifndef PROBE_HOST_POINTER_BYTES
+#define PROBE_HOST_POINTER_BYTES 4
+#endif
+static_assert(sizeof(void *) == PROBE_HOST_POINTER_BYTES, "unexpected host pointer width");
+static_assert(sizeof(addr_t) == 4, "requires original x86 guest addresses");
 static_assert(sizeof(State) >= PROBE_STATE_BYTES, "state smaller than LLVM parameter contract");
 static_assert(alignof(State) >= PROBE_STATE_ALIGN, "state alignment below LLVM parameter contract");
 static void write_gprs(State &state, const uint32_t *regs) {
