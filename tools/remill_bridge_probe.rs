@@ -1,6 +1,6 @@
 //! Bounded Rust-side guest memory and explicit fallthrough for the Remill ABI probe.
 use std::ffi::c_void;
-use std::io::{self, BufRead};
+use std::io::{self, BufRead, Write};
 
 const BASE: u32 = 0x20800;
 const SIZE: usize = 256;
@@ -93,6 +93,7 @@ extern "C" {
 
 fn main() {
     assert_eq!(std::mem::size_of::<usize>(), if cfg!(oldframe_x64_probe) { 8 } else { 4 });
+    let mut output = io::BufWriter::new(io::stdout().lock());
     for line in io::stdin().lock().lines() {
         let line = line.unwrap();
         let values: Vec<u32> = line.split_whitespace().map(|n| n.parse().unwrap()).collect();
@@ -100,7 +101,7 @@ fn main() {
         let mut registers: [u32; 8] = values[..8].try_into().unwrap();
         let mut flags = values[8];
         let pc = values[9];
-        let _seed = values[10];
+        let seed = values[10];
         let mut xmm: [u32; 32] = values[11..43].try_into().unwrap();
         let mut memory = Memory {
             bytes: std::array::from_fn(|i| values[43 + i] as u8),
@@ -111,19 +112,20 @@ fn main() {
         let success = unsafe {
             oldframe_remill_step(registers.as_mut_ptr(), &mut flags, pc, &mut memory, xmm.as_mut_ptr())
         };
-        assert_eq!(success, 1, "unexpected Remill memory token");
-        assert_eq!(memory.exits, 1, "expected exactly one dispatcher handoff");
+        assert_eq!(success, 1, "unexpected Remill memory token at {pc:#x}; case {seed}");
+        assert_eq!(memory.exits, 1, "expected exactly one dispatcher handoff at {pc:#x}; case {seed}");
         native_after(&mut registers);
         for value in registers {
-            print!("{value} ");
+            write!(output, "{value} ").unwrap();
         }
-        print!("{flags} {}", memory.next_pc);
+        write!(output, "{flags} {}", memory.next_pc).unwrap();
         for word in xmm {
-            print!(" {word}");
+            write!(output, " {word}").unwrap();
         }
         for byte in memory.bytes {
-            print!(" {byte}");
+            write!(output, " {byte}").unwrap();
         }
-        println!();
+        writeln!(output).unwrap();
     }
+    output.flush().unwrap();
 }
