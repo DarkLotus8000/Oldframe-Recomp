@@ -6,6 +6,15 @@ const COOKIE: u32 = 0x1310b30;
 // Reversible stand-in used only by the deterministic startup fixture.
 const STARTUP_FIXTURE_POINTER_XOR: u32 = 0xa5a55a5a;
 const INITIAL_STACK: u32 = 0x20000;
+
+// A native x64 process has a wider address range than its original PE32 guest.
+// IMAGE_FILE_LARGE_ADDRESS_AWARE controls the x86 limit under 64-bit Windows.
+#[cfg(windows)]
+fn pe32_maximum_application_address(headers: &[u8]) -> u32 {
+    let pe = u32::from_le_bytes(headers[0x3c..0x40].try_into().unwrap()) as usize;
+    let characteristics = u16::from_le_bytes(headers[pe + 22..pe + 24].try_into().unwrap());
+    if characteristics & 0x20 != 0 { 0xfffeffff } else { 0x7ffeffff }
+}
 const ENTROPY_XOR: u32 = 0x11223344 ^ 0x55667788 ^ 0x1234 ^ 0x5678 ^ 0x01020304 ^ 0x05060708;
 
 // Optional, process-local observations; no fixture state is shared between checkpoints.
@@ -1727,7 +1736,13 @@ impl Memory {
                 let destination = self.read32(stack);
                 let mut value: StartupInfoW = unsafe { std::mem::zeroed() };
                 unsafe { GetStartupInfoW(&mut value) };
-                self.bytes[destination as usize..destination as usize + 68].fill(0);
+                // The inherited CRT descriptor block contains native-width
+                // handles; it cannot be copied verbatim to an x86 STARTUPINFOW.
+                if value.reserved_size != 0 {
+                    return Err("unsupported inherited CRT descriptor block; requires PE32 handle marshalling".into());
+                }
+                let range = self.guest_range(destination, 68, true);
+                self.bytes[range].fill(0);
                 for (offset, field) in [
                     (0, 68), (16, value.x), (20, value.y), (24, value.x_size),
                     (28, value.y_size), (32, value.x_chars), (36, value.y_chars),
@@ -1736,7 +1751,14 @@ impl Memory {
                     self.write32(destination + offset, field);
                 }
                 self.write16(destination + 48, value.show.into());
-                self.write16(destination + 50, value.reserved_size.into());
+                // STARTF_USESTDHANDLES makes these three fields meaningful.
+                // They are borrowed host handles, never native pointer bytes.
+                if value.flags & 0x100 != 0 {
+                    for (offset, handle) in [(56, value.stdin_handle), (60, value.stdout_handle), (64, value.stderr_handle)] {
+                        let token = self.production_handle_token(handle);
+                        self.write32(destination + offset, token);
+                    }
+                }
                 Ok(0)
             }
             0x10a72d4 => {
@@ -2105,7 +2127,10 @@ impl Memory {
                 // The original address denotes the main image, not a host
                 // pointer into the guest heap. Query the corresponding loaded
                 // recompiled module; never cast the PE32 virtual address.
-                let module_address = translated::PE_HEADERS.as_ptr() as isize;
+                // Use the actual loaded module base, not an address of a
+                // Rust constant that merely stores the original PE headers.
+                let module_address = unsafe { GetModuleHandleW(std::ptr::null()) };
+                if module_address == 0 { return Err("cannot identify the native main module".into()); }
                 let result = unsafe { QueryActCtxW(args[0], module_address, std::ptr::null(),
                     args[3], &mut info, std::mem::size_of::<ActCtxBasic>(), std::ptr::null_mut()) };
                 let error = unsafe { GetLastError() };
@@ -2326,14 +2351,21 @@ impl Memory {
                 unsafe { GetSystemInfo(&mut info) };
                 let end = (destination as usize).checked_add(36).ok_or("guest SYSTEM_INFO range overflow")?;
                 self.bytes.get_mut(destination as usize..end).ok_or("guest SYSTEM_INFO outside mapped memory")?.fill(0);
-                self.write16(destination, u32::from(info.architecture[0]));
-                self.write16(destination + 2, u32::from(info.architecture[1]));
+                // Report the x86 guest processor/address view, not AMD64
+                // architecture or a truncated 64-bit native address range.
+                self.write16(destination, 0); // PROCESSOR_ARCHITECTURE_INTEL
                 self.write32(destination + 4, info.page_size);
-                self.write32(destination + 8, u32::try_from(info.minimum_address as usize).unwrap_or(0x10000));
-                self.write32(destination + 12, u32::try_from(info.maximum_address as usize).unwrap_or(0x7ffeffff));
-                self.write32(destination + 16, info.active_processor_mask as u32);
-                self.write32(destination + 20, info.processor_count);
-                self.write32(destination + 24, info.processor_type);
+                let minimum = u32::try_from(info.minimum_address as usize)
+                    .map_err(|_| "native minimum application address exceeds PE32")?;
+                let maximum = u32::try_from(info.maximum_address as usize).unwrap_or(u32::MAX)
+                    .min(pe32_maximum_application_address(translated::PE_HEADERS));
+                self.write32(destination + 8, minimum);
+                self.write32(destination + 12, maximum);
+                // The original x86 structure has only a 32-bit affinity mask.
+                let mask = (info.active_processor_mask & u32::MAX as usize) as u32;
+                self.write32(destination + 16, mask);
+                self.write32(destination + 20, info.processor_count.min(mask.count_ones()));
+                self.write32(destination + 24, if info.architecture[0] == 0 { info.processor_type } else { 586 });
                 self.write32(destination + 28, info.allocation_granularity);
                 self.write16(destination + 32, u32::from(info.processor_level));
                 self.write16(destination + 34, u32::from(info.processor_revision));
@@ -5137,6 +5169,30 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn production_system_info_uses_pe32_layout_and_address_range() {
+        let mut headers = translated::PE_HEADERS.to_vec();
+        let pe = u32::from_le_bytes(headers[0x3c..0x40].try_into().unwrap()) as usize;
+        headers[pe + 22] &= !0x20;
+        assert_eq!(pe32_maximum_application_address(&headers), 0x7ffeffff);
+        headers[pe + 22] |= 0x20;
+        assert_eq!(pe32_maximum_application_address(&headers), 0xfffeffff);
+
+        let mut m = Memory::new(true);
+        let output = 0x300u32;
+        m.write32(INITIAL_STACK, output);
+        m.bytes[output as usize - 4..output as usize + 40].fill(0xa5);
+        assert_eq!(m.import(0x10a70d0, INITIAL_STACK, 0).unwrap(), 0);
+        assert_eq!(m.read32(output - 4), 0xa5a5a5a5);
+        assert_eq!(m.read32(output), 0);
+        assert_eq!(m.read32(output + 4), 4096);
+        assert!(m.read32(output + 8) <= m.read32(output + 12));
+        assert!(m.read32(output + 12) <= pe32_maximum_application_address(translated::PE_HEADERS));
+        assert!(m.read32(output + 20) <= 32);
+        assert_eq!(m.read32(output + 36), 0xa5a5a5a5);
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn production_actctx_query_marshals_exactly_two_guest_dwords() {
         #[repr(C)]
         struct Info { handle: isize, flags: u32 }
@@ -5144,12 +5200,15 @@ mod tests {
         extern "system" {
             fn QueryActCtxW(flags: u32, context: isize, sub: *const std::ffi::c_void,
                 class: u32, buffer: *mut Info, size: usize, written: *mut usize) -> i32;
+            fn GetModuleHandleW(name: *const u16) -> isize;
         }
         let mut m = Memory::new(true);
         let stack = INITIAL_STACK;
         let output = 0x300u32;
         let mut info = Info { handle: 0, flags: 0 };
-        let expected = unsafe { QueryActCtxW(0x8000_0010, translated::PE_HEADERS.as_ptr() as isize,
+        let module = unsafe { GetModuleHandleW(std::ptr::null()) };
+        assert_ne!(module, 0);
+        let expected = unsafe { QueryActCtxW(0x8000_0010, module,
             std::ptr::null(), 1, &mut info, std::mem::size_of::<Info>(), std::ptr::null_mut()) };
         for (i, value) in [0x8000_0010, 0x128b000, 0, 1, output, 8, 0].into_iter().enumerate() {
             m.write32(stack + i as u32 * 4, value);
