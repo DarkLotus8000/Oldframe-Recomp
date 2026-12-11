@@ -1,4 +1,8 @@
-//! Shared guest CPU state used by native Rust and compiled lifting backends.
+//! Shared x86 guest CPU state for native Rust and compiled lifting backends.
+//! GPRs are always 32-bit, regardless of the native executable's target.
+//! SSE and floating-point values retain their own instruction-defined widths.
+//! The native repr(C) layout is not a serialized guest memory structure or
+//! the external Remill State ABI; bridge code must marshal fields explicitly.
 
 #[repr(C)]
 pub struct CpuState {
