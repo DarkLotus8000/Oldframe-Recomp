@@ -208,6 +208,10 @@ mod tests{
         let result=retarget(ir,"sub_401000","e-p:64:64").unwrap();
         assert!(result.contains("i32 %pc"));
         assert!(result.contains("p:64:64"));
+        let slot=ir.replace(" ret ptr", " %slot = alloca ptr, align 4\n store ptr %memory, ptr %slot, align 4\n ret ptr");
+        let error=retarget(&slot,"sub_401000","e-p:64:64").unwrap_err().to_string();
+        assert!(error.contains("alloca ptr"));
+        assert!(error.contains("%slot = alloca ptr"));
         assert!(retarget(&ir.replace(" ret ptr"," %bad = ptrtoint ptr %memory to i32\n ret ptr"),"sub_401000","e-p:64:64").is_err());
     }
 }
