@@ -155,9 +155,11 @@ fn run()->Result<bool,Box<dyn std::error::Error>>{
             reference:&build,remill_root:&root,output:&directory,clang:&clang,llc:&llc,dis:&dis,nm:&nm})?;
         write_report(&directory.join("build.json"),&native)?;
         let native_results=remill_bridge_run::execute(&native,&unicorn,count)?;
-        let rows=native_results.as_array().ok_or("missing native bridge results")?;
-        let passed=rows.iter().map(|row|row["passed"].as_u64().unwrap_or(0)).sum::<u64>();
-        let failed=rows.iter().map(|row|row["failed"].as_u64().unwrap_or(0)).sum::<u64>();
+        let passed=native_results.iter().map(|row|row["passed"].as_u64().ok_or("missing native passed count")).sum::<Result<u64,_>>()?;
+        let failed=native_results.iter().map(|row|row["failed"].as_u64().ok_or("missing native failed count")).sum::<Result<u64,_>>()?;
+        if native_results.len()!=results.len()||passed.checked_add(failed)!=count.checked_mul(native_results.len()).map(|n|n as u64){
+            return Err("incomplete native x64 comparison inventory".into());
+        }
         write_report(&directory.join("report.json"),&json!({"target":native["target"],"guest_address_bits":32,
             "status":"experimental_x64_host_x86_guest_differential","production_admitted":false,
             "binary_sha256":native["binary_sha256"],"results":native_results,"passed":passed,"failed":failed}))?;
