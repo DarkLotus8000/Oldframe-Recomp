@@ -10,7 +10,7 @@ The production target is `x86_64-pc-windows-msvc` (PE32+), executing the origina
 
 ## Build and verify
 
-Requires Windows, Rust/Cargo and the matching U5.1 installation (`Warframe.exe`, `Cache.Windows`). Independent verification uses the bundled native Unicorn 2.1.4 DLL in `tools/unicorn/x64` (see [dependency notices](tools/unicorn/README.md)).
+Requires 64-bit Windows, the x86-64 MSVC Rust/Cargo toolchain and the matching U5.1 installation (`Warframe.exe`, `Cache.Windows`). Independent verification uses the bundled native Unicorn 2.1.4 DLL in `tools/unicorn/x64` (see [dependency notices](tools/unicorn/README.md)).
 
 Run in CMD from the repository root:
 
