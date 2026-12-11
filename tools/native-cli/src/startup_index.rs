@@ -119,6 +119,10 @@ pub fn import_evidence_with_dispatch(image:&[u8],index:&Index,slot:u64,dispatch:
         "executable_sha256":digest,"pe_import":imports.get(&slot),"fixture_contract":contract,
         "indexed_caller_count":callers.len(),"indexed_callers":callers.iter().take(16).map(|pc|format!("{pc:#010x}")).collect::<Vec<_>>(),
         "indexed_indirect_site_count":sites.len(),"indexed_indirect_sites":sites.iter().take(16).map(|pc|format!("{pc:#010x}")).collect::<Vec<_>>() });
+    if slot==crate::startup_generate::ACTCTX_MODULE_SLOT &&
+        digest=="614c08f25b531d590c5aa6d9cf35b1e406e83d35fbd50e61188f19247fb176ae"{
+        report["production_contract"]=crate::startup_generate::activation_fallback_contract(&FileMappings::new(image)?,&imports)?;
+    }
     if let Some(pc)=dispatch{
         report["observed_dispatch"]=json!(format!("{pc:#010x}"));
         report["observed_dispatch_owner"]=json!(index.instruction_owner(pc)?.map(|root|format!("{root:#010x}")));
