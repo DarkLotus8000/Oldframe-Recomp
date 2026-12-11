@@ -358,7 +358,7 @@ pub fn select_original_prefixes(image:&[u8],index:&crate::coverage::Index,select
                 let bytes=mapped.address_bytes(pc);
                 let Some(insn)=decoder.decode_detail(&bytes[..bytes.len().min(15)],pc)? else{break;};
                 if insn.size==0||pc+insn.size as u64>end||
-                    !(register_instruction(&insn)||register_arithmetic(&insn)){break;}
+                    !(register_arithmetic(&insn)||register_instruction(&insn)&&!has_xmm(&insn)){break;}
                 if register_arithmetic(&insn){
                     let operands=insn.operands.iter().map(|arg|{
                         let kind=match &arg.kind{OperandKind::Register(_)=>"reg",OperandKind::Immediate(_)=>"imm",_=>"other"};
