@@ -78,10 +78,10 @@ pub fn build(input:Inputs<'_>)->Result<Value>{
     let reference_binary=Path::new(reference["binary"].as_str().ok_or("missing x86 bridge executable")?);
     let source_dir=reference_binary.parent().ok_or("missing bridge source directory")?;
     fs::create_dir_all(output)?;
-    let output=fs::canonicalize(output)?;
+    let output=std::env::current_dir()?.join(output);
     let root=Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let source_dir=fs::canonicalize(source_dir)?;
-    let remill_root=fs::canonicalize(remill_root)?;
+    let source_dir=std::env::current_dir()?.join(source_dir);
+    let remill_root=std::env::current_dir()?.join(remill_root);
     let clang_command=|target:&str|{
         let mut command=Command::new(clang);
         command.arg(format!("--target={target}")).args(["-std=c++17","-DADDRESS_SIZE_BITS=32","-DREMILL_DISABLE_INT128"])
@@ -185,6 +185,13 @@ extern "C" const unsigned long long oldframe_layout[] = {
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn state_layout_witness_checks_every_reported_field(){
+        let values=(0..19).map(|i|format!("i64 {i}")).collect::<Vec<_>>().join(", ");
+        let ir=format!("@oldframe_layout = dso_local constant [19 x i64] [{values}], align 8");
+        assert_eq!(layout_witness(&ir).unwrap(),(0..19).collect::<Vec<u64>>());
+        assert!(layout_witness("@oldframe_layout = constant [1 x i64] [i64 4]").is_err());
+    }
     #[test]
     fn retarget_preserves_i32_guest_abi_and_rejects_pointer_casts(){
         let ir="target triple = \"i686-pc-windows-msvc\"\ntarget datalayout = \"e-p:32:32\"\ndefine ptr @sub_401000(ptr %state, i32 %pc, ptr %memory) {\n ret ptr %memory\n}\ndeclare ptr @__remill_missing_block(ptr, i32, ptr)\n";
