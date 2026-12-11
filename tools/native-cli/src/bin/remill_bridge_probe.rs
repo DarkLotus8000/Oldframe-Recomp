@@ -18,6 +18,27 @@ fn comparable(mut value:Value)->Value{
     value
 }
 
+// Require the same guest blocks and full case counts in both host runs.
+// The native object paths and symbol decorations deliberately differ.
+fn native_comparison_counts(reference:&[Value],native:&[Value],count:usize)->Result<(u64,u64),Box<dyn std::error::Error>>{
+    if reference.is_empty()||reference.len()!=native.len(){return Err("incomplete native x64 comparison inventory".into());}
+    let(mut passed,mut failed)=(0u64,0u64);
+    for (x86,x64) in reference.iter().zip(native){
+        for field in ["kind","start","end","entry","body","native_leaf","native_leaf_bytes"]{
+            if x86[field]!=x64[field]{return Err(format!("native x64 comparison identity mismatch: {field}").into());}
+        }
+        let p=x64["passed"].as_u64().ok_or("missing native passed count")?;
+        let f=x64["failed"].as_u64().ok_or("missing native failed count")?;
+        if x86["failed"]!=0||x86["passed"]!=count||x86["cases"]!=count||
+            x64["cases"]!=count||p.checked_add(f)!=Some(count as u64){
+            return Err("incomplete native x64 comparison inventory".into());
+        }
+        passed=passed.checked_add(p).ok_or("native passed count overflow")?;
+        failed=failed.checked_add(f).ok_or("native failed count overflow")?;
+    }
+    Ok((passed,failed))
+}
+
 fn run()->Result<bool,Box<dyn std::error::Error>>{
     let started=Instant::now();
     let mut args=env::args_os().skip(1);
@@ -54,11 +75,12 @@ fn run()->Result<bool,Box<dyn std::error::Error>>{
             _=>return Err(format!("unknown option: {}",flag.to_string_lossy()).into()),
         }
     }
-    if x64_experimental&&(build_only||leaf.is_some()||reference.is_some()){return Err("--x64-experimental requires a full bounded differential run, not leaf admission, build-only or historical comparison".into());}
+    if x64_experimental&&(build_only||reference.is_some()){return Err("--x64-experimental requires differential execution, not build-only or historical comparison".into());}
     if count==0{return Err("case count must be positive".into());}
     if build_only&&reference.is_some(){return Err("--compare requires execution, not --build-only".into());}
     let expected=reference.as_deref().map(read).transpose()?;
     let image=fs::read(installation.join("Warframe.exe"))?;
+    let executable_sha256=x64_experimental.then(||oldframe_tools::production_admission::digest(&image));
     let inputs=oldframe_tools::ir_generation_cache::parallel_map(&[0,1,2],oldframe_tools::available_workers(),|kind|{
         let result=match kind{
             0=>oldframe_tools::ir_probe::checked_manifest(&image,&ir,&index).map(|_|Value::Null).map_err(|error|error.to_string()),
@@ -151,18 +173,38 @@ fn run()->Result<bool,Box<dyn std::error::Error>>{
             return Err("x86 reference bridge failed; native experiment not started".into());
         }
         let directory=output.join("x64-experimental");
+        fs::create_dir_all(&directory)?;
+        let report_path=directory.join("report.json");
+        // A failed new build must not leave the old report looking like the
+        // latest run completed successfully.
+        write_report(&report_path,&json!({"target":"x86_64-pc-windows-msvc","guest_address_bits":32,
+            "status":"pending_native_build_or_execution","production_admitted":false,
+            "executable_sha256":executable_sha256,"requested_leaf":leaf.map(|pc|format!("{pc:#x}")),
+            "cases_per_block":count}))?;
         let native=oldframe_tools::remill_bridge_x64::build(oldframe_tools::remill_bridge_x64::Inputs{
             reference:&build,remill_root:&root,output:&directory,clang:&clang,llc:&llc,dis:&dis,nm:&nm})?;
         write_report(&directory.join("build.json"),&native)?;
         let native_results=remill_bridge_run::execute(&native,&unicorn,count)?;
-        let passed=native_results.iter().map(|row|row["passed"].as_u64().ok_or("missing native passed count")).sum::<Result<u64,_>>()?;
-        let failed=native_results.iter().map(|row|row["failed"].as_u64().ok_or("missing native failed count")).sum::<Result<u64,_>>()?;
-        if native_results.len()!=results.len()||passed.checked_add(failed)!=count.checked_mul(native_results.len()).map(|n|n as u64){
-            return Err("incomplete native x64 comparison inventory".into());
+        let (passed,failed)=native_comparison_counts(results,&native_results,count)?;
+        let mut native_report=json!({"target":native["target"],"guest_address_bits":32,
+            "status":if failed==0{"experimental_x64_host_x86_guest_differential"}else{"native_x64_differential_failed"},
+            "production_admitted":false,"executable_sha256":executable_sha256,
+            "unicorn_sha256":oldframe_tools::production_admission::digest(&fs::read(&unicorn)?),
+            "reference_binary_sha256":oldframe_tools::production_admission::digest(&fs::read(
+                build["binary"].as_str().ok_or("missing reference binary path")?)?),
+            "reference_report_sha256":oldframe_tools::production_admission::digest(&serde_json::to_vec(&report)?),
+            "binary_sha256":native["binary_sha256"],"cases_per_block":count,
+            "original_caller_blocks":native_results.iter().filter(|row|row["kind"]=="original_leaf_call").count(),
+            "original_standalone_blocks":native_results.iter().filter(|row|row["kind"]=="existing").count(),
+            "synthetic_blocks":native_results.iter().filter(|row|matches!(row["kind"].as_str(),Some("synthetic"|"synthetic_call"|"native_leaf_call"))).count(),
+            "results":native_results,"passed":passed,"failed":failed});
+        if leaf.is_some(){
+            // Deliberately distinct from a production admission receipt.
+            native_report["targeted_leaf_evidence"]=report["targeted_leaf"].clone();
+            native_report["targeted_leaf_evidence"]["passed"]=json!(failed==0);
+            native_report["verification_identity"]=report["admission_identity"].clone();
         }
-        write_report(&directory.join("report.json"),&json!({"target":native["target"],"guest_address_bits":32,
-            "status":"experimental_x64_host_x86_guest_differential","production_admitted":false,
-            "binary_sha256":native["binary_sha256"],"results":native_results,"passed":passed,"failed":failed}))?;
+        write_report(&report_path,&native_report)?;
         if failed!=0{return Err(format!("native x64 Remill differential: {failed} failed").into());}
         oldframe_tools::logging::pass(format!("experimental native x64 Remill; {passed} original-x86 comparisons; no production admission"));
     }
@@ -171,4 +213,22 @@ fn run()->Result<bool,Box<dyn std::error::Error>>{
 
 fn main(){
     match run(){Ok(true)=>{},Ok(false)=>std::process::exit(1),Err(error)=>{oldframe_tools::logging::error(error);std::process::exit(1);}}
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]
+    fn native_comparison_inventory_checks_each_guest_block(){
+        let row=json!({"kind":"existing","start":"0x401000","body":"90","cases":64,"passed":64,"failed":0});
+        assert_eq!(native_comparison_counts(&[row.clone()],&[row.clone()],64).unwrap(),(64,0));
+        let mut wrong=row.clone();
+        wrong["start"]=json!("0x401001");
+        assert!(native_comparison_counts(&[row.clone()],&[wrong],64).is_err());
+        let mut wrong=row.clone();
+        wrong["passed"]=json!(63);
+        assert!(native_comparison_counts(&[row.clone()],&[wrong.clone()],64).is_err());
+        wrong["failed"]=json!(1);
+        assert_eq!(native_comparison_counts(&[row],&[wrong],64).unwrap(),(63,1));
+    }
 }
