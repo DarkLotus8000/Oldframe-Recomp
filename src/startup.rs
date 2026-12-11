@@ -310,6 +310,38 @@ impl Memory {
         self.production_handle_token(handle)
     }
 
+    #[cfg(windows)]
+    fn production_inherited_file_block(&mut self, data: &[u8]) -> Result<(u32, u16), String> {
+        // CRT inheritance: a DWORD count, one flag byte per descriptor,
+        // followed by the parent's pointer-width HANDLE values. The original
+        // x86 CRT requires the same count/flags and four-byte guest handles.
+        let count = u32::from_le_bytes(data.get(..4).ok_or("short inherited CRT descriptor block")?
+            .try_into().unwrap()) as usize;
+        let width = if data.len() == 4 + count.saturating_mul(5) { 4 }
+            else if data.len() == 4 + count.saturating_mul(9) { 8 }
+            else { return Err("unrecognized inherited CRT descriptor layout".into()); };
+        let size = u16::try_from(4 + count * 5).map_err(|_| "inherited PE32 descriptors exceed WORD size")?;
+        let (prefix, handles) = data.split_at(4 + count);
+        let mut guest = Vec::with_capacity(size as usize);
+        guest.extend_from_slice(prefix);
+        for bytes in handles.chunks_exact(width) {
+            let handle = if width == 4 {
+                i32::from_le_bytes(bytes.try_into().unwrap()) as isize
+            } else {
+                isize::try_from(i64::from_le_bytes(bytes.try_into().unwrap()))
+                    .map_err(|_| "inherited handle exceeds native pointer width")?
+            };
+            // CRT's invalid descriptor sentinels must keep their x86 bit
+            // patterns. Real handles use the shared guest token table.
+            let token = if handle == -2 { 0xffff_fffe } else { self.production_handle_token(handle) };
+            guest.extend_from_slice(&token.to_le_bytes());
+        }
+        let destination = self.production_allocate(u32::from(size), false)?;
+        let range = self.guest_range(destination, guest.len(), true);
+        self.bytes[range].copy_from_slice(&guest);
+        Ok((destination, size))
+    }
+
     fn production_wide_string(&self, address: u32) -> Result<Vec<u16>, String> {
         let mut value=Vec::new();
         for index in 0..32768 {
@@ -1736,12 +1768,11 @@ impl Memory {
                 let destination = self.read32(stack);
                 let mut value: StartupInfoW = unsafe { std::mem::zeroed() };
                 unsafe { GetStartupInfoW(&mut value) };
-                // The inherited CRT descriptor block contains native-width
-                // handles; it cannot be copied verbatim to an x86 STARTUPINFOW.
-                if value.reserved_size != 0 {
-                    return Err("unsupported inherited CRT descriptor block; requires PE32 handle marshalling".into());
-                }
                 let range = self.guest_range(destination, 68, true);
+                let (reserved, reserved_size) = if value.reserved_size != 0 && !value.reserved_bytes.is_null() {
+                    let bytes = unsafe { std::slice::from_raw_parts(value.reserved_bytes, usize::from(value.reserved_size)) };
+                    self.production_inherited_file_block(bytes)?
+                } else { (0, value.reserved_size) };
                 self.bytes[range].fill(0);
                 for (offset, field) in [
                     (0, 68), (16, value.x), (20, value.y), (24, value.x_size),
@@ -1751,6 +1782,8 @@ impl Memory {
                     self.write32(destination + offset, field);
                 }
                 self.write16(destination + 48, value.show.into());
+                self.write16(destination + 50, u32::from(reserved_size));
+                self.write32(destination + 52, reserved);
                 // STARTF_USESTDHANDLES makes these three fields meaningful.
                 // They are borrowed host handles, never native pointer bytes.
                 if value.flags & 0x100 != 0 {
@@ -5165,6 +5198,35 @@ mod tests {
         assert!(m.production_host_handle(first).is_err());
         assert_eq!(m.production_host_handle(second).unwrap(),456);
         assert_eq!(m.production_host_handle(third).unwrap(),789);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn production_inherited_descriptors_preserve_flags_and_guest_handle_width() {
+        let mut m = Memory::new(true);
+        for width in [4, 8] {
+            let mut data = vec![3, 0, 0, 0, 0x81, 0, 0];
+            for handle in [0x1234i64, -1, -2] {
+                data.extend_from_slice(&handle.to_le_bytes()[..width]);
+            }
+            let (pointer, size) = m.production_inherited_file_block(&data).unwrap();
+            assert_eq!(size, 19);
+            assert_eq!(&m.bytes[pointer as usize..pointer as usize + 7], &data[..7]);
+            assert_eq!(m.production_host_handle(m.read32(pointer + 7)).unwrap(), 0x1234);
+            assert_eq!(m.read32(pointer + 11), u32::MAX);
+            assert_eq!(m.read32(pointer + 15), u32::MAX - 1);
+            data.pop();
+            assert!(m.production_inherited_file_block(&data).is_err());
+        }
+        #[cfg(target_pointer_width = "64")]
+        {
+            let mut data = vec![1, 0, 0, 0, 1];
+            let handle = 0x1_0000_1234i64;
+            data.extend_from_slice(&handle.to_le_bytes());
+            let (pointer, size) = m.production_inherited_file_block(&data).unwrap();
+            assert_eq!(size, 9);
+            assert_eq!(m.production_host_handle(m.read32(pointer + 5)).unwrap(), handle as isize);
+        }
     }
 
     #[cfg(windows)]
