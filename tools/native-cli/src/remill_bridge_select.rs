@@ -409,27 +409,33 @@ pub fn select_with_register_arithmetic(input:Inputs<'_>,expand:bool)->Result<Val
     let mut ordered:Vec<_>=entries.iter().filter(|row|compiled(row)&&row["object_format"]=="COFF-x86").collect();
     ordered.sort_by_key(|row|{let(start,end)=bounds(row);(end.saturating_sub(start),start)});
     let mut existing=Vec::new();
+    let mut existing_counts=BTreeMap::<&str,usize>::new();
+    let mut note=|reason:&'static str|*existing_counts.entry(reason).or_default()+=1;
     let mut definitions=BTreeSet::from(["_sub_403000".to_owned()]);
     let mut addresses=BTreeSet::from(RESERVED);
     let mut bodies=BTreeSet::new();
     for &row in &ordered{
         let(start,end)=bounds(row);
         // Reject impossible sizes before allocating symbol sets or decoding.
-        if end.saturating_sub(start)>128{break;}
+        if end.saturating_sub(start)>128{note("remaining_exceed_byte_limit");break;}
+        note("considered");
         let name=format!("sub_{start:x}");
         let symbols=names(&row["defined_symbols"]);
         let undefined=names(&row["undefined_symbols"]);
-        if !symbols.contains(format!("_{name}").as_str())||!undefined.contains(MISSING)||!undefined.iter().all(|s|helpers(s))||
-            addresses.contains(&start)||symbols.iter().any(|s|definitions.contains(*s)){continue;}
-        let Some(body)=mapped.exact_body(start,end) else{continue;};
-        if bodies.contains(body)||body.len()>128{continue;}
-        let Some(rows)=decode_all(&mut decoder,body,start)? else{continue;};
+        if !symbols.contains(format!("_{name}").as_str()){note("entry_symbol_missing");continue;}
+        if !undefined.contains(MISSING){note("no_fallthrough_helper");continue;}
+        if !undefined.iter().all(|s|helpers(s)){note("unsupported_runtime_dependencies");continue;}
+        if addresses.contains(&start)||symbols.iter().any(|s|definitions.contains(*s)){note("symbol_collision");continue;}
+        let Some(body)=mapped.exact_body(start,end) else{note("unmapped_body");continue;};
+        if bodies.contains(body)||body.len()>128{note("duplicate_or_oversized_body");continue;}
+        let Some(rows)=decode_all(&mut decoder,body,start)? else{note("decode_incomplete");continue;};
         let memory=bounded_memory(&rows);
         let basic=register_only(&rows)&&undefined.iter().all(|s|matches!(*s,MISSING|"__fltused"));
         let arithmetic=expand&&expanded_register_only(&rows)&&undefined.iter().all(|s|
             matches!(*s,MISSING|"__fltused")||s.starts_with("___remill_flag_computation_")&&helpers(s));
-        if memory.is_none()&&!basic&&!arithmetic{continue;}
-        let Some(proof)=evidence.get(&(start,end)).filter(|proof|proof["llvm_status"]=="verified") else{continue;};
+        if memory.is_none()&&!basic&&!arithmetic{note("outside_bounded_instruction_model");continue;}
+        let Some(proof)=evidence.get(&(start,end)).filter(|proof|proof["llvm_status"]=="verified") else{note("not_audited");continue;};
+        note("selected");
         let (object,bitcode)=artifact(row,proof,object_dir,bitcode_dir)?;
         existing.push(json!({"kind":"existing","start":start,"end":end,"name":name,"body":hex(body),
             "object":object,"bitcode":bitcode,"memory_operand":memory,"defined_symbols":symbols}));
@@ -485,7 +491,7 @@ pub fn select_with_register_arithmetic(input:Inputs<'_>,expand:bool)->Result<Val
         }
     }
     Ok(json!({"existing":existing,"eligible_native_leaves":eligible,"native_leaves":&eligible[..native_leaves.min(eligible.len())],
-        "original_callers":originals,"original_caller_selection":counts}))
+        "original_callers":originals,"original_caller_selection":counts,"existing_selection":existing_counts}))
 }
 
 #[cfg(test)]
@@ -516,6 +522,26 @@ mod tests{
         assert!(!register_only(&rows(&[0x0f,0xef,0xc1],0x401000)));
         assert!(!register_only(&rows(&[0xc3],0x401000)));
         assert!(decode_all(&mut Decoder::with_details().unwrap(),&[0x0f],0x401000).unwrap().is_none());
+    }
+
+    #[test]
+    fn original_prefix_selection_requires_exact_indexed_instruction_boundaries(){
+        let mut image=crate::pe::tests::fixture();
+        image[0x220..0x227].copy_from_slice(&[0x01,0xc8,0x83,0xd0,0x01,0x48,0xc3]);
+        let make_index=|deltas:&str|serde_json::from_value::<crate::coverage::Index>(json!({
+            "executable_sha256":digest(&image),"functions":[{
+                "start":0x401020,"end":0x401027,"instruction_deltas":deltas,
+                "basic_blocks":[[0,7,[]]]
+            }]
+        })).unwrap();
+        let selection=json!({});
+        let found=select_original_prefixes(&image,&make_index("AAQGAg=="),&selection,4).unwrap();
+        assert_eq!(found.len(),1);
+        assert_eq!(found[0]["body"],"01c883d00148");
+        assert_eq!(found[0]["instruction_addresses"],json!([0x401020,0x401022,0x401025]));
+        assert!(select_original_prefixes(&image,&make_index("AAQ="),&selection,4).unwrap().is_empty());
+        let occupied=json!({"existing":[{"start":0x401020}]});
+        assert!(select_original_prefixes(&image,&make_index("AAQGAg=="),&occupied,4).unwrap().is_empty());
     }
 
     #[test]
