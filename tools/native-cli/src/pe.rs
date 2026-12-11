@@ -218,6 +218,9 @@ pub fn executable_sections(data: &[u8]) -> Result<(u64, Vec<ExecutableSection<'_
 
 pub fn imports(data: &[u8]) -> Result<BTreeMap<u64,Value>> {
     let pe = Pe::new(data)?;
+    if word(data, pe.optional - 20)? != 0x14c {
+        return Err("guest import inventory requires a PE32 x86 image".into());
+    }
     let mut slots = BTreeMap::new();
     for (directory, width, delay) in [(1, 20, false), (13, 32, true)] {
         let (rva, size) = pe.directory(directory)?;
@@ -256,7 +259,9 @@ pub fn imports(data: &[u8]) -> Result<BTreeMap<u64,Value>> {
                 }
                 let ordinal = (entry & 0x80000000 != 0).then_some(entry & 0xffff);
                 let name = if ordinal.is_none() {Some(pe.string(to_rva(entry)? + 2)?)} else {None};
-                slots.insert(pe.base + iat + index as u64 * 4,
+                let slot = u32::try_from(pe.base + iat + index as u64 * 4)
+                    .map_err(|_| "import slot exceeds PE32 guest address space")?;
+                slots.insert(u64::from(slot),
                     json!({"dll":dll,"name":name,"ordinal":ordinal,"delay":delay}));
             }
             if !end_found {
@@ -370,6 +375,16 @@ pub(crate) mod tests {
                 assert_eq!(mapped.address_bytes(pc),previous(&mapped.pe,pc),"{pc:#x}");
             }
         }
+    }
+
+    #[test]
+    fn guest_imports_reject_wrong_machine_and_optional_header(){
+        let mut data=fixture();
+        data[0x84..0x86].copy_from_slice(&0x1c4u16.to_le_bytes());
+        assert!(imports(&data).is_err());
+        data[0x84..0x86].copy_from_slice(&0x8664u16.to_le_bytes());
+        data[0x98..0x9a].copy_from_slice(&0x20bu16.to_le_bytes());
+        assert!(imports(&data).is_err());
     }
 
     #[test]
