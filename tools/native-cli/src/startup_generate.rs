@@ -517,6 +517,16 @@ mod tests{
     }
 
     #[test]
+    fn production_discovers_observed_unindexed_simd_continuation(){
+        let policy=Policy::builtin();
+        assert!(policy.ranges.contains(&[0xf23d32,0xf23d41]));
+        assert!(policy.production_roots.contains(&0xf23d41));
+        assert!(policy.automatic_roots.contains(&0xf23d41));
+        let fixture_roots:Vec<_>=policy.automatic_roots.iter().filter(|pc|!policy.production_roots.contains(pc)).collect();
+        assert!(!fixture_roots.contains(&&0xf23d41));
+    }
+
+    #[test]
     fn production_resumes_evidenced_command_line_and_string_search_paths(){
         let policy=Policy::builtin();
         let resumed=production_stops(&policy,policy.stops.clone(),&Addresses::new(),&BTreeMap::new());
