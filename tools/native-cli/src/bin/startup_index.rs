@@ -222,11 +222,24 @@ fn run()->Result<(),Box<dyn std::error::Error>>{
                 packet["observed_dispatch"]=serde_json::json!(format!("{pc:#010x}"));
                 packet["observed_dispatch_owner"]=serde_json::json!(index.instruction_owner(pc)?.map(|owner|format!("{owner:#010x}")));
                 println!("Observed import dispatch: {pc:#010x}; indexed owner: {}",packet["observed_dispatch_owner"].as_str().unwrap_or("unknown"));
+                // Decode the observed instruction, not the synthetic import slot.
+                let exact=startup_index::exact_address_evidence(&image,pc)?;
+                if let Some(instruction)=exact["instructions"].as_array().and_then(|rows|rows.first()){
+                    packet["observed_dispatch_instruction"]=instruction.clone();
+                    println!("Import instruction: {} {} {} {}",instruction["address"].as_str().unwrap_or("?"),
+                        instruction["bytes"].as_str().unwrap_or(""),instruction["mnemonic"].as_str().unwrap_or(""),
+                        instruction["operands"].as_str().unwrap_or(""));
+                }
             }
             write_report(&output,&packet)?;
             let name=packet["pe_import"]["name"].as_str().or_else(||packet["fixture_contract"]["name"].as_str()).unwrap_or("unknown");
-            let dll=packet["pe_import"]["dll"].as_str().unwrap_or("not identified in PE imports");
+            let policy_sites=packet["policy_indirect_sites"].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>();
+            let dll=packet["pe_import"]["dll"].as_str().unwrap_or_else(||
+                if !policy_sites.is_empty(){"indirect import contract; not a PE IAT slot"}else{"not identified in PE imports"});
             println!("Production import evidence: {slot:#010x} {name} ({dll}); {} indexed caller functions",packet["indexed_caller_count"]);
+            if !policy_sites.is_empty(){
+                println!("Policy indirect sites: {}; {}",policy_sites.len(),policy_sites.join(", "));
+            }
             if !packet["fixture_contract"].is_null(){
                 println!("Fixture ABI: {} arguments; cdecl: {}",packet["fixture_contract"]["argument_count"],packet["fixture_contract"]["cdecl"]);
             }
