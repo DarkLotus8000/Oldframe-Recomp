@@ -29,6 +29,10 @@ pub struct Config {
     special_boundaries:Addresses,
 }
 
+impl Config{
+    pub(crate) fn set_observed_entries(&mut self,entries:Addresses){self.observed_entries=entries;}
+}
+
 fn branch(op:&str)->bool{
     semantic::control(op)&&!matches!(op,"ret"|"int3")
 }
@@ -267,7 +271,6 @@ pub(crate) fn discover_mapped(mapped:&FileMappings<'_>,digest:&str,config:&Confi
     let addresses:Vec<_>=decoded.keys().copied().collect();
     Ok(json!({"addresses":addresses,"report":{
         "discovered_instructions":decoded.len(),"translated_instructions":decoded.len(),"execution_verified_instructions":null,
-        "observed_entries":config.observed_entries.iter().map(|pc|format!("{pc:#010x}")).collect::<Vec<_>>(),
         "automatic_function_roots":config.auto_function_roots.len(),"completed_automatic_functions":roots.intersection(&resolved).count(),
         "automatic_scope_scans":scans,"automatic_dependency_passes":passes,"naive_scope_scans":naive,"avoided_scope_scans":naive-scans,
         "unresolved_direct_targets":boundaries.iter().map(|pc|format!("{pc:#010x}")).collect::<Vec<_>>(),
