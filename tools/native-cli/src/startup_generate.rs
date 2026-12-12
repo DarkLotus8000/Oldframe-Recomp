@@ -151,16 +151,19 @@ fn synchronization_import_evidence(imports:&BTreeMap<u64,Value>,contracts:&BTree
     }).collect()
 }
 
-fn full_path_import_evidence(mapped:&FileMappings<'_>,imports:&BTreeMap<u64,Value>,contracts:&BTreeMap<u64,usize>,cdecl:&Addresses)->Result<Value>{
-    let slot=0x10a70b8;
+fn path_import_evidence(mapped:&FileMappings<'_>,imports:&BTreeMap<u64,Value>,contracts:&BTreeMap<u64,usize>,cdecl:&Addresses)->Result<Vec<Value>>{
+    [(0x10a70b8,"GetFullPathNameW",4,0x418205,[0xff,0x15,0xb8,0x70,0x0a,0x01]),
+     (0x10a70b4,"GetLongPathNameW",3,0x41825b,[0xff,0x15,0xb4,0x70,0x0a,0x01])].into_iter().map(|(slot,name,argc,dispatch,bytes)|{
+    
     let metadata=imports.get(&slot);
-    if !metadata.is_some_and(|row|row["name"]=="GetFullPathNameW"&&row["dll"]=="kernel32.dll")||
-        contracts.get(&slot)!=Some(&4)||cdecl.contains(&slot)||
-        !mapped.address_bytes(0x418205).starts_with(&[0xff,0x15,0xb8,0x70,0x0a,0x01]){
-        return Err(format!("GetFullPathNameW original call or ABI mismatch: {metadata:?}").into());
+    if !metadata.is_some_and(|row|row["name"]==name&&row["dll"]=="kernel32.dll")||
+        contracts.get(&slot)!=Some(&argc)||cdecl.contains(&slot)||
+        !mapped.address_bytes(dispatch).starts_with(&bytes){
+        return Err(format!("{name} original call or ABI mismatch: {metadata:?}").into());
     }
-    Ok(json!({"slot":format!("{slot:#010x}"),"pe_import":metadata,"argument_count":4,
-        "cdecl":false,"observed_dispatch":"0x00418205","contract_confirmed":true,"execution_verified":false}))
+    Ok(json!({"slot":format!("{slot:#010x}"),"pe_import":metadata,"argument_count":argc,
+        "cdecl":false,"observed_dispatch":format!("{dispatch:#010x}"),"contract_confirmed":true,"execution_verified":false}))
+    }).collect()
 }
 
 fn ole_import_evidence(imports:&BTreeMap<u64,Value>,contracts:&BTreeMap<u64,usize>,cdecl:&Addresses)->Result<Value>{
@@ -241,7 +244,7 @@ pub fn generate_from_image(input:Inputs<'_>,image:&[u8])->Result<Value>{
     let multimedia_imports=pe_imports.as_ref().map(|imports|multimedia_import_evidence(imports,&policy.imports)).transpose()?.unwrap_or_default();
     let synchronization_imports=pe_imports.as_ref().map(|imports|synchronization_import_evidence(imports,&policy.imports,&policy.cdecl)).transpose()?.unwrap_or_default();
     let ole_import=pe_imports.as_ref().map(|imports|ole_import_evidence(imports,&policy.imports,&policy.cdecl)).transpose()?;
-    let full_path_import=pe_imports.as_ref().map(|imports|full_path_import_evidence(&mapped,imports,&policy.imports,&policy.cdecl)).transpose()?;
+    let path_imports=pe_imports.as_ref().map(|imports|path_import_evidence(&mapped,imports,&policy.imports,&policy.cdecl)).transpose()?.unwrap_or_default();
     let scan_config:startup_scan::Config=parse(&json!({"executable_sha256":digest,"byte_limit":policy.byte_limit,
         "constructor_table":policy.constructor_table,"ranges":policy.ranges,"assertion_roots":policy.assertion_roots,
         "factory_batches":policy.factory_batches}))?;
@@ -376,7 +379,7 @@ pub fn generate_from_image(input:Inputs<'_>,image:&[u8])->Result<Value>{
     if !multimedia_imports.is_empty(){report["multimedia_imports"]=json!(multimedia_imports);}
     if !synchronization_imports.is_empty(){report["synchronization_imports"]=json!(synchronization_imports);}
     if let Some(ole_import)=ole_import{report["ole_import"]=ole_import;}
-    if let Some(full_path_import)=full_path_import{report["full_path_import"]=full_path_import;}
+    report["path_imports"]=json!(path_imports);
     if let Some(activation_fallback)=activation_fallback{
         report["activation_fallback_import"]=activation_fallback;
         report["create_actctx_import"]=create_actctx_contract(&mapped)?;
