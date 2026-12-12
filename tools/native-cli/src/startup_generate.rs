@@ -23,6 +23,8 @@ pub struct Policy{
     production_roots:Vec<u64>,
     #[serde(default)]
     production_resume_stops:Addresses,
+    #[serde(default)]
+    production_observed_entries:Addresses,
     automatic_roots:Vec<u64>,
     automatic_ends:BTreeMap<u64,u64>,
     returning_call_sites:Addresses,
@@ -66,7 +68,7 @@ impl Policy{
         let expected:Value=serde_json::from_slice(&fs::read(path)?)?;
         let mut actual=serde_json::to_value(self)?;
         // The historical generation policy predates the verification exception fields.
-        for key in ["returning_targets","translated_unverified","translated_unverified_ranges","production_resume_stops"]{
+        for key in ["returning_targets","translated_unverified","translated_unverified_ranges","production_resume_stops","production_observed_entries"]{
             if expected.get(key).is_none(){actual.as_object_mut().unwrap().remove(key);}
         }
         crate::compare_values(&expected,&actual)?;
@@ -361,7 +363,9 @@ pub fn generate_from_image(input:Inputs<'_>,image:&[u8])->Result<Value>{
         roots=unique(roots.into_iter().chain(entries.iter().copied()));
         Some((additional,entries.len()))
     }else{None};
-    let production=startup_discovery::discover_mapped(&mapped,&digest,&config(policy,&production_stops,&production_imports,&roots,&targets,&returning,&ends)?)?;
+    let mut production_config=config(policy,&production_stops,&production_imports,&roots,&targets,&returning,&ends)?;
+    production_config.set_observed_entries(policy.production_observed_entries.clone());
+    let production=startup_discovery::discover_mapped(&mapped,&digest,&production_config)?;
     if let Some(directory)=compare_stages{
         compare_report(&directory.join("discovery/production-reference.json"),&production)?;
         println!("Integrated production discovery: MATCH");
@@ -369,6 +373,15 @@ pub fn generate_from_image(input:Inputs<'_>,image:&[u8])->Result<Value>{
     let mut addresses=parse::<Addresses>(&production["addresses"])?;
     addresses.extend(parse::<Addresses>(&fixture["addresses"])?);
     let mut report=production["report"].clone();
+    if !policy.production_observed_entries.is_empty(){
+        let discovered=parse::<Addresses>(&production["addresses"])?;
+        if !policy.production_observed_entries.is_subset(&discovered){
+            return Err("observed production entries missing from emission inventory".into());
+        }
+        let entries:Vec<_>=policy.production_observed_entries.iter().map(|pc|format!("{pc:#010x}")).collect();
+        println!("Production observed entries: {}",entries.join("; "));
+        report["production_observed_entries"]=json!(entries);
+    }
     if let Some((additional,count))=admitted{
         crate::production_admission::check_overlap(image,&addresses,&additional)?;
         report["experimental_admitted_instructions"]=json!(additional.len());
@@ -568,6 +581,7 @@ mod tests{
         assert!(!resumed.contains(&0x418d12));
         assert!(policy.stops.contains(&0x415cb6));
         assert!(!resumed.contains(&0x415cb6));
+        assert!(policy.production_observed_entries.contains(&0x415cb6));
         assert!(policy.production_roots.contains(&0x415310));
         assert_eq!(policy.indirect_imports.get(&0x418c39),Some(&ACTCTX_MODULE_SLOT));
         assert_eq!(policy.indirect_imports.get(&0x418acc),Some(&CREATE_ACTCTX_SLOT));
