@@ -716,6 +716,19 @@ impl Memory {
         Ok(destination)
     }
 
+    // strchr searches guest bytes and returns a guest pointer, including
+    // the terminating NUL when the low byte of the needle is zero.
+    fn guest_strchr(&self, stack: u32) -> Result<u32, String> {
+        let start = self.read32(stack);
+        let needle = self.read32(stack + 4) as u8;
+        let range = self.guest_range(start, 1, false);
+        for (offset, &byte) in self.bytes[range.start..].iter().enumerate() {
+            if byte == needle { return Ok(start + offset as u32); }
+            if byte == 0 { return Ok(0); }
+        }
+        self.guest_fault(self.bytes.len() as u32, 1, false)
+    }
+
     fn import(&mut self, slot: u32, stack: u32, ecx: u32) -> Result<u32, String> {
         if self.production {
             return self.production_import(slot, stack, ecx);
@@ -1488,16 +1501,7 @@ impl Memory {
                     .ok_or("unterminated strlen input")?;
                 Ok(length as u32)
             }
-            0xf18ad0 => {
-                let mut ptr = self.read32(stack);
-                let needle = self.read32(stack + 4) as u8;
-                loop {
-                    let byte = self.read8(ptr) as u8;
-                    if byte == needle { return Ok(ptr); }
-                    if byte == 0 { return Ok(0); }
-                    ptr = ptr.wrapping_add(1);
-                }
-            }
+            0xf18ad0 => self.guest_strchr(stack),
             0xf18dd7 => {
                 let value = self.read32(stack) as u8;
                 Ok(u32::from(value.to_ascii_uppercase()))
@@ -1753,6 +1757,7 @@ impl Memory {
             fn OleInitialize(reserved: *mut std::ffi::c_void) -> i32;
         }
         match slot {
+            0xf18ad0 => self.guest_strchr(stack),
             0x10a75f8 => {
                 if self.read32(stack) != 0 {
                     return Err("OleInitialize reserved argument must be null".into());
@@ -5176,6 +5181,21 @@ mod tests {
             m.write32(stack + 4, u32::MAX - 1);
             assert!(m.import(slot, stack, 0).is_err());
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn production_strchr_preserves_guest_pointer_and_low_byte_contract() {
+        let mut m = Memory::new(true);
+        let input = 0x300u32;
+        m.bytes[input as usize..input as usize + 8].copy_from_slice(b"a/b/\xff\0/z");
+        m.write32(INITIAL_STACK, input);
+        for (needle, expected) in [(0x2f, input + 1), (0x12f, input + 1),
+            (u32::MAX, input + 4), (0, input + 5), (0x100, input + 5), (b'z' as u32, 0)] {
+            m.write32(INITIAL_STACK + 4, needle);
+            assert_eq!(m.import(0xf18ad0, INITIAL_STACK, 0).unwrap(), expected);
+        }
+        assert_eq!(&m.bytes[input as usize..input as usize + 8], b"a/b/\xff\0/z");
     }
 
     #[cfg(windows)]
