@@ -122,9 +122,10 @@ pub(crate) fn inspect(block:&Value,dis:&Path,nm:&Path)->Result<Value>{
     if block["kind"]=="synthetic_call"{required.insert("_sub_403000".into());}
     else if let Some(start)=leaf_start{required.insert(format!("_sub_{start:x}"));}
     let actual:BTreeSet<_>=undefined.iter().map(String::as_str).collect();
-    if !required.iter().all(|symbol|actual.contains(symbol.as_str()))||
-        actual.iter().any(|symbol|!helpers(symbol)&&!required.contains(*symbol)){
-        return Err(format!("unimplemented or missing probe dependency: {undefined:?}").into());
+    let missing:Vec<_>=required.iter().filter(|symbol|!actual.contains(symbol.as_str())).collect();
+    let unsupported:Vec<_>=actual.iter().filter(|symbol|!helpers(symbol)&&!required.contains(**symbol)).collect();
+    if !missing.is_empty()||!unsupported.is_empty(){
+        return Err(format!("probe dependencies; missing {missing:?}; unsupported {unsupported:?}; all {undefined:?}").into());
     }
     for symbol in required.iter().filter(|s|s.as_str()!="___remill_missing_block"){
         if evidence["guest_signatures"].get(&symbol[1..]).is_none(){return Err(format!("missing guest call ABI for {symbol}").into());}
