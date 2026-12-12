@@ -154,7 +154,7 @@ fn inspect_batch(blocks:&[Value],dis:&Path,nm:&Path,output:&Path,dis_sha:&str,nm
             scope.spawn(move||->std::result::Result<Vec<(usize,Value)>,String>{
                 let mut rows=Vec::new();
                 while let Some(&i)=pending.get(cursor.fetch_add(1,std::sync::atomic::Ordering::Relaxed)){
-                    rows.push((i,inspect(&blocks[i],dis,nm).map_err(|e|e.to_string())?));
+                    rows.push((i,inspect(&blocks[i],dis,nm).map_err(|e|format!("bridge ABI block {} ({}); bytes {}: {e}",blocks[i]["name"],blocks[i]["kind"],blocks[i]["body"]))?));
                 }
                 Ok(rows)
             })
