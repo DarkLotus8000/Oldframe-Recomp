@@ -102,6 +102,41 @@ pub(crate) fn module_evidence_for(ir:&str,name:&str,host_x64:bool)->Result<Value
         "memory_signatures":memory,"guest_signatures":guests}))
 }
 
+// MOVAPS/MOVUPS are bitwise transfers, even when Remill describes their
+// lanes using float. An i686 C float ABI can round-trip through x87 and
+// quiet a signaling NaN. Inline integer memory adapters before codegen,
+// not inside the native callback (where the payload may already be lost).
+pub(crate) fn bitwise_float_memory_ir(ir:&str,name:&str)->Result<Option<String>>{
+    let evidence=module_evidence(ir,name)?;
+    let memory=&evidence["memory_signatures"];
+    let read=memory.get("__remill_read_memory_f32").is_some();
+    let write=memory.get("__remill_write_memory_f32").is_some();
+    if !read&&!write{return Ok(None);}
+    let mut output=String::with_capacity(ir.len()+512);
+    for line in ir.lines(){
+        match function_name(line){
+            Some(("declare","__remill_read_memory_f32")) if read=>continue,
+            Some(("declare","__remill_write_memory_f32")) if write=>continue,
+            _=>{}
+        }
+        output.push_str(line);
+        output.push('\n');
+    }
+    if read{
+        if memory.get("__remill_read_memory_32").is_none(){
+            output.push_str("\ndeclare i32 @__remill_read_memory_32(ptr, i32)\n");
+        }
+        output.push_str("\ndefine internal float @__remill_read_memory_f32(ptr %memory, i32 %address) alwaysinline {\n  %bits = call i32 @__remill_read_memory_32(ptr %memory, i32 %address)\n  %value = bitcast i32 %bits to float\n  ret float %value\n}\n");
+    }
+    if write{
+        if memory.get("__remill_write_memory_32").is_none(){
+            output.push_str("\ndeclare ptr @__remill_write_memory_32(ptr, i32, i32)\n");
+        }
+        output.push_str("\ndefine internal ptr @__remill_write_memory_f32(ptr %memory, i32 %address, float %value) alwaysinline {\n  %bits = bitcast float %value to i32\n  %next = call ptr @__remill_write_memory_32(ptr %memory, i32 %address, i32 %bits)\n  ret ptr %next\n}\n");
+    }
+    Ok(Some(output))
+}
+
 pub fn check_module(dis:&Path,bitcode:&Path,name:&str)->Result<Value>{
     check_bitcode(bitcode)?;
     let(ok,out,err)=execute(Command::new(dis).arg(bitcode).args(["-o","-"]))?;
@@ -171,6 +206,19 @@ mod tests{
             assert!(signature(&bad,"sub_401000","define","ptr",&["ptr","i32","ptr"]).is_err());
         }
         assert_eq!(signature("declare i32 @read(ptr, i32)","read","declare","i32",&["ptr","i32"]).unwrap(),"declare i32 @read(ptr, i32)");
+    }
+
+    #[test]
+    fn bitwise_float_memory_adapter_never_crosses_a_float_host_abi(){
+        let ir="target triple = \"i686-pc-windows-msvc\"\ntarget datalayout = \"e-p:32:32\"\ndefine ptr @sub_401000(ptr %state, i32 %pc, ptr %memory) {\n}\ndeclare ptr @__remill_missing_block(ptr, i32, ptr)\ndeclare float @__remill_read_memory_f32(ptr, i32)\ndeclare ptr @__remill_write_memory_f32(ptr, i32, float)\ndeclare i32 @__remill_read_memory_32(ptr, i32)\n";
+        let adapted=bitwise_float_memory_ir(ir,"sub_401000").unwrap().unwrap();
+        assert_eq!(adapted.matches("declare i32 @__remill_read_memory_32(").count(),1);
+        assert!(adapted.contains("bitcast float %value to i32"));
+        assert!(adapted.contains("bitcast i32 %bits to float"));
+        assert!(adapted.contains("call ptr @__remill_write_memory_32(ptr %memory, i32 %address, i32 %bits)"));
+        assert!(!adapted.contains("declare ptr @__remill_write_memory_f32"));
+        assert!(!adapted.contains("declare float @__remill_read_memory_f32"));
+        assert!(bitwise_float_memory_ir(&ir.replace("i32, float","i64, float"),"sub_401000").is_err());
     }
 
     #[test]
