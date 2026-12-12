@@ -12,6 +12,8 @@ type Addresses=BTreeSet<u64>;
 pub struct Config {
     executable_sha256:String,
     entry:u64,
+    #[serde(default)]
+    observed_entries:Addresses,
     ranges:Vec<[u64;2]>,
     stops:Addresses,
     imports:Addresses,
@@ -210,7 +212,15 @@ pub(crate) fn discover_mapped(mapped:&FileMappings<'_>,digest:&str,config:&Confi
     boundaries.extend(failed.keys());
     boundaries.retain(|pc|!automatic.contains(pc)&&(failed.contains_key(pc)||!config.ranges.iter().any(|&[lo,hi]|lo<=*pc&&*pc<hi)));
     let stops:Addresses=config.stops.union(&boundaries).copied().collect();
-    let mut pending=vec![config.entry];
+    // An observed runtime branch may originate in a fixture-discovered
+    // caller whose production reachability is still bounded upstream.
+    // Seed only explicit observed entries admitted by the same scope scan.
+    for &pc in &config.observed_entries{
+        if stops.contains(&pc)||!(automatic.contains(&pc)||config.ranges.iter().any(|&[lo,hi]|lo<=pc&&pc<hi)){
+            return Err(format!("observed production entry {pc:#x} is outside admitted discovery scope; automatic scan errors: {:?}",failed.iter().filter(|(root,_)|**root<=pc&&pc.saturating_sub(**root)<config.byte_limit).collect::<Vec<_>>()));
+        }
+    }
+    let mut pending:Vec<_>=config.observed_entries.iter().copied().chain([config.entry]).collect();
     let mut decoded=BTreeMap::<u64,Instruction>::new();
     while let Some(pc)=pending.pop(){
         if stops.contains(&pc)||decoded.contains_key(&pc){continue;}
@@ -257,6 +267,7 @@ pub(crate) fn discover_mapped(mapped:&FileMappings<'_>,digest:&str,config:&Confi
     let addresses:Vec<_>=decoded.keys().copied().collect();
     Ok(json!({"addresses":addresses,"report":{
         "discovered_instructions":decoded.len(),"translated_instructions":decoded.len(),"execution_verified_instructions":null,
+        "observed_entries":config.observed_entries.iter().map(|pc|format!("{pc:#010x}")).collect::<Vec<_>>(),
         "automatic_function_roots":config.auto_function_roots.len(),"completed_automatic_functions":roots.intersection(&resolved).count(),
         "automatic_scope_scans":scans,"automatic_dependency_passes":passes,"naive_scope_scans":naive,"avoided_scope_scans":naive-scans,
         "unresolved_direct_targets":boundaries.iter().map(|pc|format!("{pc:#010x}")).collect::<Vec<_>>(),
@@ -348,6 +359,20 @@ mod tests{
         let report=discover(&image,&config).unwrap();
         assert_eq!(report["addresses"],json!([root,root+6]));
         assert_eq!(report["report"]["completed_automatic_functions"],1);
+    }
+
+    #[test]
+    fn observed_entry_is_emitted_even_when_entry_graph_does_not_reach_it(){
+        // Entry returns immediately; the indexed secondary scope is valid,
+        // but only the explicit observed entry makes it reachable.
+        let (image,mut config)=fixture(&[0xc3,0x90,0x90,0x90,0x40,0xc3]);
+        config.ranges=vec![[0x401000,0x401001]];
+        config.auto_function_roots=vec![0x401004];
+        assert_eq!(discover(&image,&config).unwrap()["addresses"],json!([0x401000]));
+        config.observed_entries.insert(0x401004);
+        assert_eq!(discover(&image,&config).unwrap()["addresses"],json!([0x401000,0x401004,0x401005]));
+        config.stops.insert(0x401004);
+        assert!(discover(&image,&config).unwrap_err().contains("outside admitted discovery scope"));
     }
 
     #[test]
