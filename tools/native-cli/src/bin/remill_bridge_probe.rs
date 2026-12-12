@@ -24,7 +24,7 @@ fn native_comparison_counts(reference:&[Value],native:&[Value],count:usize)->Res
     if reference.is_empty()||reference.len()!=native.len(){return Err("incomplete native x64 comparison inventory".into());}
     let(mut passed,mut failed)=(0u64,0u64);
     for (x86,x64) in reference.iter().zip(native){
-        for field in ["kind","start","end","entry","body","native_leaf","native_leaf_bytes","indexed_owner","instruction_addresses","arithmetic_forms","memory_forms","memory_operand"]{
+        for field in ["kind","start","end","entry","body","native_leaf","native_leaf_bytes","indexed_owner","instruction_addresses","arithmetic_forms","memory_forms","memory_operand","bitwise_memory_normalization"]{
             if x86[field]!=x64[field]{return Err(format!("native x64 comparison identity mismatch: {field}").into());}
         }
         let p=x64["passed"].as_u64().ok_or("missing native passed count")?;
