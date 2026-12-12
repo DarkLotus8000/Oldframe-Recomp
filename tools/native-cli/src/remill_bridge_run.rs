@@ -121,7 +121,19 @@ fn compare(block:&Value,inputs:&[Vec<u32>],mut expected:Vec<Vec<u32>>,actual:&[V
             if first.is_null(){
                 let mut got=got.clone();
                 got[8]&=mask;
-                first=json!({"input":inputs[i],"expected":want,"actual":got});
+                let differences:Vec<_>=want.iter().zip(&got).enumerate()
+                    .filter(|(_, (expected,actual))|expected!=actual)
+                    .map(|(index,(&expected,&actual))|{
+                        let field=match index{
+                            0..=7=>REGISTERS[index].to_owned(),
+                            8=>"eflags".into(),
+                            9=>"next_pc".into(),
+                            10..=41=>format!("xmm{}[{}]",(index-10)/4,(index-10)%4),
+                            _=>format!("memory[{:#x}]",MEMORY_BASE+(index-42) as u32),
+                        };
+                        json!({"field":field,"expected":format!("{expected:#010x}"),"actual":format!("{actual:#010x}")})
+                    }).collect();
+                first=json!({"case":i,"differences":differences,"input":inputs[i],"expected":want,"actual":got});
             }
         }
     }
