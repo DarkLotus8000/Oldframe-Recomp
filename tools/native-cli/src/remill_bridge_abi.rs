@@ -178,7 +178,7 @@ pub(crate) fn inspect(block:&Value,dis:&Path,nm:&Path)->Result<Value>{
         "native_before":"f7d3","native_after":"89c6","body":block["body"]});
     evidence.as_object_mut().unwrap().extend(metadata.as_object().unwrap().clone());
     if block["kind"]=="original_prefix"{
-        for field in ["indexed_owner","instruction_addresses","arithmetic_forms","memory_forms","memory_operand","bitwise_memory_normalization"]{
+        for field in ["indexed_owner","instruction_addresses","arithmetic_forms","memory_forms","memory_operand","memory_arithmetic","bitwise_memory_normalization"]{
             evidence[field]=block[field].clone();
         }
     }
