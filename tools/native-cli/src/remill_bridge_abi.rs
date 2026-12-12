@@ -86,12 +86,11 @@ pub(crate) fn module_evidence_for(ir:&str,name:&str,host_x64:bool)->Result<Value
     let boundary=signature(ir,"__remill_missing_block","declare","ptr",&["ptr","i32","ptr"])?;
     let declared:BTreeSet<_>=ir.lines().filter_map(function_name).filter_map(|(kind,name)|(kind=="declare").then_some(name)).collect();
     let mut memory=BTreeMap::new();
-    for width in [8,16,32,64]{
-        let ty=format!("i{width}");
+    for (width,ty) in [("8","i8"),("16","i16"),("32","i32"),("64","i64"),("f32","float")]{
         let read=format!("__remill_read_memory_{width}");
         let write=format!("__remill_write_memory_{width}");
-        if declared.contains(read.as_str()){let sig=signature(ir,&read,"declare",&ty,&["ptr","i32"])?;memory.insert(read,sig);}
-        if declared.contains(write.as_str()){let sig=signature(ir,&write,"declare","ptr",&["ptr","i32",&ty])?;memory.insert(write,sig);}
+        if declared.contains(read.as_str()){let sig=signature(ir,&read,"declare",ty,&["ptr","i32"])?;memory.insert(read,sig);}
+        if declared.contains(write.as_str()){let sig=signature(ir,&write,"declare","ptr",&["ptr","i32",ty])?;memory.insert(write,sig);}
     }
     let mut guests=BTreeMap::new();
     for name in declared{
@@ -171,6 +170,22 @@ mod tests{
             assert!(signature(&bad,"sub_401000","define","ptr",&["ptr","i32","ptr"]).is_err());
         }
         assert_eq!(signature("declare i32 @read(ptr, i32)","read","declare","i32",&["ptr","i32"]).unwrap(),"declare i32 @read(ptr, i32)");
+    }
+
+    #[test]
+    fn floating_memory_abi_retains_float_values_and_i32_guest_addresses(){
+        let ir="target triple = \"i686-pc-windows-msvc\"\ntarget datalayout = \"e-p:32:32\"\ndefine ptr @sub_401000(ptr %state, i32 %pc, ptr %memory) {\n}\ndeclare ptr @__remill_missing_block(ptr, i32, ptr)\ndeclare float @__remill_read_memory_f32(ptr, i32)\ndeclare ptr @__remill_write_memory_f32(ptr, i32, float)\n";
+        for host_x64 in [false,true]{
+            let ir=if host_x64{ir.replace("i686","x86_64").replace("p:32:32","p:64:64")}else{ir.to_owned()};
+            let evidence=module_evidence_for(&ir,"sub_401000",host_x64).unwrap();
+            assert_eq!(evidence["memory_signatures"]["__remill_write_memory_f32"],"declare ptr @__remill_write_memory_f32(ptr, i32, float)");
+            assert_eq!(evidence["memory_signatures"]["__remill_read_memory_f32"],"declare float @__remill_read_memory_f32(ptr, i32)");
+            for bad in [ir.replace("i32, float","i64, float"),ir.replace("i32, float","i32, double"),ir.replace("declare float","declare i32")]{
+                assert!(module_evidence_for(&bad,"sub_401000",host_x64).is_err());
+            }
+        }
+        assert!(helpers("___remill_write_memory_f32"));
+        assert!(!helpers("___remill_write_memory_f80"));
     }
 
     #[test]
