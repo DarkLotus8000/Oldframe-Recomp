@@ -29,7 +29,9 @@ fn native_comparison_counts(reference:&[Value],native:&[Value],count:usize)->Res
         }
         let p=x64["passed"].as_u64().ok_or("missing native passed count")?;
         let f=x64["failed"].as_u64().ok_or("missing native failed count")?;
-        if x86["failed"]!=0||x86["passed"]!=count||x86["cases"]!=count||
+        let reference_count=x86["passed"].as_u64().zip(x86["failed"].as_u64())
+            .and_then(|(passed,failed)|passed.checked_add(failed));
+        if x86["cases"]!=count||reference_count!=Some(count as u64)||
             x64["cases"]!=count||p.checked_add(f)!=Some(count as u64){
             return Err("incomplete native x64 comparison inventory".into());
         }
@@ -37,6 +39,15 @@ fn native_comparison_counts(reference:&[Value],native:&[Value],count:usize)->Res
         failed=failed.checked_add(f).ok_or("native failed count overflow")?;
     }
     Ok((passed,failed))
+}
+
+fn print_divergences(host:&str,rows:&[Value]){
+    for row in rows.iter().filter(|row|row["failed"].as_u64().unwrap_or(0)!=0){
+        let diff=&row["first_divergence"];
+        oldframe_tools::logging::error(format!("{host} bridge divergence; {}; bytes {}; {} failed; case {}; {}",
+            row["start"],row["body"],row["failed"],diff["case"],
+            diff["differences"]));
+    }
 }
 
 fn run()->Result<bool,Box<dyn std::error::Error>>{
@@ -221,9 +232,17 @@ fn run()->Result<bool,Box<dyn std::error::Error>>{
     let passed=results.iter().map(|row|row["passed"].as_u64().unwrap()).sum::<u64>();
     let failed=results.iter().map(|row|row["failed"].as_u64().unwrap()).sum::<u64>();
     println!("{}",serde_json::to_string_pretty(&json!({"entries":results.len(),"passed":passed,"failed":failed,"elapsed_seconds":report["elapsed_seconds"]}))?);
+    if failed!=0{
+        print_divergences("i686",results);
+        println!("Reference bridge report: {}",oldframe_tools::logging::path_text(&output.join("report.json")));
+    }
     if x64_experimental{
-        if failed!=0{
-            return Err("x86 reference bridge failed; native experiment not started".into());
+        let reference_failed=failed;
+        if reference_failed!=0{
+            // The i686 bridge is another implementation under test, not the
+            // oracle. Both hosts are compared independently with Unicorn.
+            // Still fail the combined experiment; never admit these blocks.
+            oldframe_tools::logging::warning("i686 bridge diverged; running independent AMD64 diagnostic comparison");
         }
         let directory=output.join("x64-experimental");
         fs::create_dir_all(&directory)?;
@@ -233,14 +252,17 @@ fn run()->Result<bool,Box<dyn std::error::Error>>{
         write_report(&report_path,&json!({"target":"x86_64-pc-windows-msvc","guest_address_bits":32,
             "status":"pending_native_build_or_execution","production_admitted":false,
             "executable_sha256":executable_sha256,"requested_leaf":leaf.map(|pc|format!("{pc:#x}")),
-            "cases_per_block":count}))?;
+            "cases_per_block":count,"reference_failed":reference_failed,"reference_passed":passed}))?;
         let native=oldframe_tools::remill_bridge_x64::build(oldframe_tools::remill_bridge_x64::Inputs{
             reference:&build,remill_root:&root,output:&directory,clang:&clang,llc:&llc,dis:&dis,nm:&nm})?;
         let native_build_sha256=oldframe_tools::write_report_digest(&directory.join("build.json"),&native)?;
         let native_results=remill_bridge_run::execute(&native,&unicorn,count)?;
         let (passed,failed)=native_comparison_counts(results,&native_results,count)?;
         let mut native_report=json!({"target":native["target"],"guest_address_bits":32,
-            "status":if failed==0{"experimental_x64_host_x86_guest_differential"}else{"native_x64_differential_failed"},
+            "status":if failed!=0{"native_x64_differential_failed"}else if reference_failed!=0{"reference_x86_differential_failed"}else{"experimental_x64_host_x86_guest_differential"},
+            "reference_passed":results.iter().map(|row|row["passed"].as_u64().unwrap()).sum::<u64>(),
+            "reference_failed":reference_failed,
+            "reference_divergences":results.iter().filter(|row|row["failed"]!=0).collect::<Vec<_>>(),
             "production_admitted":false,"executable_sha256":executable_sha256,
             "unicorn_sha256":oldframe_tools::production_admission::digest(&fs::read(&unicorn)?),
             "reference_binary_sha256":oldframe_tools::production_admission::digest(&fs::read(
@@ -258,12 +280,16 @@ fn run()->Result<bool,Box<dyn std::error::Error>>{
         if leaf.is_some(){
             // Deliberately distinct from a production admission receipt.
             native_report["targeted_leaf_evidence"]=report["targeted_leaf"].clone();
-            native_report["targeted_leaf_evidence"]["passed"]=json!(failed==0);
+            native_report["targeted_leaf_evidence"]["passed"]=json!(failed==0&&reference_failed==0);
             native_report["verification_identity"]=report["admission_identity"].clone();
         }
         write_report(&report_path,&native_report)?;
         println!("Native x64 report: {}",oldframe_tools::logging::path_text(&report_path));
-        if failed!=0{return Err(format!("native x64 Remill differential: {failed} failed").into());}
+        if failed!=0{print_divergences("AMD64",native_report["results"].as_array().unwrap());}
+        if reference_failed!=0||failed!=0{
+            println!("AMD64 comparisons: {passed} passed; {failed} failed");
+            return Err(format!("combined bridge verification failed; i686 {reference_failed} failed; AMD64 {failed} failed; no production admission").into());
+        }
         oldframe_tools::logging::pass(format!("experimental native x64 Remill; {passed} original-x86 comparisons; no production admission"));
     }
     Ok(failed==0)
@@ -287,6 +313,7 @@ mod tests{
         wrong["passed"]=json!(63);
         assert!(native_comparison_counts(&[row.clone()],&[wrong.clone()],64).is_err());
         wrong["failed"]=json!(1);
-        assert_eq!(native_comparison_counts(&[row],&[wrong],64).unwrap(),(63,1));
+        assert_eq!(native_comparison_counts(&[row.clone()],&[wrong.clone()],64).unwrap(),(63,1));
+        assert_eq!(native_comparison_counts(&[wrong],&[row],64).unwrap(),(64,0));
     }
 }
