@@ -73,9 +73,12 @@ fn register_only(rows:&[Decoded])->bool {rows.iter().all(|row|register_instructi
 // Additional independently auditable original blocks for native-host
 // migration. These operations have defined arithmetic flags (INC/DEC retain
 // CF); exclude logical/shift/multiply forms with undefined flag results.
+fn arithmetic_opcode(insn:&Instruction)->bool{
+    insn.address_size==4 && matches!(insn.mnemonic.as_str(),"add"|"adc"|"sub"|"sbb"|"cmp"|"inc"|"dec"|"neg")
+}
+
 fn register_arithmetic(insn:&Instruction)->bool{
-    insn.address_size==4 &&
-        matches!(insn.mnemonic.as_str(),"add"|"adc"|"sub"|"sbb"|"cmp"|"inc"|"dec"|"neg") &&
+    arithmetic_opcode(insn) &&
         !insn.operands.is_empty() &&
         insn.operands.iter().all(|arg|matches!(arg.size,1|2|4)&&match &arg.kind{
             OperandKind::Register(name)=>gpr(name),
@@ -94,6 +97,11 @@ fn bounded_memory(rows:&[Decoded])->Option<Value> {
     let insn=&rows[0].instruction;
     let op=insn.mnemonic.as_str();
     if insn.address_size!=4 || !(op=="mov"||sse(op)) || sse(op)&&!has_xmm(insn){return None;}
+    single_memory_operand(insn)
+}
+
+fn single_memory_operand(insn:&Instruction)->Option<Value>{
+    let op=insn.mnemonic.as_str();
     let mut result=None;
     for arg in &insn.operands{
         match &arg.kind{
@@ -328,15 +336,23 @@ fn artifact(row:&Value,proof:&Value,object_dir:&Path,bitcode_dir:&Path)->Result<
 /// of the Remill frontier (which prioritizes unsupported instruction blocks).
 /// Each prefix begins at an indexed basic-block start and has no control-flow
 /// or data-memory operations. Lift and compare it as its own fallthrough test.
+#[derive(Clone,Copy,PartialEq,Eq)]
+enum PrefixKind{Arithmetic,MemoryMove,MemoryArithmetic}
+
 pub fn select_original_prefixes(image:&[u8],index:&crate::coverage::Index,selection:&Value,limit:usize)->Result<Vec<Value>>{
-    select_prefixes(image,index,selection,limit,false)
+    select_prefixes(image,index,selection,limit,PrefixKind::Arithmetic)
 }
 
 pub fn select_original_memory_prefixes(image:&[u8],index:&crate::coverage::Index,selection:&Value,limit:usize)->Result<Vec<Value>>{
-    select_prefixes(image,index,selection,limit,true)
+    select_prefixes(image,index,selection,limit,PrefixKind::MemoryMove)
 }
 
-fn select_prefixes(image:&[u8],index:&crate::coverage::Index,selection:&Value,limit:usize,memory:bool)->Result<Vec<Value>>{
+pub fn select_original_memory_arithmetic_prefixes(image:&[u8],index:&crate::coverage::Index,selection:&Value,limit:usize)->Result<Vec<Value>>{
+    select_prefixes(image,index,selection,limit,PrefixKind::MemoryArithmetic)
+}
+
+fn select_prefixes(image:&[u8],index:&crate::coverage::Index,selection:&Value,limit:usize,kind:PrefixKind)->Result<Vec<Value>>{
+    let memory=kind!=PrefixKind::Arithmetic;
     if index.executable_sha256!=digest(image){return Err("prefix index belongs to a different executable".into());}
     if limit==0{return Ok(Vec::new());}
     let mapped=FileMappings::new(image)?;
@@ -371,9 +387,19 @@ fn select_prefixes(image:&[u8],index:&crate::coverage::Index,selection:&Value,li
                     // One bounded original MOV or packed SSE move. The probe
                     // already rebases its one effective address into the guest
                     // test buffer, without changing instruction bytes.
-                    if !matches!(insn.mnemonic.as_str(),"mov"|"movdqa"|"movdqu"|"movaps"|"movups"){break;}
-                    let row=Decoded{pc,instruction:insn.clone(),writes:Vec::new()};
-                    memory_operand=bounded_memory(&[row]);
+                    if kind==PrefixKind::MemoryArithmetic{
+                        if !arithmetic_opcode(&insn)||!insn.operands.iter().all(|arg|
+                            matches!(arg.size,1|2|4)&&match &arg.kind{
+                                OperandKind::Register(name)=>gpr(name),
+                                OperandKind::Immediate(_)|OperandKind::Memory{..}=>true,
+                                _=>false,
+                            }){break;}
+                        memory_operand=single_memory_operand(&insn);
+                    }else{
+                        if !matches!(insn.mnemonic.as_str(),"mov"|"movdqa"|"movdqu"|"movaps"|"movups"){break;}
+                        let row=Decoded{pc,instruction:insn.clone(),writes:Vec::new()};
+                        memory_operand=bounded_memory(&[row]);
+                    }
                     let Some(operand)=memory_operand.as_mut()else{break;};
                     operand["aligned"]=json!(matches!(insn.mnemonic.as_str(),"movdqa"|"movaps"));
                 }else if !(register_arithmetic(&insn)||register_instruction(&insn)&&!has_xmm(&insn)){break;}
@@ -395,6 +421,7 @@ fn select_prefixes(image:&[u8],index:&crate::coverage::Index,selection:&Value,li
             if memory{
                 row["memory_operand"]=json!(memory_operand);
                 row["memory_forms"]=json!(signatures);
+                if kind==PrefixKind::MemoryArithmetic{row["memory_arithmetic"]=json!(true);}
             }else{
                 row["arithmetic_forms"]=json!(signatures);
             }
@@ -543,6 +570,26 @@ mod tests{
         assert!(!register_only(&rows(&[0x0f,0xef,0xc1],0x401000)));
         assert!(!register_only(&rows(&[0xc3],0x401000)));
         assert!(decode_all(&mut Decoder::with_details().unwrap(),&[0x0f],0x401000).unwrap().is_none());
+    }
+
+    #[test]
+    fn original_memory_arithmetic_requires_one_bounded_operand(){
+        let mut image=crate::pe::tests::fixture();
+        // ADD [ECX+4], EAX, then RET.
+        image[0x220..0x224].copy_from_slice(&[0x01,0x41,0x04,0xc3]);
+        let index:crate::coverage::Index=serde_json::from_value(json!({
+            "executable_sha256":digest(&image),"functions":[{
+                "start":0x401020,"end":0x401024,"instruction_deltas":"AAY=",
+                "basic_blocks":[[0,4,[]]]
+            }]
+        })).unwrap();
+        let found=select_original_memory_arithmetic_prefixes(&image,&index,&json!({}),4).unwrap();
+        assert_eq!(found.len(),1);
+        assert_eq!(found[0]["body"],"014104");
+        assert_eq!(found[0]["memory_operand"]["base"],"ecx");
+        assert_eq!(found[0]["memory_operand"]["disp"],4);
+        assert_eq!(found[0]["memory_arithmetic"],true);
+        assert!(select_original_memory_prefixes(&image,&index,&json!({}),4).unwrap().is_empty());
     }
 
     #[test]
