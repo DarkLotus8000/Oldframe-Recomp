@@ -1695,6 +1695,7 @@ impl Memory {
             fn GetModuleFileNameA(module: isize, filename: *mut u8, size: u32) -> u32;
             fn GetModuleFileNameW(module: isize, filename: *mut u16, size: u32) -> u32;
             fn GetFullPathNameW(input: *const u16, capacity: u32, output: *mut u16, file_part: *mut *mut u16) -> u32;
+            fn GetLongPathNameW(input: *const u16, output: *mut u16, capacity: u32) -> u32;
             fn GetCommandLineA() -> *const u8;
             fn GetEnvironmentStringsW() -> *mut u16;
             fn FreeEnvironmentStringsW(value: *mut u16) -> i32;
@@ -2288,20 +2289,31 @@ impl Memory {
                 unsafe { SetLastError(error) };
                 Ok(result as u32)
             }
-            0x10a70b8 => {
-                let (input, capacity, output, file_part) = (self.read32(stack), self.read32(stack + 4),
-                    self.read32(stack + 8), self.read32(stack + 12));
+            0x10a70b8 | 0x10a70b4 => {
+                let input = self.read32(stack);
+                let full = slot == 0x10a70b8;
+                let (capacity, output, file_part) = if full {
+                    (self.read32(stack + 4), self.read32(stack + 8), self.read32(stack + 12))
+                } else {
+                    (self.read32(stack + 8), self.read32(stack + 4), 0)
+                };
                 // Observed caller passes a null file-part output. A nonnull
                 // output requires separate guest-pointer marshalling evidence.
                 if input == 0 || output == 0 || capacity == 0 || file_part != 0 {
-                    return Err(format!("unsupported production GetFullPathNameW arguments [{input:#x}, {capacity}, {output:#x}, {file_part:#x}]"));
+                    return Err(format!("unsupported production path import {slot:#x} arguments [{input:#x}, {capacity}, {output:#x}, {file_part:#x}]"));
                 }
                 let source = self.production_wide_string(input)?;
                 let length = usize::try_from(capacity).map_err(|_| "path capacity exceeds host size")?;
                 let range = self.guest_range(output, length.checked_mul(2).ok_or("path buffer overflow")?, true);
                 let mut buffer: Vec<u16> = self.bytes[range.clone()].chunks_exact(2)
                     .map(|pair| u16::from_le_bytes([pair[0],pair[1]])).collect();
-                let result = unsafe { GetFullPathNameW(source.as_ptr(), capacity, buffer.as_mut_ptr(), std::ptr::null_mut()) };
+                let result = unsafe {
+                    if full {
+                        GetFullPathNameW(source.as_ptr(), capacity, buffer.as_mut_ptr(), std::ptr::null_mut())
+                    } else {
+                        GetLongPathNameW(source.as_ptr(), buffer.as_mut_ptr(), capacity)
+                    }
+                };
                 let error = unsafe { GetLastError() };
                 // On short buffers the result is the required capacity, not
                 // a count of initialized output characters. Copy only the
@@ -5479,6 +5491,58 @@ mod tests {
         assert!(m.read32(output + 12) <= pe32_maximum_application_address(translated::PE_HEADERS));
         assert!(m.read32(output + 20) <= 32);
         assert_eq!(m.read32(output + 36), 0xa5a5a5a5);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn production_long_path_matches_native_success_short_buffer_and_failure() {
+        use std::os::windows::ffi::OsStrExt;
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetLongPathNameW(input: *const u16, output: *mut u16, capacity: u32) -> u32;
+            fn GetLastError() -> u32;
+            fn SetLastError(error: u32);
+        }
+        let mut m = Memory::new(true);
+        let input = 0x300u32;
+        let output = 0x3000u32;
+        let executable = std::env::current_exe().unwrap();
+        // A child of an existing regular executable file cannot exist.
+        let missing = executable.join("oldframe-missing-child");
+        for (path, capacity) in [(&executable, 4096u32), (&executable, 2), (&missing, 4096)] {
+            let source: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+            for (i, unit) in source.iter().enumerate() {
+                m.write16(input + i as u32 * 2, u32::from(*unit));
+            }
+            let mut native = vec![0xa5a5u16; capacity as usize];
+            let end = output + capacity * 2;
+            m.bytes[output as usize - 4..end as usize + 4].fill(0xa5);
+            for (i, value) in [input, output, capacity].into_iter().enumerate() {
+                m.write32(INITIAL_STACK + i as u32 * 4, value);
+            }
+            unsafe { SetLastError(0) };
+            let expected = unsafe { GetLongPathNameW(source.as_ptr(), native.as_mut_ptr(), capacity) };
+            let expected_error = unsafe { GetLastError() };
+            unsafe { SetLastError(0) };
+            let actual = m.import(0x10a70b4, INITIAL_STACK, 0).unwrap();
+            let actual_error = unsafe { GetLastError() };
+            assert_eq!(actual, expected);
+            if expected == 0 {
+                assert_eq!(actual_error, expected_error);
+            }
+            if path == &missing {
+                assert_eq!(actual, 0);
+            } else if capacity == 2 {
+                assert!(actual > capacity);
+            } else {
+                assert!(actual > 0 && actual < capacity);
+            }
+            for (i, unit) in native.iter().enumerate() {
+                assert_eq!(m.read16(output + i as u32 * 2), u32::from(*unit));
+            }
+            assert_eq!(m.read32(output - 4), 0xa5a5a5a5);
+            assert_eq!(m.read32(end), 0xa5a5a5a5);
+        }
     }
 
     #[cfg(windows)]
