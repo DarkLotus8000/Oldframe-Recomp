@@ -62,6 +62,11 @@ memory_helpers!(__remill_read_memory_16, __remill_write_memory_16, u16);
 memory_helpers!(__remill_read_memory_32, __remill_write_memory_32, u32);
 memory_helpers!(__remill_read_memory_64, __remill_write_memory_64, u64);
 
+// Remill's packed floating-point moves can request f32 memory callbacks.
+// Use the actual C float ABI, not a u32 argument with the same byte width:
+// Win64 passes those types in different register classes.
+memory_helpers!(__remill_read_memory_f32, __remill_write_memory_f32, f32);
+
 #[no_mangle]
 extern "C" fn __remill_missing_block(
     _state: *mut c_void, next_pc: u32, memory: &mut Memory,
