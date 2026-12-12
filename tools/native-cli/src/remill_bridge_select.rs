@@ -22,7 +22,7 @@ fn compiled(v:&Value)->bool {matches!(v["status"].as_str(),Some("compiled"|"reus
 pub(crate) fn helpers(name:&str)->bool {
     if matches!(name,MISSING|"___remill_undefined_8"|"__fltused"){return true;}
     for prefix in ["___remill_read_memory_","___remill_write_memory_"]{
-        if let Some(width)=name.strip_prefix(prefix){return matches!(width,"8"|"16"|"32"|"64");}
+        if let Some(width)=name.strip_prefix(prefix){return matches!(width,"8"|"16"|"32"|"64"|"f32");}
     }
     name.strip_prefix("___remill_flag_computation_").is_some_and(|v|matches!(v,"carry"|"overflow"|"sign"|"zero"))
 }
