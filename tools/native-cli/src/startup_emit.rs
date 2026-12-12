@@ -18,6 +18,8 @@ pub struct Config{
     imports:BTreeMap<u64,usize>,
     fixture_imports:BTreeMap<u64,usize>,
     cdecl:BTreeSet<u64>,
+    #[serde(default)]
+    preserve_eax:BTreeSet<u64>,
     production_roots:BTreeSet<u64>,
     indirect_targets:BTreeMap<u64,Vec<u64>>,
     indirect_imports:BTreeMap<u64,u64>,
@@ -56,9 +58,13 @@ fn push_return(following:u64)->Vec<String>{
     lines!["r.esp -= 4;",format!("m.write32(r.esp, {following:#x});")]
 }
 
-fn import_call(slot:u64,following:u64,cleanup:usize)->Vec<String>{
+fn import_result(config:&Config,slot:u64,expression:String)->String{
+    if config.preserve_eax.contains(&slot){format!("{expression};")}else{format!("r.eax = {expression};")}
+}
+
+fn import_call(config:&Config,slot:u64,following:u64,cleanup:usize)->Vec<String>{
     let mut body=push_return(following);
-    body.extend(lines![format!("r.eax = m.import({slot:#x}, r.esp + 4, r.ecx)?;"),
+    body.extend(lines![import_result(config,slot,format!("m.import({slot:#x}, r.esp + 4, r.ecx)?")),
         format!("r.esp += {cleanup};"),format!("pc = {following:#x};")]);
     body
 }
@@ -87,7 +93,7 @@ fn lower(config:&Config,pc:u64,insn:&Instruction)->Result<Vec<String>>{
                     lines![format!("if !r.x87_st0.is_finite() || r.x87_st0 < i64::MIN as f64 || r.x87_st0 >= (i64::MAX as f64 + 1.0) {{ return Err(\"unsupported _ftol2 input at {pc:#x}\".into()); }}"),
                         "let value = r.x87_st0.trunc() as i64 as u64;","r.eax = value as u32;","r.edx = (value >> 32) as u32;",
                         "r.x87_st0 = r.x87_st1;","r.x87_st1 = 0.0;",format!("pc = {following:#x};")]
-                }else if config.host_import(target){import_call(target,following,config.cleanup(target)?)}
+                }else if config.host_import(target){import_call(config,target,following,config.cleanup(target)?)}
                 else{
                     let mut body=push_return(following);
                     body.push(format!("pc = {target:#x};"));
@@ -96,7 +102,7 @@ fn lower(config:&Config,pc:u64,insn:&Instruction)->Result<Vec<String>>{
             }else if let Some(OperandKind::Memory{disp,..})=arg.map(|arg|&arg.kind).filter(|kind|
                 matches!(kind,OperandKind::Memory{base,index,segment,disp,..} if base.is_empty()&&index.is_empty()&&segment.is_empty()&&config.imports.contains_key(&(*disp as u64)))){
                 let slot=*disp as u64;
-                import_call(slot,following,config.cleanup(slot)?)
+                import_call(config,slot,following,config.cleanup(slot)?)
             }else if let Some(targets)=config.indirect_targets.get(&pc){
                 let mut body=lines![format!("let target = {};",operand()?)];
                 body.extend(push_return(following));
@@ -129,7 +135,7 @@ fn lower(config:&Config,pc:u64,insn:&Instruction)->Result<Vec<String>>{
                     }
                     // This matches the legacy register-call path's explicit stdcall contract.
                     let argc=config.imports.get(&slot).ok_or("missing register import contract")?;
-                    body.extend(import_call(slot,following,(argc+1)*4));
+                    body.extend(import_call(config,slot,following,(argc+1)*4));
                     body
                 }
             }
@@ -465,6 +471,11 @@ mod tests{
         assert!(serial.contains_key("startup_lifted/chunk_000101.rs"));
         assert_eq!(serial,render_with_workers(&image,&config,4).unwrap());
         let mut decoder=Decoder::with_details().unwrap();
+        config.preserve_eax.insert(0x402000);
+        let call=decoder.decode_detail(&[0xe8,0xfb,0x0f,0,0],0x401000).unwrap().unwrap();
+        let body=lower(&config,0x401000,&call).unwrap().join("\n");
+        assert!(body.contains("m.import(0x402000, r.esp + 4, r.ecx)?;"));
+        assert!(!body.contains("r.eax = m.import"));
         config.imports.insert(0x10a7128,1);
         config.indirect_targets.insert(0x41d075,vec![0x10a7128]);
         let call = decoder.decode_detail(&[0xff,0x15,0x28,0x71,0x0a,0x01],0x41d075).unwrap().unwrap();

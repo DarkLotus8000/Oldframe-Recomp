@@ -37,6 +37,7 @@ pub struct Policy{
     imports:BTreeMap<u64,usize>,
     fixture_imports:BTreeMap<u64,usize>,
     cdecl:Addresses,
+    preserve_eax:Addresses,
     indirect_targets:BTreeMap<u64,Vec<u64>>,
     indirect_imports:BTreeMap<u64,u64>,
     indirect_expected:BTreeMap<u64,u64>,
@@ -125,6 +126,7 @@ fn production_stops(policy:&Policy,mut stops:Addresses,roots:&Addresses,ends:&BT
 // The timer initialization calls an absolute IAT slot. The original slot
 // contents are not a callable guest function; the loader must bind the import.
 const TIMER_FREQUENCY_SLOT:u64 = 0x10a7128;
+const SHELL_FOLDER_SLOT:u64 = 0x10a7378;
 fn timer_frequency_import(imports: &BTreeMap<u64,Value>) -> bool {
     imports.get(&TIMER_FREQUENCY_SLOT).is_some_and(|row|
         row["name"] == "QueryPerformanceFrequency" &&
@@ -330,6 +332,7 @@ pub fn generate_from_image(input:Inputs<'_>,image:&[u8])->Result<Value>{
         Some(contract)
     }else{None};
     let mut timer_import = None;
+    let mut shell_folder_import = None;
     if let Some(pe_imports)=pe_imports.as_ref(){
         let metadata = pe_imports.get(&TIMER_FREQUENCY_SLOT);
         let confirmed = timer_frequency_import(pe_imports) &&
@@ -342,6 +345,24 @@ pub fn generate_from_image(input:Inputs<'_>,image:&[u8])->Result<Value>{
         }
         timer_import = Some(json!({"slot":TIMER_FREQUENCY_SLOT,"pe_import":metadata,
             "contract_confirmed":confirmed,"execution_verified":false}));
+        let metadata=pe_imports.get(&SHELL_FOLDER_SLOT);
+        let confirmed=metadata.is_some_and(|row|row["name"]=="SHGetFolderPathW"&&
+            row["dll"]=="shell32.dll")&&mapped.address_bytes(0x41859b)
+            .starts_with(&[0xff,0x15,0x78,0x73,0x0a,0x01]);
+        if confirmed{production_contracts.insert(SHELL_FOLDER_SLOT,5);}
+        else{crate::logging::warning(format!("Shell folder import identity not confirmed: {metadata:?}"));}
+        shell_folder_import=Some(json!({"slot":SHELL_FOLDER_SLOT,"pe_import":metadata,
+            "contract_confirmed":confirmed,"execution_verified":false}));
+        for (slot,name,argc,dispatch,bytes) in [
+            (0x10a70ac,"GetFileAttributesW",1,0x4186ae,[0xff,0x15,0xac,0x70,0x0a,0x01]),
+            (0x10a70c0,"CreateDirectoryW",2,0x4186c0,[0xff,0x15,0xc0,0x70,0x0a,0x01])]{
+            let metadata=pe_imports.get(&slot);
+            if !metadata.is_some_and(|row|row["name"]==name&&row["dll"]=="kernel32.dll")||
+                !mapped.address_bytes(dispatch).starts_with(&bytes){
+                return Err(format!("production path import identity mismatch: {slot:#x} {name}; PE metadata: {metadata:?}").into());
+            }
+            production_contracts.insert(slot,argc);
+        }
     }
     let production_stops=production_stops(policy,stops,&production_roots,&ends);
     let production_imports:Addresses=production_contracts.keys().copied()
@@ -389,6 +410,7 @@ pub fn generate_from_image(input:Inputs<'_>,image:&[u8])->Result<Value>{
         addresses.extend(additional);
     }
     if let Some(timer_import) = timer_import { report["timer_frequency_import"] = timer_import; }
+    if let Some(shell_folder_import)=shell_folder_import{report["shell_folder_import"]=shell_folder_import;}
     if !multimedia_imports.is_empty(){report["multimedia_imports"]=json!(multimedia_imports);}
     if !synchronization_imports.is_empty(){report["synchronization_imports"]=json!(synchronization_imports);}
     if let Some(ole_import)=ole_import{report["ole_import"]=ole_import;}
@@ -422,6 +444,7 @@ pub fn generate_from_image(input:Inputs<'_>,image:&[u8])->Result<Value>{
     let emission:startup_emit::Config=parse(&json!({"executable_sha256":digest,"addresses":addresses,
         "entry":policy.entry,"budget":policy.budget,"imports":production_contracts,"fixture_imports":policy.fixture_imports,
         "cdecl":policy.cdecl,"production_roots":production_roots,"indirect_targets":targets,
+        "preserve_eax":policy.preserve_eax,
         "indirect_imports":policy.indirect_imports,"indirect_expected":policy.indirect_expected,
         "indirect_variants":policy.indirect_variants,"u64_div":policy.u64_div,"x87_i64":policy.x87_i64}))?;
     let mut files=startup_emit::render_mapped(&mapped,&digest,&emission,crate::available_workers())?;

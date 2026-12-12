@@ -554,6 +554,11 @@ impl Memory {
         let object = self.read32(stack);
         let left = self.read32(stack + 4);
         let right = self.read32(stack + 8);
+        for (name,address) in [("result",object),("left",left),("right",right)] {
+            if address.checked_add(28).is_none_or(|end|end as usize>self.bytes.len()) {
+                return Err(format!("concat string {name} object outside guest memory: {address:#x}; stack {stack:#x}"));
+            }
+        }
         let left_ptr = self.read32(left);
         let left_len = self.read32(left + 4);
         let right_ptr = self.read32(right);
@@ -727,6 +732,30 @@ impl Memory {
             if byte == 0 { return Ok(0); }
         }
         self.guest_fault(self.bytes.len() as u32, 1, false)
+    }
+
+    fn production_toupper(&self, stack: u32) -> Result<u32, String> {
+        if self.read32(0x1358ca4) != 0 {
+            return Err("production toupper requires untranslated locale tables".into());
+        }
+        let value = self.read32(stack);
+        if value == u32::MAX { return Ok(value); }
+        if value > u8::MAX.into() {
+            return Err(format!("production toupper argument outside unsigned-char domain: {value:#x}"));
+        }
+        Ok(u32::from((value as u8).to_ascii_uppercase()))
+    }
+
+    fn production_tolower(&self, stack: u32) -> Result<u32, String> {
+        if self.read32(0x1358ca4) != 0 {
+            return Err("production tolower requires untranslated locale tables".into());
+        }
+        let value = self.read32(stack);
+        if value == u32::MAX { return Ok(value); }
+        if value > u8::MAX.into() {
+            return Err(format!("production tolower argument outside unsigned-char domain: {value:#x}"));
+        }
+        Ok(u32::from((value as u8).to_ascii_lowercase()))
     }
 
     fn import(&mut self, slot: u32, stack: u32, ecx: u32) -> Result<u32, String> {
@@ -1676,7 +1705,9 @@ impl Memory {
             fn QueryPerformanceCounter(value: *mut i64) -> i32;
             fn QueryPerformanceFrequency(value: *mut i64) -> i32;
             fn GetCurrentProcessId() -> u32;
+            fn GetCurrentThread() -> isize;
             fn GetCurrentThreadId() -> u32;
+            fn SetThreadDescription(thread: isize, description: *const u16) -> i32;
             fn GetTickCount() -> u32;
             fn IsProcessorFeaturePresent(feature: u32) -> i32;
             fn SleepEx(milliseconds: u32, alertable: i32) -> u32;
@@ -1721,6 +1752,8 @@ impl Memory {
             fn FreeLibrary(module: isize) -> i32;
             fn GetFinalPathNameByHandleW(handle: isize, path: *mut u16, length: u32,
                                          flags: u32) -> u32;
+            fn GetFileAttributesW(path: *const u16) -> u32;
+            fn CreateDirectoryW(path: *const u16, security: *const std::ffi::c_void) -> i32;
             fn GetProcAddress(module: isize, name: *const u8) -> *const std::ffi::c_void;
             fn QueryActCtxW(flags: u32, context: isize, sub: *const std::ffi::c_void,
                 class: u32, buffer: *mut ActCtxBasic, size: usize, written: *mut usize) -> i32;
@@ -1756,8 +1789,62 @@ impl Memory {
         extern "system" {
             fn OleInitialize(reserved: *mut std::ffi::c_void) -> i32;
         }
+        #[link(name = "shell32")]
+        extern "system" {
+            fn SHGetFolderPathW(window: isize, folder: i32, token: isize, flags: u32,
+                                path: *mut u16) -> i32;
+        }
         match slot {
             0xf18ad0 => self.guest_strchr(stack),
+            0xf18dd7 => self.production_toupper(stack),
+            0xf18f18 => self.production_tolower(stack),
+            0x4482b0 => {
+                let address = self.read32(stack);
+                let range = self.guest_range(address, 1, false);
+                let available = &self.bytes[range.start..];
+                let length = available.iter().take(1024).position(|byte| *byte == 0)
+                    .ok_or("unterminated or oversized production thread name")?;
+                let name = std::str::from_utf8(&available[..length])
+                    .map_err(|_| "production thread name is not UTF-8")?;
+                let wide: Vec<u16> = name.encode_utf16().chain([0]).collect();
+                let result = unsafe { SetThreadDescription(GetCurrentThread(), wide.as_ptr()) };
+                if result < 0 {
+                    return Err(format!("SetThreadDescription failed with HRESULT {result:#x}"));
+                }
+                Ok(0)
+            }
+            0x10a7378 => {
+                let window = self.read32(stack);
+                let folder = self.read32(stack + 4) as i32;
+                let token = self.read32(stack + 8);
+                let flags = self.read32(stack + 12);
+                let destination = self.read32(stack + 16);
+                if window != 0 || token != 0 {
+                    return Err("SHGetFolderPathW requires observed null window and token".into());
+                }
+                let mut path = [0u16; 260];
+                let result = unsafe { SHGetFolderPathW(0, folder, 0, flags, path.as_mut_ptr()) };
+                if result >= 0 {
+                    let length = path.iter().position(|word| *word == 0)
+                        .ok_or("SHGetFolderPathW returned an unterminated path")?;
+                    let range = self.guest_range(destination, (length + 1) * 2, true);
+                    for (bytes, word) in self.bytes[range].chunks_exact_mut(2).zip(&path[..=length]) {
+                        bytes.copy_from_slice(&word.to_le_bytes());
+                    }
+                }
+                Ok(result as u32)
+            }
+            0x10a70ac => {
+                let path=self.production_wide_string(self.read32(stack))?;
+                Ok(unsafe{GetFileAttributesW(path.as_ptr())})
+            }
+            0x10a70c0 => {
+                let path=self.production_wide_string(self.read32(stack))?;
+                if self.read32(stack+4)!=0{
+                    return Err("CreateDirectoryW requires observed null security attributes".into());
+                }
+                Ok(unsafe{CreateDirectoryW(path.as_ptr(),std::ptr::null())} as u32)
+            }
             0x10a75f8 => {
                 if self.read32(stack) != 0 {
                     return Err("OleInitialize reserved argument must be null".into());
@@ -5196,6 +5283,79 @@ mod tests {
             assert_eq!(m.import(0xf18ad0, INITIAL_STACK, 0).unwrap(), expected);
         }
         assert_eq!(&m.bytes[input as usize..input as usize + 8], b"a/b/\xff\0/z");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn production_toupper_is_bounded_to_the_observed_c_locale_contract() {
+        let mut m = Memory::new(true);
+        for (value, expected) in [(b'D' as u32, b'D' as u32), (b'z' as u32, b'Z' as u32),
+            (0xff, 0xff), (u32::MAX, u32::MAX)] {
+            m.write32(INITIAL_STACK, value);
+            assert_eq!(m.import(0xf18dd7, INITIAL_STACK, 0).unwrap(), expected);
+        }
+        m.write32(INITIAL_STACK, 0x100);
+        assert!(m.import(0xf18dd7, INITIAL_STACK, 0).is_err());
+        m.write32(INITIAL_STACK, b'a' as u32);
+        m.write32(0x1358ca4, 1);
+        assert!(m.import(0xf18dd7, INITIAL_STACK, 0).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn production_tolower_is_bounded_to_the_observed_c_locale_contract() {
+        let mut m = Memory::new(true);
+        for (value, expected) in [(b'D' as u32, b'd' as u32), (b'z' as u32, b'z' as u32),
+            (0xff, 0xff), (u32::MAX, u32::MAX)] {
+            m.write32(INITIAL_STACK, value);
+            assert_eq!(m.import(0xf18f18, INITIAL_STACK, 0).unwrap(), expected);
+        }
+        m.write32(INITIAL_STACK, 0x100);
+        assert!(m.import(0xf18f18, INITIAL_STACK, 0).is_err());
+        m.write32(INITIAL_STACK, b'A' as u32);
+        m.write32(0x1358ca4, 1);
+        assert!(m.import(0xf18f18, INITIAL_STACK, 0).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn production_thread_name_marshals_guest_text() {
+        let mut m = Memory::new(true);
+        let name = b"Oldframe test worker\0";
+        m.bytes[0x300..0x300 + name.len()].copy_from_slice(name);
+        m.write32(INITIAL_STACK, 0x300);
+        assert_eq!(m.import(0x4482b0, INITIAL_STACK, 0).unwrap(), 0);
+        m.bytes[0x300..0x300 + 1024].fill(b'x');
+        assert!(m.import(0x4482b0, INITIAL_STACK, 0).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn production_shell_folder_path_uses_guest_utf16_storage() {
+        let mut m = Memory::new(true);
+        let destination = 0x300u32;
+        for (offset, value) in [(0, 0), (4, 0x1c), (8, 0), (12, 0), (16, destination)] {
+            m.write32(INITIAL_STACK + offset, value);
+        }
+        assert_eq!(m.import(0x10a7378, INITIAL_STACK, 0).unwrap(), 0);
+        let path = m.production_wide_string(destination).unwrap();
+        assert!(path.len() > 1);
+        assert_eq!(path.last(), Some(&0));
+        m.write32(INITIAL_STACK + 8, 1);
+        assert!(m.import(0x10a7378, INITIAL_STACK, 0).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn production_file_path_imports_marshal_guest_utf16() {
+        use std::os::windows::ffi::OsStrExt;
+        let mut m=Memory::new(true);
+        let path:Vec<u16>=std::env::current_exe().unwrap().as_os_str().encode_wide().chain([0]).collect();
+        for (index,word) in path.iter().enumerate(){m.write16(0x300+index as u32*2,u32::from(*word));}
+        m.write32(INITIAL_STACK,0x300);
+        assert_ne!(m.import(0x10a70ac,INITIAL_STACK,0).unwrap(),u32::MAX);
+        m.write32(INITIAL_STACK+4,1);
+        assert!(m.import(0x10a70c0,INITIAL_STACK,0).is_err());
     }
 
     #[cfg(windows)]
