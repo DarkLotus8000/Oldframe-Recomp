@@ -241,6 +241,13 @@ mod tests{
         actual[0][8]=0x40;
         assert_eq!(compare(&block,&input,expected.clone(),&actual).unwrap()["failed"],0);
         actual[0][9]=1;
-        assert_eq!(compare(&block,&input,expected,&actual).unwrap()["failed"],1);
+        actual[0][42]=0x40;
+        let result=compare(&block,&input,expected,&actual).unwrap();
+        assert_eq!(result["failed"],1);
+        assert_eq!(result["first_divergence"]["case"],0);
+        assert_eq!(result["first_divergence"]["differences"],json!([
+            {"field":"next_pc","expected":"0x00000000","actual":"0x00000001"},
+            {"field":format!("memory[{MEMORY_BASE:#x}]"),"expected":"0x00000000","actual":"0x00000040"}
+        ]));
     }
 }
