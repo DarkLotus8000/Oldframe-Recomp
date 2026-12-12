@@ -126,7 +126,7 @@ fn lift_synthetic(block:&Value,lifter:&Path,llc:&Path,dis:&Path,directory:&Path,
                 fresh_output(&original)?;
                 fs::rename(&temporary,&original)?;
                 original_digest=Some(artifact_hash(&original)?);
-                run(Command::new(&opt).args(["-passes=always-inline,mem2reg,instcombine,verify"])
+                run(Command::new(&opt).args(["-passes=always-inline,function(mem2reg,instcombine),verify"])
                     .arg(&adapted_path).arg("-o").arg(&bitcode))?;
                 let normalized=run(Command::new(dis).arg(&bitcode).args(["-o","-"]))?;
                 if normalized.contains("@__remill_read_memory_f32")||normalized.contains("@__remill_write_memory_f32"){
