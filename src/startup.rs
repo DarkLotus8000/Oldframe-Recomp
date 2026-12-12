@@ -5502,10 +5502,30 @@ mod tests {
         assert_eq!(m.production_wide_string(output).unwrap(), expected.into_iter().chain([0]).collect::<Vec<_>>());
         assert_eq!(m.read32(output - 4), 0xa5a5a5a5);
         assert_eq!(m.read32(output + capacity * 2), 0xa5a5a5a5);
+        // Windows may report a larger required capacity before normalizing
+        // dot segments when the supplied buffer is too small. Compare the
+        // actual native API result rather than assuming count + 1.
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetFullPathNameW(input: *const u16, capacity: u32, output: *mut u16,
+                file_part: *mut *mut u16) -> u32;
+        }
+        let source_wide: Vec<u16> = source.encode_utf16().chain([0]).collect();
+        let mut native = [m.read16(output) as u16, m.read16(output + 2) as u16];
+        let required = unsafe { GetFullPathNameW(source_wide.as_ptr(), 2, native.as_mut_ptr(), std::ptr::null_mut()) };
+        assert!(required > 2);
         m.write32(INITIAL_STACK + 4, 2);
         m.write32(output + 4, 0x12345678);
-        assert_eq!(m.import(0x10a70b8, INITIAL_STACK, 0).unwrap(), count + 1);
+        assert_eq!(m.import(0x10a70b8, INITIAL_STACK, 0).unwrap(), required);
         assert_eq!(m.read32(output + 4), 0x12345678);
+        assert_eq!(m.read32(output - 4), 0xa5a5a5a5);
+        // Retry using the capacity reported by the host. It must suffice for
+        // the complete normalized path, even if it exceeds the final length.
+        assert!(required <= capacity);
+        m.write32(INITIAL_STACK + 4, required);
+        assert_eq!(m.import(0x10a70b8, INITIAL_STACK, 0).unwrap(), count);
+        assert_eq!(m.production_wide_string(output).unwrap(), "C:\\test-\u{00e4}.txt".encode_utf16().chain([0]).collect::<Vec<_>>());
+        assert_eq!(m.read32(output + capacity * 2), 0xa5a5a5a5);
         m.write32(INITIAL_STACK + 12, 0x800);
         assert!(m.import(0x10a70b8, INITIAL_STACK, 0).is_err());
     }
