@@ -86,10 +86,18 @@ fn validate_bitcode(path:&Path)->Result<()>{
 
 fn artifact_hash(path:&Path)->Result<String>{Ok(format!("{:x}",Sha256::digest(fs::read(path)?)))}
 
+fn bitwise_float_transfer(block:&Value)->bool{
+    block["kind"]=="original_prefix"&&block["instruction_addresses"].as_array().is_some_and(|pcs|pcs.len()==1)&&
+        block["memory_forms"].as_array().is_some_and(|forms|forms.len()==1&&forms[0].as_str().is_some_and(|form|
+            form.starts_with("movaps ")||form.starts_with("movups ")))
+}
+
 fn lift_synthetic(block:&Value,lifter:&Path,llc:&Path,dis:&Path,directory:&Path,tool_key:&str)->Result<Value>{
     fs::create_dir_all(directory)?;
     let (bitcode,object,temporary)=(directory.join("lifted.bc"),directory.join("lifted.obj"),directory.join("lifted.tmp"));
     let stamp=directory.join("lift-cache.json");
+    let original=directory.join("lifted-original.bc");
+    let normalization=bitwise_float_transfer(block);
     let pc=block["start"].as_u64().ok_or("missing synthetic address")?;
     let body=block["body"].as_str().ok_or("missing synthetic bytes")?;
     let bytes=unhex(body)?;
@@ -98,7 +106,8 @@ fn lift_synthetic(block:&Value,lifter:&Path,llc:&Path,dis:&Path,directory:&Path,
     let previous:Value=fs::read(&stamp).ok().and_then(|bytes|serde_json::from_slice(&bytes).ok()).unwrap_or_default();
     let reuse=previous["key"]==key &&
         artifact_hash(&bitcode).ok().is_some_and(|hash|previous["bitcode_sha256"]==hash) &&
-        artifact_hash(&object).ok().is_some_and(|hash|previous["object_sha256"]==hash);
+        artifact_hash(&object).ok().is_some_and(|hash|previous["object_sha256"]==hash)&&
+        (previous["original_bitcode_sha256"].is_null()||artifact_hash(&original).ok().is_some_and(|hash|previous["original_bitcode_sha256"]==hash));
     if !reuse{
         for path in [&bitcode,&object,&temporary]{fresh_output(path)?;}
         let absolute=env::current_dir()?.join(&temporary);
@@ -107,10 +116,30 @@ fn lift_synthetic(block:&Value,lifter:&Path,llc:&Path,dis:&Path,directory:&Path,
             .arg(format!("--bytes={body}")).arg(format!("--bc_out={}",crate::logging::path_text(&absolute))).arg("--logtostderr"))?;
         validate_bitcode(&temporary)?;
         remill_bridge_abi::check_module(dis,&temporary,name)?;
-        fs::rename(&temporary,&bitcode)?;
+        let mut original_digest=None;
+        if normalization{
+            let ir=run(Command::new(dis).arg(&temporary).args(["-o","-"]))?;
+            if let Some(adapted)=remill_bridge_abi::bitwise_float_memory_ir(&ir,name)?{
+                let opt=find_tool("opt",Some(llc)).ok_or("LLVM opt required for exact bitwise float transfers")?;
+                let adapted_path=directory.join("bitwise-memory.ll");
+                fs::write(&adapted_path,adapted)?;
+                fresh_output(&original)?;
+                fs::rename(&temporary,&original)?;
+                original_digest=Some(artifact_hash(&original)?);
+                run(Command::new(&opt).args(["-passes=always-inline,mem2reg,instcombine,verify"])
+                    .arg(&adapted_path).arg("-o").arg(&bitcode))?;
+                let normalized=run(Command::new(dis).arg(&bitcode).args(["-o","-"]))?;
+                if normalized.contains("@__remill_read_memory_f32")||normalized.contains("@__remill_write_memory_f32"){
+                    return Err(format!("bitwise memory normalization left a float ABI in {name}").into());
+                }
+                remill_bridge_abi::module_evidence_for(&normalized,name,false)?;
+            }
+        }
+        if original_digest.is_none(){fs::rename(&temporary,&bitcode)?;}
         run(Command::new(llc).args(["-O2","-filetype=obj"]).arg(&bitcode).arg("-o").arg(&object))?;
         if object_format(&fs::read(&object)?)!="COFF-x86"{return Err("synthetic object is not x86 COFF".into());}
-        crate::write_report(&stamp,&json!({"key":key,"bitcode_sha256":artifact_hash(&bitcode)?,"object_sha256":artifact_hash(&object)?}))?;
+        crate::write_report(&stamp,&json!({"key":key,"bitcode_sha256":artifact_hash(&bitcode)?,"object_sha256":artifact_hash(&object)?,
+            "original_bitcode_sha256":original_digest}))?;
     }else{
         validate_bitcode(&bitcode)?;
         // inspect_batch checks the cached module ABI or reuses its exact content evidence.
@@ -120,6 +149,11 @@ fn lift_synthetic(block:&Value,lifter:&Path,llc:&Path,dis:&Path,directory:&Path,
     result["end"]=json!(pc+bytes.len() as u64);
     result["bitcode"]=json!(library_name(&bitcode));
     result["object"]=json!(library_name(&object));
+    let receipt:Value=serde_json::from_slice(&fs::read(&stamp)?)?;
+    if let Some(digest)=receipt["original_bitcode_sha256"].as_str(){
+        result["bitwise_memory_normalization"]=json!({"original_bitcode_sha256":digest,"original_bitcode":library_name(&original),
+            "normalized_bitcode_sha256":receipt["bitcode_sha256"],"method":"inline_i32_memory_callbacks"});
+    }
     Ok(result)
 }
 
@@ -228,8 +262,12 @@ pub fn build(input:Inputs<'_>)->Result<Value>{
     let [llc_sha,dis_sha,nm_sha,clang_sha]=tools.as_slice() else{return Err("incomplete compiler identity inventory".into());};
     for digest in [llc_sha,dis_sha]{hash.update(digest.as_bytes());}
     for source in [include_bytes!("remill_bridge_build.rs").as_slice(),include_bytes!("remill_bridge_abi.rs").as_slice(),include_bytes!("../Cargo.lock").as_slice()]{hash.update(Sha256::digest(source));}
-    let tool_key=format!("{:x}",hash.finalize());
     let lifts=sources["synthetic_artifacts"].as_array().ok_or("missing bridge lift plan")?;
+    if lifts.iter().any(bitwise_float_transfer){
+        let opt=find_tool("opt",Some(llc)).ok_or("LLVM opt required for exact bitwise float transfers")?;
+        hash.update(crate::report_cache::file_digest(&opt)?);
+    }
+    let tool_key=format!("{:x}",hash.finalize());
     // Each Remill subprocess loads LLVM and architecture semantics. Limit the
     // new independent lift batch rather than multiply those resident images by
     // all logical CPUs on an actively used 16 GiB desktop.
