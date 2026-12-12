@@ -157,6 +157,9 @@ fn run()->Result<bool,Box<dyn std::error::Error>>{
             "executable_sha256":executable_sha256,"requested_leaf":leaf.map(|pc|format!("{pc:#x}")),
             "cases_per_block":count}))?;
     }
+    if x64_experimental{
+        write_report(&output.join("x64-experimental").join("selection.json"),&selection)?;
+    }
     let build_started=Instant::now();
     let (clang,version)=if let Some(clang)=clang{
         let version=Command::new(&clang).arg("--version").output()?;
