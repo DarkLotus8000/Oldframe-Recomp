@@ -233,6 +233,23 @@ mod tests{
     }
 
     #[test]
+    fn original_movaps_case_96_preserves_signaling_nan_bits(){
+        let block=json!({"kind":"original_prefix","start":0x407817,"body":"0f294030",
+            "memory_forms":["movaps mem:16,reg:16"],"memory_operand":{"aligned":true,"base":"eax","disp":48}});
+        let rows=inputs(&block,256).unwrap();
+        assert_eq!(rows[96][13],0x7fa012f7);
+        let mut expected=vec![0;OUTPUT_WIDTH];
+        let offset=42+128+2*4;
+        for (i,byte) in 0x7fa012f7u32.to_le_bytes().into_iter().enumerate(){
+            expected[offset+i]=u32::from(byte);
+        }
+        let mut actual=expected.clone();
+        actual[offset+2]|=0x40;
+        let result=compare(&block,&[rows[96].clone()],vec![expected],&[actual]).unwrap();
+        assert_eq!(result["failed"],1);
+    }
+
+    #[test]
     fn comparison_masks_only_declared_undefined_flags(){
         let block=json!({"flags_mask":0xc01});
         let input=vec![vec![0;INPUT_WIDTH]];
