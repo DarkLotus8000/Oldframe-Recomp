@@ -104,5 +104,8 @@
   [4331616,"assertion_predicate",1,false],
   [17461508,"GetCurrentProcess",0,false],
   [17461528,"GetProcessId",1,false],
-  [17461524,"CreateFileW",7,false]
+  [17461524,"CreateFileW",7,false],
+  [17461912,"DeleteFileA",1,false],
+  [17461520,"InitializeCriticalSection",1,false],
+  [17461516,"DeleteCriticalSection",1,false]
 ]

@@ -2,9 +2,9 @@
 
 ## Current verified checkpoint
 
-`STARTUP_WINMAIN_COMMAND_PATH_PROBE_RETURNED` (`0041AE5F`): the initialized-state path probe and verified caller return edge match. Full debug verification passes with 50,432 translated instructions: 49,826 execution-verified and 606 explicitly translated-unverified parser alternatives. Unreached alternatives: `00416F10`, `00444750`.
+The full parallel pipeline passes 382 original-x86 checkpoints, 184 constructor comparisons, 49,911 execution-verified fixture instructions and the i686 Remill bridge's 640 comparisons. The separate native AMD64 Remill bridge also passes all 640 cases against Unicorn while retaining PE32 guest registers, addresses and memory callbacks; this remains bounded evidence, not automatic production admission. Production now uses the original security-cookie EAX/flag contract, `DeleteFileA` and `CreateFileW` with explicit PE32 marshalling, and continues through `00CAD0A0`, `00444BA0`, `0041C9E0`, `0041C690`, `0041C300`, `00445D50` and `004268C0`. Generated startup coverage reached 64,606 unique addresses. The latest observed blocker is allocator dependency `004264E0`.
 
-Next: automation frontier below; parser caller remains incomplete.
+Next: verify `004264E0`, continue its observed allocator path, and retain unresolved `00CAD420` indirect branches as explicit boundaries.
 
 Earlier detailed evidence, including constructor ranges, fixture values and REA IDs: [historical record](https://github.com/DarkLotus8000/Oldframe-Recomp/blob/6a744df6ffe71f10b86005b7fa4c00cc7f05dd49/INTERNALS.md). Consult selectively; its checkpoints are superseded.
 

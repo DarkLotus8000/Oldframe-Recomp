@@ -310,6 +310,11 @@ impl EarlyHook<'_,'_>{
                 let a=read_args::<3>(uc,sp)?;require(a[0]==0&&a[1]==1&&a[2]!=0)?;
                 require(decode_wide(&read_wide_bytes(uc,a[2],0x105)?)?=="D:_Warframe 2012_")?;0x70005
             }
+            "CreateFileW"=>{
+                let a=read_args::<7>(uc,sp)?;
+                require(a[0]!=0&&a[1..]==[0xc0000000,1,0,2,0x80,0])?;
+                0x9000c
+            }
             "name_thread"=>{require(c_string(uc,arg(0)?,64)?==b"ServerFramework")?;0}
             "OleInitialize"=>{require(arg(0)?==0)?;0}
             "load_library_w"=>{
@@ -377,6 +382,21 @@ impl EarlyHook<'_,'_>{
                     uc.write(u64::from(ptr),&data)?;1
                 }
             }
+            "InitializeCriticalSection"=>{
+                let ptr=arg(0)?;
+                require(!self.locks.contains(&ptr))?;
+                self.locks.push(ptr);
+                let data:Vec<_>=[0u32,u32::MAX,0,0,0,0].into_iter().flat_map(u32::to_le_bytes).collect();
+                uc.write(u64::from(ptr),&data)?;
+                0
+            }
+            "DeleteCriticalSection"=>{
+                let ptr=arg(0)?;
+                let index=self.locks.iter().position(|candidate|*candidate==ptr)
+                    .ok_or("unknown original critical section")?;
+                self.locks.swap_remove(index);
+                0
+            }
             "EnterCriticalSection"|"LeaveCriticalSection"=>{
                 let ptr=arg(0)?;
                 require(self.locks.contains(&ptr))?;
@@ -409,6 +429,11 @@ impl EarlyHook<'_,'_>{
                 }
             }
             "FreeEnvironmentStringsW"=>{require(arg(0)?==0x18100)?;1}
+            "DeleteFileA"=>{
+                let path=c_string(uc,arg(0)?,32768)?;
+                require(path.ends_with(b"\\Warframe\\EE.log"))?;
+                1
+            }
             "GetModuleFileNameA"=>{
                 require(read_args::<3>(uc,sp)?==[0,0x1358b60,0x104])?;
                 uc.write(0x1358b60,b"Warframe.exe\0")?;12

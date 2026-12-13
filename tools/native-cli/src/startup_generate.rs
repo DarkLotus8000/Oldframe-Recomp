@@ -146,7 +146,8 @@ fn multimedia_import_evidence(imports:&BTreeMap<u64,Value>,contracts:&BTreeMap<u
 
 fn synchronization_import_evidence(imports:&BTreeMap<u64,Value>,contracts:&BTreeMap<u64,usize>,cdecl:&Addresses)->Result<Vec<Value>>{
     [(0x10a711c,"CreateIoCompletionPort",4),(0x10a71a0,"CreateSemaphoreW",4),
-        (0x10a7248,"CreateMutexW",3),(0x10a70d4,"CloseHandle",1)].into_iter().map(|(slot,name,argc)|{
+        (0x10a7248,"CreateMutexW",3),(0x10a70d4,"CloseHandle",1),
+        (0x10a7110,"InitializeCriticalSection",1),(0x10a710c,"DeleteCriticalSection",1)].into_iter().map(|(slot,name,argc)|{
         let metadata=imports.get(&slot);
         if !metadata.is_some_and(|row|row["name"]==name&&row["dll"]=="kernel32.dll")||
             contracts.get(&slot)!=Some(&argc)||cdecl.contains(&slot){
@@ -356,7 +357,8 @@ pub fn generate_from_image(input:Inputs<'_>,image:&[u8])->Result<Value>{
             "contract_confirmed":confirmed,"execution_verified":false}));
         for (slot,name,argc,dispatch,bytes) in [
             (0x10a70ac,"GetFileAttributesW",1,0x4186ae,[0xff,0x15,0xac,0x70,0x0a,0x01]),
-            (0x10a70c0,"CreateDirectoryW",2,0x4186c0,[0xff,0x15,0xc0,0x70,0x0a,0x01])]{
+            (0x10a70c0,"CreateDirectoryW",2,0x4186c0,[0xff,0x15,0xc0,0x70,0x0a,0x01]),
+            (0x10a7298,"DeleteFileA",1,0xf19e27,[0xff,0x15,0x98,0x72,0x0a,0x01])]{
             let metadata=pe_imports.get(&slot);
             if !metadata.is_some_and(|row|row["name"]==name&&row["dll"]=="kernel32.dll")||
                 !mapped.address_bytes(dispatch).starts_with(&bytes){

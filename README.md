@@ -6,7 +6,7 @@ Static recompilation and preservation of Warframe U5.1 (32-bit closed beta, buil
 
 ## Architecture
 
-The production target is `x86_64-pc-windows-msvc` (PE32+), executing the original x86/PE32 game semantics with 32-bit guest addresses, registers, pointers, stack and structure layouts. Windows host APIs use native-width values behind explicit marshalling. Current Remill COFF-x86 objects and the i686 differential bridge are verification artifacts, not linkable x64 production code. Migrating that backend requires x64-native code generation with x86 guest semantics and fresh ABI/execution verification; the game is not yet a complete linked x64 port.
+The production target is `x86_64-pc-windows-msvc` (PE32+), executing the original x86/PE32 game semantics with 32-bit guest addresses, registers, pointers, stack and structure layouts. Windows host APIs use native-width values behind explicit marshalling. The i686 Remill bridge remains a reference artifact; a separate AMD64 bridge now compiles and independently matches its bounded original-x86 cases, but those objects are not yet admitted into production. Complete functions still require target-specific dependency closure and execution evidence before integration.
 
 ## Build and verify
 

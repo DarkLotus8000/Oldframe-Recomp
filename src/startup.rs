@@ -392,6 +392,14 @@ impl Memory {
         Err(format!("unterminated guest wide string at {address:#x}"))
     }
 
+    fn guest_ansi_string(&self, address: u32) -> Result<Vec<u8>, String> {
+        let range=self.guest_range(address,1,false);
+        let available=&self.bytes[range.start..];
+        let length=available.iter().take(32768).position(|byte|*byte==0)
+            .ok_or_else(||format!("unterminated guest ANSI string at {address:#x}"))?;
+        Ok(available[..=length].to_vec())
+    }
+
     fn production_vector_insert_u32(&mut self,stack:u32,object:u32)->Result<u32,String>{
         self.production_vector_insert(stack,object,4)
     }
@@ -895,6 +903,20 @@ impl Memory {
                 Ok(0x70005)
             }
             0x10a70dc => Ok(self.last_error),
+            0x10a7114 => {
+                let args=(0..7).map(|index|self.read32(stack+index*4)).collect::<Vec<_>>();
+                if args[0]==0||args[1..]!=[0xc0000000,1,0,2,0x80,0] {
+                    return Err(format!("unexpected CreateFileW arguments {args:?}"));
+                }
+                Ok(0x9000c)
+            }
+            0x10a7298 => {
+                let path=self.guest_ansi_string(self.read32(stack))?;
+                if !path[..path.len()-1].ends_with(b"\\Warframe\\EE.log") {
+                    return Err(format!("unexpected DeleteFileA path {:?}",String::from_utf8_lossy(&path[..path.len()-1])));
+                }
+                Ok(1)
+            }
             0x10a70e0 => {
                 self.last_error = self.read32(stack);
                 Ok(0)
@@ -1590,6 +1612,22 @@ impl Memory {
                 }
                 Ok(1)
             }
+            0x10a7110 => {
+                let ptr=self.read32(stack);
+                if self.locks.contains(&ptr){return Err(format!("critical section {ptr:#x} initialized twice"));}
+                self.locks.push(ptr);
+                for (n,value) in [0,0xffffffff,0,0,0,0].into_iter().enumerate(){
+                    self.write32(ptr+n as u32*4,value);
+                }
+                Ok(0)
+            }
+            0x10a710c => {
+                let ptr=self.read32(stack);
+                let index=self.locks.iter().position(|candidate|*candidate==ptr)
+                    .ok_or_else(||format!("unknown fixture critical section {ptr:#x}"))?;
+                self.locks.swap_remove(index);
+                Ok(0)
+            }
             _ => Err(format!("unresolved startup import slot {slot:#x}")),
         }
     }
@@ -1765,6 +1803,10 @@ impl Memory {
                                          flags: u32) -> u32;
             fn GetFileAttributesW(path: *const u16) -> u32;
             fn CreateDirectoryW(path: *const u16, security: *const std::ffi::c_void) -> i32;
+            fn CreateFileW(path: *const u16, access: u32, share: u32,
+                security: *const std::ffi::c_void, disposition: u32, attributes: u32,
+                template: isize) -> isize;
+            fn DeleteFileA(path: *const u8) -> i32;
             fn GetProcAddress(module: isize, name: *const u8) -> *const std::ffi::c_void;
             fn QueryActCtxW(flags: u32, context: isize, sub: *const std::ffi::c_void,
                 class: u32, buffer: *mut ActCtxBasic, size: usize, written: *mut usize) -> i32;
@@ -1855,6 +1897,24 @@ impl Memory {
                     return Err("CreateDirectoryW requires observed null security attributes".into());
                 }
                 Ok(unsafe{CreateDirectoryW(path.as_ptr(),std::ptr::null())} as u32)
+            }
+            0x10a7114 => {
+                let path=self.production_wide_string(self.read32(stack))?;
+                let security=self.read32(stack+12);
+                let template=self.production_host_handle(self.read32(stack+24))?;
+                if security!=0 {
+                    return Err("guest CreateFileW security attributes are not implemented".into());
+                }
+                let handle=unsafe{CreateFileW(path.as_ptr(),self.read32(stack+4),self.read32(stack+8),
+                    std::ptr::null(),self.read32(stack+16),self.read32(stack+20),template)};
+                let error=unsafe{GetLastError()};
+                let token=self.production_owned_handle_token(handle);
+                unsafe{SetLastError(error)};
+                Ok(token)
+            }
+            0x10a7298 => {
+                let path=self.guest_ansi_string(self.read32(stack))?;
+                Ok(unsafe{DeleteFileA(path.as_ptr())} as u32)
             }
             0x10a75f8 => {
                 if self.read32(stack) != 0 {
@@ -2925,14 +2985,7 @@ pub fn run_production() -> Result<(), String> {
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| translated::run(&mut memory, 0))) {
         Ok(result) => result?,
         Err(payload) => match payload.downcast::<GuestMemoryFault>() {
-            Ok(fault) => {
-                let address=fault.registers[1];
-                let owner=memory.production_allocations.range(..=address).next_back()
-                    .filter(|(start,size)|address.saturating_sub(**start)<**size)
-                    .map(|(start,size)|format!("; EBX host allocation {start:#x}+{size:#x}"))
-                    .unwrap_or_default();
-                return Err(format!("{fault}{owner}"));
-            }
+            Ok(fault) => return Err(fault.to_string()),
             Err(other) => std::panic::resume_unwind(other),
         },
     }
