@@ -489,10 +489,20 @@ mod tests{
             (0x10a711c,json!({"name":"CreateIoCompletionPort","dll":"kernel32.dll"})),
             (0x10a71a0,json!({"name":"CreateSemaphoreW","dll":"kernel32.dll"})),
             (0x10a7248,json!({"name":"CreateMutexW","dll":"kernel32.dll"})),
-            (0x10a70d4,json!({"name":"CloseHandle","dll":"kernel32.dll"}))
+            (0x10a70d4,json!({"name":"CloseHandle","dll":"kernel32.dll"})),
+            (0x10a7110,json!({"name":"InitializeCriticalSection","dll":"kernel32.dll"})),
+            (0x10a710c,json!({"name":"DeleteCriticalSection","dll":"kernel32.dll"}))
         ]);
         let policy=Policy::builtin();
-        assert_eq!(synchronization_import_evidence(&imports,&policy.imports,&policy.cdecl).unwrap().len(),4);
+        assert_eq!(synchronization_import_evidence(&imports,&policy.imports,&policy.cdecl).unwrap().len(),6);
+        for slot in [0x10a7110,0x10a710c]{
+            let mut missing=imports.clone();
+            missing.remove(&slot);
+            assert!(synchronization_import_evidence(&missing,&policy.imports,&policy.cdecl).is_err());
+            let mut wrong=policy.imports.clone();
+            wrong.insert(slot,2);
+            assert!(synchronization_import_evidence(&imports,&wrong,&policy.cdecl).is_err());
+        }
         let mut cdecl=policy.cdecl.clone();
         cdecl.insert(0x10a711c);
         assert!(synchronization_import_evidence(&imports,&policy.imports,&cdecl).is_err());

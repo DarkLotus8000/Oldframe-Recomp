@@ -1889,14 +1889,22 @@ impl Memory {
             }
             0x10a70ac => {
                 let path=self.production_wide_string(self.read32(stack))?;
-                Ok(unsafe{GetFileAttributesW(path.as_ptr())})
+                let result=unsafe{GetFileAttributesW(path.as_ptr())};
+                let error=unsafe{GetLastError()};
+                drop(path);
+                unsafe{SetLastError(error)};
+                Ok(result)
             }
             0x10a70c0 => {
                 let path=self.production_wide_string(self.read32(stack))?;
                 if self.read32(stack+4)!=0{
                     return Err("CreateDirectoryW requires observed null security attributes".into());
                 }
-                Ok(unsafe{CreateDirectoryW(path.as_ptr(),std::ptr::null())} as u32)
+                let result=unsafe{CreateDirectoryW(path.as_ptr(),std::ptr::null())};
+                let error=unsafe{GetLastError()};
+                drop(path);
+                unsafe{SetLastError(error)};
+                Ok(result as u32)
             }
             0x10a7114 => {
                 let path=self.production_wide_string(self.read32(stack))?;
@@ -1908,13 +1916,18 @@ impl Memory {
                 let handle=unsafe{CreateFileW(path.as_ptr(),self.read32(stack+4),self.read32(stack+8),
                     std::ptr::null(),self.read32(stack+16),self.read32(stack+20),template)};
                 let error=unsafe{GetLastError()};
+                drop(path);
                 let token=self.production_owned_handle_token(handle);
                 unsafe{SetLastError(error)};
                 Ok(token)
             }
             0x10a7298 => {
                 let path=self.guest_ansi_string(self.read32(stack))?;
-                Ok(unsafe{DeleteFileA(path.as_ptr())} as u32)
+                let result=unsafe{DeleteFileA(path.as_ptr())};
+                let error=unsafe{GetLastError()};
+                drop(path);
+                unsafe{SetLastError(error)};
+                Ok(result as u32)
             }
             0x10a75f8 => {
                 if self.read32(stack) != 0 {
@@ -2665,6 +2678,8 @@ impl Memory {
             }
             0x10a71a4 | 0x10a7110 => {
                 let guest = self.read32(stack);
+                self.guest_range(guest, 24, true);
+                if guest==0{return Err("null guest critical section".into());}
                 if self.production_critical_sections.iter().any(|(address, _)| *address == guest) {
                     return Err(format!("critical section {guest:#x} initialized twice"));
                 }
@@ -2679,7 +2694,9 @@ impl Memory {
                 if result != 0 {
                     self.production_critical_sections.push((guest, storage));
                 }
-                Ok(result as u32)
+                // InitializeCriticalSection is void; use the same modeled
+                // return as the fixture, not the spin-count API's BOOL.
+                Ok(if slot==0x10a7110{0}else{result as u32})
             }
             0x10a70c8 | 0x10a70c4 | 0x10a71a8 => {
                 let guest = self.read32(stack);
@@ -6070,6 +6087,27 @@ mod tests {
         assert!(m.production_host_handle(token).is_err());
         assert_eq!(m.import(0x10a70d4, stack, 0).unwrap(), 0);
         assert_eq!(m.import(0x10a70dc, stack, 0).unwrap(), 6);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn production_critical_section_lifecycle_keeps_native_storage_separate(){
+        let mut m=Memory::new(true);
+        let stack=INITIAL_STACK;
+        let guest=0x300u32;
+        m.bytes[guest as usize..guest as usize+24].fill(0xa5);
+        m.write32(stack,guest);
+        assert_eq!(m.import(0x10a7110,stack,0).unwrap(),0);
+        assert_eq!(m.production_critical_sections.len(),1);
+        assert_eq!(&m.bytes[guest as usize..guest as usize+24],&[0xa5;24]);
+        assert!(m.import(0x10a7110,stack,0).is_err());
+        assert_eq!(m.import(0x10a70c8,stack,0).unwrap(),0);
+        assert_eq!(m.import(0x10a70c4,stack,0).unwrap(),0);
+        assert_eq!(m.import(0x10a710c,stack,0).unwrap(),0);
+        assert!(m.production_critical_sections.is_empty());
+        assert!(m.import(0x10a710c,stack,0).is_err());
+        assert_eq!(m.import(0x10a7110,stack,0).unwrap(),0);
+        assert_eq!(m.import(0x10a710c,stack,0).unwrap(),0);
     }
 
     #[cfg(windows)]
