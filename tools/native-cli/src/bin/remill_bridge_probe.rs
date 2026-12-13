@@ -291,7 +291,7 @@ fn run()->Result<bool,Box<dyn std::error::Error>>{
             "complete_indexed_register_blocks":native_results.iter().filter(|row|row["complete_indexed_block"]==true).count(),
             "original_memory_prefix_blocks":native_results.iter().filter(|row|row["memory_forms"].is_array()).count(),
             "original_memory_arithmetic_prefix_blocks":native_results.iter().filter(|row|row["memory_arithmetic"]==true).count(),
-            "original_arithmetic_prefix_blocks":native_results.iter().filter(|row|row["arithmetic_forms"].is_array()).count(),
+            "original_arithmetic_prefix_blocks":native_results.iter().filter(|row|row["arithmetic_forms"].is_array()&&row["complete_indexed_block"]!=true).count(),
             "existing_selection":selection["existing_selection"],"original_caller_selection":selection["original_caller_selection"],
             "synthetic_blocks":native_results.iter().filter(|row|matches!(row["kind"].as_str(),Some("synthetic"|"synthetic_call"|"native_leaf_call"))).count(),
             "results":native_results,"passed":passed,"failed":failed});
