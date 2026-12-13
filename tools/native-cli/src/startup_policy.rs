@@ -406,12 +406,12 @@ const STOPS:&[u64]=&[0xf23011, 0xf23016, 0xf17c56, 0xf22eb4, 0xf17c67,
 // Direct callees remain explicit execution boundaries until promoted to this set.
 const PRODUCTION_ONLY_ROOTS:&[u64]=&[0xf180b1, 0xf18111, 0xf25852, 0xf256b8, 0xf18c3a, 0xf19300,
                          0x405590, 0x4132a0, 0x4137d0, 0x415310, 0x4153c0, 0x4158d0, 0x415ae0, 0x415b30,
-                         0x415e80, 0x418070, 0x418550, 0x4186f0, 0x41d060, 0x41d560, 0x421860, 0x4227f0,
+                         0x415e10, 0x415e80, 0x418070, 0x418550, 0x4186f0, 0x419d20, 0x419d60, 0x419da0, 0x41cb20, 0x41d060, 0x41d560, 0x421860, 0x4227f0,
                          0x423280, 0x4241c0,
                          0x423730, 0x443a20, 0x443bd0, 0x460ac0,
                          // Manager registration: translate original code in production, keep its fixture contract.
                          0x43eb90,
-                         0xf18390, 0xf196d0, 0xf1a754, 0xf1a94e, 0xf1abc0, 0xf1abf0,
+                         0xf18390, 0xf196d0, 0xf196fb, 0xf19e1f, 0xf1a754, 0xf1a94e, 0xf1abc0, 0xf1abf0,
                          0xf1ccd7, 0xf1cd65,
                          0xf1cede, 0xf23cff, 0xf2ab5d,
                          // Runtime reaches the original SIMD zero-fill continuation at the end of [f23d32,f23d41).
@@ -705,11 +705,11 @@ pub(super) fn builtin()->Policy{
         // Resume observed command-line, string-search, activation-context and string-growth branches in production only.
         production_resume_stops:BTreeSet::from([0xf226bd,0xf226d4,0xf177a7,0xf177c7,0xf177f9,0xf17800,0x418c12,0x418d12,0x415cb6,0x41ae72]),
         // The runtime reaches this branch through a caller also emitted for fixtures.
-        production_observed_entries:BTreeSet::from([0x415cb6,0x4186f0,0x41ae72,0x443bd0]),
+        production_observed_entries:BTreeSet::from([0x415cb6,0x415e10,0x4186f0,0x419d20,0x419d60,0x419da0,0x41a831,0x41ae72,0x41cb20,0x443bd0,0xf196fb,0xf19e1f]),
         automatic_roots:PRODUCTION_ONLY_ROOTS.iter().chain(AUTO_FUNCTION_ROOTS).copied().collect(),
         automatic_ends:AUTO_FUNCTION_ENDS.iter().copied().collect(),
         returning_call_sites:VERIFIED_RETURNING_CALL_SITES.iter().copied().collect(),
-        returning_targets:BTreeSet::from([0xf18390]),
+        returning_targets:BTreeSet::from([0x419d20,0x419d60,0x419da0,0x41cb20,0xf18390,0xf19711]),
         special_boundaries:BTreeSet::from([0xf187a1,0xf19e60,0xf18186]),
         constructor_table:[0x10a761c,0x10a99ec],assertion_roots:AUTO_ASSERTION_FUNCTIONS.to_vec(),
         factory_batches:json!(factory_batches),
@@ -719,6 +719,7 @@ pub(super) fn builtin()->Policy{
         // __security_check_cookie is void and its verified four-instruction
         // success path does not modify EAX.
         preserve_eax:BTreeSet::from([0xf17ba1]),
+        compare_ecx_memory:BTreeMap::from([(0xf17ba1,0x1310b30)]),
         indirect_targets:INDIRECT_TARGETS.iter().map(|(pc,targets)|(*pc,targets.to_vec())).collect(),
         indirect_imports:INDIRECT_IMPORTS.iter().copied().collect(),
         indirect_expected:BTreeMap::from([(0x418041,0x417fb0)]),

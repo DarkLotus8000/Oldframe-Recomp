@@ -20,6 +20,8 @@ pub struct Config{
     cdecl:BTreeSet<u64>,
     #[serde(default)]
     preserve_eax:BTreeSet<u64>,
+    #[serde(default)]
+    compare_ecx_memory:BTreeMap<u64,u64>,
     production_roots:BTreeSet<u64>,
     indirect_targets:BTreeMap<u64,Vec<u64>>,
     indirect_imports:BTreeMap<u64,u64>,
@@ -64,8 +66,14 @@ fn import_result(config:&Config,slot:u64,expression:String)->String{
 
 fn import_call(config:&Config,slot:u64,following:u64,cleanup:usize)->Vec<String>{
     let mut body=push_return(following);
-    body.extend(lines![import_result(config,slot,format!("m.import({slot:#x}, r.esp + 4, r.ecx)?")),
-        format!("r.esp += {cleanup};"),format!("pc = {following:#x};")]);
+    body.push(import_result(config,slot,format!("m.import({slot:#x}, r.esp + 4, r.ecx)?")));
+    if let Some(address)=config.compare_ecx_memory.get(&slot){
+        body.extend(lines!["let lhs = r.ecx;",format!("let rhs = m.read32({address:#x});"),
+            "let result = lhs.wrapping_sub(rhs);","r.carry = lhs < rhs;","r.zero = result == 0;",
+            "r.parity = (result as u8).count_ones() & 1 == 0;","r.sign = result & 0x80000000 != 0;",
+            "r.overflow = ((lhs ^ rhs) & (lhs ^ result) & 0x80000000) != 0;"]);
+    }
+    body.extend(lines![format!("r.esp += {cleanup};"),format!("pc = {following:#x};")]);
     body
 }
 
@@ -321,7 +329,7 @@ pub fn instrument_dispatch(files:&mut Files)->Result<()>{
     let text=std::str::from_utf8(main).map_err(|e|e.to_string())?;
     let marker="if pc == 0x401140 &&";
     if text.matches(marker).count()!=1{return Err("unexpected startup dispatcher observation point".into());}
-    *main=text.replacen(marker,&format!("m.observe_dispatch(pc);\n{marker}"),1).into_bytes();
+    *main=text.replacen(marker,&format!("m.observe_dispatch_state(pc, &r);\n{marker}"),1).into_bytes();
     Ok(())
 }
 
@@ -472,10 +480,13 @@ mod tests{
         assert_eq!(serial,render_with_workers(&image,&config,4).unwrap());
         let mut decoder=Decoder::with_details().unwrap();
         config.preserve_eax.insert(0x402000);
+        config.compare_ecx_memory.insert(0x402000,0x403000);
         let call=decoder.decode_detail(&[0xe8,0xfb,0x0f,0,0],0x401000).unwrap().unwrap();
         let body=lower(&config,0x401000,&call).unwrap().join("\n");
         assert!(body.contains("m.import(0x402000, r.esp + 4, r.ecx)?;"));
         assert!(!body.contains("r.eax = m.import"));
+        assert!(body.contains("let rhs = m.read32(0x403000);"));
+        assert!(body.contains("r.overflow = ((lhs ^ rhs) & (lhs ^ result) & 0x80000000) != 0;"));
         config.imports.insert(0x10a7128,1);
         config.indirect_targets.insert(0x41d075,vec![0x10a7128]);
         let call = decoder.decode_detail(&[0xff,0x15,0x28,0x71,0x0a,0x01],0x41d075).unwrap().unwrap();

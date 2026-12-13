@@ -248,6 +248,16 @@ impl EarlyHook<'_,'_>{
         if pc==0x41d560{self.calls.push(pc);return Ok(());}
         let Some((name,argc,cdecl))=self.imports.get(pc)else{return Ok(());};
         self.calls.push(pc);
+        // Execute the original four-instruction security-cookie routine so
+        // EAX preservation and CMP flags remain independent x86 evidence.
+        if name=="security_cookie_check"{
+            if uc.get32(ECX)?!=read_word(uc,COOKIE)?{return Err("original security cookie mismatch".into());}
+            let flags=uc.get32(EFLAGS)?;
+            uc.set(EFLAGS,&((flags&!0x8c5)|0x44))?;
+            uc.set(EIP,&read_word(uc,uc.get32(ESP)?)?)?;
+            uc.set(ESP,&uc.get32(ESP)?.wrapping_add(4))?;
+            return Ok(());
+        }
         let sp=uc.get32(ESP)?;
         let arg=|n:u32|read_word(uc,sp+4+n*4);
         let require=|condition:bool|->Result<()>{
@@ -583,11 +593,6 @@ impl EarlyHook<'_,'_>{
             "CloseHandle"=>1,
             "GetLastError"=>self.last_error,
             "SetLastError"=>{self.last_error=arg(0)?;0}
-            "security_cookie_check"=>{
-                let value=uc.get32(ECX)?;
-                if value!=read_word(uc,COOKIE)?{return Err("original security cookie mismatch".into());}
-                value
-            }
             "EncodePointer"|"DecodePointer"=>arg(0)?^0xa5a55a5a,
             "HeapAlloc"=>{
                 let (heap,flags,size)=(arg(0)?,arg(1)?,arg(2)?);
@@ -736,7 +741,9 @@ impl Unicorn{
         let removal=self.check(unsafe{(self.hook_del)(uc.handle,hook)});
         removal?;
         if let Some(error)=state.failure.take(){return Err(error.into());}
-        self.check(status)?;
+        if let Err(error)=self.check(status){
+            return Err(format!("{error} at original EIP {:#x}",uc.get32(EIP)?).into());
+        }
         if uc.get32(EIP)?!=stop{return Err(format!("native original x86 did not reach {stop:#x}").into());}
         let stack=uc.get32(ESP)?;
         let result=match case{
@@ -842,6 +849,25 @@ impl Unicorn{
 #[cfg(test)]
 mod early_tests{
     use super::*;
+    #[test]
+    fn original_security_cookie_success_preserves_eax_and_sets_cmp_flags(){
+        let Ok(path)=crate::unicorn_location::resolve(None)else{return;};
+        let api=Unicorn::load(&path).unwrap();
+        let uc=api.engine().unwrap();
+        uc.map(0,0x1400000).unwrap();
+        uc.write(0xf17ba1,&[0x3b,0x0d,0x30,0x0b,0x31,0x01,0x75,0x02,0xf3,0xc3]).unwrap();
+        write_word(&uc,COOKIE,0x12345678).unwrap();
+        write_word(&uc,0x1800,0x1000).unwrap();
+        uc.set(ESP,&0x1800u32).unwrap();
+        uc.set(EAX,&0xa5a55a5au32).unwrap();
+        uc.set(ECX,&0x12345678u32).unwrap();
+        uc.set(EFLAGS,&0x8c7u32).unwrap();
+        api.check(unsafe{(api.start)(uc.handle,0xf17ba1,0x1000,0,16)}).unwrap();
+        assert_eq!(uc.get32(EAX).unwrap(),0xa5a55a5a);
+        assert_eq!(uc.get32(EFLAGS).unwrap()&0x8c5,0x44);
+        assert_eq!(uc.get32(ESP).unwrap(),0x1804);
+    }
+
     #[test]
     fn native_callback_preserves_execution_and_errors(){
         let Some(path)=std::env::var_os("UNICORN_DLL")else{return;};

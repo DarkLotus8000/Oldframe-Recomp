@@ -76,12 +76,15 @@ struct GuestMemoryFault {
     address: u32,
     width: usize,
     write: bool,
+    registers: [u32;8],
 }
 
 impl std::fmt::Display for GuestMemoryFault {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "guest memory {} fault at {:#x}: address {:#x}, {} bytes",
-            if self.write { "write" } else { "read" }, self.pc, self.address, self.width)
+        write!(f, "guest memory {} fault at {:#x}: address {:#x}, {} bytes; eax={:#010x} ebx={:#010x} ecx={:#010x} edx={:#010x} esi={:#010x} edi={:#010x} esp={:#010x} ebp={:#010x}",
+            if self.write { "write" } else { "read" }, self.pc, self.address, self.width,
+            self.registers[0],self.registers[1],self.registers[2],self.registers[3],
+            self.registers[4],self.registers[5],self.registers[6],self.registers[7])
     }
 }
 
@@ -122,6 +125,7 @@ struct Memory {
     production: bool,
     dispatch_trace: Option<DispatchTrace>,
     production_pc: std::cell::Cell<u32>,
+    production_registers: std::cell::Cell<[u32;8]>,
     production_heap: isize,
     production_allocations: BTreeMap<u32, u32>,
     production_free_ranges: BTreeMap<u32, u32>,
@@ -190,6 +194,7 @@ impl Memory {
             production,
             dispatch_trace: None,
             production_pc: std::cell::Cell::new(0),
+            production_registers: std::cell::Cell::new([0;8]),
             production_heap: 0,
             production_allocations: BTreeMap::new(),
             production_free_ranges: BTreeMap::new(),
@@ -233,6 +238,13 @@ impl Memory {
             if let Some(word)=trace.all.get_mut(index){*word|=bit;}
             if let Some(word)=trace.checkpoint.as_mut().and_then(|words|words.get_mut(index)){*word|=bit;}
         }
+    }
+
+    fn observe_dispatch_state(&mut self,pc:u32,r:&crate::guest::CpuState){
+        if self.production{
+            self.production_pc.set(pc);
+            self.production_registers.set([r.eax,r.ebx,r.ecx,r.edx,r.esi,r.edi,r.esp,r.ebp]);
+        }else{self.observe_dispatch(pc);}
     }
 
     // Move the existing trace into the running fixture, without copying its bitmaps.
@@ -505,7 +517,8 @@ impl Memory {
     #[cold]
     #[inline(never)]
     fn guest_fault(&self, address: u32, width: usize, write: bool) -> ! {
-        let fault = GuestMemoryFault { pc: self.production_pc.get(), address, width, write };
+        let fault = GuestMemoryFault { pc: self.production_pc.get(), address, width, write,
+            registers: self.production_registers.get() };
         if self.production {
             // Terminate only the translated Rust execution. Never resume the faulting guest instruction.
             std::panic::resume_unwind(Box::new(fault));
@@ -2915,7 +2928,15 @@ pub fn run_production() -> Result<(), String> {
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| translated::run(&mut memory, 0))) {
         Ok(result) => result?,
         Err(payload) => match payload.downcast::<GuestMemoryFault>() {
-            Ok(fault) => return Err(fault.to_string()),
+            Ok(fault) => {
+                let address=fault.registers[1];
+                let owner=memory.production_allocations.range(..=address).next_back()
+                    .filter(|(start,size)|address<**start+**size)
+                    .map(|(start,size)|format!("; containing host allocation {start:#x}+{size:#x}"))
+                    .unwrap_or_default();
+                let caller=memory.read32(fault.registers[6].wrapping_add(24));
+                return Err(format!("{fault}{owner}; caller return {caller:#x}"));
+            }
             Err(other) => std::panic::resume_unwind(other),
         },
     }
@@ -6179,11 +6200,11 @@ mod tests {
         m.write8(last, 0x5a);
         let fault = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| m.write32(last, 0))).unwrap_err();
         assert_eq!(*fault.downcast::<GuestMemoryFault>().unwrap(),
-            GuestMemoryFault { pc: 0x401000, address: last, width: 4, write: true });
+            GuestMemoryFault { pc: 0x401000, address: last, width: 4, write: true, registers:[0;8] });
         assert_eq!(m.read8(last), 0x5a);
         let fault = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| m.read128(u32::MAX))).unwrap_err();
         assert_eq!(*fault.downcast::<GuestMemoryFault>().unwrap(),
-            GuestMemoryFault { pc: 0x401000, address: u32::MAX, width: 16, write: false });
+            GuestMemoryFault { pc: 0x401000, address: u32::MAX, width: 16, write: false, registers:[0;8] });
     }
 
     #[test]

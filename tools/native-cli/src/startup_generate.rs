@@ -38,6 +38,7 @@ pub struct Policy{
     fixture_imports:BTreeMap<u64,usize>,
     cdecl:Addresses,
     preserve_eax:Addresses,
+    compare_ecx_memory:BTreeMap<u64,u64>,
     indirect_targets:BTreeMap<u64,Vec<u64>>,
     indirect_imports:BTreeMap<u64,u64>,
     indirect_expected:BTreeMap<u64,u64>,
@@ -444,7 +445,7 @@ pub fn generate_from_image(input:Inputs<'_>,image:&[u8])->Result<Value>{
     let emission:startup_emit::Config=parse(&json!({"executable_sha256":digest,"addresses":addresses,
         "entry":policy.entry,"budget":policy.budget,"imports":production_contracts,"fixture_imports":policy.fixture_imports,
         "cdecl":policy.cdecl,"production_roots":production_roots,"indirect_targets":targets,
-        "preserve_eax":policy.preserve_eax,
+        "preserve_eax":policy.preserve_eax,"compare_ecx_memory":policy.compare_ecx_memory,
         "indirect_imports":policy.indirect_imports,"indirect_expected":policy.indirect_expected,
         "indirect_variants":policy.indirect_variants,"u64_div":policy.u64_div,"x87_i64":policy.x87_i64}))?;
     let mut files=startup_emit::render_mapped(&mapped,&digest,&emission,crate::available_workers())?;
