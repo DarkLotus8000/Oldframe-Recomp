@@ -540,10 +540,12 @@ mod tests{
     #[test]
     fn string_production_roots_preserve_concat_fixture_contract(){
         let policy=Policy::builtin();
-        for address in [0x415e80,0x405590,0x4153c0]{
+        for address in [0x415e10,0x415e80,0x405590,0x4153c0]{
             assert!(policy.production_roots.contains(&address));
             assert!(policy.automatic_roots.contains(&address));
         }
+        assert_eq!(policy.imports.get(&0x415e10),Some(&3));
+        assert!(policy.cdecl.contains(&0x415e10));
         assert_eq!(policy.imports.get(&0x415e80),Some(&3));
         assert!(policy.cdecl.contains(&0x415e80));
     }

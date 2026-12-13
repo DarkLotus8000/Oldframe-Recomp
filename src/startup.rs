@@ -561,8 +561,8 @@ impl Memory {
         let range = self.guest_range(addr, 16, true);
         self.bytes[range].copy_from_slice(&value.to_le_bytes());
     }
-    // Existing cdecl concat_two_strings contract (sub_415e10). Use the
-    // production allocator for heap-backed results, retaining fixture layout.
+    // Fixture-only cdecl concat_two_strings contract (sub_415e10).
+    // Production executes the original function with its original allocator.
     fn guest_concat_two_strings(&mut self, stack: u32) -> Result<u32, String> {
         let object = self.read32(stack);
         let left = self.read32(stack + 4);
@@ -583,8 +583,6 @@ impl Memory {
         self.guest_range(object, 28, true);
         let destination = if length <= 15 {
             object + 12
-        } else if self.production {
-            self.production_allocate(size, false)?
         } else {
             let ptr = self.heap_next;
             let end = ptr.checked_add(size).ok_or("combined string allocation overflow")?;
@@ -1894,7 +1892,6 @@ impl Memory {
             }
             0x43fd40 => self.guest_bounded_copy(stack),
             0x4a4ec0 => self.guest_registry_lower_bound(stack),
-            0x415e10 => self.guest_concat_two_strings(stack),
             0x44aae0 => self.production_vector_insert_u32(stack,ecx),
             0x478d10 => self.production_vector_insert_u8(stack,ecx),
             0xf1f0dc => {
@@ -2931,11 +2928,10 @@ pub fn run_production() -> Result<(), String> {
             Ok(fault) => {
                 let address=fault.registers[1];
                 let owner=memory.production_allocations.range(..=address).next_back()
-                    .filter(|(start,size)|address<**start+**size)
-                    .map(|(start,size)|format!("; containing host allocation {start:#x}+{size:#x}"))
+                    .filter(|(start,size)|address.saturating_sub(**start)<**size)
+                    .map(|(start,size)|format!("; EBX host allocation {start:#x}+{size:#x}"))
                     .unwrap_or_default();
-                let caller=memory.read32(fault.registers[6].wrapping_add(24));
-                return Err(format!("{fault}{owner}; caller return {caller:#x}"));
+                return Err(format!("{fault}{owner}"));
             }
             Err(other) => std::panic::resume_unwind(other),
         },
@@ -5381,36 +5377,30 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn production_concat_two_strings_matches_fixture_layout_and_tracks_heap(){
-        for production in [false,true]{
-            let mut m=Memory::new(production);
-            let stack=INITIAL_STACK;
-            let (left,right,dest)=(0x300u32,0x340u32,0x380u32);
-            for (a,b) in [(&b""[..],&b""[..]),(&b"abc"[..],&b"def"[..]),
-                (&b"12345678"[..],&b"1234567"[..]),(&b"12345678"[..],&b"12345678"[..]),
-                (&b"a\0b"[..],&b"c\0d"[..])]{
-                for (object,bytes) in [(left,a),(right,b)]{
-                    m.write32(object,object+12);
-                    m.write32(object+4,bytes.len() as u32);
-                    m.write32(object+8,15);
-                    let start=(object+12) as usize;
-                    m.bytes[start..start+bytes.len()].copy_from_slice(bytes);
-                    m.bytes[start+bytes.len()]=0;
-                }
-                for (i,value) in [dest,left,right].into_iter().enumerate(){m.write32(stack+4*i as u32,value);}
-                assert_eq!(m.import(0x415e10,stack,0).unwrap(),dest);
-                let pointer=m.read32(dest);
-                let length=(a.len()+b.len()) as u32;
-                assert_eq!(m.read32(dest+4),length);
-                assert_eq!(m.read32(dest+8),length.max(15));
-                assert_eq!(pointer==dest+12,length<=15);
-                assert_eq!(&m.bytes[pointer as usize..(pointer+length) as usize], [a,b].concat().as_slice());
-                assert_eq!(m.read8(pointer+length),0);
-                if production&&length>15{
-                    assert!(m.production_allocations.contains_key(&pointer));
-                    assert!(m.production_release(pointer));
-                }
+    fn fixture_concat_two_strings_matches_layout(){
+        let mut m=Memory::new(false);
+        let stack=INITIAL_STACK;
+        let (left,right,dest)=(0x300u32,0x340u32,0x380u32);
+        for (a,b) in [(&b""[..],&b""[..]),(&b"abc"[..],&b"def"[..]),
+            (&b"12345678"[..],&b"1234567"[..]),(&b"12345678"[..],&b"12345678"[..]),
+            (&b"a\0b"[..],&b"c\0d"[..])]{
+            for (object,bytes) in [(left,a),(right,b)]{
+                m.write32(object,object+12);
+                m.write32(object+4,bytes.len() as u32);
+                m.write32(object+8,15);
+                let start=(object+12) as usize;
+                m.bytes[start..start+bytes.len()].copy_from_slice(bytes);
+                m.bytes[start+bytes.len()]=0;
             }
+            for (i,value) in [dest,left,right].into_iter().enumerate(){m.write32(stack+4*i as u32,value);}
+            assert_eq!(m.import(0x415e10,stack,0).unwrap(),dest);
+            let pointer=m.read32(dest);
+            let length=(a.len()+b.len()) as u32;
+            assert_eq!(m.read32(dest+4),length);
+            assert_eq!(m.read32(dest+8),length.max(15));
+            assert_eq!(pointer==dest+12,length<=15);
+            assert_eq!(&m.bytes[pointer as usize..(pointer+length) as usize], [a,b].concat().as_slice());
+            assert_eq!(m.read8(pointer+length),0);
         }
     }
 

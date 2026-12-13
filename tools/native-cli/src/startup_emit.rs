@@ -60,19 +60,20 @@ fn push_return(following:u64)->Vec<String>{
     lines!["r.esp -= 4;",format!("m.write32(r.esp, {following:#x});")]
 }
 
-fn import_result(config:&Config,slot:u64,expression:String)->String{
-    if config.preserve_eax.contains(&slot){format!("{expression};")}else{format!("r.eax = {expression};")}
-}
-
-fn import_call(config:&Config,slot:u64,following:u64,cleanup:usize)->Vec<String>{
-    let mut body=push_return(following);
-    body.push(import_result(config,slot,format!("m.import({slot:#x}, r.esp + 4, r.ecx)?")));
+fn import_effects(config:&Config,slot:u64,expression:String)->Vec<String>{
+    let mut body=lines![if config.preserve_eax.contains(&slot){format!("{expression};")}else{format!("r.eax = {expression};")}];
     if let Some(address)=config.compare_ecx_memory.get(&slot){
         body.extend(lines!["let lhs = r.ecx;",format!("let rhs = m.read32({address:#x});"),
             "let result = lhs.wrapping_sub(rhs);","r.carry = lhs < rhs;","r.zero = result == 0;",
             "r.parity = (result as u8).count_ones() & 1 == 0;","r.sign = result & 0x80000000 != 0;",
             "r.overflow = ((lhs ^ rhs) & (lhs ^ result) & 0x80000000) != 0;"]);
     }
+    body
+}
+
+fn import_call(config:&Config,slot:u64,following:u64,cleanup:usize)->Vec<String>{
+    let mut body=push_return(following);
+    body.extend(import_effects(config,slot,format!("m.import({slot:#x}, r.esp + 4, r.ecx)?")));
     body.extend(lines![format!("r.esp += {cleanup};"),format!("pc = {following:#x};")]);
     body
 }
@@ -117,7 +118,8 @@ fn lower(config:&Config,pc:u64,insn:&Instruction)->Result<Vec<String>>{
                 body.push("match target {".into());
                 for &target in targets{
                     body.push(if config.host_import(target){
-                        format!("{target:#x} => {{ r.eax = m.import(target, r.esp + 4, r.ecx)?; r.esp += {}; pc = {following:#x}; }},",config.cleanup(target)?)
+                        format!("{target:#x} => {{ {} r.esp += {}; pc = {following:#x}; }},",
+                            import_effects(config,target,"m.import(target, r.esp + 4, r.ecx)?".into()).join(" "),config.cleanup(target)?)
                     }else{format!("{target:#x} => {{ pc = target; }},")});
                 }
                 body.extend(lines!["_ if target == stop => return Ok(Dispatch::Complete),",
@@ -131,7 +133,8 @@ fn lower(config:&Config,pc:u64,insn:&Instruction)->Result<Vec<String>>{
                     body.extend(push_return(following));
                     body.push("match target {".into());
                     for &(expected,variant_slot) in variants{
-                        body.push(format!("{expected:#x} => {{ r.eax = m.import({variant_slot:#x}, r.esp + 4, r.ecx)?; r.esp += {}; pc = {following:#x}; }},",config.cleanup(variant_slot)?));
+                        body.push(format!("{expected:#x} => {{ {} r.esp += {}; pc = {following:#x}; }},",
+                            import_effects(config,variant_slot,format!("m.import({variant_slot:#x}, r.esp + 4, r.ecx)?")).join(" "),config.cleanup(variant_slot)?));
                     }
                     body.extend(lines![format!("_ => return Err(format!(\"unresolved indirect call at {pc:#x}: target {{target:#x}}\")),"),"}"]);
                     body
@@ -171,7 +174,8 @@ fn lower(config:&Config,pc:u64,insn:&Instruction)->Result<Vec<String>>{
                     let mut body=lines![format!("let target = {};",operand()?),"match target {"];
                     for &target in targets{
                         body.push(if config.host_import(target){
-                            format!("{target:#x} => {{ r.eax = m.import(target, r.esp + 4, r.ecx)?; pc = m.read32(r.esp); r.esp += {}; }},",config.cleanup(target)?)
+                            format!("{target:#x} => {{ {} pc = m.read32(r.esp); r.esp += {}; }},",
+                                import_effects(config,target,"m.import(target, r.esp + 4, r.ecx)?".into()).join(" "),config.cleanup(target)?)
                         }else{format!("{target:#x} => {{ pc = target; }},")});
                     }
                     body.extend(lines![format!("_ => return Err(format!(\"unresolved indirect jump at {pc:#x}: target {{target:#x}}\")),"),"}"]);
@@ -186,8 +190,8 @@ fn lower(config:&Config,pc:u64,insn:&Instruction)->Result<Vec<String>>{
                 target
             };
             if config.host_import(target){
-                body.extend(lines![format!("r.eax = m.import({target:#x}, r.esp + 4, r.ecx)?;"),
-                    "pc = m.read32(r.esp);",format!("r.esp += {};",config.cleanup(target)?)]);
+                body.extend(import_effects(config,target,format!("m.import({target:#x}, r.esp + 4, r.ecx)?")));
+                body.extend(lines!["pc = m.read32(r.esp);",format!("r.esp += {};",config.cleanup(target)?)]);
             }else{body.push(format!("pc = {target:#x};"));}
             body
         }
@@ -264,7 +268,8 @@ pub(crate) fn render_mapped(mapped:&FileMappings<'_>,digest:&str,config:&Config,
         format!("if pc == stop {{ {COMPLETE} }}")]);
     for &target in &config.production_roots{
         if config.imports.contains_key(&target)||config.fixture_imports.contains_key(&target){
-            main.push(format!("if !m.production && pc == {target:#x} {{ r.eax = m.import(pc, r.esp + 4, r.ecx)?; pc = m.read32(r.esp); r.esp += {}; continue; }}",config.cleanup(target)?));
+            main.push(format!("if !m.production && pc == {target:#x} {{ {} pc = m.read32(r.esp); r.esp += {}; continue; }}",
+                import_effects(config,target,"m.import(pc, r.esp + 4, r.ecx)?".into()).join(" "),config.cleanup(target)?));
         }
     }
     main.push("let dispatch = match pc >> 14 {".into());
@@ -500,9 +505,30 @@ mod tests{
         let body=lower(&config,0x401000,&jump).unwrap().join("\n");
         assert!(body.contains("let target = r.eax;"));
         assert!(body.contains("0x401005 => { pc = target; }"));
-        assert!(body.contains("0x402000 => { r.eax = m.import(target"));
+        assert!(body.contains("0x402000 => { m.import(target"));
+        assert!(body.contains("let rhs = m.read32(0x403000);"));
+        assert!(!body.contains("r.eax = m.import"));
         assert!(body.contains("unresolved indirect jump at 0x401000: target"));
         assert!(!body.contains("r.esp -= 4"));
+        for bytes in [&[0xff,0xd0][..],&[0xe9,0xfb,0x0f,0,0][..]]{
+            let insn=decoder.decode_detail(bytes,0x401000).unwrap().unwrap();
+            let code=lower(&config,0x401000,&insn).unwrap().join("\n");
+            assert!(code.contains("m.import("));
+            assert!(code.contains("let rhs = m.read32(0x403000);"));
+            assert!(!code.contains("r.eax = m.import"));
+        }
+        config.indirect_targets.remove(&0x401000);
+        config.indirect_imports.insert(0x401000,0x402000);
+        config.indirect_variants.insert(0x401000,vec![(0x402000,0x402000)]);
+        let call=decoder.decode_detail(&[0xff,0xd0],0x401000).unwrap().unwrap();
+        let body=lower(&config,0x401000,&call).unwrap().join("\n");
+        assert!(body.contains("let rhs = m.read32(0x403000);"));
+        assert!(!body.contains("r.eax = m.import"));
+        config.preserve_eax.remove(&0x402000);
+        config.compare_ecx_memory.remove(&0x402000);
+        let body=lower(&config,0x401000,&call).unwrap().join("\n");
+        assert!(body.contains("r.eax = m.import"));
+        assert!(!body.contains("let rhs = m.read32(0x403000);"));
         for bytes in [&[0xf2,0xae][..],&[0xf3,0xab][..]]{
             let insn=decoder.decode_detail(bytes,0x401000).unwrap().unwrap();
             let code=lower(&config,0x401000,&insn).unwrap().join("\n");
