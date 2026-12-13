@@ -703,7 +703,7 @@ pub(super) fn builtin()->Policy{
         ranges:RANGES.to_vec(),stops:STOPS.iter().copied().collect(),
         production_roots:PRODUCTION_ONLY_ROOTS.to_vec(),
         // Resume observed command-line, string-search, activation-context and string-growth branches in production only.
-        production_resume_stops:BTreeSet::from([0xf226bd,0xf226d4,0xf177a7,0xf177c7,0xf177f9,0xf17800,0x418c12,0x418d12,0x415cb6,0x41ae72]),
+        production_resume_stops:BTreeSet::from([0xf226bd,0xf226d4,0xf177a7,0xf177c7,0xf177f9,0xf17800,0x418c12,0x418d12,0x415cb6]),
         // The runtime reaches this branch through a caller also emitted for fixtures.
         production_observed_entries:BTreeSet::from([0x415cb6,0x415e10,0x4186f0,0x419d20,0x419d60,0x419da0,0x41a831,0x41ae72,0x41cb20,0x443bd0,0xf196fb,0xf19e1f]),
         automatic_roots:PRODUCTION_ONLY_ROOTS.iter().chain(AUTO_FUNCTION_ROOTS).copied().collect(),
