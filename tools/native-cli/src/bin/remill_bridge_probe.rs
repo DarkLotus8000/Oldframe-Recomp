@@ -71,6 +71,7 @@ fn run()->Result<bool,Box<dyn std::error::Error>>{
     let mut memory_prefixes=0usize;
     let mut memory_arithmetic_prefixes=0usize;
     let mut register_blocks=0usize;
+    let mut memory_blocks=0usize;
     let mut leaf=None;
     let mut explicit_output=false;
     while let Some(flag)=args.next(){
@@ -88,6 +89,7 @@ fn run()->Result<bool,Box<dyn std::error::Error>>{
             Some("--limit")=>limit=value.to_str().ok_or("invalid limit")?.parse()?,
             Some("--original-prefixes")=>original_prefixes=value.to_str().ok_or("invalid prefix count")?.parse()?,
             Some("--memory-prefixes")=>memory_prefixes=value.to_str().ok_or("invalid memory prefix count")?.parse()?,
+            Some("--memory-blocks")=>memory_blocks=value.to_str().ok_or("invalid memory block count")?.parse()?,
             Some("--register-blocks")=>register_blocks=value.to_str().ok_or("invalid register block count")?.parse()?,
             Some("--memory-arithmetic-prefixes")=>memory_arithmetic_prefixes=value.to_str().ok_or("invalid memory arithmetic prefix count")?.parse()?,
             Some("--native-leaves")=>leaves=value.to_str().ok_or("invalid leaf count")?.parse()?,
@@ -100,7 +102,7 @@ fn run()->Result<bool,Box<dyn std::error::Error>>{
     if expand_arithmetic&&(!x64_experimental||leaf.is_some()){
         return Err("--expand-register-arithmetic requires a non-targeted --x64-experimental run".into());
     }
-    if (memory_prefixes!=0||memory_arithmetic_prefixes!=0||register_blocks!=0)&&!expand_arithmetic{return Err("original block and memory prefix options require --expand-register-arithmetic".into());}
+    if (memory_prefixes!=0||memory_arithmetic_prefixes!=0||register_blocks!=0||memory_blocks!=0)&&!expand_arithmetic{return Err("original block and memory prefix options require --expand-register-arithmetic".into());}
     if expand_arithmetic&&!explicit_output{output=oldframe_tools::logging::native_path("target/remill-bridge-expanded");}
     let native_report_name=if expand_arithmetic{"x64-expanded-report.json"}else{"report.json"};
     if count==0{return Err("case count must be positive".into());}
@@ -140,6 +142,12 @@ fn run()->Result<bool,Box<dyn std::error::Error>>{
             if blocks.is_empty(){return Err("no complete indexed register fallthrough blocks found".into());}
             selection["original_prefixes"]=json!(blocks);
         }else{selection["original_prefixes"]=json!([]);}
+        if memory_blocks!=0{
+            let blocks=remill_bridge_select::select_original_memory_blocks(&image,&analysis,&selection,memory_blocks)?;
+            println!("Bridge complete indexed scalar-memory blocks: {} selected; {} requested",blocks.len(),memory_blocks);
+            if blocks.is_empty(){return Err("no complete indexed scalar-memory fallthrough blocks found".into());}
+            selection["original_prefixes"].as_array_mut().unwrap().extend(blocks);
+        }
         let prefixes=remill_bridge_select::select_original_prefixes(&image,&analysis,&selection,original_prefixes)?;
         println!("Bridge original prefixes: {} selected; {} requested",prefixes.len(),original_prefixes);
         if original_prefixes!=0&&prefixes.is_empty(){return Err("no exact indexed arithmetic prefixes found".into());}
@@ -288,8 +296,9 @@ fn run()->Result<bool,Box<dyn std::error::Error>>{
             "original_caller_blocks":native_results.iter().filter(|row|row["kind"]=="original_leaf_call").count(),
             "original_standalone_blocks":native_results.iter().filter(|row|matches!(row["kind"].as_str(),Some("existing"|"original_prefix"))).count(),
             "original_prefix_blocks":native_results.iter().filter(|row|row["kind"]=="original_prefix"&&row["complete_indexed_block"]!=true).count(),
-            "complete_indexed_register_blocks":native_results.iter().filter(|row|row["complete_indexed_block"]==true).count(),
-            "original_memory_prefix_blocks":native_results.iter().filter(|row|row["memory_forms"].is_array()).count(),
+            "complete_indexed_register_blocks":native_results.iter().filter(|row|row["complete_indexed_block"]==true&&row["memory_operand"].is_null()).count(),
+            "complete_indexed_memory_blocks":native_results.iter().filter(|row|row["complete_indexed_block"]==true&&row["memory_operand"].is_object()).count(),
+            "original_memory_prefix_blocks":native_results.iter().filter(|row|row["memory_forms"].is_array()&&row["complete_indexed_block"]!=true).count(),
             "original_memory_arithmetic_prefix_blocks":native_results.iter().filter(|row|row["memory_arithmetic"]==true).count(),
             "original_arithmetic_prefix_blocks":native_results.iter().filter(|row|row["arithmetic_forms"].is_array()&&row["complete_indexed_block"]!=true).count(),
             "existing_selection":selection["existing_selection"],"original_caller_selection":selection["original_caller_selection"],

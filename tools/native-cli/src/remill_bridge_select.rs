@@ -337,7 +337,7 @@ fn artifact(row:&Value,proof:&Value,object_dir:&Path,bitcode_dir:&Path)->Result<
 /// Each prefix begins at an indexed basic-block start and has no control-flow
 /// or data-memory operations. Lift and compare it as its own fallthrough test.
 #[derive(Clone,Copy,PartialEq,Eq)]
-enum PrefixKind{Arithmetic,MemoryMove,MemoryArithmetic,CompleteRegisterBlock}
+enum PrefixKind{Arithmetic,MemoryMove,MemoryArithmetic,CompleteRegisterBlock,CompleteMemoryBlock}
 
 pub fn select_original_prefixes(image:&[u8],index:&crate::coverage::Index,selection:&Value,limit:usize)->Result<Vec<Value>>{
     select_prefixes(image,index,selection,limit,PrefixKind::Arithmetic)
@@ -355,8 +355,13 @@ pub fn select_original_register_blocks(image:&[u8],index:&crate::coverage::Index
     select_prefixes(image,index,selection,limit,PrefixKind::CompleteRegisterBlock)
 }
 
+pub fn select_original_memory_blocks(image:&[u8],index:&crate::coverage::Index,selection:&Value,limit:usize)->Result<Vec<Value>>{
+    select_prefixes(image,index,selection,limit,PrefixKind::CompleteMemoryBlock)
+}
+
 fn select_prefixes(image:&[u8],index:&crate::coverage::Index,selection:&Value,limit:usize,kind:PrefixKind)->Result<Vec<Value>>{
-    let complete=kind==PrefixKind::CompleteRegisterBlock;
+    let complete_memory=kind==PrefixKind::CompleteMemoryBlock;
+    let complete=kind==PrefixKind::CompleteRegisterBlock||complete_memory;
     let memory=matches!(kind,PrefixKind::MemoryMove|PrefixKind::MemoryArithmetic);
     if index.executable_sha256!=digest(image){return Err("prefix index belongs to a different executable".into());}
     if limit==0{return Ok(Vec::new());}
@@ -390,7 +395,19 @@ fn select_prefixes(image:&[u8],index:&crate::coverage::Index,selection:&Value,li
                 let bytes=mapped.address_bytes(pc);
                 let Some(insn)=decoder.decode_detail(&bytes[..bytes.len().min(15)],pc)? else{break;};
                 if insn.size==0||pc+insn.size as u64>end{break;}
-                if memory{
+                if complete_memory&&pc==start{
+                    // The single scalar memory access must be first: the
+                    // independently seeded base cannot have been modified.
+                    if !(arithmetic_opcode(&insn)||insn.mnemonic=="mov"&&insn.address_size==4)||
+                        !insn.operands.iter().all(|arg|matches!(arg.size,1|2|4)&&match &arg.kind{
+                            OperandKind::Register(name)=>gpr(name),
+                            OperandKind::Immediate(_)|OperandKind::Memory{..}=>true,
+                            _=>false,
+                        }){break;}
+                    memory_operand=single_memory_operand(&insn);
+                    if memory_operand.is_none(){break;}
+                    signatures.push(insn.form());
+                }else if memory{
                     // One bounded original MOV or packed SSE move. The probe
                     // already rebases its one effective address into the guest
                     // test buffer, without changing instruction bytes.
@@ -410,7 +427,7 @@ fn select_prefixes(image:&[u8],index:&crate::coverage::Index,selection:&Value,li
                     let Some(operand)=memory_operand.as_mut()else{break;};
                     operand["aligned"]=json!(matches!(insn.mnemonic.as_str(),"movdqa"|"movaps"));
                 }else if !(register_arithmetic(&insn)||register_instruction(&insn)&&!has_xmm(&insn)){break;}
-                if memory||register_arithmetic(&insn){
+                if memory||register_arithmetic(&insn)&&!(complete_memory&&pc==start){
                     signatures.push(insn.form());
                 }
                 pcs.push(pc);
@@ -428,7 +445,7 @@ fn select_prefixes(image:&[u8],index:&crate::coverage::Index,selection:&Value,li
             let mut row=json!({"kind":"original_prefix","start":start,"end":pc,"name":name,
                 "body":hex(body),"indexed_owner":function.start,"instruction_addresses":pcs});
             if complete{row["complete_indexed_block"]=json!(true);}
-            if memory{
+            if memory||complete_memory{
                 row["memory_operand"]=json!(memory_operand);
                 row["memory_forms"]=json!(signatures);
                 if kind==PrefixKind::MemoryArithmetic{row["memory_arithmetic"]=json!(true);}
@@ -601,6 +618,31 @@ mod tests{
         assert!(select_original_register_blocks(&image,&make_index("AAQ=",json!([[0,6,[6]],[6,7,[]]])),&json!({}),4).unwrap().is_empty());
         assert!(select_original_register_blocks(&image,&make_index("AAQGAg==",json!([[0,6,[5]],[6,7,[]]])),&json!({}),4).unwrap().is_empty());
         assert!(select_original_register_blocks(&image,&index,&json!({"original_prefixes":found}),4).unwrap().is_empty());
+    }
+
+    #[test]
+    fn complete_memory_block_requires_single_initial_scalar_access(){
+        let mut image=crate::pe::tests::fixture();
+        // ADD [ECX+4], EAX; ADD EAX, 1; DEC EAX; RET.
+        image[0x220..0x228].copy_from_slice(&[0x01,0x41,0x04,0x83,0xc0,0x01,0x48,0xc3]);
+        let make_index=|image:&[u8]|serde_json::from_value::<crate::coverage::Index>(json!({
+            "executable_sha256":digest(image),"functions":[{
+                "start":0x401020,"end":0x401028,"instruction_deltas":"AAYGAg==",
+                "basic_blocks":[[0,7,[7]],[7,8,[]]]
+            }]
+        })).unwrap();
+        let found=select_original_memory_blocks(&image,&make_index(&image),&json!({}),4).unwrap();
+        assert_eq!(found.len(),1);
+        assert_eq!(found[0]["body"],"01410483c00148");
+        assert_eq!(found[0]["complete_indexed_block"],true);
+        assert_eq!(found[0]["memory_operand"]["base"],"ecx");
+        assert_eq!(found[0]["memory_operand"]["disp"],4);
+        // The second memory access is not covered by the single-base model.
+        image[0x223..0x226].copy_from_slice(&[0x8b,0x41,0x08]);
+        assert!(select_original_memory_blocks(&image,&make_index(&image),&json!({}),4).unwrap().is_empty());
+        // A register-only first operation must not be accepted as memory.
+        image[0x220..0x223].copy_from_slice(&[0x83,0xc0,0x01]);
+        assert!(select_original_memory_blocks(&image,&make_index(&image),&json!({}),4).unwrap().is_empty());
     }
 
     #[test]
