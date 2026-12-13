@@ -24,7 +24,7 @@ fn native_comparison_counts(reference:&[Value],native:&[Value],count:usize)->Res
     if reference.is_empty()||reference.len()!=native.len(){return Err("incomplete native x64 comparison inventory".into());}
     let(mut passed,mut failed)=(0u64,0u64);
     for (x86,x64) in reference.iter().zip(native){
-        for field in ["kind","start","end","entry","body","native_leaf","native_leaf_bytes","indexed_owner","instruction_addresses","arithmetic_forms","memory_forms","memory_operand","memory_arithmetic","bitwise_memory_normalization"]{
+        for field in ["kind","start","end","entry","body","native_leaf","native_leaf_bytes","indexed_owner","instruction_addresses","arithmetic_forms","memory_forms","memory_operand","memory_arithmetic","complete_indexed_block","bitwise_memory_normalization"]{
             if x86[field]!=x64[field]{return Err(format!("native x64 comparison identity mismatch: {field}").into());}
         }
         let p=x64["passed"].as_u64().ok_or("missing native passed count")?;
@@ -70,6 +70,7 @@ fn run()->Result<bool,Box<dyn std::error::Error>>{
     let mut original_prefixes=24usize;
     let mut memory_prefixes=0usize;
     let mut memory_arithmetic_prefixes=0usize;
+    let mut register_blocks=0usize;
     let mut leaf=None;
     let mut explicit_output=false;
     while let Some(flag)=args.next(){
@@ -87,6 +88,7 @@ fn run()->Result<bool,Box<dyn std::error::Error>>{
             Some("--limit")=>limit=value.to_str().ok_or("invalid limit")?.parse()?,
             Some("--original-prefixes")=>original_prefixes=value.to_str().ok_or("invalid prefix count")?.parse()?,
             Some("--memory-prefixes")=>memory_prefixes=value.to_str().ok_or("invalid memory prefix count")?.parse()?,
+            Some("--register-blocks")=>register_blocks=value.to_str().ok_or("invalid register block count")?.parse()?,
             Some("--memory-arithmetic-prefixes")=>memory_arithmetic_prefixes=value.to_str().ok_or("invalid memory arithmetic prefix count")?.parse()?,
             Some("--native-leaves")=>leaves=value.to_str().ok_or("invalid leaf count")?.parse()?,
             Some("--original-callers")=>callers=value.to_str().ok_or("invalid caller count")?.parse()?,
@@ -98,7 +100,7 @@ fn run()->Result<bool,Box<dyn std::error::Error>>{
     if expand_arithmetic&&(!x64_experimental||leaf.is_some()){
         return Err("--expand-register-arithmetic requires a non-targeted --x64-experimental run".into());
     }
-    if (memory_prefixes!=0||memory_arithmetic_prefixes!=0)&&!expand_arithmetic{return Err("memory prefix options require --expand-register-arithmetic".into());}
+    if (memory_prefixes!=0||memory_arithmetic_prefixes!=0||register_blocks!=0)&&!expand_arithmetic{return Err("original block and memory prefix options require --expand-register-arithmetic".into());}
     if expand_arithmetic&&!explicit_output{output=oldframe_tools::logging::native_path("target/remill-bridge-expanded");}
     let native_report_name=if expand_arithmetic{"x64-expanded-report.json"}else{"report.json"};
     if count==0{return Err("case count must be positive".into());}
@@ -132,10 +134,16 @@ fn run()->Result<bool,Box<dyn std::error::Error>>{
             return Err("original prefix index identity mismatch".into());
         }
         let analysis:oldframe_tools::coverage::Index=serde_json::from_slice(&bytes)?;
+        if register_blocks!=0{
+            let blocks=remill_bridge_select::select_original_register_blocks(&image,&analysis,&selection,register_blocks)?;
+            println!("Bridge complete indexed register blocks: {} selected; {} requested",blocks.len(),register_blocks);
+            if blocks.is_empty(){return Err("no complete indexed register fallthrough blocks found".into());}
+            selection["original_prefixes"]=json!(blocks);
+        }else{selection["original_prefixes"]=json!([]);}
         let prefixes=remill_bridge_select::select_original_prefixes(&image,&analysis,&selection,original_prefixes)?;
         println!("Bridge original prefixes: {} selected; {} requested",prefixes.len(),original_prefixes);
         if original_prefixes!=0&&prefixes.is_empty(){return Err("no exact indexed arithmetic prefixes found".into());}
-        selection["original_prefixes"]=json!(prefixes);
+        selection["original_prefixes"].as_array_mut().unwrap().extend(prefixes);
         if memory_prefixes!=0{
             let memory=remill_bridge_select::select_original_memory_prefixes(&image,&analysis,&selection,memory_prefixes)?;
             println!("Bridge original memory prefixes: {} selected; {} requested",memory.len(),memory_prefixes);
@@ -279,7 +287,8 @@ fn run()->Result<bool,Box<dyn std::error::Error>>{
             "binary_sha256":native["binary_sha256"],"cases_per_block":count,"expanded_register_arithmetic":expand_arithmetic,
             "original_caller_blocks":native_results.iter().filter(|row|row["kind"]=="original_leaf_call").count(),
             "original_standalone_blocks":native_results.iter().filter(|row|matches!(row["kind"].as_str(),Some("existing"|"original_prefix"))).count(),
-            "original_prefix_blocks":native_results.iter().filter(|row|row["kind"]=="original_prefix").count(),
+            "original_prefix_blocks":native_results.iter().filter(|row|row["kind"]=="original_prefix"&&row["complete_indexed_block"]!=true).count(),
+            "complete_indexed_register_blocks":native_results.iter().filter(|row|row["complete_indexed_block"]==true).count(),
             "original_memory_prefix_blocks":native_results.iter().filter(|row|row["memory_forms"].is_array()).count(),
             "original_memory_arithmetic_prefix_blocks":native_results.iter().filter(|row|row["memory_arithmetic"]==true).count(),
             "original_arithmetic_prefix_blocks":native_results.iter().filter(|row|row["arithmetic_forms"].is_array()).count(),

@@ -337,7 +337,7 @@ fn artifact(row:&Value,proof:&Value,object_dir:&Path,bitcode_dir:&Path)->Result<
 /// Each prefix begins at an indexed basic-block start and has no control-flow
 /// or data-memory operations. Lift and compare it as its own fallthrough test.
 #[derive(Clone,Copy,PartialEq,Eq)]
-enum PrefixKind{Arithmetic,MemoryMove,MemoryArithmetic}
+enum PrefixKind{Arithmetic,MemoryMove,MemoryArithmetic,CompleteRegisterBlock}
 
 pub fn select_original_prefixes(image:&[u8],index:&crate::coverage::Index,selection:&Value,limit:usize)->Result<Vec<Value>>{
     select_prefixes(image,index,selection,limit,PrefixKind::Arithmetic)
@@ -351,8 +351,13 @@ pub fn select_original_memory_arithmetic_prefixes(image:&[u8],index:&crate::cove
     select_prefixes(image,index,selection,limit,PrefixKind::MemoryArithmetic)
 }
 
+pub fn select_original_register_blocks(image:&[u8],index:&crate::coverage::Index,selection:&Value,limit:usize)->Result<Vec<Value>>{
+    select_prefixes(image,index,selection,limit,PrefixKind::CompleteRegisterBlock)
+}
+
 fn select_prefixes(image:&[u8],index:&crate::coverage::Index,selection:&Value,limit:usize,kind:PrefixKind)->Result<Vec<Value>>{
-    let memory=kind!=PrefixKind::Arithmetic;
+    let complete=kind==PrefixKind::CompleteRegisterBlock;
+    let memory=matches!(kind,PrefixKind::MemoryMove|PrefixKind::MemoryArithmetic);
     if index.executable_sha256!=digest(image){return Err("prefix index belongs to a different executable".into());}
     if limit==0{return Ok(Vec::new());}
     let mapped=FileMappings::new(image)?;
@@ -370,7 +375,9 @@ fn select_prefixes(image:&[u8],index:&crate::coverage::Index,selection:&Value,li
     let mut selected=Vec::new();
     for function in functions{
         let mut indexed=None;
-        for &(lo,hi,_) in &function.basic_blocks{
+        for (lo,hi,successors) in &function.basic_blocks{
+            let (lo,hi)=(*lo,*hi);
+            if complete&&(successors.as_slice()!=[hi]||hi-lo>128){continue;}
             let start=crate::coverage::address(function.start,lo)?;
             let end=crate::coverage::address(function.start,hi)?;
             if start<function.start||end>function.end||start>=end||reserved.contains(&start){continue;}
@@ -378,7 +385,7 @@ fn select_prefixes(image:&[u8],index:&crate::coverage::Index,selection:&Value,li
             let mut pcs=Vec::new();
             let mut signatures=Vec::new();
             let mut memory_operand=None;
-            for _ in 0..if memory{1}else{4}{
+            for _ in 0..if complete{32}else if memory{1}else{4}{
                 if pc>=end{break;}
                 let bytes=mapped.address_bytes(pc);
                 let Some(insn)=decoder.decode_detail(&bytes[..bytes.len().min(15)],pc)? else{break;};
@@ -409,15 +416,18 @@ fn select_prefixes(image:&[u8],index:&crate::coverage::Index,selection:&Value,li
                 pcs.push(pc);
                 pc+=insn.size as u64;
             }
-            if signatures.is_empty()||signatures.iter().all(|form|forms.contains(form)){continue;}
+            if complete&&(pc!=end||pcs.len()<2){continue;}
+            if signatures.is_empty()||!complete&&signatures.iter().all(|form|forms.contains(form)){continue;}
             let Some(body)=mapped.exact_body(start,pc)else{continue;};
             if bodies.contains(body){continue;}
             if indexed.is_none(){indexed=Some(crate::coverage::decode(&function.instruction_deltas,function.start)?);}
             let addresses=indexed.as_ref().unwrap();
             if !pcs.iter().all(|pc|addresses.contains(pc)){continue;}
+            if complete&&addresses.iter().copied().filter(|&address|start<=address&&address<end).ne(pcs.iter().copied()){continue;}
             let name=format!("sub_{start:x}");
             let mut row=json!({"kind":"original_prefix","start":start,"end":pc,"name":name,
                 "body":hex(body),"indexed_owner":function.start,"instruction_addresses":pcs});
+            if complete{row["complete_indexed_block"]=json!(true);}
             if memory{
                 row["memory_operand"]=json!(memory_operand);
                 row["memory_forms"]=json!(signatures);
@@ -570,6 +580,27 @@ mod tests{
         assert!(!register_only(&rows(&[0x0f,0xef,0xc1],0x401000)));
         assert!(!register_only(&rows(&[0xc3],0x401000)));
         assert!(decode_all(&mut Decoder::with_details().unwrap(),&[0x0f],0x401000).unwrap().is_none());
+    }
+
+    #[test]
+    fn complete_register_block_requires_exact_fallthrough_and_all_indexed_instructions(){
+        let mut image=crate::pe::tests::fixture();
+        image[0x220..0x227].copy_from_slice(&[0x01,0xc8,0x83,0xd0,0x01,0x48,0xc3]);
+        let make_index=|deltas:&str,blocks:Value|serde_json::from_value::<crate::coverage::Index>(json!({
+            "executable_sha256":digest(&image),"functions":[{
+                "start":0x401020,"end":0x401027,"instruction_deltas":deltas,"basic_blocks":blocks
+            }]
+        })).unwrap();
+        let index=make_index("AAQGAg==",json!([[0,6,[6]],[6,7,[]]]));
+        let found=select_original_register_blocks(&image,&index,&json!({}),4).unwrap();
+        assert_eq!(found.len(),1);
+        assert_eq!(found[0]["body"],"01c883d00148");
+        assert_eq!(found[0]["end"],0x401026);
+        assert_eq!(found[0]["complete_indexed_block"],true);
+        assert!(select_original_register_blocks(&image,&make_index("AAQGAg==",json!([[0,7,[]]])),&json!({}),4).unwrap().is_empty());
+        assert!(select_original_register_blocks(&image,&make_index("AAQ=",json!([[0,6,[6]],[6,7,[]]])),&json!({}),4).unwrap().is_empty());
+        assert!(select_original_register_blocks(&image,&make_index("AAQGAg==",json!([[0,6,[5]],[6,7,[]]])),&json!({}),4).unwrap().is_empty());
+        assert!(select_original_register_blocks(&image,&index,&json!({"original_prefixes":found}),4).unwrap().is_empty());
     }
 
     #[test]
