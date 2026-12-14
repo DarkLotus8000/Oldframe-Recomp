@@ -429,6 +429,7 @@ if m.production {\n\
             }\n\
         }\n\
         native.verify(pc, r)?;\n\
+        m.production_native_blocks += 1;\n\
         remaining -= native.steps - 1;\n\
         continue;\n\
     }\n\

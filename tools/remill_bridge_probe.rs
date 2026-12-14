@@ -113,13 +113,14 @@ fn main() {
             next_pc: 0,
             exits: 0,
         };
-        native_before(&mut registers);
+        let raw_block=seed&0x80000000!=0;
+        if !raw_block{native_before(&mut registers);}
         let success = unsafe {
             oldframe_remill_step(registers.as_mut_ptr(), &mut flags, pc, &mut memory, xmm.as_mut_ptr())
         };
         assert_eq!(success, 1, "unexpected Remill memory token at {pc:#x}; case {seed}");
         assert_eq!(memory.exits, 1, "expected exactly one dispatcher handoff at {pc:#x}; case {seed}");
-        native_after(&mut registers);
+        if !raw_block{native_after(&mut registers);}
         for value in registers {
             write!(output, "{value} ").unwrap();
         }

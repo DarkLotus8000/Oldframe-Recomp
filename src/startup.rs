@@ -159,6 +159,8 @@ struct Memory {
     production_next_handle: u32,
     production_next_thread_id:u32,
     production_guest_threads:Vec<ProductionGuestThread>,
+    #[cfg(oldframe_native_remill)]
+    production_native_blocks:usize,
     production_modules: Vec<isize>,
     production_fls_indices: Vec<u32>,
     production_tls_indices: Vec<u32>,
@@ -230,6 +232,8 @@ impl Memory {
             production_next_handle: 0x71000000,
             production_next_thread_id:0x10000,
             production_guest_threads:Vec::new(),
+            #[cfg(oldframe_native_remill)]
+            production_native_blocks:0,
             production_modules: Vec::new(),
             production_fls_indices: Vec::new(),
             production_tls_indices: Vec::new(),
@@ -3181,7 +3185,10 @@ pub fn run_production() -> Result<(), String> {
     memory.write32(COOKIE, 0xbb40e64e);
     memory.write32(COOKIE + 4, 0xdeadbeef);
     memory.write32(memory.fs_base, 0xffffffff);
-    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| translated::run(&mut memory, 0))) {
+    let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| translated::run(&mut memory, 0)));
+    #[cfg(oldframe_native_remill)]
+    eprintln!("AMD64 Remill production comparisons: {}",memory.production_native_blocks);
+    match result {
         Ok(result) => result?,
         Err(payload) => match payload.downcast::<GuestMemoryFault>() {
             Ok(fault) => return Err(fault.to_string()),

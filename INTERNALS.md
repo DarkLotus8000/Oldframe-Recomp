@@ -2,9 +2,9 @@
 
 ## Current verified checkpoint
 
-Last reported full pipeline: 382 original-x86 checkpoints; 184 constructor comparisons; 49,911/50,432 fixture-scope instructions execution-verified; 74 runtime and 320 tooling tests; 65,279 generated startup addresses. The baseline native AMD64 Remill bridge passed 640/640 Unicorn comparisons, without production admission. Codex subsequently added suspended guest-thread descriptors and caller-owned CPU state, original formatter functions/jump tables, IDIV and Win32 wait/completion/version imports. The interrupted final pipeline has no confirmed result.
+Revision `6e2f4ca`: 382 startup comparisons (reused original-x86 evidence), 184 constructor comparisons, 49,911/50,315 fixture-scope instructions execution-verified; 76 runtime and 321 tooling library tests. Expanded i686 and AMD64 bridge each passed 32,512 comparisons across 127 entries, including 64 complete blocks. Production reached `0041BDA0`; 69,601 generated addresses. The 7,462 regular Remill objects remain COFF-x86.
 
-Next: verify the latest import/dispatcher fixes and formatter/append paths, use the new caller-owned single-dispatch PC/CPU entry to implement actual guest-worker scheduling and per-thread CRT/TEB/TLS state (ResumeThread currently makes a descriptor runnable but never executes its callback), then follow the next runtime blocker. Continue independent AMD64 full-block/function verification and production integration; new stable-base scalar-memory block selection is experimental.
+Next: locally verify the opt-in AMD64 production comparison archive using complete register-only startup blocks and raw independent comparisons; the production dispatcher still compares against Rust before native-only admission. Resolve `0041BDA0` and its original callees, then guest-worker scheduling and subsequent blockers.
 
 Detailed historical evidence: [pre-trim reference](https://github.com/DarkLotus8000/Oldframe-Recomp/blob/2417a9de2e88743a98b2b419b10b6878fc4d0680/INTERNALS.md) and [older constructor/REA record](https://github.com/DarkLotus8000/Oldframe-Recomp/blob/6a744df6ffe71f10b86005b7fa4c00cc7f05dd49/INTERNALS.md).
 

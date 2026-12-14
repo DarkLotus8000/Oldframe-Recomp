@@ -221,7 +221,8 @@ pub fn prepare_production_register_blocks(input:Inputs<'_>,native:&Value,results
     let mut rows=String::new();
     for ((block,proof),result) in blocks.iter().zip(evidence).zip(results){
         if block["kind"]!="original_prefix"||block["complete_indexed_block"]!=true||!block["memory_operand"].is_null(){continue;}
-        if result["failed"]!=0||result["cases"].as_u64().unwrap_or(0)<256||result["passed"]!=result["cases"]{
+        if result["failed"]!=0||result["cases"].as_u64().unwrap_or(0)<256||result["passed"]!=result["cases"]||
+            result["native_before"]!=""||result["native_after"]!=""{
             return Err("incomplete register block differential evidence".into());
         }
         let start=block["start"].as_u64().ok_or("missing block start")?;
@@ -237,7 +238,7 @@ pub fn prepare_production_register_blocks(input:Inputs<'_>,native:&Value,results
             return Err("AMD64 production object identity mismatch".into());
         }
         let dependencies=external_symbols(nm,object,"undefined")?;
-        if !dependencies.iter().all(|symbol|matches!(symbol.as_str(),"__remill_missing_block"|
+        if !dependencies.iter().any(|symbol|symbol=="__remill_missing_block")||!dependencies.iter().all(|symbol|matches!(symbol.as_str(),"__remill_missing_block"|
             "__remill_flag_computation_carry"|"__remill_flag_computation_overflow"|
             "__remill_flag_computation_sign"|"__remill_flag_computation_zero")){
             continue;

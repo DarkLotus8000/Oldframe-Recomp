@@ -451,6 +451,7 @@ pub fn generate_from_image(input:Inputs<'_>,image:&[u8])->Result<Value>{
     report["executable_sha256"]=json!(digest);
     report["analysis_index_sha256"]=json!(index_digest);
     report["production_discovered_instructions"]=json!(production["addresses"].as_array().unwrap().len());
+    report["production_instruction_addresses"]=production["addresses"].clone();
     report["fixture_discovered_instructions"]=json!(fixture["addresses"].as_array().unwrap().len());
     report["discovered_instructions"]=json!(addresses.len());
     report["translated_instructions"]=json!(addresses.len());

@@ -107,6 +107,10 @@ fn run()->Result<bool,Box<dyn std::error::Error>>{
     if (memory_prefixes!=0||memory_arithmetic_prefixes!=0||register_blocks!=0||memory_blocks!=0)&&!expand_arithmetic{return Err("original block and memory prefix options require --expand-register-arithmetic".into());}
     if expand_arithmetic&&!explicit_output{output=oldframe_tools::logging::native_path("target/remill-bridge-expanded");}
     let native_report_name=if expand_arithmetic{"x64-expanded-report.json"}else{"report.json"};
+    if prepare_production{
+        let table=output.join("x64-experimental/production-register/blocks.rs");
+        if table.exists(){fs::remove_file(table)?;}
+    }
     if count==0{return Err("case count must be positive".into());}
     if prepare_production&&(!x64_experimental||!expand_arithmetic||register_blocks==0||count<256){
         return Err("--prepare-production requires expanded AMD64 verification, complete register blocks and at least 256 cases".into());
@@ -142,7 +146,16 @@ fn run()->Result<bool,Box<dyn std::error::Error>>{
         }
         let analysis:oldframe_tools::coverage::Index=serde_json::from_slice(&bytes)?;
         if register_blocks!=0{
-            let blocks=remill_bridge_select::select_original_register_blocks(&image,&analysis,&selection,register_blocks)?;
+            let blocks=if prepare_production{
+                let startup=read(Path::new("target/startup-discovery.json"))?;
+                if startup["executable_sha256"]!=executable_sha256.as_deref().unwrap_or("")||
+                    startup["analysis_index_sha256"]!=ir_manifest["analysis_index_sha256"]{
+                    return Err("production startup discovery identity mismatch".into());
+                }
+                let addresses:std::collections::BTreeSet<u64>=serde_json::from_value(startup["production_instruction_addresses"].clone())
+                    .map_err(|_|"missing production instruction inventory; regenerate startup first")?;
+                remill_bridge_select::select_production_register_blocks(&image,&analysis,&selection,register_blocks,&addresses)?
+            }else{remill_bridge_select::select_original_register_blocks(&image,&analysis,&selection,register_blocks)?};
             println!("Bridge complete indexed register blocks: {} selected; {} requested",blocks.len(),register_blocks);
             if blocks.is_empty(){return Err("no complete indexed register fallthrough blocks found".into());}
             selection["original_prefixes"]=json!(blocks);

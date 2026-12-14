@@ -359,26 +359,30 @@ fn artifact(row:&Value,proof:&Value,object_dir:&Path,bitcode_dir:&Path)->Result<
 enum PrefixKind{Arithmetic,MemoryMove,MemoryArithmetic,CompleteRegisterBlock,CompleteMemoryBlock}
 
 pub fn select_original_prefixes(image:&[u8],index:&crate::coverage::Index,selection:&Value,limit:usize)->Result<Vec<Value>>{
-    select_prefixes(image,index,selection,limit,PrefixKind::Arithmetic)
+    select_prefixes(image,index,selection,limit,PrefixKind::Arithmetic,None)
 }
 
 pub fn select_original_memory_prefixes(image:&[u8],index:&crate::coverage::Index,selection:&Value,limit:usize)->Result<Vec<Value>>{
-    select_prefixes(image,index,selection,limit,PrefixKind::MemoryMove)
+    select_prefixes(image,index,selection,limit,PrefixKind::MemoryMove,None)
 }
 
 pub fn select_original_memory_arithmetic_prefixes(image:&[u8],index:&crate::coverage::Index,selection:&Value,limit:usize)->Result<Vec<Value>>{
-    select_prefixes(image,index,selection,limit,PrefixKind::MemoryArithmetic)
+    select_prefixes(image,index,selection,limit,PrefixKind::MemoryArithmetic,None)
 }
 
 pub fn select_original_register_blocks(image:&[u8],index:&crate::coverage::Index,selection:&Value,limit:usize)->Result<Vec<Value>>{
-    select_prefixes(image,index,selection,limit,PrefixKind::CompleteRegisterBlock)
+    select_prefixes(image,index,selection,limit,PrefixKind::CompleteRegisterBlock,None)
+}
+
+pub fn select_production_register_blocks(image:&[u8],index:&crate::coverage::Index,selection:&Value,limit:usize,addresses:&BTreeSet<u64>)->Result<Vec<Value>>{
+    select_prefixes(image,index,selection,limit,PrefixKind::CompleteRegisterBlock,Some(addresses))
 }
 
 pub fn select_original_memory_blocks(image:&[u8],index:&crate::coverage::Index,selection:&Value,limit:usize)->Result<Vec<Value>>{
-    select_prefixes(image,index,selection,limit,PrefixKind::CompleteMemoryBlock)
+    select_prefixes(image,index,selection,limit,PrefixKind::CompleteMemoryBlock,None)
 }
 
-fn select_prefixes(image:&[u8],index:&crate::coverage::Index,selection:&Value,limit:usize,kind:PrefixKind)->Result<Vec<Value>>{
+fn select_prefixes(image:&[u8],index:&crate::coverage::Index,selection:&Value,limit:usize,kind:PrefixKind,production:Option<&BTreeSet<u64>>)->Result<Vec<Value>>{
     let complete_memory=kind==PrefixKind::CompleteMemoryBlock;
     let complete=kind==PrefixKind::CompleteRegisterBlock||complete_memory;
     let memory=matches!(kind,PrefixKind::MemoryMove|PrefixKind::MemoryArithmetic);
@@ -458,6 +462,7 @@ fn select_prefixes(image:&[u8],index:&crate::coverage::Index,selection:&Value,li
                 pc+=insn.size as u64;
             }
             if complete&&(pc!=end||pcs.len()<2)||complete_memory&&memory_operand.is_none(){continue;}
+            if production.is_some_and(|addresses|!pcs.iter().all(|pc|addresses.contains(pc))||!addresses.contains(&end)){continue;}
             if signatures.is_empty()||!complete&&signatures.iter().all(|form|forms.contains(form)){continue;}
             let Some(body)=mapped.exact_body(start,pc)else{continue;};
             if bodies.contains(body){continue;}
@@ -638,6 +643,10 @@ mod tests{
         assert_eq!(found[0]["body"],"01c883d00148");
         assert_eq!(found[0]["end"],0x401026);
         assert_eq!(found[0]["complete_indexed_block"],true);
+        let addresses=BTreeSet::from([0x401020,0x401022,0x401025,0x401026]);
+        assert_eq!(select_production_register_blocks(&image,&index,&json!({}),4,&addresses).unwrap().len(),1);
+        let mut incomplete=addresses;incomplete.remove(&0x401025);
+        assert!(select_production_register_blocks(&image,&index,&json!({}),4,&incomplete).unwrap().is_empty());
         assert!(select_original_register_blocks(&image,&make_index("AAQGAg==",json!([[0,7,[]]])),&json!({}),4).unwrap().is_empty());
         assert!(select_original_register_blocks(&image,&make_index("AAQ=",json!([[0,6,[6]],[6,7,[]]])),&json!({}),4).unwrap().is_empty());
         assert!(select_original_register_blocks(&image,&make_index("AAQGAg==",json!([[0,6,[5]],[6,7,[]]])),&json!({}),4).unwrap().is_empty());

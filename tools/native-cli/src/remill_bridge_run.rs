@@ -73,6 +73,8 @@ pub(crate) fn inputs(block:&Value,count:usize)->Result<Vec<Vec<u32>>>{
     let pc=block["start"].as_u64().ok_or("missing block start")?;
     let kind=block["kind"].as_str().ok_or("missing block kind")?;
     let original=(kind=="original_leaf_call").then(||prepare_original_memory(block)).transpose()?;
+    let raw_block=block["complete_indexed_block"]==true;
+    if count>0x80000000{return Err("bridge case count exceeds protocol range".into());}
     for (i,input) in probe_vectors::inputs(count,0x51,false).into_iter().enumerate(){
         let mut values=input.registers;
         let flags=(input.flags|((i as u32&1)<<4))&FLAGS;
@@ -90,7 +92,7 @@ pub(crate) fn inputs(block:&Value,count:usize)->Result<Vec<Vec<u32>>>{
             let memory=&block["memory_operand"];
             let offset=if memory["aligned"]==true{16*(i%3)}else{i%16};
             let value=(i64::from(MEMORY_BASE)+128+offset as i64-memory["disp"].as_i64().ok_or("missing memory displacement")?) as u32;
-            values[register(base)?]=value^if base=="ebx"{u32::MAX}else{0};
+            values[register(base)?]=value^if base=="ebx"&&!raw_block{u32::MAX}else{0};
         }
         let mut initial:[u8;MEMORY_SIZE]=std::array::from_fn(|offset|offset.wrapping_mul(37).wrapping_add(i.wrapping_mul(53)) as u8);
         if let Some(original)=&original{
@@ -99,7 +101,7 @@ pub(crate) fn inputs(block:&Value,count:usize)->Result<Vec<Vec<u32>>>{
         }
         let mut row=Vec::with_capacity(INPUT_WIDTH);
         row.extend(values);
-        row.extend([flags,u32::try_from(pc)?,u32::try_from(i)?]);
+        row.extend([flags,u32::try_from(pc)?,u32::try_from(i)?|if raw_block{0x80000000}else{0}]);
         row.extend(probe_vectors::xmm_inputs(i).into_iter().flat_map(words));
         row.extend(initial.into_iter().map(u32::from));
         rows.push(row);

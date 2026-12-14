@@ -139,11 +139,13 @@ mod native {
                     let value=words.iter().enumerate().fold(0u128,|v,(i,&word)|v|(u128::from(word)<<(i*32)));
                     uc.set(XMM0+i as i32,&value)?;
                 }
-                self.check(unsafe{(self.start)(uc.handle,NATIVE_PC,NATIVE_PC+NATIVE_BEFORE.len() as u64,0,1)})?;
+                let raw_block=block["complete_indexed_block"]==true;
+                if raw_block!=(input[10]&0x80000000!=0){return Err("bridge raw-block protocol mismatch".into());}
+                if !raw_block{self.check(unsafe{(self.start)(uc.handle,NATIVE_PC,NATIVE_PC+NATIVE_BEFORE.len() as u64,0,1)})?;}
                 self.check(unsafe{(self.start)(uc.handle,start,end,0,100)})?;
                 let pc=uc.get32(EIP)?;
                 if u64::from(pc)!=end{return Err(format!("reference did not reach fallthrough: {pc:#x}").into());}
-                self.check(unsafe{(self.start)(uc.handle,NATIVE_PC+16,NATIVE_PC+16+NATIVE_AFTER.len() as u64,0,1)})?;
+                if !raw_block{self.check(unsafe{(self.start)(uc.handle,NATIVE_PC+16,NATIVE_PC+16+NATIVE_AFTER.len() as u64,0,1)})?;}
                 let mut row=Vec::with_capacity(bridge::OUTPUT_WIDTH);
                 for reg in GPRS{row.push(uc.get32(reg)?);}
                 row.extend([uc.get32(EFLAGS)?&FLAGS,pc]);

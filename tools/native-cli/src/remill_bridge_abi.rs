@@ -175,7 +175,8 @@ pub(crate) fn inspect(block:&Value,dis:&Path,nm:&Path)->Result<Value>{
     let metadata=json!({"kind":block["kind"],"start":format!("{start:#x}"),"end":format!("{end:#x}"),
         "native_leaf":leaf_start.map(|start|format!("{start:#x}")),"native_leaf_bytes":leaf.map(|leaf|&leaf["body"]),
         "object":block["object"],"entry":name,"undefined_symbols":undefined,
-        "native_before":"f7d3","native_after":"89c6","body":block["body"]});
+        "native_before":if block["complete_indexed_block"]==true{""}else{"f7d3"},
+        "native_after":if block["complete_indexed_block"]==true{""}else{"89c6"},"body":block["body"]});
     evidence.as_object_mut().unwrap().extend(metadata.as_object().unwrap().clone());
     if block["kind"]=="original_prefix"{
         for field in ["indexed_owner","instruction_addresses","arithmetic_forms","memory_forms","memory_operand","memory_arithmetic","complete_indexed_block","bitwise_memory_normalization"]{
