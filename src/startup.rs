@@ -5863,6 +5863,23 @@ mod tests {
     }
 
     #[test]
+    fn translated_step_preserves_independent_guest_pcs_and_registers(){
+        let mut memory=Memory::new(false);
+        memory.load_image();
+        let mut first=crate::guest::CpuState{eax:0x11223344,edi:0x12345678,esp:0x33000,..Default::default()};
+        let mut second=crate::guest::CpuState{eax:0x87654321,edi:0x55667788,esp:0x35000,..Default::default()};
+        let (mut first_pc,mut second_pc)=(0xf1cb73,0xf1cb73);
+        assert!(!translated::step_state(&mut memory,&mut first_pc,0xf1cb75,&mut first).unwrap());
+        assert_eq!((first_pc,second_pc),(0xf1cb75,0xf1cb73));
+        assert!(!translated::step_state(&mut memory,&mut second_pc,0xf1cb75,&mut second).unwrap());
+        assert_eq!((first_pc,second_pc),(0xf1cb75,0xf1cb75));
+        assert!(translated::step_state(&mut memory,&mut first_pc,0xf1cb75,&mut first).unwrap());
+        assert_eq!((first.eax,first.edi,first.esp),(0x11223344,0x12345678,0x33000));
+        assert!(translated::step_state(&mut memory,&mut second_pc,0xf1cb75,&mut second).unwrap());
+        assert_eq!((second.eax,second.edi,second.esp),(0x87654321,0x55667788,0x35000));
+    }
+
+    #[test]
     fn production_u32_vector_insert_covers_spare_and_growth_paths(){
         let stack=INITIAL_STACK;
         let object=0x300;

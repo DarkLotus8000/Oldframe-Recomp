@@ -4,7 +4,7 @@
 
 Last reported full pipeline: 382 original-x86 checkpoints; 184 constructor comparisons; 49,911/50,432 fixture-scope instructions execution-verified; 74 runtime and 320 tooling tests; 65,279 generated startup addresses. The baseline native AMD64 Remill bridge passed 640/640 Unicorn comparisons, without production admission. Codex subsequently added suspended guest-thread descriptors and caller-owned CPU state, original formatter functions/jump tables, IDIV and Win32 wait/completion/version imports. The interrupted final pipeline has no confirmed result.
 
-Next: verify the latest import/dispatcher fixes and formatter/append paths, implement actual guest-worker scheduling and per-thread CRT/TEB/TLS state (ResumeThread currently makes a descriptor runnable but never executes its callback), then follow the next runtime blocker. Continue independent AMD64 full-block/function verification and production integration; new stable-base scalar-memory block selection is experimental.
+Next: verify the latest import/dispatcher fixes and formatter/append paths, use the new caller-owned single-dispatch PC/CPU entry to implement actual guest-worker scheduling and per-thread CRT/TEB/TLS state (ResumeThread currently makes a descriptor runnable but never executes its callback), then follow the next runtime blocker. Continue independent AMD64 full-block/function verification and production integration; new stable-base scalar-memory block selection is experimental.
 
 Detailed historical evidence: [pre-trim reference](https://github.com/DarkLotus8000/Oldframe-Recomp/blob/2417a9de2e88743a98b2b419b10b6878fc4d0680/INTERNALS.md) and [older constructor/REA record](https://github.com/DarkLotus8000/Oldframe-Recomp/blob/6a744df6ffe71f10b86005b7fa4c00cc7f05dd49/INTERNALS.md).
 

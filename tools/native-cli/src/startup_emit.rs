@@ -276,15 +276,35 @@ pub(crate) fn render_mapped(mapped:&FileMappings<'_>,digest:&str,config:&Config,
         format!("for _ in 0..{} {{",config.budget),
         "if pc == 0x401140 && m.dirty_baseline.as_ref().is_some_and(Vec::is_empty) { m.dirty_baseline = Some(m.bytes.clone()); }",
         format!("if pc == stop {{ {COMPLETE} }}")]);
+    main.extend(lines!["let dispatch = dispatch_one(m, r, &mut pc, stop)?;",
+        "match dispatch {","Dispatch::Continue => {},",
+        format!("Dispatch::Complete => {{ {COMPLETE} }},"),
+        "Dispatch::Miss => return Err(format!(\"unresolved startup address {pc:#x}\")),","}",
+        "} Err(format!(\"startup execution budget exceeded at {pc:#x}\"))","}"]);
+    main.extend(lines!["// Execute one original dispatch with a caller-owned PC and CPU state.",
+        "#[allow(dead_code)]",
+        "pub(super) fn step_state(m: &mut Memory, pc: &mut u32, stop: u32, r: &mut Registers) -> Result<bool, String> {",
+        "m.observe_dispatch_state(*pc, r);",
+        "if *pc == 0x401140 && m.dirty_baseline.as_ref().is_some_and(Vec::is_empty) { m.dirty_baseline = Some(m.bytes.clone()); }",
+        "if *pc != stop {",
+        "match dispatch_one(m, r, pc, stop)? {",
+        "Dispatch::Continue => return Ok(false),",
+        "Dispatch::Complete => *pc = stop,",
+        "Dispatch::Miss => return Err(format!(\"unresolved startup address {:#x}\", *pc)),",
+        "}","}",
+        "m.stack = r.esp; m.frame = r.ebp; m.eax = r.eax; m.ecx = r.ecx; m.esi = r.esi;",
+        "Ok(true)","}",
+        "fn dispatch_one(m: &mut Memory, r: &mut Registers, next_pc: &mut u32, stop: u32) -> Result<Dispatch, String> {",
+        "let pc = *next_pc;"]);
     for &target in &config.production_roots{
         if config.imports.contains_key(&target)||config.fixture_imports.contains_key(&target){
-            main.push(format!("if !m.production && pc == {target:#x} {{ {} pc = m.read32(r.esp); r.esp += {}; continue; }}",
+            main.push(format!("if !m.production && pc == {target:#x} {{ {} *next_pc = m.read32(r.esp); r.esp += {}; return Ok(Dispatch::Continue); }}",
                 import_effects(config,target,"m.import(pc, r.esp + 4, r.ecx)?".into()).join(" "),config.cleanup(target)?));
         }
     }
-    main.push("let dispatch = match pc >> 14 {".into());
+    main.push("match pc >> 14 {".into());
     for bucket in buckets.keys(){
-        main.push(format!("{bucket:#x} => chunk_{bucket:06x}::execute(r, m, &mut pc, stop),"));
+        main.push(format!("{bucket:#x} => chunk_{bucket:06x}::execute(r, m, next_pc, stop),"));
     }
     // Chunks are independent; each worker owns its Capstone decoder.
     let mut tasks:Vec<_>=buckets.into_iter().collect();
@@ -314,10 +334,7 @@ pub(crate) fn render_mapped(mapped:&FileMappings<'_>,digest:&str,config:&Config,
             Ok(())
         })?;
     }
-    main.extend(lines!["_ => Ok(Dispatch::Miss),"," }?;","match dispatch {","Dispatch::Continue => {},",
-        format!("Dispatch::Complete => {{ {COMPLETE} }},"),
-        "Dispatch::Miss => return Err(format!(\"unresolved startup address {pc:#x}\")),","}",
-        "} Err(format!(\"startup execution budget exceeded at {pc:#x}\"))","}"]);
+    main.extend(lines!["_ => Ok(Dispatch::Miss),","}","}"]);
     let mut header=String::from("pub(super) const PE_HEADERS: &[u8] = &[");
     for (i,b) in mapped.headers().iter().enumerate(){if i!=0{header.push(',');}write!(header,"{b}").unwrap();}
     header.push_str("];");
@@ -388,7 +405,7 @@ pub(crate) fn instrument_production_mapped(files:&mut Files,mapped:&FileMappings
     let loop_text=format!("let budget = if m.production {{ super::production_startup_budget({})? }} else {{ {} }};\nlet mut remaining = budget;\nlet mut checkpoints = Vec::new();\nlet mut next_checkpoint = 1048576;\nwhile remaining != 0 {{\nif m.production && budget - remaining >= next_checkpoint {{\ncheckpoints.push((budget - remaining, pc, r.eax, r.ecx, r.esp));\nnext_checkpoint = budget - remaining + 1048576;\n}}\nremaining -= 1;",config.budget,config.budget);
     let original_error="} Err(format!(\"startup execution budget exceeded at {pc:#x}\"))";
     let expanded_error="} if m.production {\nfor (steps, site, eax, ecx, esp) in checkpoints { eprintln!(\"Production checkpoint: {steps} dispatches; pc={site:#010x} eax={eax:#010x} ecx={ecx:#010x} esp={esp:#010x}\"); }\nif let Some(stack) = m.bytes.get(r.esp as usize..) {\nlet words = stack.chunks_exact(4).take(8).map(|word| format!(\"{:#010x}\", u32::from_le_bytes(word.try_into().unwrap()))).collect::<Vec<_>>();\neprintln!(\"Production stack: {}\", words.join(\" \"));\n}\n} Err(format!(\"startup execution budget exceeded at {pc:#x} after {budget} dispatches; eax={:#010x} ebx={:#010x} ecx={:#010x} edx={:#010x} esi={:#010x} edi={:#010x} esp={:#010x} ebp={:#010x}\", r.eax,r.ebx,r.ecx,r.edx,r.esi,r.edi,r.esp,r.ebp))";
-    let dispatch="let dispatch = match pc >> 14 {";
+    let dispatch="let dispatch = dispatch_one(m, r, &mut pc, stop)?;";
     if text.matches(&original).count()!=1||text.matches(original_error).count()!=1||text.matches(dispatch).count()!=1{
         return Err("unexpected production dispatcher structure".into());
     }
@@ -497,6 +514,9 @@ mod tests{
         assert_eq!(files,render_with_workers(&image,&config,1).unwrap());
         let main=std::str::from_utf8(&files["startup_lifted.rs"]).unwrap();
         assert!(main.contains("if !m.production && pc == 0x402100"));
+        assert!(main.contains("pub(super) fn step_state("));
+        assert!(main.contains("dispatch_one(m, r, pc, stop)?"));
+        assert!(main.contains("chunk_000100::execute(r, m, next_pc, stop)"));
         let chunk=std::str::from_utf8(&files["startup_lifted/chunk_000100.rs"]).unwrap();
         assert!(chunk.contains("r.eax = m.import(0x402000, r.esp + 4, r.ecx)?;\nr.esp += 4;"));
         assert!(files["startup_data.bin"].is_empty());
