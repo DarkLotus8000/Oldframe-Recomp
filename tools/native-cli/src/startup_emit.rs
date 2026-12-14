@@ -168,6 +168,13 @@ fn lower(config:&Config,pc:u64,insn:&Instruction)->Result<Vec<String>>{
         "ret"=>lines!["pc = m.read32(r.esp);",format!("r.esp += {};",4+immediate.unwrap_or_default())],
         "int3"=>lines![format!("return Err(\"guest breakpoint at {pc:#x}\".into());")],
         "jmp"=>{
+            if let Some(OperandKind::Memory{disp,..})=arg.map(|arg|&arg.kind).filter(|kind|
+                matches!(kind,OperandKind::Memory{base,index,segment,disp,..} if base.is_empty()&&index.is_empty()&&segment.is_empty()&&config.host_import(*disp as u64))){
+                let target=*disp as u64;
+                let mut body=import_effects(config,target,format!("m.import({target:#x}, r.esp + 4, r.ecx)?"));
+                body.extend(lines!["pc = m.read32(r.esp);",format!("r.esp += {};",config.cleanup(target)?)]);
+                return Ok(body);
+            }
             if immediate.is_none(){
                 if let Some(targets)=config.indirect_targets.get(&pc).filter(|targets|
                     !targets.is_empty()&&!config.indirect_imports.contains_key(&pc)){
@@ -329,10 +336,12 @@ pub(crate) fn render_mapped(mapped:&FileMappings<'_>,digest:&str,config:&Config,
     let mut literal_tables=BTreeMap::new();
     let mut decoder=Decoder::with_details()?;
     for (&pc,targets) in &config.indirect_targets{
+        if !config.addresses.contains(&pc){continue;}
         let Some(insn)=decoder.decode_detail(mapped.address_bytes(pc),pc)? else{continue;};
+        if !matches!(insn.mnemonic.as_str(),"call"|"jmp")||insn.address_size!=4{continue;}
         for operand in &insn.operands{
-            let OperandKind::Memory{segment,base,index,disp,..}=&operand.kind else{continue;};
-            if !segment.is_empty()||!base.is_empty()||index.is_empty()||*disp<0{continue;}
+            let OperandKind::Memory{segment,base,index,scale,disp}=&operand.kind else{continue;};
+            if operand.size!=4||!segment.is_empty()||!base.is_empty()||index.is_empty()||*scale!=4||*disp<0{continue;}
             let start=*disp as u64;
             let length=targets.len().checked_mul(4).ok_or("literal target table size overflow")?;
             if !executable_sections.iter().any(|section|section.start<=start&&start+length as u64<=section.start+section.size as u64){continue;}
@@ -527,6 +536,13 @@ mod tests{
         assert!(body.contains("r.esp += 8;"));
         assert!(body.contains("pc = 0x41d07b;"));
         assert!(!body.contains("unresolved indirect call"));
+        let tail=decoder.decode_detail(&[0xff,0x25,0,0x20,0x40,0],0x401000).unwrap().unwrap();
+        let body=lower(&config,0x401000,&tail).unwrap().join("\n");
+        assert!(body.contains("m.import(0x402000, r.esp + 4, r.ecx)?;"));
+        assert!(body.contains("pc = m.read32(r.esp);"));
+        assert!(body.contains("r.esp += 4;"));
+        assert!(!body.contains("r.esp -= 4"));
+        assert!(!body.contains("r.eax = m.import"));
         config.indirect_targets.insert(0x401000,vec![0x401005,0x402000]);
         let jump=decoder.decode_detail(&[0xff,0xe0],0x401000).unwrap().unwrap();
         let body=lower(&config,0x401000,&jump).unwrap().join("\n");

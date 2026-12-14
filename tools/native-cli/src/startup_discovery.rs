@@ -149,7 +149,8 @@ pub(crate) fn signed_branches(decoded:&BTreeMap<u64,Instruction>)->Result<()>{
         let mut previous=by_end.get(&pc);
         while let Some(&address)=previous{
             let previous_op=decoded[&address].mnemonic.as_str();
-            if !matches!(previous_op,"mov"|"lea")&&!(previous_op.starts_with('j')&&previous_op!="jmp"){break;}
+            if !matches!(previous_op,"mov"|"lea")&&crate::startup_emit::condition(previous_op).is_none(){break;}
+            if targets.contains(&address){previous=None;break;}
             previous=by_end.get(&address);
         }
         let valid=previous.is_some_and(|address|{

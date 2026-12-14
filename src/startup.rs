@@ -2459,8 +2459,25 @@ impl Memory {
             }
             0x10a70dc => Ok(unsafe { GetLastError() }),
             0x10a7134 => {
-                let handle=self.production_host_handle(self.read32(stack))?;
-                Ok(unsafe { WaitForSingleObject(handle,self.read32(stack+4)) })
+                let token=self.read32(stack);
+                let timeout=self.read32(stack+4);
+                if let Some(thread)=self.production_guest_threads.iter().find(|thread|thread.token==token){
+                    if !thread.handle_open{
+                        unsafe{SetLastError(6)};
+                        return Ok(u32::MAX);
+                    }
+                    if timeout==0{return Ok(258);}
+                    return Err(format!("unresolved guest-thread wait: entry {:#x}; thread {:#x}",thread.start,thread.id));
+                }
+                let handle=self.production_host_handle(token)?;
+                if timeout!=0{
+                    if let Some(thread)=self.production_guest_threads.iter().find(|thread|thread.suspend_count==0){
+                        let result=unsafe{WaitForSingleObject(handle,0)};
+                        if result!=258{return Ok(result);}
+                        return Err(format!("unresolved guest-thread scheduling before blocking wait: entry {:#x}; thread {:#x}",thread.start,thread.id));
+                    }
+                }
+                Ok(unsafe { WaitForSingleObject(handle,timeout) })
             }
             0x10a7120 => {
                 let port=self.production_host_handle(self.read32(stack))?;
@@ -2475,7 +2492,10 @@ impl Memory {
                 self.guest_range(output,4,true);
                 let mut handle=0;
                 let result=unsafe { GetFileVersionInfoSizeW(path.as_ptr(),&mut handle) };
+                let error=unsafe{GetLastError()};
+                drop(path);
                 self.write32(output,handle);
+                unsafe{SetLastError(error)};
                 Ok(result)
             }
             0x10a70f4 => {
@@ -2483,6 +2503,9 @@ impl Memory {
                 if args[0]!=0||args[1]<0x10000||args[2]!=0xf1cb73||args[3]==0||args[4]!=4||args[5]==0 {
                     return Err(format!("unsupported production CreateThread arguments {args:?}"));
                 }
+                self.guest_range(args[5],4,true);
+                let id=self.production_next_thread_id;
+                let next_id=id.checked_add(1).ok_or("guest thread ID space exhausted")?;
                 let stack_size=args[1].checked_add(0xfff).ok_or("guest thread stack size overflow")?&!0xfff;
                 let stack_base=self.production_virtual_top.checked_sub(stack_size)
                     .ok_or("production guest thread stack arena exhausted")?;
@@ -2494,9 +2517,7 @@ impl Memory {
                 self.write32(esp,0);
                 self.write32(esp+4,args[3]);
                 let token=self.production_new_token();
-                let id=self.production_next_thread_id;
-                self.production_next_thread_id=self.production_next_thread_id.checked_add(1)
-                    .ok_or("guest thread ID space exhausted")?;
+                self.production_next_thread_id=next_id;
                 self.production_guest_threads.push(ProductionGuestThread{token,id,start:args[2],parameter:args[3],
                     stack_base,stack_size,state:crate::guest::CpuState{esp,..Default::default()},suspend_count:1,
                     priority:0,name:None,handle_open:true});
@@ -2517,11 +2538,11 @@ impl Memory {
                 let index=self.production_guest_threads.iter().position(|thread|thread.token==token&&thread.handle_open)
                     .ok_or_else(||format!("unknown guest thread handle {token:#x}"))?;
                 let thread=&self.production_guest_threads[index];
+                if thread.suspend_count==0{return Ok(0);}
                 let end=thread.stack_base.checked_add(thread.stack_size).ok_or("guest thread stack overflow")?;
-                if thread.start!=0xf1cb73||thread.state.esp<thread.stack_base||thread.state.esp+8>end||
+                if thread.start!=0xf1cb73||thread.state.esp<thread.stack_base||thread.state.esp.checked_add(8).is_none_or(|esp|esp>end)||
                     self.read32(thread.state.esp+4)!=thread.parameter{return Err("invalid suspended guest thread state".into());}
                 let thread=&mut self.production_guest_threads[index];
-                if thread.suspend_count==0{return Ok(u32::MAX);}
                 let previous=thread.suspend_count;
                 thread.suspend_count-=1;
                 Ok(previous)
@@ -5811,6 +5832,11 @@ mod tests {
         production.write32(stack,token);production.write32(stack+4,u32::MAX);
         assert_eq!(production.import(0x10a71b0,stack,0).unwrap(),1);
         assert_eq!(production.import(0x10a71ac,stack,0).unwrap(),1);
+        assert_eq!(production.import(0x10a71ac,stack,0).unwrap(),0);
+        production.write32(stack+4,0);
+        assert_eq!(production.import(0x10a7134,stack,0).unwrap(),258);
+        production.write32(stack+4,u32::MAX);
+        assert!(production.import(0x10a7134,stack,0).unwrap_err().contains("unresolved guest-thread wait"));
         for (index,value) in [0x1000,0x22200,0x10000,0].into_iter().enumerate(){production.write32(name_data+index as u32*4,value);}
         for (index,byte) in b"ServerFramework\0".iter().copied().enumerate(){production.write8(0x22200+index as u32,byte.into());}
         for (index,value) in [0x406d1388,0,4,name_data].into_iter().enumerate(){production.write32(stack+index as u32*4,value);}
@@ -5820,6 +5846,8 @@ mod tests {
         production.write32(stack,token);
         assert_eq!(production.import(0x10a70d4,stack,0).unwrap(),1);
         assert!(!production.production_guest_threads[0].handle_open);
+        assert_eq!(production.import(0x10a7134,stack,0).unwrap(),u32::MAX);
+        assert_eq!(production.import(0x10a70dc,stack,0).unwrap(),6);
     }
 
     #[test]

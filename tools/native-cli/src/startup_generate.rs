@@ -147,7 +147,10 @@ fn multimedia_import_evidence(imports:&BTreeMap<u64,Value>,contracts:&BTreeMap<u
 fn synchronization_import_evidence(imports:&BTreeMap<u64,Value>,contracts:&BTreeMap<u64,usize>,cdecl:&Addresses)->Result<Vec<Value>>{
     [(0x10a711c,"CreateIoCompletionPort",4),(0x10a71a0,"CreateSemaphoreW",4),
         (0x10a7248,"CreateMutexW",3),(0x10a70d4,"CloseHandle",1),
-        (0x10a7110,"InitializeCriticalSection",1),(0x10a710c,"DeleteCriticalSection",1)].into_iter().map(|(slot,name,argc)|{
+        (0x10a7110,"InitializeCriticalSection",1),(0x10a710c,"DeleteCriticalSection",1),
+        (0x10a7134,"WaitForSingleObject",2),(0x10a7120,"PostQueuedCompletionStatus",4),
+        (0x10a70f4,"CreateThread",6),(0x10a71b0,"SetThreadPriority",2),
+        (0x10a71ac,"ResumeThread",1),(0x10a71b4,"RaiseException",4)].into_iter().map(|(slot,name,argc)|{
         let metadata=imports.get(&slot);
         if !metadata.is_some_and(|row|row["name"]==name&&row["dll"]=="kernel32.dll")||
             contracts.get(&slot)!=Some(&argc)||cdecl.contains(&slot){
@@ -155,6 +158,16 @@ fn synchronization_import_evidence(imports:&BTreeMap<u64,Value>,contracts:&BTree
         }
         Ok(json!({"slot":format!("{slot:#010x}"),"pe_import":metadata,"contract_confirmed":true,"execution_verified":false}))
     }).collect()
+}
+
+fn version_import_evidence(imports:&BTreeMap<u64,Value>,contracts:&BTreeMap<u64,usize>,cdecl:&Addresses)->Result<Value>{
+    let slot=0x10a7518;
+    let metadata=imports.get(&slot);
+    if !metadata.is_some_and(|row|row["name"]=="GetFileVersionInfoSizeW"&&row["dll"]=="version.dll")||
+        contracts.get(&slot)!=Some(&2)||cdecl.contains(&slot){
+        return Err(format!("version import identity or ABI mismatch: {metadata:?}").into());
+    }
+    Ok(json!({"slot":format!("{slot:#010x}"),"pe_import":metadata,"contract_confirmed":true,"execution_verified":false}))
 }
 
 fn path_import_evidence(mapped:&FileMappings<'_>,imports:&BTreeMap<u64,Value>,contracts:&BTreeMap<u64,usize>,cdecl:&Addresses)->Result<Vec<Value>>{
@@ -250,6 +263,7 @@ pub fn generate_from_image(input:Inputs<'_>,image:&[u8])->Result<Value>{
     let multimedia_imports=pe_imports.as_ref().map(|imports|multimedia_import_evidence(imports,&policy.imports)).transpose()?.unwrap_or_default();
     let synchronization_imports=pe_imports.as_ref().map(|imports|synchronization_import_evidence(imports,&policy.imports,&policy.cdecl)).transpose()?.unwrap_or_default();
     let ole_import=pe_imports.as_ref().map(|imports|ole_import_evidence(imports,&policy.imports,&policy.cdecl)).transpose()?;
+    let version_import=pe_imports.as_ref().map(|imports|version_import_evidence(imports,&policy.imports,&policy.cdecl)).transpose()?;
     let path_imports=pe_imports.as_ref().map(|imports|path_import_evidence(&mapped,imports,&policy.imports,&policy.cdecl)).transpose()?.unwrap_or_default();
     let scan_config:startup_scan::Config=parse(&json!({"executable_sha256":digest,"byte_limit":policy.byte_limit,
         "constructor_table":policy.constructor_table,"ranges":policy.ranges,"assertion_roots":policy.assertion_roots,
@@ -417,6 +431,7 @@ pub fn generate_from_image(input:Inputs<'_>,image:&[u8])->Result<Value>{
     if !multimedia_imports.is_empty(){report["multimedia_imports"]=json!(multimedia_imports);}
     if !synchronization_imports.is_empty(){report["synchronization_imports"]=json!(synchronization_imports);}
     if let Some(ole_import)=ole_import{report["ole_import"]=ole_import;}
+    if let Some(version_import)=version_import{report["version_import"]=version_import;}
     report["path_imports"]=json!(path_imports);
     if let Some(activation_fallback)=activation_fallback{
         report["activation_fallback_import"]=activation_fallback;
@@ -491,16 +506,22 @@ mod tests{
             (0x10a7248,json!({"name":"CreateMutexW","dll":"kernel32.dll"})),
             (0x10a70d4,json!({"name":"CloseHandle","dll":"kernel32.dll"})),
             (0x10a7110,json!({"name":"InitializeCriticalSection","dll":"kernel32.dll"})),
-            (0x10a710c,json!({"name":"DeleteCriticalSection","dll":"kernel32.dll"}))
+            (0x10a710c,json!({"name":"DeleteCriticalSection","dll":"kernel32.dll"})),
+            (0x10a7134,json!({"name":"WaitForSingleObject","dll":"kernel32.dll"})),
+            (0x10a7120,json!({"name":"PostQueuedCompletionStatus","dll":"kernel32.dll"})),
+            (0x10a70f4,json!({"name":"CreateThread","dll":"kernel32.dll"})),
+            (0x10a71b0,json!({"name":"SetThreadPriority","dll":"kernel32.dll"})),
+            (0x10a71ac,json!({"name":"ResumeThread","dll":"kernel32.dll"})),
+            (0x10a71b4,json!({"name":"RaiseException","dll":"kernel32.dll"}))
         ]);
         let policy=Policy::builtin();
-        assert_eq!(synchronization_import_evidence(&imports,&policy.imports,&policy.cdecl).unwrap().len(),6);
-        for slot in [0x10a7110,0x10a710c]{
+        assert_eq!(synchronization_import_evidence(&imports,&policy.imports,&policy.cdecl).unwrap().len(),12);
+        for slot in [0x10a7110,0x10a710c,0x10a7134,0x10a7120,0x10a70f4,0x10a71b0,0x10a71ac,0x10a71b4]{
             let mut missing=imports.clone();
             missing.remove(&slot);
             assert!(synchronization_import_evidence(&missing,&policy.imports,&policy.cdecl).is_err());
             let mut wrong=policy.imports.clone();
-            wrong.insert(slot,2);
+            wrong.insert(slot,policy.imports[&slot]+1);
             assert!(synchronization_import_evidence(&imports,&wrong,&policy.cdecl).is_err());
         }
         let mut cdecl=policy.cdecl.clone();
@@ -511,6 +532,21 @@ mod tests{
         assert!(synchronization_import_evidence(&imports,&contracts,&policy.cdecl).is_err());
         imports.get_mut(&0x10a711c).unwrap()["name"]=json!("GetQueuedCompletionStatus");
         assert!(synchronization_import_evidence(&imports,&policy.imports,&policy.cdecl).is_err());
+    }
+
+    #[test]
+    fn version_contract_requires_original_pe_identity_and_stdcall_width(){
+        let mut imports=BTreeMap::from([(0x10a7518,json!({"name":"GetFileVersionInfoSizeW","dll":"version.dll"}))]);
+        let policy=Policy::builtin();
+        assert_eq!(version_import_evidence(&imports,&policy.imports,&policy.cdecl).unwrap()["contract_confirmed"],true);
+        let mut wrong=policy.imports.clone();
+        wrong.insert(0x10a7518,1);
+        assert!(version_import_evidence(&imports,&wrong,&policy.cdecl).is_err());
+        let mut cdecl=policy.cdecl.clone();
+        cdecl.insert(0x10a7518);
+        assert!(version_import_evidence(&imports,&policy.imports,&cdecl).is_err());
+        imports.get_mut(&0x10a7518).unwrap()["name"]=json!("GetFileVersionInfoW");
+        assert!(version_import_evidence(&imports,&policy.imports,&policy.cdecl).is_err());
     }
 
     #[test]
