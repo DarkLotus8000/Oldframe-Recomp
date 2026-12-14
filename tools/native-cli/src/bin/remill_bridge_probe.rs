@@ -107,13 +107,14 @@ fn run()->Result<bool,Box<dyn std::error::Error>>{
     if (memory_prefixes!=0||memory_arithmetic_prefixes!=0||register_blocks!=0||memory_blocks!=0)&&!expand_arithmetic{return Err("original block and memory prefix options require --expand-register-arithmetic".into());}
     if expand_arithmetic&&!explicit_output{output=oldframe_tools::logging::native_path("target/remill-bridge-expanded");}
     let native_report_name=if expand_arithmetic{"x64-expanded-report.json"}else{"report.json"};
+    if count==0{return Err("case count must be positive".into());}
     if prepare_production{
+        if !x64_experimental||!expand_arithmetic||register_blocks==0||count<256{
+            return Err("--prepare-production requires expanded AMD64 verification, complete register blocks and at least 256 cases".into());
+        }
+        if explicit_output{return Err("--prepare-production uses the default expanded output directory; omit --output".into());}
         let table=output.join("x64-experimental/production-register/blocks.rs");
         if table.exists(){fs::remove_file(table)?;}
-    }
-    if count==0{return Err("case count must be positive".into());}
-    if prepare_production&&(!x64_experimental||!expand_arithmetic||register_blocks==0||count<256){
-        return Err("--prepare-production requires expanded AMD64 verification, complete register blocks and at least 256 cases".into());
     }
     if build_only&&reference.is_some(){return Err("--compare requires execution, not --build-only".into());}
     let expected=reference.as_deref().map(read).transpose()?;

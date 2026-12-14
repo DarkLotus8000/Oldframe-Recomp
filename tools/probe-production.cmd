@@ -1,7 +1,27 @@
 @echo off
 setlocal
 cd /d "%~dp0.."
+if /i "%~1"=="--remill-production" (
+    if not "%~3"=="" goto usage
+    if /i not "%~2"=="--already-built" (
+        if not "%~2"=="" goto usage
+        cargo build --quiet --offline --locked --bin oldframe-game --features remill-production --target-dir target\remill-production || exit /b 1
+    )
+    call :probe "target\remill-production\debug\oldframe-game.exe"
+    exit /b
+)
+if not "%~2"=="" goto usage
 if /i not "%~1"=="--already-built" (
+    if not "%~1"=="" goto usage
     cargo build --quiet --offline --locked --bin oldframe-game || exit /b 1
 )
-cargo run --quiet --release --offline --locked --manifest-path tools\native-cli\Cargo.toml --target-dir target\native-cli --bin oldframe-discovery-frontier -- target\startup-discovery.json target\ida-analysis.json --agent-limit 12 --probe-production target\debug\oldframe-game.exe || exit /b 1
+call :probe "target\debug\oldframe-game.exe"
+exit /b
+
+:probe
+cargo run --quiet --release --offline --locked --manifest-path tools\native-cli\Cargo.toml --target-dir target\native-cli --bin oldframe-discovery-frontier -- target\startup-discovery.json target\ida-analysis.json --agent-limit 12 --probe-production "%~1" || exit /b 1
+exit /b 0
+
+:usage
+echo Usage: tools\probe-production.cmd [--remill-production] [--already-built]
+exit /b 2

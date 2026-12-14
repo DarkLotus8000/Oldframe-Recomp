@@ -1,10 +1,10 @@
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rustc-check-cfg=cfg(oldframe_native_remill)");
-    println!("cargo:rerun-if-env-changed=OLDFRAME_REMILL_PRODUCTION");
-    if let Some(directory) = std::env::var_os("OLDFRAME_REMILL_PRODUCTION").filter(|value| !value.is_empty()) {
+    if cfg!(feature = "remill-production") {
         assert_eq!(std::env::var("TARGET").as_deref(), Ok("x86_64-pc-windows-msvc"));
-        let directory = std::path::PathBuf::from(directory).canonicalize().expect("native Remill production directory");
+        let directory = std::path::Path::new("target/remill-bridge-expanded/x64-experimental/production-register")
+            .canonicalize().expect("run the AMD64 bridge with --prepare-production first");
         let table = directory.join("blocks.rs");
         let archive = directory.join("oldframe_remill_native.lib");
         assert!(table.is_file() && archive.is_file(), "prepare verified AMD64 production blocks first");
