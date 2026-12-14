@@ -100,6 +100,25 @@ fn bounded_memory(rows:&[Decoded])->Option<Value> {
     single_memory_operand(insn)
 }
 
+fn full_gpr(name:&str)->Option<&'static str>{
+    Some(match name{
+        "eax"|"ax"|"al"|"ah"=>"eax","ecx"|"cx"|"cl"|"ch"=>"ecx",
+        "edx"|"dx"|"dl"|"dh"=>"edx","ebx"|"bx"|"bl"|"bh"=>"ebx",
+        "esp"|"sp"=>"esp","ebp"|"bp"=>"ebp","esi"|"si"=>"esi","edi"|"di"=>"edi",
+        _=>return None,
+    })
+}
+
+fn scalar_memory_operand(insn:&Instruction)->Option<Value>{
+    if !(arithmetic_opcode(insn)||insn.mnemonic=="mov"&&insn.address_size==4)||
+        !insn.operands.iter().all(|arg|matches!(arg.size,1|2|4)&&match &arg.kind{
+            OperandKind::Register(name)=>gpr(name),
+            OperandKind::Immediate(_)|OperandKind::Memory{..}=>true,
+            _=>false,
+        }){return None;}
+    single_memory_operand(insn)
+}
+
 fn single_memory_operand(insn:&Instruction)->Option<Value>{
     let op=insn.mnemonic.as_str();
     let mut result=None;
@@ -389,24 +408,29 @@ fn select_prefixes(image:&[u8],index:&crate::coverage::Index,selection:&Value,li
             let mut pc=start;
             let mut pcs=Vec::new();
             let mut signatures=Vec::new();
-            let mut memory_operand=None;
+            let mut memory_operand:Option<Value>=None;
+            let mut written=BTreeSet::new();
             for _ in 0..if complete{32}else if memory{1}else{4}{
                 if pc>=end{break;}
                 let bytes=mapped.address_bytes(pc);
                 let Some(insn)=decoder.decode_detail(&bytes[..bytes.len().min(15)],pc)? else{break;};
                 if insn.size==0||pc+insn.size as u64>end{break;}
-                if complete_memory&&pc==start{
-                    // The single scalar memory access must be first: the
-                    // independently seeded base cannot have been modified.
-                    if !(arithmetic_opcode(&insn)||insn.mnemonic=="mov"&&insn.address_size==4)||
-                        !insn.operands.iter().all(|arg|matches!(arg.size,1|2|4)&&match &arg.kind{
-                            OperandKind::Register(name)=>gpr(name),
-                            OperandKind::Immediate(_)|OperandKind::Memory{..}=>true,
-                            _=>false,
-                        }){break;}
-                    memory_operand=single_memory_operand(&insn);
-                    if memory_operand.is_none(){break;}
-                    signatures.push(insn.form());
+                if complete_memory{
+                    if let Some(operand)=scalar_memory_operand(&insn){
+                        let base=operand["base"].as_str().unwrap();
+                        let disp=operand["disp"].as_i64().unwrap();
+                        // The probe seeds one initial base. Each memory access
+                        // must use that same, still-unmodified register and a
+                        // displacement within the 256-byte comparison arena.
+                        if written.contains(base){break;}
+                        if let Some(first)=&memory_operand{
+                            if first["base"]!=operand["base"]||
+                                disp.abs_diff(first["disp"].as_i64().unwrap())>32{break;}
+                        }else{memory_operand=Some(operand);}
+                    }else if !(register_arithmetic(&insn)||register_instruction(&insn)&&!has_xmm(&insn)){break;}
+                    for name in decoder.written_registers()?{
+                        if let Some(full)=full_gpr(&name){written.insert(full);}
+                    }
                 }else if memory{
                     // One bounded original MOV or packed SSE move. The probe
                     // already rebases its one effective address into the guest
@@ -427,13 +451,13 @@ fn select_prefixes(image:&[u8],index:&crate::coverage::Index,selection:&Value,li
                     let Some(operand)=memory_operand.as_mut()else{break;};
                     operand["aligned"]=json!(matches!(insn.mnemonic.as_str(),"movdqa"|"movaps"));
                 }else if !(register_arithmetic(&insn)||register_instruction(&insn)&&!has_xmm(&insn)){break;}
-                if memory||register_arithmetic(&insn)&&!(complete_memory&&pc==start){
+                if complete||memory||register_arithmetic(&insn){
                     signatures.push(insn.form());
                 }
                 pcs.push(pc);
                 pc+=insn.size as u64;
             }
-            if complete&&(pc!=end||pcs.len()<2){continue;}
+            if complete&&(pc!=end||pcs.len()<2)||complete_memory&&memory_operand.is_none(){continue;}
             if signatures.is_empty()||!complete&&signatures.iter().all(|form|forms.contains(form)){continue;}
             let Some(body)=mapped.exact_body(start,pc)else{continue;};
             if bodies.contains(body){continue;}
@@ -621,7 +645,7 @@ mod tests{
     }
 
     #[test]
-    fn complete_memory_block_requires_single_initial_scalar_access(){
+    fn complete_memory_block_requires_stable_bounded_scalar_base(){
         let mut image=crate::pe::tests::fixture();
         // ADD [ECX+4], EAX; ADD EAX, 1; DEC EAX; RET.
         image[0x220..0x228].copy_from_slice(&[0x01,0x41,0x04,0x83,0xc0,0x01,0x48,0xc3]);
@@ -637,11 +661,24 @@ mod tests{
         assert_eq!(found[0]["complete_indexed_block"],true);
         assert_eq!(found[0]["memory_operand"]["base"],"ecx");
         assert_eq!(found[0]["memory_operand"]["disp"],4);
-        // The second memory access is not covered by the single-base model.
+        // A second scalar access with a stable base and bounded offset is valid.
         image[0x223..0x226].copy_from_slice(&[0x8b,0x41,0x08]);
+        let found=select_original_memory_blocks(&image,&make_index(&image),&json!({}),4).unwrap();
+        assert_eq!(found.len(),1);
+        assert_eq!(found[0]["body"],"0141048b410848");
+        // A distant displacement or different base cannot use that arena.
+        image[0x225]=0x70;
         assert!(select_original_memory_blocks(&image,&make_index(&image),&json!({}),4).unwrap().is_empty());
-        // A register-only first operation must not be accepted as memory.
+        image[0x224]=0x42;image[0x225]=8;
+        assert!(select_original_memory_blocks(&image,&make_index(&image),&json!({}),4).unwrap().is_empty());
+        image[0x224]=0x41;
+        // A preceding register instruction can leave the base unchanged.
         image[0x220..0x223].copy_from_slice(&[0x83,0xc0,0x01]);
+        assert_eq!(select_original_memory_blocks(&image,&make_index(&image),&json!({}),4).unwrap().len(),1);
+        // Any partial or full write to ECX before the access is rejected.
+        image[0x220..0x223].copy_from_slice(&[0x80,0xc1,0x01]);
+        assert!(select_original_memory_blocks(&image,&make_index(&image),&json!({}),4).unwrap().is_empty());
+        image[0x220..0x223].copy_from_slice(&[0x83,0xc1,0x01]);
         assert!(select_original_memory_blocks(&image,&make_index(&image),&json!({}),4).unwrap().is_empty());
     }
 
