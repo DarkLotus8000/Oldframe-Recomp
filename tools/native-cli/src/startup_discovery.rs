@@ -85,10 +85,10 @@ fn scope(mapped:&FileMappings<'_>,decoder:&mut Decoder,cache:&mut BTreeMap<u64,I
             continue;
         }
         let Some(target)=immediate(insn) else{
-            // Match the explicit discovery pass: a confirmed absolute IAT
-            // call is a returning import, not an unknown indirect guest call.
-            if op=="call"&&absolute_import(insn,&config.imports){
-                pending.push(following);
+            // Confirmed absolute IAT calls return; tail jumps terminate this
+            // guest scope and transfer to the same host import contract.
+            if matches!(op,"call"|"jmp")&&absolute_import(insn,&config.imports){
+                if op=="call"{pending.push(following);}
                 continue;
             }
             if matches!(op,"call"|"jmp")&&config.indirect_imports.contains(&pc){
@@ -148,12 +148,13 @@ pub(crate) fn signed_branches(decoded:&BTreeMap<u64,Instruction>)->Result<()>{
         if !matches!(op,"jge"|"jl"|"jns"){continue;}
         let mut previous=by_end.get(&pc);
         while let Some(&address)=previous{
-            if !matches!(decoded[&address].mnemonic.as_str(),"mov"|"lea"){break;}
+            let previous_op=decoded[&address].mnemonic.as_str();
+            if !matches!(previous_op,"mov"|"lea")&&!(previous_op.starts_with('j')&&previous_op!="jmp"){break;}
             previous=by_end.get(&address);
         }
         let valid=previous.is_some_and(|address|{
             let producer=decoded[address].mnemonic.as_str();
-            if op=="jns"{matches!(producer,"test"|"inc"|"dec")}else{producer=="cmp"}
+            if op=="jns"{matches!(producer,"test"|"or"|"inc"|"dec")}else{matches!(producer,"cmp"|"test"|"or")}
         });
         if !valid||targets.contains(&pc){return Err(format!("unsupported signed flag producer at {pc:#x}"));}
     }
@@ -249,7 +250,7 @@ pub(crate) fn discover_mapped(mapped:&FileMappings<'_>,digest:&str,config:&Confi
                 if let Some(target)=immediate(&insn){
                     if !((matches!(op,"call"|"jmp")&&config.imports.contains(&target))||
                         (op=="call"&&config.special_boundaries.contains(&target))){pending.push(target);}
-                }else if (op=="call"&&absolute_import(&insn,&config.imports))||
+                }else if (matches!(op,"call"|"jmp")&&absolute_import(&insn,&config.imports))||
                     (matches!(op,"call"|"jmp")&&config.indirect_imports.contains(&pc)&&
                         matches!(insn.operands.first().map(|o|&o.kind),Some(OperandKind::Register(_)))){
                 }else if let Some(targets)=config.indirect_targets.get(&pc).filter(|targets|
@@ -362,6 +363,12 @@ mod tests{
         let report=discover(&image,&config).unwrap();
         assert_eq!(report["addresses"],json!([root,root+6]));
         assert_eq!(report["report"]["completed_automatic_functions"],1);
+        // JMP DWORD PTR [0x402000] is an import tail call with no fallthrough.
+        let(image,mut config)=fixture(&[0xff,0x25,0x00,0x20,0x40,0x00,0xcc]);
+        config.imports.insert(0x402000);
+        config.auto_function_roots.push(root);
+        let report=discover(&image,&config).unwrap();
+        assert_eq!(report["addresses"],json!([root]));
     }
 
     #[test]
@@ -429,6 +436,10 @@ mod tests{
         assert!(discover(&image,&config).unwrap_err().contains("signed flag producer"));
         let(image,config)=fixture(&[0x83,0xf8,0x24,0x7c,0,0xc3]);
         assert_eq!(discover(&image,&config).unwrap()["addresses"],json!([0x401000,0x401003,0x401005]));
+        let(image,config)=fixture(&[0x85,0xd2,0x7f,2,0x7c,0,0xc3]);
+        assert_eq!(discover(&image,&config).unwrap()["addresses"],json!([0x401000,0x401002,0x401004,0x401006]));
+        let(image,config)=fixture(&[0x0b,0xc0,0x7d,0,0xc3]);
+        assert_eq!(discover(&image,&config).unwrap()["addresses"],json!([0x401000,0x401002,0x401004]));
     }
 
     #[test]

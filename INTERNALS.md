@@ -2,9 +2,9 @@
 
 ## Current verified checkpoint
 
-Last locally reported full pipeline: 382 original-x86 checkpoints; 184 constructor comparisons; 49,911/50,432 fixture-scope instructions execution-verified. Baseline i686 and AMD64 Remill bridges each passed 640 comparisons; the prior expanded experiment passed 16,128 per host (63 bounded blocks/probes). None of these proves production Remill linkage. Codex reported 64,606 generated startup addresses and progression past allocator dependency `004264E0` to IAT `010A7110` at `004461E9` (InitializeCriticalSection). The later policy/import additions and new complete-block experiments require fresh local verification.
+Latest full 12-worker pipeline: 382 original-x86 checkpoints; 184 constructor comparisons; 49,911/50,432 fixture-scope instructions execution-verified; 65,246 generated startup addresses. The bounded native AMD64 Remill bridge independently passed 640/640 Unicorn comparisons, with no production admission. Production executes complete `004264E0`, `00445CE0`, `00446180`, `00446110`, `0041C590`, `0104B220`, `004464B0`, and `00F1CBD8` functions and now reaches `kernel32!CreateThread` at IAT `010A70F4`. The observed `_beginthreadex` call requests suspended guest entry `00F1CB73`, a 64 KiB stack, and a live CRT thread-block parameter; the shared PE32 guest-thread runtime remains explicit and unimplemented.
 
-Next: verify critical-section import lifecycle and admitted allocator paths, follow the next runtime blocker, and migrate complete original blocks/functions and dependency closure to AMD64.
+The generated production set now also contains callback `00F1CB73` and totals 65,279 addresses, but that callback is not execution-verified. Next: implement shared guest memory/CPU ownership and native suspended-thread lifecycle for `CreateThread`, `SetThreadPriority`, and `ResumeThread`; independently verify `00F1CB73` plus its dependency closure before resuming production execution.
 
 Detailed historical evidence: [pre-trim reference](https://github.com/DarkLotus8000/Oldframe-Recomp/blob/2417a9de2e88743a98b2b419b10b6878fc4d0680/INTERNALS.md) and [older constructor/REA record](https://github.com/DarkLotus8000/Oldframe-Recomp/blob/6a744df6ffe71f10b86005b7fa4c00cc7f05dd49/INTERNALS.md).
 

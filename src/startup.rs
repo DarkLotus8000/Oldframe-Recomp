@@ -23,6 +23,20 @@ struct DispatchTrace{
     checkpoint:Option<Vec<u64>>,
 }
 
+struct ProductionGuestThread{
+    token:u32,
+    id:u32,
+    start:u32,
+    parameter:u32,
+    stack_base:u32,
+    stack_size:u32,
+    state:crate::guest::CpuState,
+    suspend_count:u32,
+    priority:i32,
+    name:Option<String>,
+    handle_open:bool,
+}
+
 thread_local! {
     static DISPATCH_TRACE: std::cell::RefCell<Option<DispatchTrace>> = const { std::cell::RefCell::new(None) };
 }
@@ -140,6 +154,8 @@ struct Memory {
     #[cfg(windows)]
     production_owned_handles: Vec<isize>,
     production_next_handle: u32,
+    production_next_thread_id:u32,
+    production_guest_threads:Vec<ProductionGuestThread>,
     production_modules: Vec<isize>,
     production_fls_indices: Vec<u32>,
     production_tls_indices: Vec<u32>,
@@ -209,6 +225,8 @@ impl Memory {
             #[cfg(windows)]
             production_owned_handles: Vec::new(),
             production_next_handle: 0x71000000,
+            production_next_thread_id:0x10000,
+            production_guest_threads:Vec::new(),
             production_modules: Vec::new(),
             production_fls_indices: Vec::new(),
             production_tls_indices: Vec::new(),
@@ -903,6 +921,49 @@ impl Memory {
                 Ok(0x70005)
             }
             0x10a70dc => Ok(self.last_error),
+            0x10a7134 => {
+                let handle=self.read32(stack);
+                if handle==0{return Err("unexpected null WaitForSingleObject handle".into());}
+                Ok(0)
+            }
+            0x10a7120 => {
+                if self.read32(stack)==0{return Err("unexpected null PostQueuedCompletionStatus handle".into());}
+                Ok(1)
+            }
+            0x10a7518 => {
+                if self.read32(stack)==0||self.read32(stack+4)==0 {
+                    return Err("unexpected GetFileVersionInfoSizeW arguments".into());
+                }
+                self.write32(self.read32(stack+4),0);
+                Ok(0)
+            }
+            0x10a70f4 => {
+                let args=(0..6).map(|index|self.read32(stack+index*4)).collect::<Vec<_>>();
+                if args[0]!=0||args[1]<0x10000||args[2]!=0xf1cb73||args[3]==0||args[4]!=4||args[5]==0 {
+                    return Err(format!("unexpected CreateThread arguments {args:?}"));
+                }
+                self.write32(args[5],0x1234);
+                Ok(0x70006)
+            }
+            0x10a71b0 => {
+                let args=[self.read32(stack),self.read32(stack+4)];
+                if args[0]!=0x70006||!matches!(args[1] as i32,-1|1){
+                    return Err(format!("unexpected SetThreadPriority arguments {args:?}"));
+                }
+                Ok(1)
+            }
+            0x10a71ac => {
+                if self.read32(stack)!=0x70006{return Err("unexpected ResumeThread handle".into());}
+                Ok(1)
+            }
+            0x10a71b4 => {
+                let args=[self.read32(stack),self.read32(stack+4),self.read32(stack+8),self.read32(stack+12)];
+                let data=args[3];
+                if args[..3]!=[0x406d1388,0,4]||self.read32(data)!=0x1000||self.read32(data+8)!=0x1234||self.read32(data+12)!=0 {
+                    return Err(format!("unexpected thread-name exception arguments {args:?}"));
+                }
+                Ok(0)
+            }
             0x10a7114 => {
                 let args=(0..7).map(|index|self.read32(stack+index*4)).collect::<Vec<_>>();
                 if args[0]==0||args[1..]!=[0xc0000000,1,0,2,0x80,0] {
@@ -1832,6 +1893,9 @@ impl Memory {
             fn EnterCriticalSection(section: *mut std::ffi::c_void);
             fn LeaveCriticalSection(section: *mut std::ffi::c_void);
             fn TryEnterCriticalSection(section: *mut std::ffi::c_void) -> i32;
+            fn WaitForSingleObject(handle: isize, timeout: u32) -> u32;
+            fn PostQueuedCompletionStatus(port: isize, bytes: u32, key: usize,
+                                          overlapped: *mut std::ffi::c_void) -> i32;
         }
         #[link(name = "winmm")]
         extern "system" {
@@ -1841,6 +1905,10 @@ impl Memory {
         #[link(name = "ole32")]
         extern "system" {
             fn OleInitialize(reserved: *mut std::ffi::c_void) -> i32;
+        }
+        #[link(name = "version")]
+        extern "system" {
+            fn GetFileVersionInfoSizeW(path: *const u16, handle: *mut u32) -> u32;
         }
         #[link(name = "shell32")]
         extern "system" {
@@ -2081,6 +2149,10 @@ impl Memory {
             }
             0x10a70d4 => {
                 let token = self.read32(stack);
+                if let Some(thread)=self.production_guest_threads.iter_mut().find(|thread|thread.token==token&&thread.handle_open){
+                    thread.handle_open=false;
+                    return Ok(1);
+                }
                 let handle = self.production_host_handle(token).ok();
                 let Some(handle) = handle.filter(|handle| *handle != 0 && *handle != -1) else {
                     unsafe { SetLastError(6) }; // ERROR_INVALID_HANDLE
@@ -2386,6 +2458,92 @@ impl Memory {
                 Ok(if address.is_null(){0}else{*guest})
             }
             0x10a70dc => Ok(unsafe { GetLastError() }),
+            0x10a7134 => {
+                let handle=self.production_host_handle(self.read32(stack))?;
+                Ok(unsafe { WaitForSingleObject(handle,self.read32(stack+4)) })
+            }
+            0x10a7120 => {
+                let port=self.production_host_handle(self.read32(stack))?;
+                let bytes=self.read32(stack+4);
+                let key=self.read32(stack+8) as usize;
+                let overlapped=self.read32(stack+12) as usize as *mut std::ffi::c_void;
+                Ok(unsafe { PostQueuedCompletionStatus(port,bytes,key,overlapped) } as u32)
+            }
+            0x10a7518 => {
+                let path=self.production_wide_string(self.read32(stack))?;
+                let output=self.read32(stack+4);
+                self.guest_range(output,4,true);
+                let mut handle=0;
+                let result=unsafe { GetFileVersionInfoSizeW(path.as_ptr(),&mut handle) };
+                self.write32(output,handle);
+                Ok(result)
+            }
+            0x10a70f4 => {
+                let args=(0..6).map(|index|self.read32(stack+index*4)).collect::<Vec<_>>();
+                if args[0]!=0||args[1]<0x10000||args[2]!=0xf1cb73||args[3]==0||args[4]!=4||args[5]==0 {
+                    return Err(format!("unsupported production CreateThread arguments {args:?}"));
+                }
+                let stack_size=args[1].checked_add(0xfff).ok_or("guest thread stack size overflow")?&!0xfff;
+                let stack_base=self.production_virtual_top.checked_sub(stack_size)
+                    .ok_or("production guest thread stack arena exhausted")?;
+                if stack_base<self.heap_next{return Err("production guest thread stack arena exhausted".into());}
+                self.production_virtual_top=stack_base;
+                self.production_virtual_allocations.push((stack_base,stack_size));
+                self.bytes[stack_base as usize..(stack_base+stack_size) as usize].fill(0);
+                let esp=stack_base+stack_size-8;
+                self.write32(esp,0);
+                self.write32(esp+4,args[3]);
+                let token=self.production_new_token();
+                let id=self.production_next_thread_id;
+                self.production_next_thread_id=self.production_next_thread_id.checked_add(1)
+                    .ok_or("guest thread ID space exhausted")?;
+                self.production_guest_threads.push(ProductionGuestThread{token,id,start:args[2],parameter:args[3],
+                    stack_base,stack_size,state:crate::guest::CpuState{esp,..Default::default()},suspend_count:1,
+                    priority:0,name:None,handle_open:true});
+                self.write32(args[5],id);
+                Ok(token)
+            }
+            0x10a71b0 => {
+                let token=self.read32(stack);
+                let priority=self.read32(stack+4) as i32;
+                if !matches!(priority,-1|1){return Err(format!("unsupported guest thread priority {priority}"));}
+                let thread=self.production_guest_threads.iter_mut().find(|thread|thread.token==token&&thread.handle_open)
+                    .ok_or_else(||format!("unknown guest thread handle {token:#x}"))?;
+                thread.priority=priority;
+                Ok(1)
+            }
+            0x10a71ac => {
+                let token=self.read32(stack);
+                let index=self.production_guest_threads.iter().position(|thread|thread.token==token&&thread.handle_open)
+                    .ok_or_else(||format!("unknown guest thread handle {token:#x}"))?;
+                let thread=&self.production_guest_threads[index];
+                let end=thread.stack_base.checked_add(thread.stack_size).ok_or("guest thread stack overflow")?;
+                if thread.start!=0xf1cb73||thread.state.esp<thread.stack_base||thread.state.esp+8>end||
+                    self.read32(thread.state.esp+4)!=thread.parameter{return Err("invalid suspended guest thread state".into());}
+                let thread=&mut self.production_guest_threads[index];
+                if thread.suspend_count==0{return Ok(u32::MAX);}
+                let previous=thread.suspend_count;
+                thread.suspend_count-=1;
+                Ok(previous)
+            }
+            0x10a71b4 => {
+                let code=self.read32(stack);
+                let flags=self.read32(stack+4);
+                let count=self.read32(stack+8);
+                let data=self.read32(stack+12);
+                if code!=0x406d1388||flags!=0||count!=4||self.read32(data)!=0x1000||self.read32(data+12)!=0 {
+                    return Err(format!("unsupported production RaiseException contract code={code:#x} flags={flags:#x} count={count}"));
+                }
+                let name_pointer=self.read32(data+4);
+                let thread_id=self.read32(data+8);
+                let bytes=self.guest_ansi_string(name_pointer)?;
+                let name=String::from_utf8(bytes[..bytes.len()-1].to_vec())
+                    .map_err(|_|"thread name is not UTF-8")?;
+                let thread=self.production_guest_threads.iter_mut().find(|thread|thread.id==thread_id)
+                    .ok_or_else(||format!("unknown guest thread ID {thread_id:#x}"))?;
+                thread.name=Some(name);
+                Ok(0)
+            }
             0x10a70e0 => {
                 unsafe { SetLastError(self.read32(stack)); }
                 Ok(0)
@@ -5627,6 +5785,56 @@ mod tests {
     }
 
     #[test]
+    fn create_thread_contract_preserves_pe32_arguments_and_thread_id() {
+        let stack=INITIAL_STACK;
+        let thread_id=0x22000;
+        let args=[0,0x10000,0xf1cb73,0x81000,4,thread_id];
+        let mut fixture=Memory::new(false);
+        for (index,value) in args.into_iter().enumerate(){fixture.write32(stack+index as u32*4,value);}
+        assert_eq!(fixture.import(0x10a70f4,stack,0).unwrap(),0x70006);
+        assert_eq!(fixture.read32(thread_id),0x1234);
+        fixture.write32(stack,0x70006);fixture.write32(stack+4,1);
+        assert_eq!(fixture.import(0x10a71b0,stack,0).unwrap(),1);
+        assert_eq!(fixture.import(0x10a71ac,stack,0).unwrap(),1);
+        let name_data=0x22100;
+        for (index,value) in [0x1000,0x22200,0x1234,0].into_iter().enumerate(){fixture.write32(name_data+index as u32*4,value);}
+        for (index,byte) in b"ServerFramework\0".iter().copied().enumerate(){fixture.write8(0x22200+index as u32,byte.into());}
+        for (index,value) in [0x406d1388,0,4,name_data].into_iter().enumerate(){fixture.write32(stack+index as u32*4,value);}
+        assert_eq!(fixture.import(0x10a71b4,stack,0).unwrap(),0);
+        let mut production=Memory::new(true);
+        for (index,value) in args.into_iter().enumerate(){production.write32(stack+index as u32*4,value);}
+        let token=production.import(0x10a70f4,stack,0).unwrap();
+        let thread=&production.production_guest_threads[0];
+        assert_eq!((thread.token,thread.id,thread.start,thread.parameter),(token,0x10000,0xf1cb73,0x81000));
+        assert_eq!((thread.stack_base,thread.stack_size,thread.state.esp),(0x3f0000,0x10000,0x3ffff8));
+        assert_eq!((production.read32(thread.state.esp),production.read32(thread.state.esp+4)),(0,0x81000));
+        production.write32(stack,token);production.write32(stack+4,u32::MAX);
+        assert_eq!(production.import(0x10a71b0,stack,0).unwrap(),1);
+        assert_eq!(production.import(0x10a71ac,stack,0).unwrap(),1);
+        for (index,value) in [0x1000,0x22200,0x10000,0].into_iter().enumerate(){production.write32(name_data+index as u32*4,value);}
+        for (index,byte) in b"ServerFramework\0".iter().copied().enumerate(){production.write8(0x22200+index as u32,byte.into());}
+        for (index,value) in [0x406d1388,0,4,name_data].into_iter().enumerate(){production.write32(stack+index as u32*4,value);}
+        assert_eq!(production.import(0x10a71b4,stack,0).unwrap(),0);
+        let thread=&production.production_guest_threads[0];
+        assert_eq!((thread.priority,thread.suspend_count,thread.handle_open,thread.name.as_deref()),(-1,0,true,Some("ServerFramework")));
+        production.write32(stack,token);
+        assert_eq!(production.import(0x10a70d4,stack,0).unwrap(),1);
+        assert!(!production.production_guest_threads[0].handle_open);
+    }
+
+    #[test]
+    fn translated_state_entry_preserves_caller_owned_pe32_registers() {
+        let mut memory=Memory::new(false);
+        memory.load_image();
+        let mut state=crate::guest::CpuState{eax:0x11223344,ecx:0x55667788,esp:0x33000,..Default::default()};
+        translated::run_state(&mut memory,0xf1cb73,0xf1cb75,&mut state).unwrap();
+        assert_eq!(state.eax,0x11223344);
+        assert_eq!(state.ecx,0x55667788);
+        assert_eq!(state.esp,0x33000);
+        assert_eq!(memory.stack,0x33000);
+    }
+
+    #[test]
     fn production_u32_vector_insert_covers_spare_and_growth_paths(){
         let stack=INITIAL_STACK;
         let object=0x300;
@@ -6063,7 +6271,6 @@ mod tests {
     fn production_completion_port_is_a_real_kernel_object_and_closes_once() {
         #[link(name = "kernel32")]
         extern "system" {
-            fn PostQueuedCompletionStatus(port: isize, bytes: u32, key: usize, overlapped: *mut std::ffi::c_void) -> i32;
             fn GetQueuedCompletionStatus(port: isize, bytes: *mut u32, key: *mut usize,
                 overlapped: *mut *mut std::ffi::c_void, timeout: u32) -> i32;
         }
@@ -6077,7 +6284,8 @@ mod tests {
         let port = m.production_host_handle(token).unwrap();
         assert_eq!(m.production_owned_handles, [port]);
         let (mut bytes, mut key, mut overlapped) = (0, 0, std::ptr::null_mut());
-        assert_ne!(unsafe { PostQueuedCompletionStatus(port, 37, 0xfedcba98, std::ptr::null_mut()) }, 0);
+        for (i,value) in [token,37,0xfedcba98,0].into_iter().enumerate(){m.write32(stack+i as u32*4,value);}
+        assert_ne!(m.import(0x10a7120,stack,0).unwrap(),0);
         assert_ne!(unsafe { GetQueuedCompletionStatus(port, &mut bytes, &mut key, &mut overlapped, 0) }, 0);
         assert_eq!((bytes, key), (37, 0xfedcba98));
         assert!(overlapped.is_null());

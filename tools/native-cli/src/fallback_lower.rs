@@ -1201,6 +1201,12 @@ pub(crate) fn translate(insn:&Instruction,pc:u64) -> Option<Vec<String>> {
             format!("let quotient = dividend.checked_div(divisor).ok_or(\"x86 divide by zero at {pc:#x}\")?;"),
             format!("if quotient > u32::MAX as u64 {{ return Err(\"x86 divide overflow at {pc:#x}\".into()); }}"),
             "r.eax = quotient as u32;","r.edx = (dividend % divisor) as u32;"],
+        "idiv" if one && size(0)==4=>lines![format!("let divisor = i128::from({} as i32);",v(0)?),
+            "let dividend = i128::from(((u64::from(r.edx) << 32) | u64::from(r.eax)) as i64);",
+            format!("if divisor == 0 {{ return Err(\"x86 divide by zero at {pc:#x}\".into()); }}"),
+            "let quotient = dividend / divisor;",
+            format!("if quotient < i128::from(i32::MIN) || quotient > i128::from(i32::MAX) {{ return Err(\"x86 divide overflow at {pc:#x}\".into()); }}"),
+            "r.eax = quotient as i32 as u32;","r.edx = (dividend % divisor) as i32 as u32;"],
         "imul" if matches!(args.len(),2|3) && size(0)==4=>{
             let first=args.len()-2;
             lines![format!("let product = i64::from({} as i32) * i64::from({} as i32);",signed_value(arg(first)?,32)?,signed_value(arg(first+1)?,32)?),
@@ -1716,6 +1722,11 @@ mod tests {
             lines!["r.eax = m.read32(r.ebx.wrapping_add(r.ecx.wrapping_mul(4)).wrapping_add(0xfffffff0u32));"]);
         let division=lower(&[0xf7,0xf1]).unwrap();
         assert_eq!(division[2],"let quotient = dividend.checked_div(divisor).ok_or(\"x86 divide by zero at 0x401000\")?;");
+        let signed=lower(&[0xf7,0xff]).unwrap();
+        assert_eq!(signed[0],"let divisor = i128::from(r.edi as i32);");
+        assert!(signed.iter().any(|line|line.contains("i32::MIN")));
+        assert_eq!(signed.last().unwrap(),"r.edx = (dividend % divisor) as i32 as u32;");
+        assert!(lower(&[0xf7,0x7d,0xfc]).unwrap()[0].contains("m.read32"));
         assert!(lower(&[0x0f,0xa2]).is_none());
     }
 

@@ -262,7 +262,10 @@ pub(crate) fn render_mapped(mapped:&FileMappings<'_>,digest:&str,config:&Config,
         "enum Dispatch { Miss, Continue, Complete }",
         format!("pub(super) fn run(m: &mut Memory, stop: u32) -> Result<(), String> {{ run_from(m, {:#x}, stop) }}",config.entry),
         "pub(super) fn run_from(m: &mut Memory, start: u32, stop: u32) -> Result<(), String> {",
-        "let mut r = Registers { esp: 0x20000, ..Default::default() };","let mut pc = start;",
+        "let mut r = Registers { esp: 0x20000, ..Default::default() };",
+        "run_state(m, start, stop, &mut r)","}",
+        "pub(super) fn run_state(m: &mut Memory, start: u32, stop: u32, r: &mut Registers) -> Result<(), String> {",
+        "let mut pc = start;",
         format!("for _ in 0..{} {{",config.budget),
         "if pc == 0x401140 && m.dirty_baseline.as_ref().is_some_and(Vec::is_empty) { m.dirty_baseline = Some(m.bytes.clone()); }",
         format!("if pc == stop {{ {COMPLETE} }}")]);
@@ -274,7 +277,7 @@ pub(crate) fn render_mapped(mapped:&FileMappings<'_>,digest:&str,config:&Config,
     }
     main.push("let dispatch = match pc >> 14 {".into());
     for bucket in buckets.keys(){
-        main.push(format!("{bucket:#x} => chunk_{bucket:06x}::execute(&mut r, m, &mut pc, stop),"));
+        main.push(format!("{bucket:#x} => chunk_{bucket:06x}::execute(r, m, &mut pc, stop),"));
     }
     // Chunks are independent; each worker owns its Capstone decoder.
     let mut tasks:Vec<_>=buckets.into_iter().collect();
@@ -322,6 +325,30 @@ pub(crate) fn render_mapped(mapped:&FileMappings<'_>,digest:&str,config:&Config,
         main.push(format!("({:#x}, {}, {}),",section.start,data.len(),section.size));
         data.extend_from_slice(section.body);
     }
+    let executable_sections=mapped.sections()?.into_iter().filter(|section|section.executable).collect::<Vec<_>>();
+    let mut literal_tables=BTreeMap::new();
+    let mut decoder=Decoder::with_details()?;
+    for (&pc,targets) in &config.indirect_targets{
+        let Some(insn)=decoder.decode_detail(mapped.address_bytes(pc),pc)? else{continue;};
+        for operand in &insn.operands{
+            let OperandKind::Memory{segment,base,index,disp,..}=&operand.kind else{continue;};
+            if !segment.is_empty()||!base.is_empty()||index.is_empty()||*disp<0{continue;}
+            let start=*disp as u64;
+            let length=targets.len().checked_mul(4).ok_or("literal target table size overflow")?;
+            if !executable_sections.iter().any(|section|section.start<=start&&start+length as u64<=section.start+section.size as u64){continue;}
+            let body=mapped.exact_body(start,start+length as u64)
+                .ok_or_else(||format!("truncated executable literal target table at {start:#x}"))?;
+            let target_set=targets.iter().copied().collect::<BTreeSet<_>>();
+            if !body.chunks_exact(4).all(|word|target_set.contains(&u64::from(u32::from_le_bytes(word.try_into().unwrap())))){
+                return Err(format!("executable literal target table at {start:#x} contains an unadmitted target"));
+            }
+            literal_tables.insert(start,body.to_vec());
+        }
+    }
+    for (start,body) in literal_tables{
+        main.push(format!("({start:#x}, {}, {}),",data.len(),body.len()));
+        data.extend_from_slice(&body);
+    }
     main.push("];".into());
     files.insert("startup_lifted.rs".into(),finish(main));
     files.insert("startup_data.bin".into(),data);
@@ -360,7 +387,7 @@ pub(crate) fn instrument_production_mapped(files:&mut Files,mapped:&FileMappings
     // Exact bytes and discovered instruction boundaries are required.
     if [0xe14261,0xe14263,0xe14265,0xe14268,0xe1426a,0xe1426c].iter().all(|pc|config.addresses.contains(pc)) &&
         mapped.exact_body(0xe14261,0xe1426c)==Some(&[0x8b,0x32,0x89,0x30,0x83,0xc0,0x04,0x3b,0xc1,0x75,0xf5][..]){
-        let shortcut="if m.production && pc == 0xe14261 && !(0xe14261..0xe1426c).contains(&stop) {\nif let Some(steps) = m.repeat_dword_fill(&mut r, remaining + 1) {\nremaining -= steps - 1;\npc = 0xe1426c;\ncontinue;\n}\n}\n";
+        let shortcut="if m.production && pc == 0xe14261 && !(0xe14261..0xe1426c).contains(&stop) {\nif let Some(steps) = m.repeat_dword_fill(&mut *r, remaining + 1) {\nremaining -= steps - 1;\npc = 0xe1426c;\ncontinue;\n}\n}\n";
         text=text.replacen(dispatch,&format!("{shortcut}{dispatch}"),1);
     }
     *main=text.into_bytes();

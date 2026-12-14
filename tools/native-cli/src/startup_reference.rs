@@ -304,8 +304,26 @@ impl EarlyHook<'_,'_>{
                 let ptr=arg(0)?;require(read_word(uc,ptr)?==8&&read_word(uc,ptr+4)?==0x6ff)?;1
             }
             "GetSystemInfo"=>{let ptr=arg(0)?;uc.write(u64::from(ptr),&[0;36])?;write_word(uc,ptr+20,4)?;0}
+            "WaitForSingleObject"=>{require(arg(0)?!=0)?;0}
+            "PostQueuedCompletionStatus"=>{require(arg(0)?!=0)?;1}
+            "GetFileVersionInfoSizeW"=>{require(arg(0)?!=0&&arg(1)?!=0)?;write_word(uc,arg(1)?,0)?;0}
             "CreateIoCompletionPort"=>{require(read_args::<4>(uc,sp)?==[u32::MAX,0,0,4])?;0x70001}
             "CreateSemaphoreW"=>{require(read_args::<4>(uc,sp)?==[0,1,1,0x11d4180])?;0x70002}
+            "CreateThread"=>{
+                let a=read_args::<6>(uc,sp)?;
+                require(a[0]==0&&a[1]>=0x10000&&a[2]==0xf1cb73&&a[3]!=0&&a[4]==4&&a[5]!=0)?;
+                write_word(uc,a[5],0x1234)?;0x70006
+            }
+            "SetThreadPriority"=>{
+                let a=read_args::<2>(uc,sp)?;
+                require(a[0]==0x70006&&matches!(a[1] as i32,-1|1))?;1
+            }
+            "ResumeThread"=>{require(arg(0)?==0x70006)?;1}
+            "RaiseException"=>{
+                let a=read_args::<4>(uc,sp)?;let data=a[3];
+                require(a[..3]==[0x406d1388,0,4]&&read_word(uc,data)?==0x1000&&
+                    read_word(uc,data+8)?==0x1234&&read_word(uc,data+12)?==0)?;0
+            }
             "CreateMutexW"=>{
                 let a=read_args::<3>(uc,sp)?;require(a[0]==0&&a[1]==1&&a[2]!=0)?;
                 require(decode_wide(&read_wide_bytes(uc,a[2],0x105)?)?=="D:_Warframe 2012_")?;0x70005
