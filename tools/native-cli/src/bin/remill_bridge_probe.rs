@@ -66,6 +66,7 @@ fn run()->Result<bool,Box<dyn std::error::Error>>{
     let(mut count,mut limit,mut leaves,mut callers)=(64,32,8,16);
     let mut build_only=false;
     let mut x64_experimental=false;
+    let mut prepare_production=false;
     let mut expand_arithmetic=false;
     let mut original_prefixes=24usize;
     let mut memory_prefixes=0usize;
@@ -77,6 +78,7 @@ fn run()->Result<bool,Box<dyn std::error::Error>>{
     while let Some(flag)=args.next(){
         if flag=="--build-only"{build_only=true;continue;}
         if flag=="--x64-experimental"{x64_experimental=true;continue;}
+        if flag=="--prepare-production"{prepare_production=true;continue;}
         if flag=="--expand-register-arithmetic"{expand_arithmetic=true;continue;}
         let value=args.next().ok_or("missing option value")?;
         match flag.to_str(){
@@ -106,6 +108,9 @@ fn run()->Result<bool,Box<dyn std::error::Error>>{
     if expand_arithmetic&&!explicit_output{output=oldframe_tools::logging::native_path("target/remill-bridge-expanded");}
     let native_report_name=if expand_arithmetic{"x64-expanded-report.json"}else{"report.json"};
     if count==0{return Err("case count must be positive".into());}
+    if prepare_production&&(!x64_experimental||!expand_arithmetic||register_blocks==0||count<256){
+        return Err("--prepare-production requires expanded AMD64 verification, complete register blocks and at least 256 cases".into());
+    }
     if build_only&&reference.is_some(){return Err("--compare requires execution, not --build-only".into());}
     let expected=reference.as_deref().map(read).transpose()?;
     let image=fs::read(installation.join("Warframe.exe"))?;
@@ -316,6 +321,12 @@ fn run()->Result<bool,Box<dyn std::error::Error>>{
         if reference_failed!=0||failed!=0{
             println!("AMD64 comparisons: {passed} passed; {failed} failed");
             return Err(format!("combined bridge verification failed; i686 {reference_failed} failed; AMD64 {failed} failed; no production admission").into());
+        }
+        if prepare_production{
+            oldframe_tools::remill_bridge_x64::prepare_production_register_blocks(
+                oldframe_tools::remill_bridge_x64::Inputs{reference:&build,remill_root:&root,output:&directory,clang:&clang,llc:&llc,dis:&dis,nm:&nm},
+                &native,native_report["results"].as_array().ok_or("missing AMD64 results")?,
+                executable_sha256.as_deref().ok_or("missing original executable identity")?)?;
         }
         oldframe_tools::logging::pass(format!("experimental native x64 Remill; {passed} original-x86 comparisons; no production admission"));
     }

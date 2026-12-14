@@ -39,6 +39,7 @@ static void read_gprs(const State &state, uint32_t *regs) {
     regs[7] = state.gpr.rdi.dword;
 }
 
+#ifndef OLDFRAME_PRODUCTION_REGISTER_BLOCKS
 extern "C" uint32_t oldframe_native_callee(uint32_t *regs, Memory *memory);
 extern "C" uint32_t oldframe_native_leaf(uint32_t pc, uint32_t *regs, Memory *memory);
 
@@ -58,8 +59,10 @@ static Memory *dispatch_native_leaf(State &state, addr_t pc, Memory *memory,
     return memory;
 }
 
+#endif
 #include "dispatch.inc"
 
+#ifndef OLDFRAME_PRODUCTION_REGISTER_BLOCKS
 // The lifted CALL has already pushed the guest return address. Execute the
 // native Rust callee against the same state and pop that address once.
 extern "C" Memory *sub_403000(State &state, addr_t pc, Memory *memory) {
@@ -73,6 +76,7 @@ extern "C" Memory *sub_403000(State &state, addr_t pc, Memory *memory) {
     return memory;
 }
 
+#endif
 extern "C" uint32_t oldframe_remill_step(uint32_t *regs, uint32_t *flags,
                                         uint32_t pc, Memory *memory, uint32_t *xmm) {
     State state;

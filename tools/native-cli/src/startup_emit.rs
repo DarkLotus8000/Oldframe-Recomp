@@ -339,6 +339,7 @@ pub(crate) fn render_mapped(mapped:&FileMappings<'_>,digest:&str,config:&Config,
     for (i,b) in mapped.headers().iter().enumerate(){if i!=0{header.push(',');}write!(header,"{b}").unwrap();}
     header.push_str("];");
     main.push(header);
+    main.push(format!("#[cfg(oldframe_native_remill)]\npub(super) const EXECUTABLE_SHA256: &str = {digest:?};"));
     main.push(format!("pub(super) const IMPORT_SLOTS: &[u32] = &[{}];",config.imports.keys().map(|slot|format!("{slot:#x}")).collect::<Vec<_>>().join(",")));
     main.extend(lines!["pub(super) const IMAGE_DATA: &[u8] = include_bytes!(\"startup_data.bin\");",
         "pub(super) const DATA_RANGES: &[(u32, usize, usize)] = &["]);
@@ -416,6 +417,23 @@ pub(crate) fn instrument_production_mapped(files:&mut Files,mapped:&FileMappings
         let shortcut="if m.production && pc == 0xe14261 && !(0xe14261..0xe1426c).contains(&stop) {\nif let Some(steps) = m.repeat_dword_fill(&mut *r, remaining + 1) {\nremaining -= steps - 1;\npc = 0xe1426c;\ncontinue;\n}\n}\n";
         text=text.replacen(dispatch,&format!("{shortcut}{dispatch}"),1);
     }
+    let comparison="\
+#[cfg(oldframe_native_remill)]\n\
+if m.production {\n\
+    if let Some(native) = super::remill_native::execute(pc, stop, remaining + 1, r, EXECUTABLE_SHA256)? {\n\
+        let start = pc;\n\
+        for i in 0..native.steps {\n\
+            if i != 0 { m.observe_dispatch_state(pc, r); }\n\
+            if !matches!(dispatch_one(m, r, &mut pc, stop)?, Dispatch::Continue) {\n\
+                return Err(format!(\"native Remill block {start:#x} lacks complete Rust dispatch coverage\"));\n\
+            }\n\
+        }\n\
+        native.verify(pc, r)?;\n\
+        remaining -= native.steps - 1;\n\
+        continue;\n\
+    }\n\
+}\n";
+    text=text.replacen(dispatch,&format!("{comparison}{dispatch}"),1);
     *main=text.into_bytes();
     Ok(())
 }

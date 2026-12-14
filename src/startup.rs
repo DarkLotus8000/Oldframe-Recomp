@@ -1,6 +1,9 @@
 //! Original PE/CRT startup translated to Rust, with deterministic Win32 fixtures.
 #[path = "startup_lifted.rs"]
 mod translated;
+#[cfg(oldframe_native_remill)]
+#[path = "remill_native.rs"]
+mod remill_native;
 use std::collections::BTreeMap;
 const COOKIE: u32 = 0x1310b30;
 // Reversible stand-in used only by the deterministic startup fixture.

@@ -201,6 +201,76 @@ extern "C" const unsigned long long oldframe_layout[] = {
         "blocks":blocks,"evidence":evidence}))
 }
 
+// Package only the independently compared, complete register-only blocks.
+// Use the exact same native objects and State marshalling code as the probe.
+pub fn prepare_production_register_blocks(input:Inputs<'_>,native:&Value,results:&[Value],image_sha:&str)->Result<usize>{
+    let Inputs{reference:_,remill_root,output,clang,llc,dis:_,nm}=input;
+    let directory=std::env::current_dir()?.join(output).join("production-register");
+    fs::create_dir_all(&directory)?;
+    let table=directory.join("blocks.rs");
+    if table.exists(){fs::remove_file(&table)?;}
+    let blocks=native["blocks"].as_array().ok_or("missing native block inventory")?;
+    let evidence=native["evidence"].as_array().ok_or("missing native ABI inventory")?;
+    if native["target"]!=TARGET||blocks.len()!=results.len()||blocks.len()!=evidence.len(){
+        return Err("invalid AMD64 production preparation inventory".into());
+    }
+    let mut objects=Vec::new();
+    let mut entries=BTreeSet::new();
+    let mut declarations=String::new();
+    let mut dispatch=String::new();
+    let mut rows=String::new();
+    for ((block,proof),result) in blocks.iter().zip(evidence).zip(results){
+        if block["kind"]!="original_prefix"||block["complete_indexed_block"]!=true||!block["memory_operand"].is_null(){continue;}
+        if result["failed"]!=0||result["cases"].as_u64().unwrap_or(0)<256||result["passed"]!=result["cases"]{
+            return Err("incomplete register block differential evidence".into());
+        }
+        let start=block["start"].as_u64().ok_or("missing block start")?;
+        let end=block["end"].as_u64().ok_or("missing block end")?;
+        let name=format!("sub_{start:x}");
+        let pcs=block["instruction_addresses"].as_array().ok_or("missing block instructions")?;
+        if end<=start||end>u64::from(u32::MAX)||pcs.len()<2||pcs.len()>32||
+            pcs[0].as_u64()!=Some(start)||block["name"]!=name||!entries.insert(start){
+            return Err("invalid complete register block bounds".into());
+        }
+        let object=Path::new(block["object"].as_str().ok_or("missing AMD64 object")?);
+        if proof["native_object_sha256"]!=sha(object)?||object_format(&fs::read(object)?)!="COFF-x64"{
+            return Err("AMD64 production object identity mismatch".into());
+        }
+        let dependencies=external_symbols(nm,object,"undefined")?;
+        if !dependencies.iter().all(|symbol|matches!(symbol.as_str(),"__remill_missing_block"|
+            "__remill_flag_computation_carry"|"__remill_flag_computation_overflow"|
+            "__remill_flag_computation_sign"|"__remill_flag_computation_zero")){
+            continue;
+        }
+        if !external_symbols(nm,object,"defined")?.contains(&name){return Err("missing native block symbol".into());}
+        declarations.push_str(&format!("extern \"C\" Memory *{name}(State &, addr_t, Memory *);\n"));
+        dispatch.push_str(&format!("    case {start:#x}: return {name}(state, pc, memory);\n"));
+        rows.push_str(&format!("    ({start:#x}, {end:#x}, {}),\n",pcs.len()));
+        objects.push(object.to_path_buf());
+    }
+    if objects.is_empty(){return Err("no verified register-only objects eligible for production comparison".into());}
+    fs::write(directory.join("dispatch.inc"),format!("{declarations}\nstatic Memory *dispatch(State &state, addr_t pc, Memory *memory) {{\n    switch (pc) {{\n{dispatch}    default: return nullptr;\n    }}\n}}\n"))?;
+    let root=Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let shim=directory.join("production.obj");
+    let size=native["state_bytes"].as_u64().ok_or("missing State size")?;
+    let alignment=native["state_alignment"].as_u64().ok_or("missing State alignment")?;
+    run(Command::new(clang).args(["--target=x86_64-pc-windows-msvc","-std=c++17","-O2",
+        "-DADDRESS_SIZE_BITS=32","-DREMILL_DISABLE_INT128","-DPROBE_HOST_POINTER_BYTES=8","-DOLDFRAME_PRODUCTION_REGISTER_BLOCKS"])
+        .arg(format!("-DPROBE_STATE_BYTES={size}")).arg(format!("-DPROBE_STATE_ALIGN={alignment}"))
+        .arg("-I").arg(remill_root.join("install/include")).arg("-I").arg(remill_root.join("include"))
+        .arg("-I").arg(&directory).arg("-c").arg(root.join("tools/remill_bridge_probe.cpp")).arg("-o").arg(&shim))?;
+    if object_format(&fs::read(&shim)?)!="COFF-x64"{return Err("wrong production shim architecture".into());}
+    let librarian=crate::remill_compile::find_tool("llvm-lib",Some(llc)).ok_or("llvm-lib not found")?;
+    let archive=directory.join("oldframe_remill_native.lib");
+    if archive.exists(){fs::remove_file(&archive)?;}
+    run(Command::new(librarian).arg(format!("/OUT:{}",archive.display())).arg(&shim).args(&objects))?;
+    if !archive.is_file(){return Err("missing production native archive".into());}
+    // Publish the table last. The runtime compares the original image identity.
+    fs::write(table,format!("const IMAGE_SHA256: &str = {image_sha:?};\nconst BLOCKS: &[(u32,u32,usize)] = &[\n{rows}];\n"))?;
+    println!("Prepared {} AMD64 Remill blocks for opt-in production comparison: {}",objects.len(),directory.display());
+    Ok(objects.len())
+}
+
 #[cfg(test)]
 mod tests{
     use super::*;
