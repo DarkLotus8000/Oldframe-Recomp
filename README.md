@@ -2,7 +2,7 @@
 
 Static recompilation and preservation of Warframe U5.1 (32-bit closed beta, build `2012.12.31.16.20`, December 31, 2012) as a standalone native x86-64 Windows client, including cache and asset tools. Original game files are supplied locally.
 
-**Not yet bootable or playable.** Tested cache decoding and asset preview work. Bounded startup reaches part of engine initialization; `oldframe-game` now executes production startup continuously from the original PE entry and stops explicitly at the next unresolved runtime boundary.
+**Not yet bootable or playable.** Tested cache decoding and asset preview work. Bounded startup reaches part of engine initialization; `oldframe-game` now executes production startup continuously from the original PE entry and stops explicitly at the next unresolved runtime boundary. The project is also temporarily on pause, but feel free to contribute anyway!
 
 ## Architecture
 
