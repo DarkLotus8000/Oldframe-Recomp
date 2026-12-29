@@ -30,4 +30,6 @@ target\release\warframe-u51-decoder-recomp.exe "D:\Warframe 2012" --window
 
 For regenerating the saved IDA analysis index, see the native exporter instructions in [AGENTS.md](AGENTS.md).
 
+Claude users working on authorized security research can consult Anthropic's [Cyber Verification Program (CVP)](https://support.claude.com/en/articles/14604842-cyber-verification-program). Eligibility and permitted research are determined by Anthropic; participation is not guaranteed for game preservation.
+
 [Development instructions](AGENTS.md) · [Technical reference and current checkpoint](INTERNALS.md)
