@@ -85,6 +85,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                    include_str!("../../Cargo.toml")] {
         key.update(Sha256::digest(source.as_bytes()));
     }
+    if reference_evidence {
+        key.update(Sha256::digest(include_bytes!("../vtable_evidence.rs")));
+    }
     result["input_key"] = json!(format!("{:x}", key.finalize()));
     result["summary"]["elapsed_seconds"] = json!((started.elapsed().as_secs_f64() * 1000.0).round() / 1000.0);
     write_report(&output, &result)?;
