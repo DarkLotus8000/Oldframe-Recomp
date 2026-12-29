@@ -5,6 +5,24 @@ use std::{env,fs,path::{Path,PathBuf},process::Command,time::Instant};
 
 fn read(path:&Path)->Result<Value,Box<dyn std::error::Error>>{Ok(serde_json::from_slice(&fs::read(path)?)?)}
 
+// A targeted leaf uses only the tool paths from the previous inventories.
+// Deserialize the required fields without allocating all unrelated entries.
+fn leaf_object_tools(bytes:&[u8])->serde_json::Result<Value>{
+    #[derive(serde::Deserialize)]
+    struct Tools{executable_sha256:Value,llc:Value,llvm_nm:Value}
+    let Tools{executable_sha256,llc,llvm_nm}=serde_json::from_slice(bytes)?;
+    Ok(json!({"executable_sha256":executable_sha256,"llc":llc,"llvm_nm":llvm_nm}))
+}
+
+fn leaf_audit_tools(bytes:&[u8])->serde_json::Result<Value>{
+    #[derive(serde::Deserialize)]
+    struct Summary{llvm_opt:Value}
+    #[derive(serde::Deserialize)]
+    struct Tools{executable_sha256:Value,summary:Summary}
+    let Tools{executable_sha256,summary}=serde_json::from_slice(bytes)?;
+    Ok(json!({"executable_sha256":executable_sha256,"summary":{"llvm_opt":summary.llvm_opt}}))
+}
+
 fn comparable(mut value:Value)->Value{
     value.as_object_mut().unwrap().remove("elapsed_seconds");
     // Synthetic objects live in separate output roots for the parity run.
@@ -106,6 +124,10 @@ fn run()->Result<bool,Box<dyn std::error::Error>>{
     }
     if (memory_prefixes!=0||memory_arithmetic_prefixes!=0||register_blocks!=0||memory_blocks!=0)&&!expand_arithmetic{return Err("original block and memory prefix options require --expand-register-arithmetic".into());}
     if expand_arithmetic&&!explicit_output{output=oldframe_tools::logging::native_path("target/remill-bridge-expanded");}
+    if let Some(root)=leaf{
+        if reference.is_some(){return Err("targeted leaf verification does not use a historical report".into());}
+        if !explicit_output{output=PathBuf::from(format!("target/remill-bridge-leaf-{root:x}"));}
+    }
     let native_report_name=if expand_arithmetic{"x64-expanded-report.json"}else{"report.json"};
     if count==0{return Err("case count must be positive".into());}
     if prepare_production{
@@ -113,28 +135,43 @@ fn run()->Result<bool,Box<dyn std::error::Error>>{
             return Err("--prepare-production requires expanded AMD64 verification, complete register blocks and at least 256 cases".into());
         }
         if explicit_output{return Err("--prepare-production uses the default expanded output directory; omit --output".into());}
+    }
+    if build_only&&reference.is_some(){return Err("--compare requires execution, not --build-only".into());}
+    let _writer=oldframe_tools::lock_output(&output)?;
+    if prepare_production{
         let table=output.join("x64-experimental/production-register/blocks.rs");
         if table.exists(){fs::remove_file(table)?;}
     }
-    if build_only&&reference.is_some(){return Err("--compare requires execution, not --build-only".into());}
     let expected=reference.as_deref().map(read).transpose()?;
     let image=fs::read(installation.join("Warframe.exe"))?;
     let executable_sha256=x64_experimental.then(||oldframe_tools::production_admission::digest(&image));
+    if x64_experimental{
+        let directory=output.join("x64-experimental");
+        fs::create_dir_all(&directory)?;
+        write_report(&directory.join(native_report_name),&json!({"target":"x86_64-pc-windows-msvc","guest_address_bits":32,
+            "status":"pending_reference_build_or_execution","production_admitted":false,
+            "executable_sha256":executable_sha256,"requested_leaf":leaf.map(|pc|format!("{pc:#x}")),
+            "cases_per_block":count}))?;
+    }
     let inputs=oldframe_tools::ir_generation_cache::parallel_map(&[0,1,2],oldframe_tools::available_workers(),|kind|{
         let result=match kind{
             0=>oldframe_tools::ir_probe::checked_manifest(&image,&ir,&index).map_err(|error|error.to_string()),
             1=>fs::read(&objects).map_err(|error|error.to_string()).and_then(|bytes|
-                oldframe_tools::object_report_view(&bytes).map_err(|error|error.to_string())),
+                (if leaf.is_some(){leaf_object_tools(&bytes)}else{oldframe_tools::object_report_view(&bytes)})
+                    .map_err(|error|error.to_string())),
             _=>fs::read(&audit).map_err(|error|error.to_string()).and_then(|bytes|
-                oldframe_tools::bridge_audit_view(&bytes).map_err(|error|error.to_string())),
+                (if leaf.is_some(){leaf_audit_tools(&bytes)}else{oldframe_tools::bridge_audit_view(&bytes)})
+                    .map_err(|error|error.to_string())),
         };
         result
     })?;
     let [ir_manifest,object_report,audit_report]:[Value;3]=inputs.try_into().map_err(|_|"incomplete bridge input inventory")?;
     let selection_started=Instant::now();
     let mut selection=if let Some(root)=leaf{
-        if reference.is_some(){return Err("targeted leaf verification does not use a historical report".into());}
-        if !explicit_output{output=PathBuf::from(format!("target/remill-bridge-leaf-{root:x}"));}
+        if object_report["executable_sha256"]!=ir_manifest["executable_sha256"]||
+            audit_report["executable_sha256"]!=ir_manifest["executable_sha256"]{
+            return Err("targeted leaf tool inventories belong to a different executable".into());
+        }
         remill_bridge_select::select_leaf(&image,&ir,root)?
     }else{
         remill_bridge_select::select_with_register_arithmetic(SelectionInputs{image:&image,objects:&object_report,audit:&audit_report,
@@ -201,16 +238,6 @@ fn run()->Result<bool,Box<dyn std::error::Error>>{
     // before allocating build and execution buffers.
     drop(object_report);
     drop(audit_report);
-    // Invalidate the previous experimental success before the reference
-    // build, which can fail even before the native build starts.
-    if x64_experimental{
-        let directory=output.join("x64-experimental");
-        fs::create_dir_all(&directory)?;
-        write_report(&directory.join(native_report_name),&json!({"target":"x86_64-pc-windows-msvc","guest_address_bits":32,
-            "status":"pending_reference_build_or_execution","production_admitted":false,
-            "executable_sha256":executable_sha256,"requested_leaf":leaf.map(|pc|format!("{pc:#x}")),
-            "cases_per_block":count}))?;
-    }
     if x64_experimental{
         write_report(&output.join("x64-experimental").join("selection.json"),&selection)?;
     }
@@ -354,6 +381,19 @@ fn main(){
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn targeted_leaf_tools_skip_large_inventory_fields(){
+        let objects=json!({"executable_sha256":"image","llc":"llc","llvm_nm":"nm",
+            "entries":[{"unused":[1,2,3]}],"objects":{"unused":[4,5,6]}});
+        let audit=json!({"executable_sha256":"image","summary":{"llvm_opt":"opt","unused":[1,2]},
+            "entries":[{"unused":[1,2,3]}]});
+        let obj=leaf_object_tools(&serde_json::to_vec(&objects).unwrap()).unwrap();
+        let aud=leaf_audit_tools(&serde_json::to_vec(&audit).unwrap()).unwrap();
+        assert_eq!(obj,json!({"executable_sha256":"image","llc":"llc","llvm_nm":"nm"}));
+        assert_eq!(aud,json!({"executable_sha256":"image","summary":{"llvm_opt":"opt"}}));
+        assert!(leaf_object_tools(b"{}").is_err());
+        assert!(leaf_audit_tools(b"{}").is_err());
+    }
     #[test]
     fn native_comparison_inventory_checks_each_guest_block(){
         let row=json!({"kind":"existing","start":"0x401000","body":"90","cases":64,"passed":64,"failed":0});
