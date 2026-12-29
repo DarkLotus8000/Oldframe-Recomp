@@ -17,6 +17,14 @@ fn dword(data: &[u8], offset: usize) -> Result<u32> {
     Ok(u32::from_le_bytes(bytes(data, offset, 4)?.try_into().unwrap()))
 }
 
+fn ascii_string(region: &[u8]) -> Result<&str> {
+    let end = region.iter().position(|&b| b == 0).ok_or("unterminated PE string")?;
+    if !region[..end].is_ascii() {
+        return Err("non-ASCII PE string".into());
+    }
+    Ok(std::str::from_utf8(&region[..end]).unwrap())
+}
+
 struct Pe<'a> {
     data: &'a [u8],
     base: u64,
@@ -73,12 +81,7 @@ impl<'a> Pe<'a> {
     }
 
     fn string(&self, rva: u64) -> Result<&'a str> {
-        let region = self.region(rva)?;
-        let end = region.iter().position(|&b| b == 0).ok_or("unterminated PE string")?;
-        if !region[..end].is_ascii() {
-            return Err("non-ASCII PE string".into());
-        }
-        Ok(std::str::from_utf8(&region[..end]).unwrap())
+        ascii_string(self.region(rva)?)
     }
 
     fn directory(&self, index: usize) -> Result<(u64, usize)> {
@@ -332,28 +335,39 @@ pub fn exports(data: &[u8]) -> Result<BTreeMap<u64, Value>> {
     let table = bytes(pe.region(rva)?,0,40)?;
     let field = |at: usize| dword(table,at).map(u64::from);
     let base = field(16)?;
-    let functions = field(20)?;
-    let names = field(24)?;
+    let functions = field(20)? as usize;
+    let names = field(24)? as usize;
     let eat = field(28)?;
     let name_table = field(32)?;
     let ordinal_table = field(36)?;
-    if functions > 0 && functions > pe.region(eat)?.len() as u64 / 4 {
-        return Err("truncated export address table".into());
-    }
-    for i in 0..functions {
-        let address = u64::from(dword(pe.region(eat + i*4)?,0)?);
+    let addresses = if functions == 0 { &[][..] } else {
+        let region = pe.region(eat)?;
+        if functions > region.len() / 4 {
+            return Err("truncated export address table".into());
+        }
+        &region[..functions * 4]
+    };
+    for (i, row) in addresses.chunks_exact(4).enumerate() {
+        let address = u64::from(dword(row,0)?);
         if address == 0 { continue; }
         let forwarder = if rva <= address && address < rva + size as u64 {
-            Some(pe.string(address)?)
+            let region = pe.region(address)?;
+            let remaining = (rva + size as u64 - address) as usize;
+            Some(ascii_string(&region[..remaining.min(region.len())])?)
         } else { None };
-        exports.insert(base+i,json!({"rva":address,"names":[],"forwarder":forwarder}));
+        exports.insert(base+i as u64,json!({"rva":address,"names":[],"forwarder":forwarder}));
     }
-    if names > 0 && names > (pe.region(name_table)?.len()/4).min(pe.region(ordinal_table)?.len()/2) as u64 {
-        return Err("truncated export name table".into());
-    }
-    for i in 0..names {
-        let name_rva = u64::from(dword(pe.region(name_table+i*4)?,0)?);
-        let ordinal = base + u64::from(word(pe.region(ordinal_table+i*2)?,0)?);
+    let (name_rvas, ordinals) = if names == 0 { (&[][..], &[][..]) } else {
+        let rvas = pe.region(name_table)?;
+        let ordinals = pe.region(ordinal_table)?;
+        if names > (rvas.len()/4).min(ordinals.len()/2) {
+            return Err("truncated export name table".into());
+        }
+        (&rvas[..names*4], &ordinals[..names*2])
+    };
+    for (name_row, ordinal_row) in name_rvas.chunks_exact(4).zip(ordinals.chunks_exact(2)) {
+        let name_rva = u64::from(dword(name_row,0)?);
+        let ordinal = base + u64::from(word(ordinal_row,0)?);
         let entry = exports.get_mut(&ordinal).ok_or("invalid named export ordinal")?;
         entry["names"].as_array_mut().unwrap().push(json!(pe.string(name_rva)?));
     }
@@ -499,6 +513,33 @@ pub(crate) mod tests {
         assert_eq!(exports[&5],json!({"rva":0x1100,"names":["First"],"forwarder":null}));
         assert_eq!(exports[&7],json!({"rva":0x1080,"names":["Second"],"forwarder":"OTHER.Func"}));
         assert_eq!(exports.len(),2);
+    }
+
+    #[test]
+    fn export_forwarder_must_end_within_directory() {
+        let mut data = export_fixture();
+        put(&mut data,0x248,0x10fc);
+        data[0x2fc..0x300].copy_from_slice(b"X.Y\0");
+        assert_eq!(exports(&data).unwrap()[&7]["forwarder"],"X.Y");
+        data[0x2ff] = b'Z';
+        assert!(exports(&data).is_err());
+    }
+
+    #[test]
+    fn exports_validate_table_lengths_and_allow_empty_tables() {
+        let mut data = export_fixture();
+        put(&mut data,0x214,0xffff);
+        assert!(exports(&data).is_err());
+        put(&mut data,0x214,3);
+        put(&mut data,0x218,0xffff);
+        assert!(exports(&data).is_err());
+        put(&mut data,0x218,0);
+        put(&mut data,0x220,0);
+        put(&mut data,0x224,0);
+        assert_eq!(exports(&data).unwrap().len(),2);
+        put(&mut data,0x214,0);
+        put(&mut data,0x21c,0);
+        assert!(exports(&data).unwrap().is_empty());
     }
 
     pub(crate) fn export_fixture() -> Vec<u8> {
