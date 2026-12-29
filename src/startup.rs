@@ -1852,23 +1852,23 @@ impl Memory {
             fn GetEnvironmentStringsW() -> *mut u16;
             fn FreeEnvironmentStringsW(value: *mut u16) -> i32;
             fn WideCharToMultiByte(code_page: u32, flags: u32, source: *const u16,
-                                   source_length: i32, destination: *mut u8,
-                                   destination_length: i32, default_character: *const u8,
-                                   used_default: *mut i32) -> i32;
+                source_length: i32, destination: *mut u8,
+                destination_length: i32, default_character: *const u8,
+                used_default: *mut i32) -> i32;
             fn MultiByteToWideChar(code_page: u32, flags: u32, source: *const u8,
-                                   source_length: i32, destination: *mut u16,
-                                   destination_length: i32) -> i32;
+                source_length: i32, destination: *mut u16,
+                destination_length: i32) -> i32;
             fn LCMapStringW(locale: u32, flags: u32, source: *const u16,
-                            source_length: i32, destination: *mut u16,
-                            destination_length: i32) -> i32;
+                source_length: i32, destination: *mut u16,
+                destination_length: i32) -> i32;
             fn GetStringTypeW(info_type: u32, source: *const u16,
-                              source_length: i32, character_types: *mut u16) -> i32;
+                source_length: i32, character_types: *mut u16) -> i32;
             fn GetModuleHandleW(name: *const u16) -> isize;
             fn GetModuleHandleExW(flags: u32, address: *const u16, module: *mut isize) -> i32;
             fn LoadLibraryW(name: *const u16) -> isize;
             fn FreeLibrary(module: isize) -> i32;
             fn GetFinalPathNameByHandleW(handle: isize, path: *mut u16, length: u32,
-                                         flags: u32) -> u32;
+                flags: u32) -> u32;
             fn GetFileAttributesW(path: *const u16) -> u32;
             fn CreateDirectoryW(path: *const u16, security: *const std::ffi::c_void) -> i32;
             fn CreateFileW(path: *const u16, access: u32, share: u32,
@@ -1894,7 +1894,7 @@ impl Memory {
             fn TlsSetValue(index: u32, value: *mut std::ffi::c_void) -> i32;
             fn TlsFree(index: u32) -> i32;
             fn InitializeCriticalSectionAndSpinCount(section: *mut std::ffi::c_void,
-                                                     spin: u32) -> i32;
+                spin: u32) -> i32;
             fn InitializeCriticalSection(section: *mut std::ffi::c_void);
             fn DeleteCriticalSection(section: *mut std::ffi::c_void);
             fn EnterCriticalSection(section: *mut std::ffi::c_void);
@@ -1902,7 +1902,7 @@ impl Memory {
             fn TryEnterCriticalSection(section: *mut std::ffi::c_void) -> i32;
             fn WaitForSingleObject(handle: isize, timeout: u32) -> u32;
             fn PostQueuedCompletionStatus(port: isize, bytes: u32, key: usize,
-                                          overlapped: *mut std::ffi::c_void) -> i32;
+                overlapped: *mut std::ffi::c_void) -> i32;
         }
         #[link(name = "winmm")]
         extern "system" {
@@ -1920,7 +1920,7 @@ impl Memory {
         #[link(name = "shell32")]
         extern "system" {
             fn SHGetFolderPathW(window: isize, folder: i32, token: isize, flags: u32,
-                                path: *mut u16) -> i32;
+                path: *mut u16) -> i32;
         }
         match slot {
             0xf18ad0 => self.guest_strchr(stack),
@@ -2323,7 +2323,7 @@ impl Memory {
                 let source = self.locale_wide_source(source_address, source_length)?;
                 let sort_key = flags & 0x400 != 0; // LCMAP_SORTKEY: byte count, not UTF-16 words.
                 let capacity = self.locale_output_size(destination_address, destination_length,
-                                                     if sort_key { 1 } else { 2 })?;
+                    if sort_key { 1 } else { 2 })?;
                 let mut destination = vec![0u16; capacity.div_ceil(2)];
                 let result = unsafe {
                     LCMapStringW(
@@ -2356,8 +2356,8 @@ impl Memory {
                 let mut character_types = vec![0u16; source.len()];
                 let result = unsafe {
                     GetStringTypeW(self.read32(stack), source.as_ptr(), source_length,
-                                   if destination_address == 0 { std::ptr::null_mut() }
-                                   else { character_types.as_mut_ptr() })
+                        if destination_address == 0 { std::ptr::null_mut() }
+                        else { character_types.as_mut_ptr() })
                 };
                 if result != 0 && destination_address != 0 {
                     for (index, value) in character_types.into_iter().enumerate() {
@@ -2452,7 +2452,7 @@ impl Memory {
                     (b"GetFinalPathNameByHandleW",0x50040)];
                 let Some((_,guest)) = candidates.iter().find(|(candidate,_)|*candidate==name) else {
                     return Err(format!("unimplemented production dynamic import {}",
-                                       String::from_utf8_lossy(name)));
+                        String::from_utf8_lossy(name)));
                 };
                 let address = unsafe { GetProcAddress(module,bytes.as_ptr()) };
                 if !address.is_null() && *guest == 0x50090 {
@@ -3267,7 +3267,7 @@ fn run_checkpoint_groups() -> Result<(), String> {
                 return Err("invalid cookie state at checkpoint".into());
             }
             checkpoint_println!("STARTUP_COOKIE_READY initial={initial:08x} entropy={entropy:08x} cookie={cookie:08x} complement={complement:08x} stack={stack:08x} calls={}",
-                     checkpoint_calls(&calls));
+                checkpoint_calls(&calls));
         }
         Ok(())
     })());
@@ -3830,7 +3830,7 @@ fn run_preinitializer_checkpoints() -> Result<(), String> {
     m.heap_result = 0x60000;
     m.run(0xf207c4)?;
     let fields = [0x135ade0, 0x1359dc0, 0x1359da8, 0x1359da4,
-                  0x1358040, 0x1358044, 0x1359c84, 0x1359c7c, 0x1359dac]
+        0x1358040, 0x1358044, 0x1359c84, 0x1359c7c, 0x1359dac]
         .iter().map(|addr| m.read32(*addr))
         .map(|value| format!("{value:08x}"))
         .collect::<Vec<_>>().join(",");
