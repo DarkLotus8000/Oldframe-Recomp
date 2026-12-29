@@ -82,12 +82,12 @@ pub fn build(input:Inputs<'_>)->Result<Value>{
     let root=Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let source_dir=std::env::current_dir()?.join(source_dir);
     let remill_root=std::env::current_dir()?.join(remill_root);
-    let clang_command=|target:&str|{
+    let clang_command=|target:&str|->Result<Command>{
         let mut command=Command::new(clang);
         command.arg(format!("--target={target}")).args(["-std=c++17","-DADDRESS_SIZE_BITS=32","-DREMILL_DISABLE_INT128"])
-            .arg("-I").arg(remill_root.join("install/include")).arg("-I").arg(remill_root.join("include"))
-            .arg("-I").arg(&source_dir);
-        command
+            .arg("-I").arg(crate::tool_paths::external(&remill_root.join("install/include"))?).arg("-I").arg(crate::tool_paths::external(&remill_root.join("include"))?)
+            .arg("-I").arg(crate::tool_paths::external(&source_dir)?);
+        Ok(command)
     };
     // Compile the actual installed State declaration on both hosts. These are
     // the fields the bounded bridge reads/writes; the full state ABI is still
@@ -112,7 +112,7 @@ extern "C" const unsigned long long oldframe_layout[] = {
     let mut layouts=Vec::new();
     for (target,name) in [(crate::remill_bridge_build::TARGET,"layout-x86.ll"),(TARGET,"layout-x64.ll")]{
         let path=output.join(name);
-        run(clang_command(target).args(["-S","-emit-llvm"]).arg(&witness).arg("-o").arg(&path))?;
+        run(clang_command(target)?.args(["-S","-emit-llvm"]).arg(crate::tool_paths::external(&witness)?).arg("-o").arg(crate::tool_paths::external(&path)?))?;
         layouts.push(fs::read_to_string(path)?);
     }
     let x86=layout_witness(&layouts[0])?;
@@ -140,17 +140,17 @@ extern "C" const unsigned long long oldframe_layout[] = {
         let bitcode=Path::new(block["bitcode"].as_str().ok_or("missing x86 bitcode")?);
         let x86_object=Path::new(block["object"].as_str().ok_or("missing x86 object")?);
         if object_format(&fs::read(x86_object)?)!="COFF-x86"{return Err("wrong input object architecture".into());}
-        let ir=run(Command::new(dis).arg(bitcode).args(["-o","-"]))?;
+        let ir=run(Command::new(dis).arg(crate::tool_paths::external(bitcode)?).args(["-o","-"]))?;
         module_evidence_for(&ir,name,false)?;
-        let promoted=run(Command::new(&opt).args(["-passes=mem2reg,verify","-S"]).arg(bitcode).args(["-o","-"]))?;
+        let promoted=run(Command::new(&opt).args(["-passes=mem2reg,verify","-S"]).arg(crate::tool_paths::external(bitcode)?).args(["-o","-"]))?;
         let promoted_path=output.join(format!("{i}-{name}-promoted-x86.ll"));
         fs::write(&promoted_path,&promoted)?;
         let native=retarget(&promoted,name,&layout)?;
         let ll=output.join(format!("{i}-{name}.ll"));
         let obj=output.join(format!("{i}-{name}.obj"));
         fs::write(&ll,&native)?;
-        run(Command::new(&opt).args(["-passes=verify","-disable-output"]).arg(&ll))?;
-        run(Command::new(llc).args(["-O2","-filetype=obj"]).arg(&ll).arg("-o").arg(&obj))?;
+        run(Command::new(&opt).args(["-passes=verify","-disable-output"]).arg(crate::tool_paths::external(&ll)?))?;
+        run(Command::new(llc).args(["-O2","-filetype=obj"]).arg(crate::tool_paths::external(&ll)?).arg("-o").arg(crate::tool_paths::external(&obj)?))?;
         let object_bytes=fs::read(&obj)?;
         if object_format(&object_bytes)!="COFF-x64"{return Err("native bridge object is not AMD64 COFF".into());}
         let undefined=external_symbols(nm,&obj,"undefined")?;
@@ -176,19 +176,19 @@ extern "C" const unsigned long long oldframe_layout[] = {
     let size=reference["state_bytes"].as_u64().ok_or("missing state byte contract")?;
     let alignment=reference["state_alignment"].as_u64().ok_or("missing state alignment contract")?;
     let shim=output.join("bridge.obj");
-    run(clang_command(TARGET).args(["-O2","-DPROBE_HOST_POINTER_BYTES=8"])
+    run(clang_command(TARGET)?.args(["-O2","-DPROBE_HOST_POINTER_BYTES=8"])
         .arg(format!("-DPROBE_STATE_BYTES={size}")).arg(format!("-DPROBE_STATE_ALIGN={alignment}"))
-        .arg("-c").arg(root.join("tools/remill_bridge_probe.cpp")).arg("-o").arg(&shim))?;
+        .arg("-c").arg(crate::tool_paths::external(&root.join("tools/remill_bridge_probe.cpp"))?).arg("-o").arg(crate::tool_paths::external(&shim)?))?;
     if object_format(&fs::read(&shim)?)!="COFF-x64"{return Err("native bridge shim is not AMD64 COFF".into());}
     let binary=output.join("bridge.exe");
     let mut rust=Command::new("rustc");
     rust.args(["--edition=2021","--target",TARGET,"--cfg","oldframe_x64_probe","-O"])
-        .arg(root.join("tools/remill_bridge_probe.rs")).arg("-C")
-        .arg(format!("link-arg={}",crate::logging::path_text(&shim)));
+        .arg(crate::tool_paths::external(&root.join("tools/remill_bridge_probe.rs"))?).arg("-C")
+        .arg(crate::tool_paths::argument("link-arg=",&shim)?);
     for block in &blocks{
-        rust.arg(format!("-Clink-arg={}",block["object"].as_str().ok_or("missing native object")?));
+        rust.arg(crate::tool_paths::argument("-Clink-arg=",Path::new(block["object"].as_str().ok_or("missing native object")?))?);
     }
-    run(rust.arg("-o").arg(&binary).env("OLDFRAME_NATIVE_PROBE",source_dir.join("native_steps.rs")))?;
+    run(rust.arg("-o").arg(crate::tool_paths::external(&binary)?).env("OLDFRAME_NATIVE_PROBE",crate::tool_paths::external(&source_dir.join("native_steps.rs"))?))?;
     let bytes=fs::read(&binary)?;
     let offset=bytes.get(60..64).and_then(|b|b.try_into().ok()).map(u32::from_le_bytes).ok_or("invalid native PE header")? as usize;
     let header=bytes.get(offset..offset.saturating_add(26)).ok_or("truncated native PE")?;
@@ -258,13 +258,14 @@ pub fn prepare_production_register_blocks(input:Inputs<'_>,native:&Value,results
     run(Command::new(clang).args(["--target=x86_64-pc-windows-msvc","-std=c++17","-O2",
         "-DADDRESS_SIZE_BITS=32","-DREMILL_DISABLE_INT128","-DPROBE_HOST_POINTER_BYTES=8","-DOLDFRAME_PRODUCTION_REGISTER_BLOCKS"])
         .arg(format!("-DPROBE_STATE_BYTES={size}")).arg(format!("-DPROBE_STATE_ALIGN={alignment}"))
-        .arg("-I").arg(remill_root.join("install/include")).arg("-I").arg(remill_root.join("include"))
-        .arg("-I").arg(&directory).arg("-c").arg(root.join("tools/remill_bridge_probe.cpp")).arg("-o").arg(&shim))?;
+        .arg("-I").arg(crate::tool_paths::external(&remill_root.join("install/include"))?).arg("-I").arg(crate::tool_paths::external(&remill_root.join("include"))?)
+        .arg("-I").arg(crate::tool_paths::external(&directory)?).arg("-c").arg(crate::tool_paths::external(&root.join("tools/remill_bridge_probe.cpp"))?).arg("-o").arg(crate::tool_paths::external(&shim)?))?;
     if object_format(&fs::read(&shim)?)!="COFF-x64"{return Err("wrong production shim architecture".into());}
     let librarian=crate::remill_compile::find_tool("llvm-lib",Some(llc)).ok_or("llvm-lib not found")?;
     let archive=directory.join("oldframe_remill_native.lib");
     if archive.exists(){fs::remove_file(&archive)?;}
-    run(Command::new(librarian).arg(format!("/OUT:{}",archive.display())).arg(&shim).args(&objects))?;
+    let object_paths=objects.iter().map(|path|crate::tool_paths::external(path)).collect::<std::io::Result<Vec<_>>>()?;
+    run(Command::new(librarian).arg(crate::tool_paths::argument("/OUT:",&archive)?).arg(crate::tool_paths::external(&shim)?).args(&object_paths))?;
     if !archive.is_file(){return Err("missing production native archive".into());}
     // Publish the table last. The runtime compares the original image identity.
     fs::write(table,format!("const IMAGE_SHA256: &str = {image_sha:?};\nconst BLOCKS: &[(u32,u32,usize)] = &[\n{rows}];\n"))?;

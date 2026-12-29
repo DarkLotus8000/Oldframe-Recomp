@@ -111,14 +111,18 @@ fn lift_synthetic(block:&Value,lifter:&Path,llc:&Path,dis:&Path,directory:&Path,
     if !reuse{
         for path in [&bitcode,&object,&temporary]{fresh_output(path)?;}
         let absolute=env::current_dir()?.join(&temporary);
+        let output_path=crate::tool_paths::RemillOutput::new(&absolute)?;
+        let mut argument=std::ffi::OsString::from("--bc_out=");
+        argument.push(output_path.path());
         run(Command::new(lifter).args(["--arch=x86","--os=windows"])
             .arg(format!("--address={pc}")).arg(format!("--entry_address={pc}"))
-            .arg(format!("--bytes={body}")).arg(format!("--bc_out={}",crate::logging::path_text(&absolute))).arg("--logtostderr"))?;
+            .arg(format!("--bytes={body}")).arg(argument).arg("--logtostderr"))?;
+        output_path.finish(&temporary)?;
         validate_bitcode(&temporary)?;
         remill_bridge_abi::check_module(dis,&temporary,name)?;
         let mut original_digest=None;
         if normalization{
-            let ir=run(Command::new(dis).arg(&temporary).args(["-o","-"]))?;
+            let ir=run(Command::new(dis).arg(crate::tool_paths::external(&temporary)?).args(["-o","-"]))?;
             if let Some(adapted)=remill_bridge_abi::bitwise_float_memory_ir(&ir,name)?{
                 let opt=find_tool("opt",Some(llc)).ok_or("LLVM opt required for exact bitwise float transfers")?;
                 let adapted_path=directory.join("bitwise-memory.ll");
@@ -127,8 +131,8 @@ fn lift_synthetic(block:&Value,lifter:&Path,llc:&Path,dis:&Path,directory:&Path,
                 fs::rename(&temporary,&original)?;
                 original_digest=Some(artifact_hash(&original)?);
                 run(Command::new(&opt).args(["-passes=always-inline,function(mem2reg,instcombine),verify"])
-                    .arg(&adapted_path).arg("-o").arg(&bitcode))?;
-                let normalized=run(Command::new(dis).arg(&bitcode).args(["-o","-"]))?;
+                    .arg(crate::tool_paths::external(&adapted_path)?).arg("-o").arg(crate::tool_paths::external(&bitcode)?))?;
+                let normalized=run(Command::new(dis).arg(crate::tool_paths::external(&bitcode)?).args(["-o","-"]))?;
                 if normalized.contains("@__remill_read_memory_f32")||normalized.contains("@__remill_write_memory_f32"){
                     return Err(format!("bitwise memory normalization left a float ABI in {name}").into());
                 }
@@ -136,7 +140,7 @@ fn lift_synthetic(block:&Value,lifter:&Path,llc:&Path,dis:&Path,directory:&Path,
             }
         }
         if original_digest.is_none(){fs::rename(&temporary,&bitcode)?;}
-        run(Command::new(llc).args(["-O2","-filetype=obj"]).arg(&bitcode).arg("-o").arg(&object))?;
+        run(Command::new(llc).args(["-O2","-filetype=obj"]).arg(crate::tool_paths::external(&bitcode)?).arg("-o").arg(crate::tool_paths::external(&object)?))?;
         if object_format(&fs::read(&object)?)!="COFF-x86"{return Err("synthetic object is not x86 COFF".into());}
         crate::write_report(&stamp,&json!({"key":key,"bitcode_sha256":artifact_hash(&bitcode)?,"object_sha256":artifact_hash(&object)?,
             "original_bitcode_sha256":original_digest}))?;
@@ -261,7 +265,7 @@ pub fn build(input:Inputs<'_>)->Result<Value>{
     })?;
     let [llc_sha,dis_sha,nm_sha,clang_sha]=tools.as_slice() else{return Err("incomplete compiler identity inventory".into());};
     for digest in [llc_sha,dis_sha]{hash.update(digest.as_bytes());}
-    for source in [include_bytes!("remill_bridge_build.rs").as_slice(),include_bytes!("remill_bridge_abi.rs").as_slice(),include_bytes!("../Cargo.lock").as_slice()]{hash.update(Sha256::digest(source));}
+    for source in [include_bytes!("remill_bridge_build.rs").as_slice(),include_bytes!("remill_bridge_abi.rs").as_slice(),include_bytes!("tool_paths.rs").as_slice(),include_bytes!("../Cargo.lock").as_slice()]{hash.update(Sha256::digest(source));}
     let lifts=sources["synthetic_artifacts"].as_array().ok_or("missing bridge lift plan")?;
     if lifts.iter().any(bitwise_float_transfer){
         let opt=find_tool("opt",Some(llc)).ok_or("LLVM opt required for exact bitwise float transfers")?;
@@ -308,15 +312,15 @@ pub fn build(input:Inputs<'_>)->Result<Value>{
         let mut command=Command::new(clang);
         command.arg(format!("--target={TARGET}")).args(["-std=c++17","-O2","-DADDRESS_SIZE_BITS=32","-DREMILL_DISABLE_INT128"])
             .arg(format!("-DPROBE_STATE_BYTES={size}")).arg(format!("-DPROBE_STATE_ALIGN={alignment}"))
-            .arg("-I").arg(absolute(&directory)?).arg("-I").arg(remill_root.join("install/include"))
-            .arg("-I").arg(remill_root.join("include"));
+            .arg("-I").arg(crate::tool_paths::external(&absolute(&directory)?)?).arg("-I").arg(crate::tool_paths::external(&remill_root.join("install/include"))?)
+            .arg("-I").arg(crate::tool_paths::external(&remill_root.join("include"))?);
         Ok(command)
     };
     // Preprocessor output fingerprints the actual transitive C++ headers and configuration.
     // Independent compiler queries and preprocessing need not wait for one another.
     let compiler_inputs=crate::ir_generation_cache::parallel_map(&[0,1,2],crate::available_workers(),|kind|{
         let result=match kind{
-            0=>clang_command().and_then(|mut command|run(command.args(["-E","-P"]).arg(&cpp))),
+            0=>clang_command().and_then(|mut command|run(command.args(["-E","-P"]).arg(crate::tool_paths::external(&cpp)?))),
             1=>run(Command::new("rustc").args(["--version","--verbose"])),
             _=>run(Command::new("rustc").args(["--print","target-libdir","--target",TARGET])),
         };
@@ -324,7 +328,7 @@ pub fn build(input:Inputs<'_>)->Result<Value>{
     })?;
     let [preprocessed,rust_version,target_libdir]=compiler_inputs.as_slice() else{return Err("incomplete compiler query results".into());};
     let mut shim_hash=Sha256::new();
-    for input in [preprocessed.as_bytes(),include_bytes!("remill_bridge_build.rs").as_slice(),TARGET.as_bytes()]{
+    for input in [preprocessed.as_bytes(),include_bytes!("remill_bridge_build.rs").as_slice(),include_bytes!("tool_paths.rs").as_slice(),TARGET.as_bytes()]{
         shim_hash.update(Sha256::digest(input));
     }
     shim_hash.update(clang_sha.as_bytes());
@@ -350,18 +354,18 @@ pub fn build(input:Inputs<'_>)->Result<Value>{
             object_format(&bytes)=="COFF-x86"&&previous["shim_sha256"]==format!("{:x}",Sha256::digest(&bytes)));
         if !shim_reusable{
             fresh_output(&shim)?;
-            run(clang_command()?.arg("-c").arg(&cpp).arg("-o").arg(&shim))?;
+            run(clang_command()?.arg("-c").arg(crate::tool_paths::external(&cpp)?).arg("-o").arg(crate::tool_paths::external(&shim)?))?;
             if object_format(&fs::read(&shim)?)!="COFF-x86"{return Err("bridge object is not x86 COFF".into());}
         }
         println!("Remill bridge C++ shim: {}",if shim_reusable{"reused content-checked object"}else{"compiled"});
         fresh_output(&binary)?;
         let mut command=Command::new("rustc");
-        command.args(["--edition=2021","--target",TARGET,"-O"]).arg(&rust)
-            .arg("-C").arg(format!("link-arg={}",crate::logging::path_text(absolute(&shim)?)));
+        command.args(["--edition=2021","--target",TARGET,"-O"]).arg(crate::tool_paths::external(&rust)?)
+            .arg("-C").arg(crate::tool_paths::argument("link-arg=",&absolute(&shim)?)?);
         for block in &blocks{
-            command.arg(format!("-Clink-arg={}",crate::logging::path_text(absolute(Path::new(block["object"].as_str().ok_or("missing object")?))?)));
+            command.arg(crate::tool_paths::argument("-Clink-arg=",&absolute(Path::new(block["object"].as_str().ok_or("missing object")?))?)?);
         }
-        run(command.arg("-o").arg(&binary).env("OLDFRAME_NATIVE_PROBE",absolute(&native)?))?;
+        run(command.arg("-o").arg(crate::tool_paths::external(&binary)?).env("OLDFRAME_NATIVE_PROBE",crate::tool_paths::external(&absolute(&native)?)?))?;
         if !x86_executable(&fs::read(&binary)?){return Err("linked executable is not x86 PE".into());}
         crate::write_report(&stamp,&json!({"key":link_key,"binary_sha256":artifact_hash(&binary)?,
             "shim_key":shim_key,"shim_sha256":artifact_hash(&shim)?}))?;
