@@ -256,10 +256,17 @@ fn lift_one(remill:&Path,output:&Path,tool_digest:&[u8],candidate:&Candidate<'_>
     let temporary = destination.with_extension(format!("{}.tmp",std::process::id()));
     if temporary.exists(){fs::remove_file(&temporary).map_err(|e|e.to_string())?;}
     let start = candidate.start;
-    let run = execute(Command::new(remill).args(["--arch=x86","--os=windows"])
-        .arg(format!("--address={start}")).arg(format!("--entry_address={start}"))
-        .arg(format!("--bytes={}",hex(candidate.body))).arg(format!("--bc_out={}",crate::logging::path_text(&temporary)))
-        .arg("--logtostderr"));
+    let output_path=crate::tool_paths::RemillOutput::new(&temporary).map_err(|e|e.to_string())?;
+    let run = (|| {
+        let mut argument=std::ffi::OsString::from("--bc_out=");
+        argument.push(output_path.path());
+        let result=execute(Command::new(remill).args(["--arch=x86","--os=windows"])
+            .arg(format!("--address={start}")).arg(format!("--entry_address={start}"))
+            .arg(format!("--bytes={}",hex(candidate.body))).arg(argument)
+            .arg("--logtostderr"))?;
+        if result.0 {output_path.finish(&temporary)?;}
+        Ok::<_,std::io::Error>(result)
+    })();
     if matches!(&run,Ok((true,_,_))){
         if let Some(digest)=artifact_digest_buffered(&temporary,buffer){
             fs::rename(&temporary,&destination).map_err(|e|e.to_string())?;
@@ -267,7 +274,7 @@ fn lift_one(remill:&Path,output:&Path,tool_digest:&[u8],candidate:&Candidate<'_>
             return successful(result,"generated",digest);
         }
     }
-    let cacheable=matches!(&run,Ok((false,_,_)));
+    let cacheable=!output_path.staged()&&matches!(&run,Ok((false,_,_)));
     let error = match run {
         Ok((_,stdout,stderr)) => String::from_utf8_lossy(if stderr.is_empty() {&stdout} else {&stderr})
             .trim().lines().last().unwrap_or("no bitcode output").to_owned(),
@@ -454,7 +461,7 @@ pub fn selection_key(index:[u8;32],cache:[u8;32],report:&Value,image:[u8;32],too
         hash.update(digest);
     }
     for input in [include_bytes!("remill_frontier.rs").as_slice(),include_bytes!("semantic.rs"),include_bytes!("fallback_lower.rs"),include_bytes!("executable_gaps.rs"),
-        include_bytes!("pe.rs"),include_bytes!("coverage.rs"),include_bytes!("remill_audit.rs")] {
+        include_bytes!("pe.rs"),include_bytes!("coverage.rs"),include_bytes!("remill_audit.rs"),include_bytes!("tool_paths.rs")] {
         hash.update(Sha256::digest(input));
     }
     hash.update(tool);

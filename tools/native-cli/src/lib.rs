@@ -22,6 +22,7 @@ pub mod vtable_evidence;
 pub mod normalized_donor_match;
 pub mod pe;
 pub mod remill_audit;
+mod tool_paths;
 mod llvm_cache_identity;
 pub mod remill_bridge_select;
 pub mod remill_bridge_abi;
