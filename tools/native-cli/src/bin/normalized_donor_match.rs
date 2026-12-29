@@ -3,6 +3,29 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{env, fs, path::PathBuf, time::Instant};
 
+// Retain the identity of the exact parsed bytes, not the raw JSON buffers
+// alongside both decoded indexes throughout donor analysis.
+fn read_index<T: serde::de::DeserializeOwned>(path: &std::path::Path)
+    -> Result<(T, [u8;32]), Box<dyn std::error::Error>> {
+    let bytes = fs::read(path)?;
+    let index = serde_json::from_slice(&bytes)?;
+    Ok((index, Sha256::digest(&bytes).into()))
+}
+
+fn differing_fields<'a>(expected: &'a Value, actual: &'a Value, legacy_targets: bool, legacy_references: bool)
+    -> Result<Vec<&'a str>, Box<dyn std::error::Error>> {
+    let a = expected.as_object().ok_or("invalid reference report")?;
+    let b = actual.as_object().ok_or("invalid generated report")?;
+    let keys: std::collections::BTreeSet<_> = a.keys().chain(b.keys()).map(String::as_str).collect();
+    Ok(keys.into_iter().filter(|&key| {
+        if (key == "target_anchored_candidates" && legacy_targets) ||
+            (key == "reference_anchored_candidates" && legacy_references) {
+            return false;
+        }
+        a.get(key) != b.get(key)
+    }).collect())
+}
+
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let started = Instant::now();
     let mut args = env::args_os().skip(1);
@@ -29,10 +52,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
     if minimum == 0 { return Err("minimum instructions must be positive".into()); }
     let image = fs::read(installation.join("Warframe.exe"))?;
-    let index_bytes = fs::read(index_path)?;
-    let donor_bytes = fs::read(donor_path)?;
-    let index: WarframeIndex = serde_json::from_slice(&index_bytes)?;
-    let donor: DonorIndex = serde_json::from_slice(&donor_bytes)?;
+    let (index, index_digest) = read_index::<WarframeIndex>(&index_path)?;
+    let (donor, donor_digest) = read_index::<DonorIndex>(&donor_path)?;
     let donor_path = donor_executable.or_else(|| donor.input_path().map(PathBuf::from))
         .ok_or("donor EE executable not found; supply --ee-executable")?;
     let donor_image = fs::read(donor_path)?;
@@ -47,20 +68,16 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         expected["summary"].as_object_mut().ok_or("invalid reference summary")?.remove("elapsed_seconds");
         // Older reference reports did not contain the separate target evidence.
         // Compare every legacy field exactly; compare new evidence when present.
-        let mut comparison = result.clone();
-        if expected.get("target_anchored_candidates").is_none() {
-            comparison.as_object_mut().unwrap().remove("target_anchored_candidates");
+        let legacy_targets = expected.get("target_anchored_candidates").is_none();
+        let legacy_references = expected.get("reference_anchored_candidates").is_none() && reference_evidence;
+        if legacy_targets {
             println!("Legacy reference; target-anchored candidates not compared");
         }
-        if expected.get("reference_anchored_candidates").is_none() && reference_evidence {
-            comparison.as_object_mut().unwrap().remove("reference_anchored_candidates");
+        if legacy_references {
             println!("Legacy reference; string/import/vtable candidates not compared");
         }
-        if expected != comparison {
-            let a = expected.as_object().unwrap();
-            let b = comparison.as_object().unwrap();
-            let keys: std::collections::BTreeSet<_> = a.keys().chain(b.keys()).collect();
-            let differences: Vec<_> = keys.into_iter().filter(|key| a.get(*key) != b.get(*key)).collect();
+        let differences = differing_fields(&expected, &result, legacy_targets, legacy_references)?;
+        if !differences.is_empty() {
             eprintln!("reference summary: {}", expected["summary"]);
             eprintln!("Rust summary: {}", result["summary"]);
             if let (Some(a), Some(b)) = (expected["matches"].as_array(), result["matches"].as_array()) {
@@ -77,8 +94,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     key.update(Sha256::digest(&donor_image));
     key.update(minimum.to_string().as_bytes());
     key.update([u8::from(reference_evidence)]);
-    key.update(Sha256::digest(&index_bytes));
-    key.update(Sha256::digest(&donor_bytes));
+    key.update(index_digest);
+    key.update(donor_digest);
     for source in [include_str!("normalized_donor_match.rs"), include_str!("../normalized_donor_match.rs"),
                    include_str!("../cross_version_match.rs"), include_str!("../pe.rs"),
                    include_str!("../coverage.rs"), include_str!("../executable_gaps.rs"),
@@ -103,5 +120,26 @@ fn main() {
     if let Err(error) = run() {
         oldframe_tools::logging::error(error);
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn report_comparison_retains_legacy_and_exact_field_rules() {
+        let old = json!({"summary":{"count":2},"matches":[1,2]});
+        let new = json!({"summary":{"count":2},"matches":[1,2],
+            "target_anchored_candidates":[3],"reference_anchored_candidates":[4]});
+        assert!(differing_fields(&old,&new,true,true).unwrap().is_empty());
+        assert_eq!(differing_fields(&old,&new,false,false).unwrap(),
+            vec!["reference_anchored_candidates","target_anchored_candidates"]);
+        let changed = json!({"summary":{"count":2},"matches":[1,3]});
+        assert_eq!(differing_fields(&changed,&new,true,true).unwrap(),vec!["matches"]);
+        let mut changed = new.clone();
+        changed["reference_anchored_candidates"] = json!([5]);
+        assert_eq!(differing_fields(&new,&changed,false,false).unwrap(),
+            vec!["reference_anchored_candidates"]);
     }
 }
