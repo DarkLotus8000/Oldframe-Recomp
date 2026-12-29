@@ -211,7 +211,20 @@ fn candidate_key(tool_digest: &[u8], candidate: &Candidate<'_>) -> String {
     format!("{:x}", hash.finalize())
 }
 
-fn lift_one(remill:&Path,output:&Path,tool_digest:&[u8],candidate:&Candidate<'_>,known:&BTreeMap<String,String>,failures:&BTreeMap<String,String>,retry_failed:bool,buffer:&mut Vec<u8>) -> Result<Value> {
+// Failure receipts are sensitive to tool paths; successful bitcode identity
+// remains based on the original bytes and toolchain, not the output location.
+fn failure_context(destination:&Path,temporary:&Path)->Result<Option<String>>{
+    if crate::tool_paths::needs_short_stage(temporary).map_err(|error|error.to_string())?{
+        return Ok(None);
+    }
+    let absolute=std::path::absolute(destination).map_err(|error|error.to_string())?;
+    let mut hash=Sha256::new();
+    hash.update(b"remill-output-v2");
+    hash.update(absolute.as_os_str().as_encoded_bytes());
+    Ok(Some(hex(&hash.finalize())))
+}
+
+fn lift_one(remill:&Path,output:&Path,tool_digest:&[u8],candidate:&Candidate<'_>,known:&BTreeMap<String,String>,failures:&BTreeMap<String,(String,String)>,retry_failed:bool,buffer:&mut Vec<u8>) -> Result<Value> {
     let key = candidate_key(tool_digest, candidate);
     let relative = Path::new(&key[..2]).join(format!("{key}.bc"));
     let destination = output.join(&relative);
@@ -240,9 +253,15 @@ fn lift_one(remill:&Path,output:&Path,tool_digest:&[u8],candidate:&Candidate<'_>
             return successful(result,"reused",digest);
         }
     }
-    let saved_failure=receipt.as_ref().filter(|row|row["failure_cacheable"]==true).and_then(|row|row["error"].as_str());
-    if let Some(error)=(!retry_failed).then(||failures.get(&key).map(String::as_str).or(saved_failure)).flatten(){
-        if saved_failure.is_none(){write_receipt(&receipt_path,json!({"key":key,"error":error,"failure_cacheable":true}))?;}
+    let temporary=destination.with_extension(format!("{}.tmp",std::process::id()));
+    let context=failure_context(&destination,&temporary)?;
+    let saved_failure=receipt.as_ref().filter(|row|context.is_some()&&row["failure_cacheable"]==true&&
+        row["failure_context"].as_str()==context.as_deref()).and_then(|row|row["error"].as_str());
+    if let Some(error)=(!retry_failed).then(||failures.get(&key)
+        .filter(|(saved,_)|context.as_deref()==Some(saved.as_str())).map(|(_,error)|error.as_str())
+        .or(saved_failure)).flatten(){
+        if saved_failure.is_none(){write_receipt(&receipt_path,json!({"key":key,"error":error,"failure_cacheable":true,"failure_context":context}))?;}
+        result["failure_context"]=json!(context);
         result["status"]=json!("failed");
         result["error"]=json!(error);
         result["failure_key"]=json!(key);
@@ -253,7 +272,6 @@ fn lift_one(remill:&Path,output:&Path,tool_digest:&[u8],candidate:&Candidate<'_>
     if receipt_path.exists(){fs::remove_file(&receipt_path).map_err(|e|e.to_string())?;}
     if destination.exists(){fs::remove_file(&destination).map_err(|e|e.to_string())?;}
     fs::create_dir_all(destination.parent().unwrap()).map_err(|e| e.to_string())?;
-    let temporary = destination.with_extension(format!("{}.tmp",std::process::id()));
     if temporary.exists(){fs::remove_file(&temporary).map_err(|e|e.to_string())?;}
     let start = candidate.start;
     let output_path=crate::tool_paths::RemillOutput::new(&temporary).map_err(|e|e.to_string())?;
@@ -274,7 +292,7 @@ fn lift_one(remill:&Path,output:&Path,tool_digest:&[u8],candidate:&Candidate<'_>
             return successful(result,"generated",digest);
         }
     }
-    let cacheable=!output_path.staged()&&matches!(&run,Ok((false,_,_)));
+    let cacheable=context.is_some()&&!output_path.staged()&&matches!(&run,Ok((false,_,_)));
     let error = match run {
         Ok((_,stdout,stderr)) => String::from_utf8_lossy(if stderr.is_empty() {&stdout} else {&stderr})
             .trim().lines().last().unwrap_or("no bitcode output").to_owned(),
@@ -282,7 +300,8 @@ fn lift_one(remill:&Path,output:&Path,tool_digest:&[u8],candidate:&Candidate<'_>
         Err(error) => error.to_string(),
     };
     let _ = fs::remove_file(temporary);
-    if cacheable{write_receipt(&receipt_path,json!({"key":key,"error":error,"failure_cacheable":true}))?;}
+    if cacheable{write_receipt(&receipt_path,json!({"key":key,"error":error,"failure_cacheable":true,"failure_context":context}))?;}
+    result["failure_context"]=json!(context);
     result["status"] = json!("failed");
     result["error"] = json!(error);
     result["failure_key"]=json!(key);
@@ -291,7 +310,7 @@ fn lift_one(remill:&Path,output:&Path,tool_digest:&[u8],candidate:&Candidate<'_>
     Ok(result)
 }
 
-fn lift_batch(remill:&Path,output:&Path,tool_digest:&[u8],candidates:&[Candidate<'_>],workers:usize,known:&BTreeMap<String,String>,failures:&BTreeMap<String,String>,retry_failed:bool,label:&str) -> Result<Vec<Value>> {
+fn lift_batch(remill:&Path,output:&Path,tool_digest:&[u8],candidates:&[Candidate<'_>],workers:usize,known:&BTreeMap<String,String>,failures:&BTreeMap<String,(String,String)>,retry_failed:bool,label:&str) -> Result<Vec<Value>> {
     use std::{sync::mpsc,time::{Duration,Instant}};
     let cursor = AtomicUsize::new(0);
     let total=candidates.len();
@@ -580,10 +599,10 @@ pub fn report(image:&[u8],index:Index,cache:Value,coverage:Value,remill:&Path,ou
             .filter_map(|row|Some((row["sha256"].as_str()?.to_owned(),row["artifact_sha256"].as_str()?.to_owned()))).collect()
     }else{BTreeMap::new()};
     eprintln!("Remill timing: previous inventory valid {valid_inventory}; {} known artifacts", known.len());
-    let failures:BTreeMap<String,String>=if !retry_failed&&valid_inventory&&previous["selection_key"]==selection_key{
+    let failures:BTreeMap<String,(String,String)>=if !retry_failed&&valid_inventory&&previous["selection_key"]==selection_key{
         ["blocks","outside_instructions"].iter().flat_map(|field|previous[*field].as_array().into_iter().flatten())
             .filter(|row|row["status"]=="failed"&&row["failure_cacheable"]==true)
-            .filter_map(|row|Some((row["failure_key"].as_str()?.to_owned(),row["error"].as_str()?.to_owned()))).collect()
+            .filter_map(|row|Some((row["failure_key"].as_str()?.to_owned(),(row["failure_context"].as_str()?.to_owned(),row["error"].as_str()?.to_owned())))).collect()
     }else{BTreeMap::new()};
     drop(previous);
     let lift_started = std::time::Instant::now();
@@ -610,7 +629,7 @@ pub fn comparable(mut report:Value) -> Result<Value> {
         for row in report[field].as_array_mut().ok_or("missing frontier rows")? {
             if matches!(row["status"].as_str(),Some("generated"|"reused")) {row["status"]=json!("available");}
             let fields=row.as_object_mut().ok_or("invalid frontier row")?;
-            for field in ["artifact_sha256","failure_key","failure_cacheable","failure_reused"]{fields.remove(field);}
+            for field in ["artifact_sha256","failure_key","failure_cacheable","failure_reused","failure_context"]{fields.remove(field);}
         }
     }
     Ok(report)
@@ -651,6 +670,31 @@ mod tests {
         fs::write(&path,serde_json::to_vec(&row).unwrap()).unwrap();
         assert!(read_receipt(&path,"abc").is_none());
 
+    }
+
+    #[test]
+    fn old_or_moved_failure_receipts_are_not_reused(){
+        let directory=crate::test_scratch("remill-failure-context");
+        let tool=b"fixture";
+        let candidate=Candidate{priority:0,start:1,end:2,blockers:BTreeSet::new(),body:&[0x90]};
+        let key=candidate_key(tool,&candidate);
+        let destination=directory.join(&key[..2]).join(format!("{key}.bc"));
+        fs::create_dir_all(destination.parent().unwrap()).unwrap();
+        let receipt=destination.with_extension("receipt.json");
+        let temporary=destination.with_extension(format!("{}.tmp",std::process::id()));
+        let context=failure_context(&destination,&temporary).unwrap();
+        for previous in [Value::Null,json!("another output path")] {
+            write_receipt(&receipt,json!({"key":key,"error":"old failure","failure_cacheable":true,"failure_context":previous})).unwrap();
+            let result=lift_one(&directory.join("missing-tool"),&directory,tool,&candidate,&BTreeMap::new(),
+                &BTreeMap::new(),false,&mut Vec::new()).unwrap();
+            assert_eq!(result["failure_reused"],false);
+        }
+        if let Some(context)=context{
+            write_receipt(&receipt,json!({"key":key,"error":"known failure","failure_cacheable":true,"failure_context":context})).unwrap();
+            let result=lift_one(&directory.join("missing-tool"),&directory,tool,&candidate,&BTreeMap::new(),
+                &BTreeMap::new(),false,&mut Vec::new()).unwrap();
+            assert_eq!(result["failure_reused"],true);
+        }
     }
 
     #[test]

@@ -41,7 +41,7 @@ pub(crate) fn argument(prefix: &str, path: &Path) -> io::Result<OsString> {
 }
 
 #[cfg(windows)]
-fn needs_short_stage(path: &Path) -> io::Result<bool> {
+pub(crate) fn needs_short_stage(path: &Path) -> io::Result<bool> {
     use std::{os::windows::ffi::OsStrExt,path::{Component,Prefix}};
     let absolute=std::path::absolute(path)?;
     Ok(absolute.as_os_str().encode_wide().count()>=248 || matches!(absolute.components().next(),
@@ -50,7 +50,7 @@ fn needs_short_stage(path: &Path) -> io::Result<bool> {
 }
 
 #[cfg(not(windows))]
-fn needs_short_stage(_: &Path) -> io::Result<bool> { Ok(false) }
+pub(crate) fn needs_short_stage(_: &Path) -> io::Result<bool> { Ok(false) }
 
 /// Older Remill builds may reject MAX_PATH-length and verbatim paths.
 /// Stage only incompatible output paths before copying to the unpublished destination.
