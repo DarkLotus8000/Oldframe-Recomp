@@ -3,7 +3,7 @@ use crate::{coverage::decode, cross_version_match::{Donor, DonorIndex}, executab
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -245,17 +245,22 @@ fn target_anchored_candidates(warframe: &[Fingerprint], donor: &[Fingerprint], d
 }
 
 // Optional symbolic evidence. Only exact PE import identities and bounded
-// NUL-terminated ASCII strings at decoded absolute operand locations are
+// NUL-terminated ASCII strings and unique RTTI-backed vtable identities are
 // normalized. Ordinary constants and unknown pointers remain byte-exact.
 struct ReferenceCatalog<'a> {
     sections: Vec<FileSection<'a>>,
     imports: BTreeMap<u64, Value>,
+    vtables: BTreeMap<u64,Value>,
     strings: HashMap<u64, Option<String>>,
 }
 
 impl<'a> ReferenceCatalog<'a> {
-    fn new(image: &[u8], mapped: &FileMappings<'a>) -> Result<Self> {
-        Ok(Self {sections:mapped.sections()?,imports:pe::imports(image)?,strings:HashMap::new()})
+    fn new(image: &[u8], mapped: &FileMappings<'a>, starts:impl Iterator<Item=u64>) -> Result<Self> {
+        let sections=mapped.sections()?;
+        let indexed:HashSet<_>=starts.filter(|&start|sections.iter().any(|section|
+            section.executable&&start>=section.start&&start-section.start<section.body.len() as u64)).collect();
+        let vtables=crate::vtable_evidence::unique_table_identities(&sections,&indexed);
+        Ok(Self {sections,imports:pe::imports(image)?,vtables,strings:HashMap::new()})
     }
 
     fn identity(&mut self, target: u64, kind: &str) -> Option<Value> {
@@ -263,6 +268,7 @@ impl<'a> ReferenceCatalog<'a> {
             return self.imports.get(&target).map(|row|json!(["import",row]));
         }
         if kind!="immediate" {return None;}
+        if let Some(identity)=self.vtables.get(&target){return Some(json!(["rtti_vtable",identity]));}
         let sections=&self.sections;
         let text=self.strings.entry(target).or_insert_with(||{
             let section=sections.iter().find(|section|!section.executable&&
@@ -407,8 +413,8 @@ pub fn matches_with_references(image: &[u8], donor_image: &[u8], index: &Warfram
     });
     if references {
         let mut decoder=Decoder::with_details()?;
-        let mut wf_catalog=ReferenceCatalog::new(image,&mapped)?;
-        let mut ee_catalog=ReferenceCatalog::new(donor_image,&mapped_donor)?;
+        let mut wf_catalog=ReferenceCatalog::new(image,&mapped,index.functions.iter().map(|row|row.start))?;
+        let mut ee_catalog=ReferenceCatalog::new(donor_image,&mapped_donor,donor.functions.iter().map(|row|row.start))?;
         let wf_refs=reference_inventory(&wf,&mapped,&mut wf_catalog,&mut decoder)?;
         let ee_refs=reference_inventory(&ee,&mapped_donor,&mut ee_catalog,&mut decoder)?;
         result["reference_anchored_candidates"]=json!(reference_candidates(&wf_refs,&ee_refs,donor));
@@ -485,12 +491,31 @@ mod tests {
     }
 
     #[test]
+    fn vtable_pointer_candidates_require_same_class_identity(){
+        let catalog=|address,identity|ReferenceCatalog{sections:vec![],imports:BTreeMap::new(),
+            vtables:BTreeMap::from([(address,identity)]),strings:HashMap::new()};
+        let mut a=catalog(0x500000,json!({"type_name":".?AVFoo@@","object_offset":0}));
+        let mut b=catalog(0x600000,json!({"type_name":".?AVFoo@@","object_offset":0}));
+        let mut decoder=Decoder::with_details().unwrap();
+        let first=[0x68,0,0,0x50,0,0xc3];
+        let second=[0x68,0,0,0x60,0,0xc3];
+        let fa=fingerprint(&first,0x401000,2,None,&mut decoder).unwrap().1.unwrap();
+        let fb=fingerprint(&second,0x402000,2,None,&mut decoder).unwrap().1.unwrap();
+        let left=reference_fingerprint(&first,&fa,&mut a,&mut decoder).unwrap().unwrap();
+        let right=reference_fingerprint(&second,&fb,&mut b,&mut decoder).unwrap().unwrap();
+        assert_eq!(left.key,right.key);
+        assert_eq!(left.anchors[0]["identity"][0],"rtti_vtable");
+        b.vtables.get_mut(&0x600000).unwrap()["object_offset"]=json!(4);
+        assert_ne!(left.key,reference_fingerprint(&second,&fb,&mut b,&mut decoder).unwrap().unwrap().key);
+    }
+
+    #[test]
     fn exact_string_and_import_operands_normalize_but_constants_do_not() {
         let data=b"EngineName\0";
         let import=json!({"dll":"kernel32.dll","name":"GetLastError","ordinal":null,"delay":false});
         let make_catalog=|address,slot|ReferenceCatalog{
             sections:vec![FileSection{start:address,raw:0,size:data.len(),body:data,executable:false}],
-            imports:BTreeMap::from([(slot,import.clone())]),strings:HashMap::new()
+            imports:BTreeMap::from([(slot,import.clone())]),vtables:BTreeMap::new(),strings:HashMap::new()
         };
         let body=|address:u32,slot:u32,constant:u32|{
             let mut bytes=vec![0x68];

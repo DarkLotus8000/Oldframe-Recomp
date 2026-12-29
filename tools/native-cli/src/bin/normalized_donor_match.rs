@@ -54,7 +54,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         if expected.get("reference_anchored_candidates").is_none() && reference_evidence {
             comparison.as_object_mut().unwrap().remove("reference_anchored_candidates");
-            println!("Legacy reference; string/import candidates not compared");
+            println!("Legacy reference; string/import/vtable candidates not compared");
         }
         if expected != comparison {
             let a = expected.as_object().unwrap();
@@ -91,7 +91,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     println!("{}", serde_json::to_string_pretty(&result["summary"])?);
     println!("Target-anchored candidates: {}", result["target_anchored_candidates"].as_array().unwrap().len());
     if reference_evidence {
-        println!("String/import-anchored candidates: {}", result["reference_anchored_candidates"].as_array().unwrap().len());
+        println!("String/import/vtable-anchored candidates: {}", result["reference_anchored_candidates"].as_array().unwrap().len());
     }
     Ok(())
 }

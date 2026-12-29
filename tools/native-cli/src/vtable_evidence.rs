@@ -83,6 +83,27 @@ fn scan(sections: &[FileSection<'_>], indexed: &HashSet<u64>) -> Vec<Value> {
     result
 }
 
+// Match only uniquely described RTTI tables within each image. Addresses,
+// function slots and native layouts from other engine generations are not
+// transferred as proof. Keep signed PMD values and base ordering.
+fn identities(tables:&[Value])->BTreeMap<u64,Value>{
+    let mut groups=BTreeMap::<String,Vec<(u64,Value)>>::new();
+    for row in tables{
+        let bases:Vec<_>=row["base_descriptors"].as_array().unwrap().iter().map(|base|
+            json!([base["type_name"],base["contained_bases"],base["member_displacement"],
+                base["vbtable_displacement"],base["displacement_inside_vbtable"],base["attributes"]])).collect();
+        let identity=json!({"type_name":row["type_name"],"object_offset":row["object_offset"],
+            "constructor_displacement":row["constructor_displacement"],
+            "hierarchy_attributes":row["hierarchy_attributes"],"bases":bases});
+        groups.entry(identity.to_string()).or_default().push((row["vtable"].as_u64().unwrap(),identity));
+    }
+    groups.into_values().filter(|rows|rows.len()==1).map(|mut rows|rows.pop().unwrap()).collect()
+}
+
+pub(crate) fn unique_table_identities(sections:&[FileSection<'_>],indexed:&HashSet<u64>)->BTreeMap<u64,Value>{
+    identities(&scan(sections,indexed))
+}
+
 // Exact indexed code references to recovered vtables can identify candidate
 // initializers and serialization helpers, even when class names have no PDB.
 fn table_references(mapped:&FileMappings<'_>,sections:&[FileSection<'_>],index:&Index,tables:&mut [Value])
@@ -173,6 +194,16 @@ mod tests {
         assert_eq!(result[0]["indexed_function_prefix"], json!([0x500000,0x500004]));
         assert_eq!(result[0]["base_descriptors"][0]["vbtable_displacement"], -1);
         assert_eq!(result[0]["base_descriptors"][0]["member_displacement"], 0);
+        let identity=identities(&result);
+        assert_eq!(identity.len(),1);
+        let mut moved=result[0].clone();
+        moved["vtable"]=json!(0x601014);
+        moved["locator"]=json!(0x601040);
+        moved["base_descriptors"][0]["descriptor"]=json!(0x6010d0);
+        assert_eq!(identities(&[moved.clone()])[&0x601014],identity[&0x401014]);
+        assert!(identities(&[result[0].clone(),moved.clone()]).is_empty());
+        moved["object_offset"]=json!(4);
+        assert_eq!(identities(&[result[0].clone(),moved]).len(),2);
         put(&mut data, 212, 1);
         assert!(scan(&[section(&data)], &indexed).is_empty());
         put(&mut data, 212, 0);

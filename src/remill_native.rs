@@ -5,6 +5,16 @@ use crate::guest::CpuState;
 
 include!(concat!(env!("OUT_DIR"), "/remill_blocks.rs"));
 
+// A previously generated unsorted table cannot be used with binary search.
+// Check this once at compile time, with no production lookup overhead.
+const _: () = {
+    let mut i=1;
+    while i<BLOCKS.len(){
+        assert!(BLOCKS[i-1].0<BLOCKS[i].0,"regenerate AMD64 production blocks with --prepare-production");
+        i+=1;
+    }
+};
+
 #[repr(C)]
 struct Boundary {
     next_pc: u32,
