@@ -4,7 +4,7 @@ use crate::{remill_bridge_abi::module_evidence_for,remill_bridge_build::run,
     remill_compile::{external_symbols,object_format},winapi_abi::library_name};
 use serde_json::{json,Value};
 use sha2::{Digest,Sha256};
-use std::{collections::BTreeSet,fs,path::Path,process::Command};
+use std::{collections::{BTreeMap,BTreeSet},fs,path::Path,process::Command};
 
 type Result<T>=std::result::Result<T,Box<dyn std::error::Error>>;
 const TARGET:&str="x86_64-pc-windows-msvc";
@@ -257,6 +257,34 @@ extern "C" const unsigned long long oldframe_layout[] = {
         "blocks":blocks,"evidence":evidence}))
 }
 
+fn register_block_identity(block:&Value,proof:&Value,result:&Value)->Result<()>{
+    let start=block["start"].as_u64().ok_or("missing block start")?;
+    let end=block["end"].as_u64().ok_or("missing block end")?;
+    for (field,expected) in [("start",json!(format!("{start:#x}"))),("end",json!(format!("{end:#x}"))),
+        ("entry",block["name"].clone()),("body",block["body"].clone()),
+        ("object",block["object"].clone()),("kind",block["kind"].clone()),
+        ("instruction_addresses",block["instruction_addresses"].clone()),
+        ("indexed_owner",block["indexed_owner"].clone()),("complete_indexed_block",json!(true)),
+        ("memory_operand",Value::Null),("native_before",json!("")),("native_after",json!(""))]{
+        if proof[field]!=expected||result[field]!=expected{
+            return Err(format!("register block {start:#x} differential identity mismatch: {field}").into());
+        }
+    }
+    if proof["native_object_sha256"]!=result["native_object_sha256"]{
+        return Err(format!("register block {start:#x} comparison object hash differs").into());
+    }
+    Ok(())
+}
+
+fn render_register_rows(rows:&BTreeMap<u64,(u64,usize)>)->String{
+    use std::fmt::Write;
+    let mut result=String::new();
+    for (&start,&(end,count)) in rows{
+        writeln!(result,"    ({start:#x}, {end:#x}, {count}),").unwrap();
+    }
+    result
+}
+
 // Package only the independently compared, complete register-only blocks.
 // Use the exact same native objects and State marshalling code as the probe.
 pub fn prepare_production_register_blocks(input:Inputs<'_>,native:&Value,results:&[Value],image_sha:&str)->Result<usize>{
@@ -274,9 +302,10 @@ pub fn prepare_production_register_blocks(input:Inputs<'_>,native:&Value,results
     let mut entries=BTreeSet::new();
     let mut declarations=String::new();
     let mut dispatch=String::new();
-    let mut rows=String::new();
+    let mut rows=BTreeMap::new();
     for ((block,proof),result) in blocks.iter().zip(evidence).zip(results){
         if block["kind"]!="original_prefix"||block["complete_indexed_block"]!=true||!block["memory_operand"].is_null(){continue;}
+        register_block_identity(block,proof,result)?;
         if result["failed"]!=0||result["cases"].as_u64().unwrap_or(0)<256||result["passed"]!=result["cases"]||
             result["native_before"]!=""||result["native_after"]!=""{
             return Err("incomplete register block differential evidence".into());
@@ -286,11 +315,13 @@ pub fn prepare_production_register_blocks(input:Inputs<'_>,native:&Value,results
         let name=format!("sub_{start:x}");
         let pcs=block["instruction_addresses"].as_array().ok_or("missing block instructions")?;
         if end<=start||end>u64::from(u32::MAX)||pcs.len()<2||pcs.len()>32||
-            pcs[0].as_u64()!=Some(start)||block["name"]!=name||!entries.insert(start){
+            pcs[0].as_u64()!=Some(start)||pcs.iter().any(|pc|!pc.as_u64().is_some_and(|pc|(start..end).contains(&pc)))||
+            pcs.windows(2).any(|pair|pair[0].as_u64()>=pair[1].as_u64())||block["name"]!=name||!entries.insert(start){
             return Err("invalid complete register block bounds".into());
         }
         let object=Path::new(block["object"].as_str().ok_or("missing AMD64 object")?);
-        if proof["native_object_sha256"]!=sha(object)?||object_format(&fs::read(object)?)!="COFF-x64"{
+        let object_bytes=fs::read(object)?;
+        if proof["native_object_sha256"]!=format!("{:x}",Sha256::digest(&object_bytes))||object_format(&object_bytes)!="COFF-x64"{
             return Err("AMD64 production object identity mismatch".into());
         }
         let dependencies=external_symbols(nm,object,"undefined")?;
@@ -302,7 +333,7 @@ pub fn prepare_production_register_blocks(input:Inputs<'_>,native:&Value,results
         if !external_symbols(nm,object,"defined")?.contains(&name){return Err("missing native block symbol".into());}
         declarations.push_str(&format!("extern \"C\" Memory *{name}(State &, addr_t, Memory *);\n"));
         dispatch.push_str(&format!("    case {start:#x}: return {name}(state, pc, memory);\n"));
-        rows.push_str(&format!("    ({start:#x}, {end:#x}, {}),\n",pcs.len()));
+        rows.insert(start,(end,pcs.len()));
         objects.push(object.to_path_buf());
     }
     if objects.is_empty(){return Err("no verified register-only objects eligible for production comparison".into());}
@@ -324,7 +355,8 @@ pub fn prepare_production_register_blocks(input:Inputs<'_>,native:&Value,results
     let object_paths=objects.iter().map(|path|crate::tool_paths::external(path)).collect::<std::io::Result<Vec<_>>>()?;
     run(Command::new(librarian).arg(crate::tool_paths::argument("/OUT:",&archive)?).arg(crate::tool_paths::external(&shim)?).args(&object_paths))?;
     if !archive.is_file(){return Err("missing production native archive".into());}
-    // Publish the table last. The runtime compares the original image identity.
+    // Publish the sorted table last. Runtime lookups use binary search.
+    let rows=render_register_rows(&rows);
     fs::write(table,format!("const IMAGE_SHA256: &str = {image_sha:?};\nconst BLOCKS: &[(u32,u32,usize)] = &[\n{rows}];\n"))?;
     println!("Prepared {} AMD64 Remill blocks for opt-in production comparison: {}",objects.len(),directory.display());
     Ok(objects.len())
@@ -333,6 +365,31 @@ pub fn prepare_production_register_blocks(input:Inputs<'_>,native:&Value,results
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn production_register_rows_are_sorted_for_runtime_lookup(){
+        let rows=BTreeMap::from([(0x402000,(0x402004,2)),(0x401000,(0x401006,3))]);
+        assert_eq!(render_register_rows(&rows),"    (0x401000, 0x401006, 3),\n    (0x402000, 0x402004, 2),\n");
+    }
+
+    #[test]
+    fn production_register_proof_binds_the_exact_compared_object(){
+        let block=json!({"start":0x401000,"end":0x401002,"name":"sub_401000","body":"9090",
+            "object":"native.obj","kind":"original_prefix","indexed_owner":0x401000,
+            "instruction_addresses":[0x401000,0x401001],"complete_indexed_block":true});
+        let proof=json!({"start":"0x401000","end":"0x401002","entry":"sub_401000","body":"9090",
+            "object":"native.obj","kind":"original_prefix","indexed_owner":0x401000,
+            "instruction_addresses":[0x401000,0x401001],"complete_indexed_block":true,
+            "native_before":"","native_after":"","native_object_sha256":"a".repeat(64)});
+        assert!(register_block_identity(&block,&proof,&proof).is_ok());
+        for (field,value) in [("object",json!("other.obj")),("body",json!("9091")),
+            ("entry",json!("sub_401001")),("native_object_sha256",json!("b".repeat(64))),
+            ("instruction_addresses",json!([0x401000,0x401002]))]{
+            let mut changed=proof.clone();
+            changed[field]=value;
+            assert!(register_block_identity(&block,&proof,&changed).is_err(),"{field}");
+        }
+    }
+
     #[test]
     fn cached_conversion_rejects_changed_artifacts_and_keys(){
         let root=crate::test_scratch("native-x64-conversion");

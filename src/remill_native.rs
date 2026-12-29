@@ -60,7 +60,8 @@ impl ResultState {
 
 pub(super) fn execute(pc:u32,stop:u32,budget:usize,r:&CpuState,image_sha:&str)->Result<Option<ResultState>,String>{
     if image_sha!=IMAGE_SHA256{return Err("native Remill archive belongs to another original executable".into());}
-    let Some(&(start,end,steps))=BLOCKS.iter().find(|row|row.0==pc)else{return Ok(None);};
+    let Ok(index)=BLOCKS.binary_search_by_key(&pc,|row|row.0)else{return Ok(None);};
+    let (start,end,steps)=BLOCKS[index];
     if steps>budget||(start..end).contains(&stop){return Ok(None);}
     let mut regs=registers(r);
     let mut flags=flags(r);
