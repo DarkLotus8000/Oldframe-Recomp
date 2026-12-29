@@ -8,7 +8,7 @@ Run target\native-cli\release\oldframe-remill-bridge-probe.exe "D:\Warframe 2012
 
 ## Environment
 
-For long Windows paths, LLVM/bridge tools use extended paths; Remill stages only incompatible output paths. If the temporary directory is itself too long, set `OLDFRAME_SHORT_TEMP` to an existing short writable directory. The native game opts into Windows long-path support; system policy and guest buffer contracts remain unchanged.
+For long Windows paths, LLVM/bridge tools use extended paths; Remill stages only incompatible output paths. If the temporary directory is itself too long, set `OLDFRAME_SHORT_TEMP` to an existing short writable directory. The original runtime manifest and guest buffer contracts remain unchanged.
 
 Use `oldframe-normalized-donor-match INSTALLATION --reference-evidence` to add optional decoded string/import candidates. These are not verified ABI matches.
 

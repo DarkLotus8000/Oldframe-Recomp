@@ -121,7 +121,7 @@ mod tests {
     #[test]
     fn extended_paths_do_not_require_existing_directories_or_unc_shares() {
         let path=PathBuf::from(format!(r"C:\{}\{}\missing\file.bc","a".repeat(120),"b".repeat(120)));
-        assert_eq!(external(&path).unwrap().as_os_str(),OsString::from(format!(r"\\?\{}",path.display())));
+        assert_eq!(external(&path).unwrap(),PathBuf::from(format!(r"\\?\{}",path.display())));
         let unc=PathBuf::from(format!(r"\\example\share\{}\{}\missing.bc","a".repeat(120),"b".repeat(120)));
         let expected=PathBuf::from(format!(r"\\?\UNC\example\share\{}\{}\missing.bc","a".repeat(120),"b".repeat(120)));
         assert_eq!(external(&unc).unwrap(),expected);
