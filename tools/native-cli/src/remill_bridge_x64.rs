@@ -9,7 +9,32 @@ use std::{collections::BTreeSet,fs,path::Path,process::Command};
 type Result<T>=std::result::Result<T,Box<dyn std::error::Error>>;
 const TARGET:&str="x86_64-pc-windows-msvc";
 
-fn sha(path:&Path)->Result<String>{Ok(format!("{:x}",Sha256::digest(fs::read(path)?)))}
+fn sha(path:&Path)->Result<String>{Ok(crate::report_cache::digest_hex(&crate::report_cache::file_digest(path)?))}
+
+fn artifact_matches(path:&Path,expected:&Value)->bool{
+    expected.as_str().is_some_and(|hash|crate::report_cache::file_digest_matches(path,hash))
+}
+
+fn cached_conversion(receipt:&Path,key:&str,promoted:&Path,native:&Path,object:&Path)->Option<Value>{
+    let cached=crate::remill_frontier::read_receipt(receipt,key)?;
+    let row=&cached["evidence"];
+    if !row.is_object()||!artifact_matches(promoted,&row["promoted_x86_ir_sha256"])||
+        !artifact_matches(native,&row["native_ir_sha256"]){return None;}
+    let bytes=fs::read(object).ok()?;
+    if object_format(&bytes)!="COFF-x64"||
+        !row["native_object_sha256"].as_str().is_some_and(|hash|crate::report_cache::digest_matches(&bytes,hash)){
+        return None;
+    }
+    Some(row.clone())
+}
+
+fn clear_output(path:&Path)->Result<()>{
+    match fs::remove_file(path){
+        Ok(())=>Ok(()),
+        Err(error) if error.kind()==std::io::ErrorKind::NotFound=>Ok(()),
+        Err(error)=>Err(error.into()),
+    }
+}
 
 fn field<'a>(ir:&'a str,key:&str)->Result<&'a str>{
     ir.lines().find_map(|line|line.strip_prefix(key)?.strip_prefix('"')?.split_once('"').map(|(value,_)|value))
@@ -112,6 +137,7 @@ extern "C" const unsigned long long oldframe_layout[] = {
     let mut layouts=Vec::new();
     for (target,name) in [(crate::remill_bridge_build::TARGET,"layout-x86.ll"),(TARGET,"layout-x64.ll")]{
         let path=output.join(name);
+        clear_output(&path)?;
         run(clang_command(target)?.args(["-S","-emit-llvm"]).arg(crate::tool_paths::external(&witness)?).arg("-o").arg(crate::tool_paths::external(&path)?))?;
         layouts.push(fs::read_to_string(path)?);
     }
@@ -130,8 +156,19 @@ extern "C" const unsigned long long oldframe_layout[] = {
     // Promote nonescaping stack slots under the original data layout.
     // Residual pointer-sensitive operations still fail closed.
     let opt=crate::remill_compile::find_tool("opt",Some(llc)).ok_or("LLVM opt not found next to llc or on PATH")?;
+    let tools=crate::ir_generation_cache::parallel_map(&[llc,dis,nm,opt.as_path()],crate::available_workers(),|path|
+        sha(path).map_err(|error|error.to_string()))?;
+    let tool_key=crate::report_cache::digest_hex(&crate::report_cache::json_digest(&(
+        tools,&layout,&x64,
+        format!("{:x}",Sha256::digest(include_bytes!("remill_bridge_x64.rs"))),
+        format!("{:x}",Sha256::digest(include_bytes!("remill_bridge_abi.rs"))),
+        format!("{:x}",Sha256::digest(include_bytes!("remill_compile.rs"))),
+        format!("{:x}",Sha256::digest(include_bytes!("tool_paths.rs"))),
+        format!("{:x}",Sha256::digest(include_bytes!("../Cargo.lock")))
+    ))?);
     let inputs:Vec<_>=blocks.into_iter().zip(evidence).enumerate().collect();
     let workers=crate::available_workers().min(inputs.len());
+    let reused=std::sync::atomic::AtomicUsize::new(0);
     println!("Native x64 bridge: promoting original LLVM stack slots; {} blocks; {workers} workers",inputs.len());
     let converted=crate::ir_generation_cache::parallel_map(&inputs,workers,|(i,(block,row))|{
         let convert=||->Result<(Value,Value)>{
@@ -139,15 +176,29 @@ extern "C" const unsigned long long oldframe_layout[] = {
         let name=block["name"].as_str().ok_or("missing bridge entry")?;
         let bitcode=Path::new(block["bitcode"].as_str().ok_or("missing x86 bitcode")?);
         let x86_object=Path::new(block["object"].as_str().ok_or("missing x86 object")?);
-        if object_format(&fs::read(x86_object)?)!="COFF-x86"{return Err("wrong input object architecture".into());}
+        let x86_bytes=fs::read(x86_object)?;
+        if object_format(&x86_bytes)!="COFF-x86"{return Err("wrong input object architecture".into());}
+        let bitcode_sha=sha(bitcode)?;
+        let key=crate::report_cache::digest_hex(&crate::report_cache::json_digest(&(
+            &tool_key,&block,&row,&bitcode_sha,format!("{:x}",Sha256::digest(&x86_bytes))
+        ))?);
+        let promoted_path=output.join(format!("{i}-{name}-promoted-x86.ll"));
+        let ll=output.join(format!("{i}-{name}.ll"));
+        let obj=output.join(format!("{i}-{name}.obj"));
+        let receipt=output.join(format!("{i}-{name}.receipt.json"));
+        if let Some(mut cached)=cached_conversion(&receipt,&key,&promoted_path,&ll,&obj){
+            cached["object"]=json!(library_name(&obj));
+            block["object"]=json!(library_name(&obj));
+            reused.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
+            return Ok((block,cached));
+        }
+        clear_output(&receipt)?;
+        clear_output(&obj)?;
         let ir=run(Command::new(dis).arg(crate::tool_paths::external(bitcode)?).args(["-o","-"]))?;
         module_evidence_for(&ir,name,false)?;
         let promoted=run(Command::new(&opt).args(["-passes=mem2reg,verify","-S"]).arg(crate::tool_paths::external(bitcode)?).args(["-o","-"]))?;
-        let promoted_path=output.join(format!("{i}-{name}-promoted-x86.ll"));
         fs::write(&promoted_path,&promoted)?;
         let native=retarget(&promoted,name,&layout)?;
-        let ll=output.join(format!("{i}-{name}.ll"));
-        let obj=output.join(format!("{i}-{name}.obj"));
         fs::write(&ll,&native)?;
         run(Command::new(&opt).args(["-passes=verify","-disable-output"]).arg(crate::tool_paths::external(&ll)?))?;
         run(Command::new(llc).args(["-O2","-filetype=obj"]).arg(crate::tool_paths::external(&ll)?).arg("-o").arg(crate::tool_paths::external(&obj)?))?;
@@ -161,26 +212,31 @@ extern "C" const unsigned long long oldframe_layout[] = {
         if !external_symbols(nm,&obj,"defined")?.contains(&name.to_owned()){return Err(format!("native bridge entry missing: {name}").into());}
         let abi=module_evidence_for(&native,name,true)?;
         row.as_object_mut().ok_or("invalid evidence row")?.extend(abi.as_object().unwrap().clone());
-        row["original_bitcode_sha256"]=json!(sha(bitcode)?);
+        row["original_bitcode_sha256"]=json!(bitcode_sha);
         row["promoted_x86_ir_sha256"]=json!(format!("{:x}",Sha256::digest(promoted.as_bytes())));
         row["native_ir_sha256"]=json!(format!("{:x}",Sha256::digest(native.as_bytes())));
         row["native_object_sha256"]=json!(format!("{:x}",Sha256::digest(&object_bytes)));
         row["undefined_symbols"]=json!(undefined);
         row["object"]=json!(library_name(&obj));
         block["object"]=json!(library_name(&obj));
+        crate::remill_frontier::write_receipt(&receipt,json!({"key":key,"evidence":row}))?;
         Ok((block,row))
         };
         convert().map_err(|error|format!("native x64 block {i}: {error}"))
     })?;
     let (blocks,evidence):(Vec<_>,Vec<_>)=converted.into_iter().unzip();
+    let reused=reused.load(std::sync::atomic::Ordering::Relaxed);
+    println!("Native x64 objects: {} compiled; {reused} content-checked reused",blocks.len()-reused);
     let size=reference["state_bytes"].as_u64().ok_or("missing state byte contract")?;
     let alignment=reference["state_alignment"].as_u64().ok_or("missing state alignment contract")?;
     let shim=output.join("bridge.obj");
+    clear_output(&shim)?;
     run(clang_command(TARGET)?.args(["-O2","-DPROBE_HOST_POINTER_BYTES=8"])
         .arg(format!("-DPROBE_STATE_BYTES={size}")).arg(format!("-DPROBE_STATE_ALIGN={alignment}"))
         .arg("-c").arg(crate::tool_paths::external(&root.join("tools/remill_bridge_probe.cpp"))?).arg("-o").arg(crate::tool_paths::external(&shim)?))?;
     if object_format(&fs::read(&shim)?)!="COFF-x64"{return Err("native bridge shim is not AMD64 COFF".into());}
     let binary=output.join("bridge.exe");
+    clear_output(&binary)?;
     let mut rust=Command::new("rustc");
     rust.args(["--edition=2021","--target",TARGET,"--cfg","oldframe_x64_probe","-O"])
         .arg(crate::tool_paths::external(&root.join("tools/remill_bridge_probe.rs"))?).arg("-C")
@@ -253,6 +309,7 @@ pub fn prepare_production_register_blocks(input:Inputs<'_>,native:&Value,results
     fs::write(directory.join("dispatch.inc"),format!("{declarations}\nstatic Memory *dispatch(State &state, addr_t pc, Memory *memory) {{\n    switch (pc) {{\n{dispatch}    default: return nullptr;\n    }}\n}}\n"))?;
     let root=Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let shim=directory.join("production.obj");
+    clear_output(&shim)?;
     let size=native["state_bytes"].as_u64().ok_or("missing State size")?;
     let alignment=native["state_alignment"].as_u64().ok_or("missing State alignment")?;
     run(Command::new(clang).args(["--target=x86_64-pc-windows-msvc","-std=c++17","-O2",
@@ -276,6 +333,27 @@ pub fn prepare_production_register_blocks(input:Inputs<'_>,native:&Value,results
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn cached_conversion_rejects_changed_artifacts_and_keys(){
+        let root=crate::test_scratch("native-x64-conversion");
+        let promoted=root.join("promoted.ll");
+        let native=root.join("native.ll");
+        let object=root.join("native.obj");
+        let receipt=root.join("receipt.json");
+        fs::write(&promoted,b"promoted").unwrap();
+        fs::write(&native,b"native").unwrap();
+        let mut coff=vec![0u8;20];
+        coff[..2].copy_from_slice(&0x8664u16.to_le_bytes());
+        fs::write(&object,coff).unwrap();
+        let row=json!({"promoted_x86_ir_sha256":sha(&promoted).unwrap(),
+            "native_ir_sha256":sha(&native).unwrap(),"native_object_sha256":sha(&object).unwrap()});
+        crate::remill_frontier::write_receipt(&receipt,json!({"key":"original","evidence":row})).unwrap();
+        assert_eq!(cached_conversion(&receipt,"original",&promoted,&native,&object),Some(row));
+        assert!(cached_conversion(&receipt,"other",&promoted,&native,&object).is_none());
+        fs::write(&native,b"changed").unwrap();
+        assert!(cached_conversion(&receipt,"original",&promoted,&native,&object).is_none());
+        fs::remove_dir_all(root).unwrap();
+    }
     #[test]
     fn state_layout_witness_checks_every_reported_field(){
         let values=(0..19).map(|i|format!("i64 {i}")).collect::<Vec<_>>().join(", ");
