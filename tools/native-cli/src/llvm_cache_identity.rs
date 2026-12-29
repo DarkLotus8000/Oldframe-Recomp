@@ -18,8 +18,9 @@ fn identity(source:&[u8],compatible:&str,legacy:&str,legacy_crlf:&str)->String{
 }
 
 pub(crate) fn audit_source()->String{
-    identity(include_bytes!("remill_audit.rs"),"c6b9caf59a54f022251e0945bf7cff44d302aeef3f42cc0ddea21c7612ee2d09",
-        "bca45aa19cbde17962b7e60fda535ca8011daa9a3ef76db82136b849b108f5db","5cd52d6686e292185d5d2774d69ceac44c2c5cc69ec0f5bcf235292f62f2e05f")
+    let source=identity(include_bytes!("remill_audit.rs"),"c6b9caf59a54f022251e0945bf7cff44d302aeef3f42cc0ddea21c7612ee2d09",
+        "bca45aa19cbde17962b7e60fda535ca8011daa9a3ef76db82136b849b108f5db","5cd52d6686e292185d5d2774d69ceac44c2c5cc69ec0f5bcf235292f62f2e05f");
+    path_identity(&source)
 }
 
 // The only approved normalization is the literal progress format. LLVM
@@ -38,7 +39,14 @@ pub(crate) fn compile_source()->String{
     // The reviewed object-reuse path preserves LLVM compilation commands,
     // artifact keys and symbol inspections. Keep its exact source revision
     // compatible with the existing object evidence.
-    compile_identity(include_bytes!("remill_compile.rs"))
+    path_identity(&compile_identity(include_bytes!("remill_compile.rs")))
+}
+
+fn path_identity(source:&str)->String{
+    let mut hash=Sha256::new();
+    hash.update(source.as_bytes());
+    hash.update(Sha256::digest(production(include_str!("tool_paths.rs")).replace("\r\n","\n").as_bytes()));
+    format!("{:x}",hash.finalize())
 }
 
 #[cfg(test)]

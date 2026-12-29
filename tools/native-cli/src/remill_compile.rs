@@ -97,7 +97,7 @@ fn parse_symbols(text: &str) -> Result<Vec<String>> {
 
 pub fn external_symbols(nm: &Path, path: &Path, mode: &str) -> Result<Vec<String>> {
     let (success, stdout, stderr) = execute(Command::new(nm).arg("--extern-only")
-        .arg(format!("--{mode}-only")).arg("--format=posix").arg(path)).map_err(|e| e.to_string())?;
+        .arg(format!("--{mode}-only")).arg("--format=posix").arg(crate::tool_paths::external(path).map_err(|e|e.to_string())?)).map_err(|e| e.to_string())?;
     if !success { return Err(tail(&stdout,&stderr)); }
     parse_symbols(&String::from_utf8_lossy(&stdout))
 }
@@ -146,7 +146,7 @@ fn compile_one(row: &Value, evidence: Option<&Value>, directory: &Path, output: 
     let temporary=destination.with_extension(format!("{}.tmp.obj",std::process::id()));
     if temporary.exists(){fs::remove_file(&temporary).map_err(|e|e.to_string())?;}
     let compiled = (|| -> Result<(Vec<u8>,Vec<String>,Vec<String>)> {
-        let (success,stdout,stderr) = execute(Command::new(llc).args(["-O2","-filetype=obj"]).arg(&path).arg("-o").arg(&temporary))
+        let (success,stdout,stderr) = execute(Command::new(llc).args(["-O2","-filetype=obj"]).arg(crate::tool_paths::external(&path).map_err(|e|e.to_string())?).arg("-o").arg(crate::tool_paths::external(&temporary).map_err(|e|e.to_string())?))
             .map_err(|e| e.to_string())?;
         if !success || !temporary.is_file() || fs::metadata(&temporary).map_err(|e| e.to_string())?.len() == 0 {
             let error = tail(&stdout,&stderr);

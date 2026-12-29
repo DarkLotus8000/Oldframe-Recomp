@@ -139,7 +139,7 @@ pub(crate) fn bitwise_float_memory_ir(ir:&str,name:&str)->Result<Option<String>>
 
 pub fn check_module(dis:&Path,bitcode:&Path,name:&str)->Result<Value>{
     check_bitcode(bitcode)?;
-    let(ok,out,err)=execute(Command::new(dis).arg(bitcode).args(["-o","-"]))?;
+    let(ok,out,err)=execute(Command::new(dis).arg(crate::tool_paths::external(bitcode)?).args(["-o","-"]))?;
     if !ok{return Err(format!("llvm-dis failed: {}",String::from_utf8_lossy(&err)).into());}
     module_evidence(&String::from_utf8(out)?,name)
 }

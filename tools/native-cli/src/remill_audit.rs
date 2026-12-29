@@ -147,6 +147,7 @@ pub(crate) fn execute_input_status(command:&mut Command,input:Option<Vec<u8>>,ti
 }
 
 fn inspect_module(opt: &Path, path: &Path) -> Value {
+    let path=match crate::tool_paths::external(path){Ok(path)=>path,Err(error)=>return json!({"llvm_status":"tool_error","error":error.to_string()})};
     match execute(Command::new(opt).arg("-passes=verify").arg("-S").arg(path).args(["-o","-"])) {
         Ok((true, stdout, _)) => inspect_text(&String::from_utf8_lossy(&stdout)),
         Ok((false, stdout, stderr)) => {
