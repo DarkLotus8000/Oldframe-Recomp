@@ -1,5 +1,5 @@
 //! Contiguous donor candidates with external near-relative displacements masked.
-use crate::{coverage::decode, cross_version_match::{Donor, DonorIndex}, executable_gaps::Decoder, pe::FileMappings};
+use crate::{coverage::decode, cross_version_match::{Donor, DonorIndex}, executable_gaps::Decoder, pe::{self, FileMappings, FileSection}};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -244,8 +244,141 @@ fn target_anchored_candidates(warframe: &[Fingerprint], donor: &[Fingerprint], d
     matches.into_iter().map(|(_, row)| row).collect()
 }
 
+// Optional symbolic evidence. Only exact PE import identities and bounded
+// NUL-terminated ASCII strings at decoded absolute operand locations are
+// normalized. Ordinary constants and unknown pointers remain byte-exact.
+struct ReferenceCatalog<'a> {
+    sections: Vec<FileSection<'a>>,
+    imports: BTreeMap<u64, Value>,
+    strings: HashMap<u64, Option<String>>,
+}
+
+impl<'a> ReferenceCatalog<'a> {
+    fn new(image: &[u8], mapped: &FileMappings<'a>) -> Result<Self> {
+        Ok(Self {sections:mapped.sections()?,imports:pe::imports(image)?,strings:HashMap::new()})
+    }
+
+    fn identity(&mut self, target: u64, kind: &str) -> Option<Value> {
+        if kind=="absolute_memory" {
+            return self.imports.get(&target).map(|row|json!(["import",row]));
+        }
+        if kind!="immediate" {return None;}
+        let sections=&self.sections;
+        let text=self.strings.entry(target).or_insert_with(||{
+            let section=sections.iter().find(|section|!section.executable&&
+                target>=section.start&&target-section.start<section.body.len() as u64)?;
+            let offset=(target-section.start) as usize;
+            if offset!=0&&section.body[offset-1]!=0 {return None;}
+            let tail=&section.body[offset..];
+            let length=tail.iter().take(257).position(|&byte|byte==0)?;
+            let bytes=&tail[..length];
+            if length<5||!bytes.iter().all(|byte|matches!(*byte,0x20..=0x7e))||
+                !bytes.iter().any(u8::is_ascii_alphabetic){return None;}
+            Some(std::str::from_utf8(bytes).ok()?.to_owned())
+        });
+        text.as_ref().map(|text|json!(["string",text]))
+    }
+}
+
+struct ReferenceFingerprint<'a> {
+    function: &'a Fingerprint,
+    key: String,
+    anchors: Vec<Value>,
+}
+
+fn reference_fingerprint<'a>(body: &[u8], function: &'a Fingerprint, catalog: &mut ReferenceCatalog<'_>,
+                             decoder: &mut Decoder) -> Result<Option<ReferenceFingerprint<'a>>> {
+    let end=function.start.checked_add(body.len() as u64).ok_or("function range overflow")?;
+    let mut offset=0;
+    let mut count=0;
+    let mut hash=Sha256::new();
+    let mut branch_targets=HashMap::new();
+    let mut reference_targets=HashMap::new();
+    let mut anchors=Vec::new();
+    while offset<body.len() {
+        let pc=function.start+offset as u64;
+        let Some(size)=decoder.length(&body[offset..],pc)? else{return Ok(None);};
+        let mut bytes=body[offset..offset+size].to_vec();
+        let mut branch_id=None;
+        if let Some((at,target))=rel32(&bytes,pc) {
+            if !(function.start..end).contains(&target) {
+                bytes[at..at+4].fill(0);
+                let next=branch_targets.len();
+                branch_id=Some(*branch_targets.entry(target).or_insert(next));
+            }
+        }
+        let mut symbols=Vec::new();
+        let mut operands=decoder.current_operand_references(pc)?;
+        operands.sort_unstable();
+        operands.dedup();
+        for (location,target,kind) in operands {
+            let at=usize::try_from(location.checked_sub(pc).ok_or("invalid operand location")?)
+                .map_err(|error|error.to_string())?;
+            let target_bytes=(target as u32).to_le_bytes();
+            if bytes.get(at..at.saturating_add(4))!=Some(target_bytes.as_slice()){continue;}
+            let Some(identity)=catalog.identity(target,kind) else{continue;};
+            bytes[at..at+4].fill(0);
+            let next=reference_targets.len();
+            let id=*reference_targets.entry(target).or_insert(next);
+            symbols.push(json!([at,kind,id,identity]));
+            anchors.push(json!({"operand_location":location,"target":target,"kind":kind,"identity":identity}));
+        }
+        hash.update(serde_json::to_vec(&(hex(&bytes),branch_id,symbols)).map_err(|error|error.to_string())?);
+        hash.update(b"\n");
+        count+=1;
+        offset+=size;
+    }
+    if count!=function.count||anchors.is_empty(){return Ok(None);}
+    Ok(Some(ReferenceFingerprint{function,key:format!("{:x}",hash.finalize()),anchors}))
+}
+
+fn reference_inventory<'a>(functions: &'a [Fingerprint], mapped: &FileMappings<'_>,
+                           catalog: &mut ReferenceCatalog<'_>, decoder: &mut Decoder)
+    -> Result<Vec<ReferenceFingerprint<'a>>> {
+    let mut rows=Vec::new();
+    for function in functions {
+        let Some(body)=mapped.region(function.start).and_then(|region|region.get(..function.size)) else{continue;};
+        rows.extend(reference_fingerprint(body,function,catalog,decoder)?);
+    }
+    Ok(rows)
+}
+
+fn reference_candidates(warframe: &[ReferenceFingerprint<'_>], donor: &[ReferenceFingerprint<'_>],
+                        index: &DonorIndex) -> Vec<Value> {
+    fn groups<'a,'b>(rows: &'a [ReferenceFingerprint<'b>]) -> BTreeMap<&'a str,Vec<&'a ReferenceFingerprint<'b>>> {
+        let mut result=BTreeMap::<&str,Vec<&ReferenceFingerprint<'_>>>::new();
+        for row in rows {result.entry(&row.key).or_default().push(row);}
+        result
+    }
+    let names:HashMap<_,_>=index.functions.iter().map(|row|(row.start,row)).collect();
+    let ee_groups=groups(donor);
+    let mut result=Vec::new();
+    for (key,wf) in groups(warframe) {
+        let Some(ee)=ee_groups.get(key) else{continue;};
+        if wf.len()!=1||ee.len()!=1{continue;}
+        let (wf,ee)=(wf[0],ee[0]);
+        if wf.function.sha256==ee.function.sha256{continue;}
+        let metadata=names[&ee.function.start];
+        result.push((wf.function.start,json!({
+            "warframe_start":wf.function.start,"ee_start":ee.function.start,
+            "ee_name":metadata.name,"ee_signature":metadata.signature,
+            "instruction_count":wf.function.count,"byte_length":wf.function.size,
+            "warframe_body_sha256":wf.function.sha256,"ee_body_sha256":ee.function.sha256,
+            "reference_sha256":key,"warframe_references":wf.anchors,"ee_references":ee.anchors,
+            "status":"reference_anchored_candidate_not_verified"
+        })));
+    }
+    result.sort_by_key(|(start,_)|*start);
+    result.into_iter().map(|(_,row)|row).collect()
+}
+
 pub fn matches(image: &[u8], donor_image: &[u8], index: &WarframeIndex,
                donor: &DonorIndex, minimum: usize) -> Result<Value> {
+    matches_with_references(image,donor_image,index,donor,minimum,false)
+}
+
+pub fn matches_with_references(image: &[u8], donor_image: &[u8], index: &WarframeIndex,
+                               donor: &DonorIndex, minimum: usize, references: bool) -> Result<Value> {
     if minimum == 0 { return Err("minimum instructions must be positive".into()); }
     let mapped = FileMappings::new(image)?;
     let mapped_donor = FileMappings::new(donor_image)?;
@@ -266,12 +399,21 @@ pub fn matches(image: &[u8], donor_image: &[u8], index: &WarframeIndex,
     }
     let matches = unique_candidates(&wf, &ee, donor);
     let target_anchored = target_anchored_candidates(&wf, &ee, donor);
-    Ok(json!({
+    let mut result=json!({
         "warframe_sha256": index.executable_sha256, "ee_sha256": digest(donor_image),
         "summary": {"warframe": wf_counts, "donor": ee_counts, "normalized_candidates": matches.len()},
         "matches": matches,
         "target_anchored_candidates": target_anchored,
-    }))
+    });
+    if references {
+        let mut decoder=Decoder::with_details()?;
+        let mut wf_catalog=ReferenceCatalog::new(image,&mapped)?;
+        let mut ee_catalog=ReferenceCatalog::new(donor_image,&mapped_donor)?;
+        let wf_refs=reference_inventory(&wf,&mapped,&mut wf_catalog,&mut decoder)?;
+        let ee_refs=reference_inventory(&ee,&mapped_donor,&mut ee_catalog,&mut decoder)?;
+        result["reference_anchored_candidates"]=json!(reference_candidates(&wf_refs,&ee_refs,donor));
+    }
+    Ok(result)
 }
 
 #[cfg(test)]
@@ -340,6 +482,42 @@ mod tests {
         assert_eq!(target_anchored_candidates(&wf, &ee, &donor).len(), 1);
         ee[3].targets = vec![300];
         assert!(target_anchored_candidates(&wf, &ee, &donor).is_empty());
+    }
+
+    #[test]
+    fn exact_string_and_import_operands_normalize_but_constants_do_not() {
+        let data=b"EngineName\0";
+        let import=json!({"dll":"kernel32.dll","name":"GetLastError","ordinal":null,"delay":false});
+        let make_catalog=|address,slot|ReferenceCatalog{
+            sections:vec![FileSection{start:address,raw:0,size:data.len(),body:data,executable:false}],
+            imports:BTreeMap::from([(slot,import.clone())]),strings:HashMap::new()
+        };
+        let body=|address:u32,slot:u32,constant:u32|{
+            let mut bytes=vec![0x68];
+            bytes.extend(address.to_le_bytes());
+            bytes.extend([0xff,0x15]);
+            bytes.extend(slot.to_le_bytes());
+            bytes.push(0xb8);
+            bytes.extend(constant.to_le_bytes());
+            bytes.push(0xc3);
+            bytes
+        };
+        let mut decoder=Decoder::with_details().unwrap();
+        let first=body(0x500000,0x600000,7);
+        let second=body(0x700000,0x800000,7);
+        let a=fingerprint(&first,0x401000,4,None,&mut decoder).unwrap().1.unwrap();
+        let b=fingerprint(&second,0x402000,4,None,&mut decoder).unwrap().1.unwrap();
+        let mut one=make_catalog(0x500000,0x600000);
+        let mut two=make_catalog(0x700000,0x800000);
+        let left=reference_fingerprint(&first,&a,&mut one,&mut decoder).unwrap().unwrap();
+        let right=reference_fingerprint(&second,&b,&mut two,&mut decoder).unwrap().unwrap();
+        assert_eq!(left.key,right.key);
+        assert_eq!(left.anchors.len(),2);
+        let changed=body(0x700000,0x800000,8);
+        let c=fingerprint(&changed,0x402000,4,None,&mut decoder).unwrap().1.unwrap();
+        assert_ne!(left.key,reference_fingerprint(&changed,&c,&mut two,&mut decoder).unwrap().unwrap().key);
+        two.imports.insert(0x800000,json!({"dll":"kernel32.dll","name":"SetLastError","ordinal":null,"delay":false}));
+        assert_ne!(left.key,reference_fingerprint(&second,&b,&mut two,&mut decoder).unwrap().unwrap().key);
     }
 
     #[test]

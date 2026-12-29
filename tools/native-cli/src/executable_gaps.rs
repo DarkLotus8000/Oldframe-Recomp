@@ -93,9 +93,14 @@ impl Decoder {
     }
 
     pub(crate) fn operand_references(&mut self, body: &[u8], address: u64) -> Result<Vec<(u64,u64,&'static str)>> {
+        if self.length(body,address)?.is_none() { return Ok(Vec::new()); }
+        self.current_operand_references(address)
+    }
+
+    /// The caller must have just successfully decoded this instruction.
+    pub(crate) fn current_operand_references(&self, address: u64) -> Result<Vec<(u64,u64,&'static str)>> {
         use capstone_sys::x86_op_type;
         let mut result = Vec::new();
-        if self.length(body,address)?.is_none() { return Ok(result); }
         unsafe {
             let detail = (*self.instruction).detail.as_ref().ok_or("missing Capstone instruction detail")?;
             let x86 = &detail.__bindgen_anon_1.x86;

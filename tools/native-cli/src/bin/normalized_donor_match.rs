@@ -13,7 +13,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut donor_executable = None;
     let mut compare = None;
     let mut minimum = 12usize;
+    let mut reference_evidence = false;
     while let Some(flag) = args.next() {
+        if flag == "--reference-evidence" { reference_evidence = true; continue; }
         let value = args.next().ok_or("missing option value")?;
         match flag.to_str() {
             Some("--analysis-index") => index_path = value.into(),
@@ -38,7 +40,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     if index.executable_sha256 != format!("{image_digest:x}") {
         return Err("analysis index belongs to a different executable".into());
     }
-    let mut result = normalized_donor_match::matches(&image, &donor_image, &index, &donor, minimum)?;
+    let mut result = normalized_donor_match::matches_with_references(&image, &donor_image, &index, &donor, minimum, reference_evidence)?;
     if let Some(reference) = compare {
         let mut expected: Value = serde_json::from_slice(&fs::read(reference)?)?;
         expected.as_object_mut().ok_or("invalid reference report")?.remove("input_key");
@@ -49,6 +51,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         if expected.get("target_anchored_candidates").is_none() {
             comparison.as_object_mut().unwrap().remove("target_anchored_candidates");
             println!("Legacy reference; target-anchored candidates not compared");
+        }
+        if expected.get("reference_anchored_candidates").is_none() && reference_evidence {
+            comparison.as_object_mut().unwrap().remove("reference_anchored_candidates");
+            println!("Legacy reference; string/import candidates not compared");
         }
         if expected != comparison {
             let a = expected.as_object().unwrap();
@@ -70,6 +76,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     key.update(image_digest);
     key.update(Sha256::digest(&donor_image));
     key.update(minimum.to_string().as_bytes());
+    key.update([u8::from(reference_evidence)]);
     key.update(Sha256::digest(&index_bytes));
     key.update(Sha256::digest(&donor_bytes));
     for source in [include_str!("normalized_donor_match.rs"), include_str!("../normalized_donor_match.rs"),
@@ -83,6 +90,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     write_report(&output, &result)?;
     println!("{}", serde_json::to_string_pretty(&result["summary"])?);
     println!("Target-anchored candidates: {}", result["target_anchored_candidates"].as_array().unwrap().len());
+    if reference_evidence {
+        println!("String/import-anchored candidates: {}", result["reference_anchored_candidates"].as_array().unwrap().len());
+    }
     Ok(())
 }
 
