@@ -1,30 +1,38 @@
 //! Windows paths at external tool boundaries; Rust filesystem paths stay unchanged.
 use std::{ffi::OsString, fs, io, path::{Path, PathBuf}};
 
+// Resolve relative paths and dot components before adding the extended prefix.
+// Unlike canonicalization this also works for paths which do not yet exist,
+// optional include directories, and UNC paths without contacting the server.
 #[cfg(windows)]
-fn needs_long_path(path: &Path) -> io::Result<bool> {
-    use std::os::windows::ffi::OsStrExt;
-    Ok(std::path::absolute(path)?.as_os_str().encode_wide().count() >= 248)
+pub(crate) fn external(path: &Path) -> io::Result<PathBuf> {
+    use std::{os::windows::ffi::{OsStrExt,OsStringExt},path::{Component,Prefix}};
+    let absolute=std::path::absolute(path)?;
+    if absolute.as_os_str().encode_wide().count()<248 {
+        return Ok(path.to_owned());
+    }
+    let Some(Component::Prefix(prefix))=absolute.components().next() else {
+        return Err(io::Error::other("expected an absolute Windows tool path"));
+    };
+    let extended=match prefix.kind(){
+        Prefix::Disk(_)=>{
+            let mut value=OsString::from(r"\\?\");
+            value.push(absolute.as_os_str());
+            value
+        }
+        Prefix::UNC(_,_)=>{
+            let mut value=OsString::from(r"\\?\UNC\");
+            let tail:Vec<_>=absolute.as_os_str().encode_wide().skip(2).collect();
+            value.push(OsString::from_wide(&tail));
+            value
+        }
+        _=>return Ok(absolute),
+    };
+    Ok(extended.into())
 }
 
 #[cfg(not(windows))]
-fn needs_long_path(_: &Path) -> io::Result<bool> { Ok(false) }
-
-/// Keep ordinary paths unchanged. For long paths, resolve an existing file
-/// or the parent of a not-yet-created output to a Windows extended path.
-pub(crate) fn external(path: &Path) -> io::Result<PathBuf> {
-    if !needs_long_path(path)? { return Ok(path.to_owned()); }
-    let absolute = std::path::absolute(path)?;
-    match absolute.canonicalize() {
-        Ok(path) => Ok(path),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            let parent = absolute.parent().ok_or_else(|| io::Error::other("missing output parent"))?;
-            let name = absolute.file_name().ok_or_else(|| io::Error::other("missing output name"))?;
-            Ok(parent.canonicalize()?.join(name))
-        }
-        Err(error) => Err(error),
-    }
-}
+pub(crate) fn external(path: &Path) -> io::Result<PathBuf> { Ok(path.to_owned()) }
 
 pub(crate) fn argument(prefix: &str, path: &Path) -> io::Result<OsString> {
     let mut result = OsString::from(prefix);
@@ -34,9 +42,9 @@ pub(crate) fn argument(prefix: &str, path: &Path) -> io::Result<OsString> {
 
 #[cfg(windows)]
 fn needs_short_stage(path: &Path) -> io::Result<bool> {
-    use std::path::{Component, Prefix};
+    use std::{os::windows::ffi::OsStrExt,path::{Component,Prefix}};
     let absolute=std::path::absolute(path)?;
-    Ok(needs_long_path(&absolute)? || matches!(absolute.components().next(),
+    Ok(absolute.as_os_str().encode_wide().count()>=248 || matches!(absolute.components().next(),
         Some(Component::Prefix(prefix)) if matches!(prefix.kind(),
             Prefix::Verbatim(_) | Prefix::VerbatimDisk(_) | Prefix::VerbatimUNC(_, _))))
 }
@@ -107,6 +115,17 @@ mod tests {
         let output=RemillOutput::new(path).unwrap();
         assert_eq!(output.path(),path);
         assert!(!output.staged());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn extended_paths_do_not_require_existing_directories_or_unc_shares() {
+        let path=PathBuf::from(format!(r"C:\{}\{}\missing\file.bc","a".repeat(120),"b".repeat(120)));
+        assert_eq!(external(&path).unwrap().as_os_str(),OsString::from(format!(r"\\?\{}",path.display())));
+        let unc=PathBuf::from(format!(r"\\example\share\{}\{}\missing.bc","a".repeat(120),"b".repeat(120)));
+        let expected=PathBuf::from(format!(r"\\?\UNC\example\share\{}\{}\missing.bc","a".repeat(120),"b".repeat(120)));
+        assert_eq!(external(&unc).unwrap(),expected);
+        assert_eq!(external(&expected).unwrap(),expected);
     }
 
     #[cfg(windows)]
