@@ -84,7 +84,9 @@ fn validate_bitcode(path:&Path)->Result<()>{
     Ok(())
 }
 
-fn artifact_hash(path:&Path)->Result<String>{Ok(format!("{:x}",Sha256::digest(fs::read(path)?)))}
+fn artifact_hash(path:&Path)->Result<String>{
+    Ok(crate::report_cache::digest_hex(&crate::report_cache::file_digest(path)?))
+}
 
 fn bitwise_float_transfer(block:&Value)->bool{
     block["kind"]=="original_prefix"&&block["instruction_addresses"].as_array().is_some_and(|pcs|pcs.len()==1)&&
@@ -105,9 +107,10 @@ fn lift_synthetic(block:&Value,lifter:&Path,llc:&Path,dis:&Path,directory:&Path,
     let key=format!("{:x}",Sha256::digest(serde_json::to_vec(&(tool_key,block))?));
     let previous:Value=fs::read(&stamp).ok().and_then(|bytes|serde_json::from_slice(&bytes).ok()).unwrap_or_default();
     let reuse=previous["key"]==key &&
-        artifact_hash(&bitcode).ok().is_some_and(|hash|previous["bitcode_sha256"]==hash) &&
-        artifact_hash(&object).ok().is_some_and(|hash|previous["object_sha256"]==hash)&&
-        (previous["original_bitcode_sha256"].is_null()||artifact_hash(&original).ok().is_some_and(|hash|previous["original_bitcode_sha256"]==hash));
+        previous["bitcode_sha256"].as_str().is_some_and(|hash|crate::report_cache::file_digest_matches(&bitcode,hash)) &&
+        previous["object_sha256"].as_str().is_some_and(|hash|crate::report_cache::file_digest_matches(&object,hash)) &&
+        (previous["original_bitcode_sha256"].is_null()||previous["original_bitcode_sha256"].as_str()
+            .is_some_and(|hash|crate::report_cache::file_digest_matches(&original,hash)));
     if !reuse{
         for path in [&bitcode,&object,&temporary]{fresh_output(path)?;}
         let absolute=env::current_dir()?.join(&temporary);

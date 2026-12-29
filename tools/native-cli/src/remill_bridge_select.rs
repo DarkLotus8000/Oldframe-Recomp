@@ -345,7 +345,11 @@ pub fn select_leaf(image:&[u8],ir:&Path,root:u64)->Result<Value>{
 fn artifact(row:&Value,proof:&Value,object_dir:&Path,bitcode_dir:&Path)->Result<(String,String)>{
     let object=object_dir.join(row["object"].as_str().ok_or("missing object")?);
     let bitcode=bitcode_dir.join(proof["bitcode"].as_str().ok_or("missing bitcode")?);
-    if row["object_sha256"]!=digest(&fs::read(&object)?)||proof["artifact_sha256"]!=digest(&fs::read(&bitcode)?){
+    let mut buffer=[0;65536];
+    if !row["object_sha256"].as_str().is_some_and(|hash|
+        crate::report_cache::file_digest_matches_buffered(&object,hash,&mut buffer))||
+        !proof["artifact_sha256"].as_str().is_some_and(|hash|
+            crate::report_cache::file_digest_matches_buffered(&bitcode,hash,&mut buffer)){
         return Err("selected compiled or audited artifact changed".into());
     }
     Ok((library_name(&object),library_name(&bitcode)))
