@@ -94,7 +94,6 @@ mod tests {
 
     #[test]
     fn validates_rtti_and_stops_at_unindexed_slots() {
-        let start = 0x401000;
         let mut data = [0u8; 256];
         let put = |data: &mut [u8], offset: usize, value: u32| {
             data[offset..offset+4].copy_from_slice(&value.to_le_bytes());
@@ -107,7 +106,9 @@ mod tests {
             put(&mut data, offset, value);
         }
         data[136..145].copy_from_slice(b".?AVFoo@@");
-        let section = |body| FileSection {start,raw:0,size:256,body,executable:false};
+        fn section(body: &[u8]) -> FileSection<'_> {
+            FileSection {start:0x401000,raw:0,size:body.len(),body,executable:false}
+        }
         let indexed = HashSet::from([0x500000,0x500004]);
         let result = scan(&[section(&data)], &indexed);
         assert_eq!(result.len(), 1);

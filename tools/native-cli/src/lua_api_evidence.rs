@@ -173,6 +173,44 @@ pub fn report(image: &[u8], catalog: &[u8], scripts: &[(String, String)]) -> Res
     }))
 }
 
+/// Join a modern contracts.tsv by exact script call name only. The receiver,
+/// argument and lifetime contracts remain modern, not U5.1 ABI evidence.
+pub fn modern_contract_evidence(report: &Value, contracts: &[u8]) -> Result<Value, String> {
+    let text = std::str::from_utf8(contracts).map_err(|error| error.to_string())?;
+    let mut lines = text.trim_start_matches('\u{feff}').lines();
+    let header: Vec<_> = lines.next().ok_or("empty modern contracts TSV")?.split('\t').collect();
+    let fields = ["kind", "owner", "name", "min_args", "max_args", "parameters", "returns",
+        "callback_arity", "callback_parameters", "authority", "lifetime", "confidence", "status", "evidence"];
+    let columns: Vec<_> = fields.iter().map(|field| {
+        let matches: Vec<_> = header.iter().enumerate().filter(|(_, name)| **name == *field)
+            .map(|(index, _)| index).collect();
+        if matches.len() == 1 { Ok(matches[0]) }
+        else { Err(format!("missing or duplicate modern contracts column {field}")) }
+    }).collect::<Result<_, _>>()?;
+    let names: BTreeMap<_, _> = report["script_calls"].as_array().ok_or("missing script calls")?
+        .iter().filter_map(|row| row["name"].as_str().map(|name| (name, row))).collect();
+    let mut matches = Vec::new();
+    let mut matched_names = BTreeSet::new();
+    for (line, row) in lines.enumerate() {
+        if row.is_empty() { continue; }
+        let cells: Vec<_> = row.split('\t').collect();
+        if cells.len() != header.len() {
+            return Err(format!("malformed modern contracts row {}", line + 2));
+        }
+        let name = cells[columns[2]];
+        let Some(script) = names.get(name) else { continue; };
+        let contract: serde_json::Map<String, Value> = fields.iter().zip(&columns)
+            .map(|(&field, &column)| (field.to_owned(), json!(cells[column]))).collect();
+        matched_names.insert(name);
+        matches.push(json!({"contract":contract,"script_count":script["script_count"],
+            "donor_call_name_match":script["donor_call_name_match"],
+            "file_offsets":script["file_offsets"]}));
+    }
+    Ok(json!({"status":"modern_name_overlap_not_verified_u5_binding",
+        "contracts_sha256":format!("{:x}", Sha256::digest(contracts)),
+        "matched_names":matched_names.len(),"matches":matches}))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -195,6 +233,17 @@ mod tests {
             (("require", "bare"), 1), (("Local", "bare"), 1)]));
         assert_eq!(script_calls("foo[==[hi]==]; a..bar(); f'abc'; --last"), BTreeMap::from([
             (("foo", "bare"), 1), (("bar", "bare"), 1), (("f", "bare"), 1)]));
+    }
+
+    #[test]
+    fn modern_contracts_keep_name_overlap_separate_from_donor_evidence() {
+        let report = report(b"Run\\0", b"Legacy:Run()\n", &[("a.lua".into(), "obj:Run()".into())]).unwrap();
+        let data = b"kind\towner\tname\tmin_args\tmax_args\tparameters\treturns\tcallback_arity\tcallback_parameters\tauthority\tlifetime\tconfidence\tstatus\tevidence\nmethod\tModern\tRun\t1\t1\tx\tnil\t-\t-\tlocal\tunknown\tHIGH\tCONFIRMED\tEV1\nmethod\tModern\tOther\t0\t0\t-\tnil\t-\t-\tlocal\tunknown\tHIGH\tCONFIRMED\tEV2\n";
+        let result = modern_contract_evidence(&report, data).unwrap();
+        assert_eq!(result["matched_names"], 1);
+        assert_eq!(result["matches"][0]["contract"]["owner"], "Modern");
+        assert_eq!(result["matches"][0]["file_offsets"], json!([0]));
+        assert!(modern_contract_evidence(&report, b"name\nRun\n").is_err());
     }
 
     #[test]

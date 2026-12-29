@@ -52,12 +52,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut scripts_path = root.join("target/lua-scripts");
     let mut output = oldframe_tools::logging::native_path("target/lua-api-evidence.json");
     let mut compare = None;
+    let mut modern_contracts = None;
     while let Some(flag) = args.next() {
         let value = PathBuf::from(args.next().ok_or("missing option value")?);
         match flag.to_str() {
             Some("--scripts") => scripts_path = value,
             Some("--output") => output = value,
             Some("--compare") => compare = Some(value),
+            Some("--modern-contracts") => modern_contracts = Some(value),
             _ => return Err(format!("unknown option: {}", flag.to_string_lossy()).into()),
         }
     }
@@ -66,12 +68,17 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     collect_scripts(&scripts_path, &scripts_path, &mut scripts)?;
     if scripts.is_empty() { return Err("no readable Lua script files found under --scripts".into()); }
     let mut report = lua_api_evidence::report(&fs::read(installation.join("Warframe.exe"))?, &fs::read(catalog)?, &scripts)?;
+    if let Some(path) = modern_contracts {
+        let modern = lua_api_evidence::modern_contract_evidence(&report, &fs::read(path)?)?;
+        println!("Modern API name overlaps: {}", modern["matched_names"]);
+        report["modern_api_evidence"] = modern;
+    }
     if let Some(reference) = compare {
         compare_report(&reference, &report)?;
         println!("Rust/reference Lua API evidence: MATCH");
     }
     write_report(&output, &report)?;
-    for key in ["status", "catalog", "types", "file_offsets", "script_calls"] {
+    for key in ["status", "catalog", "types", "file_offsets", "script_calls", "modern_api_evidence"] {
         report.as_object_mut().unwrap().remove(key);
     }
     println!("{}", serde_json::to_string_pretty(&report)?);
