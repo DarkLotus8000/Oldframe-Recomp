@@ -74,8 +74,8 @@ fn run()->Result<()>{
         }
     }
     if !(1..=32).contains(&steps)||expand==0{return Err("steps must be 1..32 and expansion must be positive".into());}
-    if oldframe_tools::remill_bridge_build::TARGET!=admission::PRODUCTION_TARGET{
-        return Err("experimental production leaf admission requires the x64 bridge; use the normal iterate-next pipeline or verify-leaf for x86 reference evidence".into());
+    if !cfg!(all(windows,target_arch="x86_64",target_env="msvc")){
+        return Err("experimental production leaf iteration requires an AMD64 Windows MSVC host".into());
     }
     for key in ["OLDFRAME_COMPARE_STARTUP","OLDFRAME_COMPARE_STARTUP_STAGES","OLDFRAME_COMPARE_STARTUP_POLICY"]{
         if env::var_os(key).is_some_and(|v|!v.is_empty()){return Err(format!("clear {key} before experimental iteration").into());}
@@ -135,9 +135,9 @@ fn run()->Result<()>{
         let proof=directory.join(format!("leaf-{pc:x}"));
         let attempt=(||->Result<(Value,u64,String)>{
             checked(tool("oldframe-remill-bridge-probe").arg(&installation)
-                .args(["--leaf",&format!("{pc:#x}"),"--cases","256","--output"]).arg(&proof).arg("--unicorn").arg(&unicorn))?;
-            let report=read(&proof.join("report.json"))?;
-            if report["targeted_leaf"]["candidate"]!=selection["native_leaves"][0]{return Err("targeted proof changed candidate".into());}
+                .args(["--leaf",&format!("{pc:#x}"),"--x64-experimental","--cases","256","--output"]).arg(&proof).arg("--unicorn").arg(&unicorn))?;
+            let report=read(&proof.join("x64-experimental/report.json"))?;
+            if report["targeted_leaf_evidence"]["candidate"]!=selection["native_leaves"][0]{return Err("targeted proof changed candidate".into());}
             let mut candidate=accepted.clone();
             admission::append(&mut candidate,report)?;
             admission::validated_addresses(&image,&index,ir,&candidate)?;

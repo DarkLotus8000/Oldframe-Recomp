@@ -395,7 +395,7 @@ pub fn generate_from_image(input:Inputs<'_>,image:&[u8])->Result<Value>{
         let leaves=manifest["leaves"].as_array().ok_or("missing admitted leaves")?;
         let mut entries=Addresses::new();
         for row in leaves{
-            entries.insert(crate::discovery_frontier::address(row["report"]["targeted_leaf"]["address"].as_str().ok_or("missing leaf address")?)?);
+            entries.insert(crate::discovery_frontier::address(row["report"]["targeted_leaf_evidence"]["address"].as_str().ok_or("missing leaf address")?)?);
         }
         returning.extend(&entries);
         roots=unique(roots.into_iter().chain(entries.iter().copied()));
