@@ -8,6 +8,10 @@ Run target\native-cli\release\oldframe-remill-bridge-probe.exe "D:\Warframe 2012
 
 ## Environment
 
+For long Windows paths, LLVM/bridge tools use extended paths; Remill stages only incompatible output paths. If the temporary directory is itself too long, set `OLDFRAME_SHORT_TEMP` to an existing short writable directory. The native game opts into Windows long-path support; system policy and guest buffer contracts remain unchanged.
+
+Use `oldframe-normalized-donor-match INSTALLATION --reference-evidence` to add optional decoded string/import candidates. These are not verified ABI matches.
+
 Use Windows CMD in `D:\GitHub\Oldframe-Recomp`. Original installation `D:\Warframe 2012` is read-only. Use an x86-64 MSVC Rust host toolchain for the regular Cargo build and production executable (verify with `rustc -vV`). Install the separate i686 Rust standard library only for the existing reference bridge. The normal scripts use the host-default Cargo target and existing output paths; do not globally override them to i686.
 
 - IDA Pro 9.5: reuse `C:\Tools\IDA-Databases\Warframe-U5.1.i64` and symbolized donor `C:\Tools\IDA-Databases\EE.i64`; close IDA/MCP leases before reopening.

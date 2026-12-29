@@ -32,8 +32,20 @@ pub(crate) fn argument(prefix: &str, path: &Path) -> io::Result<OsString> {
     Ok(result)
 }
 
-/// Older Remill builds may use MAX_PATH-limited output APIs.
-/// Stage only a long output, then copy to the existing unpublished destination.
+#[cfg(windows)]
+fn needs_short_stage(path: &Path) -> io::Result<bool> {
+    use std::path::{Component, Prefix};
+    let absolute=std::path::absolute(path)?;
+    Ok(needs_long_path(&absolute)? || matches!(absolute.components().next(),
+        Some(Component::Prefix(prefix)) if matches!(prefix.kind(),
+            Prefix::Verbatim(_) | Prefix::VerbatimDisk(_) | Prefix::VerbatimUNC(_, _))))
+}
+
+#[cfg(not(windows))]
+fn needs_short_stage(_: &Path) -> io::Result<bool> { Ok(false) }
+
+/// Older Remill builds may reject MAX_PATH-length and verbatim paths.
+/// Stage only incompatible output paths before copying to the unpublished destination.
 pub(crate) struct RemillOutput {
     path: PathBuf,
     staging: Option<PathBuf>,
@@ -41,7 +53,7 @@ pub(crate) struct RemillOutput {
 
 impl RemillOutput {
     pub(crate) fn new(destination: &Path) -> io::Result<Self> {
-        if !needs_long_path(destination)? {
+        if !needs_short_stage(destination)? {
             return Ok(Self {path:destination.to_owned(),staging:None});
         }
         use std::sync::atomic::{AtomicU64, Ordering};
@@ -51,8 +63,8 @@ impl RemillOutput {
         for _ in 0..128 {
             let directory = root.join(format!("of-{}-{}",std::process::id(),NEXT.fetch_add(1,Ordering::Relaxed)));
             let path = directory.join("out.bc");
-            if needs_long_path(&path)? {
-                return Err(io::Error::other("Remill temporary path is too long; set OLDFRAME_SHORT_TEMP to an existing short writable directory"));
+            if needs_short_stage(&path)? {
+                return Err(io::Error::other("Remill requires a short non-verbatim temporary path; set OLDFRAME_SHORT_TEMP to an existing short writable directory"));
             }
             match fs::create_dir(&directory) {
                 Ok(()) => return Ok(Self {path,staging:Some(directory)}),
@@ -111,7 +123,8 @@ mod tests {
         let destination=parent.join("staged.bc");
         let output=RemillOutput::new(&destination).unwrap();
         assert!(output.staged());
-        assert!(!needs_long_path(output.path()).unwrap());
+        assert!(!needs_short_stage(output.path()).unwrap());
+        assert!(needs_short_stage(Path::new(r"\\?\C:\x.bc")).unwrap());
         fs::write(output.path(),b"BC\xc0\xde").unwrap();
         output.finish(&destination).unwrap();
         let staging=output.path().parent().unwrap().to_owned();
