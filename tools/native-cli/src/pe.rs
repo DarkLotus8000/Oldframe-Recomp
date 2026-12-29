@@ -263,12 +263,11 @@ pub fn executable_sections(data: &[u8]) -> Result<(u64, Vec<ExecutableSection<'_
     Ok((if entry == 0 { 0 } else { pe.base + entry }, sections))
 }
 
-pub fn imports(data: &[u8]) -> Result<BTreeMap<u64,Value>> {
+fn visit_imports(data: &[u8], mut visit: impl FnMut(u64, &str, Option<&str>, Option<u64>, bool)) -> Result<()> {
     let pe = Pe::new(data)?;
     if word(data, pe.optional - 20)? != 0x14c {
         return Err("guest import inventory requires a PE32 x86 image".into());
     }
-    let mut slots = BTreeMap::new();
     for (directory, width, delay) in [(1, 20, false), (13, 32, true)] {
         let (rva, size) = pe.directory(directory)?;
         if rva == 0 { continue; }
@@ -308,8 +307,7 @@ pub fn imports(data: &[u8]) -> Result<BTreeMap<u64,Value>> {
                 let name = if ordinal.is_none() {Some(pe.string(to_rva(entry)? + 2)?)} else {None};
                 let slot = u32::try_from(pe.base + iat + index as u64 * 4)
                     .map_err(|_| "import slot exceeds PE32 guest address space")?;
-                slots.insert(u64::from(slot),
-                    json!({"dll":dll,"name":name,"ordinal":ordinal,"delay":delay}));
+                visit(u64::from(slot), &dll, name, ordinal, delay);
             }
             if !end_found {
                 return Err(format!("unterminated import lookup table for {dll}"));
@@ -319,11 +317,23 @@ pub fn imports(data: &[u8]) -> Result<BTreeMap<u64,Value>> {
             return Err("unterminated import descriptor table".into());
         }
     }
+    Ok(())
+}
+
+pub fn imports(data: &[u8]) -> Result<BTreeMap<u64,Value>> {
+    let mut slots = BTreeMap::new();
+    visit_imports(data, |slot, dll, name, ordinal, delay| {
+        slots.insert(slot, json!({"dll":dll,"name":name,"ordinal":ordinal,"delay":delay}));
+    })?;
     Ok(slots)
 }
 
 pub fn import_slots(data: &[u8]) -> Result<BTreeSet<u64>> {
-    Ok(imports(data)?.into_keys().collect())
+    let mut slots = BTreeSet::new();
+    visit_imports(data, |slot, _, _, _, _| {
+        slots.insert(slot);
+    })?;
+    Ok(slots)
 }
 
 pub fn exports(data: &[u8]) -> Result<BTreeMap<u64, Value>> {
@@ -491,6 +501,36 @@ pub(crate) mod tests {
         assert_eq!(import_slots(&data).unwrap(), BTreeSet::from([0x401060, 0x401064, 0x401160, 0x401164]));
         put(&mut data, 0x104, 20);
         assert!(import_slots(&data).is_err());
+    }
+
+    #[test]
+    fn slot_walk_matches_inventory_for_fallback_and_legacy_delay() {
+        let mut data = fixture();
+        put(&mut data,0x100,0x1000);
+        put(&mut data,0x104,40);
+        for (i,value) in [0,0,0,0x1080,0x1060].into_iter().enumerate() {
+            put(&mut data,0x200+i*4,value);
+        }
+        put(&mut data,0x260,0x10a0);
+        put(&mut data,0x264,0x80000007);
+        data[0x280..0x28d].copy_from_slice(b"KERNEL32.dll\0");
+        data[0x2a2..0x2af].copy_from_slice(b"GetTickCount\0");
+        put(&mut data,0x160,0x1100);
+        put(&mut data,0x164,64);
+        for (i,value) in [0,0x401080,0,0x401160,0x401040,0,0,0].into_iter().enumerate() {
+            put(&mut data,0x300+i*4,value);
+        }
+        put(&mut data,0x240,0x4010a0);
+        put(&mut data,0x244,0x80000007);
+        let inventory = imports(&data).unwrap();
+        assert_eq!(inventory[&0x401160]["delay"],true);
+        assert_eq!(inventory[&0x401160]["name"],"GetTickCount");
+        assert_eq!(inventory[&0x401164]["ordinal"],7);
+        let slots = import_slots(&data).unwrap();
+        assert_eq!(slots,BTreeSet::from([0x401060,0x401064,0x401160,0x401164]));
+        assert_eq!(slots,inventory.into_keys().collect::<BTreeSet<_>>());
+        data[0x2a2] = 0xff;
+        assert_eq!(import_slots(&data).unwrap_err(),imports(&data).unwrap_err());
     }
 
     #[test]
