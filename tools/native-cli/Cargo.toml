@@ -68,6 +68,10 @@ name = "oldframe-lua-xrefs"
 path = "src/bin/lua_xrefs.rs"
 
 [[bin]]
+name = "oldframe-vtable-evidence"
+path = "src/bin/vtable_evidence.rs"
+
+[[bin]]
 name = "oldframe-remill-integration-evidence"
 path = "src/bin/remill_integration_evidence.rs"
 

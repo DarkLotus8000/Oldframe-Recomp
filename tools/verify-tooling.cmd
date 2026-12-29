@@ -5,7 +5,7 @@ set "MANIFEST=tools\native-cli\Cargo.toml"
 set "NATIVE_TARGET=target\native-cli"
 set "CARGO_QUIET="
 if "%OLDFRAME_COMPACT_LOG%"=="1" set "CARGO_QUIET=--quiet"
-set "TEST_TARGETS=--lib --bin oldframe-native-lower --bin oldframe-worklist --bin oldframe-remill-frontier --bin oldframe-remill-compile --bin oldframe-remill-audit --bin oldframe-bulk-translation --bin oldframe-startup-index"
+set "TEST_TARGETS=--lib --bin oldframe-native-lower --bin oldframe-worklist --bin oldframe-remill-frontier --bin oldframe-remill-compile --bin oldframe-remill-audit --bin oldframe-bulk-translation --bin oldframe-startup-index --bin oldframe-vtable-evidence"
 set "TEST_FILTER="
 if /i "%~1"=="--instructions" (
     set "TEST_TARGETS=--lib"

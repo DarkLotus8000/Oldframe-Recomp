@@ -18,6 +18,7 @@ pub mod report_cache;
 pub mod production_admission;
 pub mod lua_api_evidence;
 pub mod lua_xrefs;
+pub mod vtable_evidence;
 pub mod normalized_donor_match;
 pub mod pe;
 pub mod remill_audit;
