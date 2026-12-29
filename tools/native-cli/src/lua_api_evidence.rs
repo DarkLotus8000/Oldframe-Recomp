@@ -237,7 +237,7 @@ mod tests {
 
     #[test]
     fn modern_contracts_keep_name_overlap_separate_from_donor_evidence() {
-        let report = report(b"Run\\0", b"Legacy:Run()\n", &[("a.lua".into(), "obj:Run()".into())]).unwrap();
+        let report = report(b"Run\0", b"Legacy:Run()\n", &[("a.lua".into(), "obj:Run()".into())]).unwrap();
         let data = b"kind\towner\tname\tmin_args\tmax_args\tparameters\treturns\tcallback_arity\tcallback_parameters\tauthority\tlifetime\tconfidence\tstatus\tevidence\nmethod\tModern\tRun\t1\t1\tx\tnil\t-\t-\tlocal\tunknown\tHIGH\tCONFIRMED\tEV1\nmethod\tModern\tOther\t0\t0\t-\tnil\t-\t-\tlocal\tunknown\tHIGH\tCONFIRMED\tEV2\n";
         let result = modern_contract_evidence(&report, data).unwrap();
         assert_eq!(result["matched_names"], 1);
