@@ -30,6 +30,7 @@ struct Fingerprint {
     sha256: String,
     normalized_sha256: String,
     external_targets: usize,
+    targets: Vec<u64>,
 }
 
 type Outcome = (&'static str, Option<Fingerprint>);
@@ -69,6 +70,7 @@ fn fingerprint(body: &[u8], start: u64, count: usize, addresses: Option<&[u64]>,
     let mut offset = 0;
     let mut normalized = Vec::new();
     let mut external = HashMap::new();
+    let mut targets = Vec::new();
     while offset < body.len() {
         let pc = start + offset as u64;
         if normalized.len() == count || addresses.is_some_and(|a| a.get(normalized.len()) != Some(&pc)) {
@@ -83,7 +85,10 @@ fn fingerprint(body: &[u8], start: u64, count: usize, addresses: Option<&[u64]>,
             if !(start..end).contains(&target) {
                 bytes[immediate..immediate + 4].fill(0);
                 let next = external.len();
-                target_id = Some(*external.entry(target).or_insert(next));
+                target_id = Some(*external.entry(target).or_insert_with(|| {
+                    targets.push(target);
+                    next
+                }));
             }
         }
         normalized.push((hex(&bytes), target_id));
@@ -92,13 +97,17 @@ fn fingerprint(body: &[u8], start: u64, count: usize, addresses: Option<&[u64]>,
     if normalized.len() != count {
         return Ok(("noncontiguous_or_decode_mismatch", None));
     }
-    if external.is_empty() {
-        return Ok(("no_external_rel32", None));
-    }
-    let encoded = serde_json::to_vec(&normalized).map_err(|e| e.to_string())?;
-    Ok(("candidate", Some(Fingerprint {
-        start, count, size: body.len(), sha256: digest(body),
-        normalized_sha256: digest(&encoded), external_targets: external.len(),
+    // Retain exact, branch-free bodies as possible target identity anchors.
+    let sha256 = digest(body);
+    let (status, normalized_sha256) = if external.is_empty() {
+        ("no_external_rel32", sha256.clone())
+    } else {
+        let encoded = serde_json::to_vec(&normalized).map_err(|e| e.to_string())?;
+        ("candidate", digest(&encoded))
+    };
+    Ok((status, Some(Fingerprint {
+        start, count, size: body.len(), sha256,
+        normalized_sha256, external_targets: external.len(), targets,
     })))
 }
 
@@ -140,7 +149,7 @@ fn donor_fingerprint(function: &Donor, mapped: &FileMappings<'_>, minimum: usize
 fn unique_candidates(warframe: &[Fingerprint], donor: &[Fingerprint], donor_index: &DonorIndex) -> Vec<Value> {
     let group = |items: &[Fingerprint]| {
         let mut groups = HashMap::<String, Vec<usize>>::new();
-        for (i, item) in items.iter().enumerate() {
+        for (i, item) in items.iter().enumerate().filter(|(_, item)| item.external_targets != 0) {
             groups.entry(item.normalized_sha256.clone()).or_default().push(i);
         }
         groups
@@ -167,6 +176,74 @@ fn unique_candidates(warframe: &[Fingerprint], donor: &[Fingerprint], donor_inde
     matches.into_iter().map(|(_, row)| row).collect()
 }
 
+// Corroborate ambiguous normalized groups with independently unique exact
+// body identities at external branch targets. Never use a candidate as an
+// anchor for another candidate or treat these results as ABI/semantic proof.
+fn target_anchored_candidates(warframe: &[Fingerprint], donor: &[Fingerprint], donor_index: &DonorIndex) -> Vec<Value> {
+    fn groups(items: &[Fingerprint], anchors: bool) -> BTreeMap<&str, Vec<&Fingerprint>> {
+        let mut result = BTreeMap::<&str, Vec<&Fingerprint>>::new();
+        for item in items.iter().filter(|item| (item.external_targets == 0) == anchors) {
+            let key = if anchors { &item.sha256 } else { &item.normalized_sha256 };
+            result.entry(key).or_default().push(item);
+        }
+        result
+    }
+
+    let wf_exact = groups(warframe, true);
+    let ee_exact = groups(donor, true);
+    let mut wf_anchors = HashMap::new();
+    let mut ee_anchors = HashMap::new();
+    for (key, wf) in wf_exact {
+        let Some(ee) = ee_exact.get(key) else { continue; };
+        if wf.len() != 1 || ee.len() != 1 { continue; }
+        let (a, b) = (wf[0], ee[0]);
+        if a.count != b.count || a.size != b.size { continue; }
+        wf_anchors.insert(a.start, b.start);
+        ee_anchors.insert(b.start, b.start);
+    }
+
+    fn by_targets<'a>(items: &[&'a Fingerprint], anchors: &HashMap<u64, u64>)
+        -> BTreeMap<Vec<Option<u64>>, Vec<&'a Fingerprint>> {
+        let mut result = BTreeMap::<Vec<Option<u64>>, Vec<&Fingerprint>>::new();
+        for &item in items {
+            let key: Vec<_> = item.targets.iter().map(|target| anchors.get(target).copied()).collect();
+            if key.iter().any(Option::is_some) {
+                result.entry(key).or_default().push(item);
+            }
+        }
+        result
+    }
+
+    let names: HashMap<_, _> = donor_index.functions.iter().map(|row| (row.start, row)).collect();
+    let ee_groups = groups(donor, false);
+    let mut matches = Vec::new();
+    for (hash, wf) in groups(warframe, false) {
+        let Some(ee) = ee_groups.get(hash) else { continue; };
+        if wf.len() == 1 && ee.len() == 1 { continue; }
+        let ee_targets = by_targets(ee, &ee_anchors);
+        for (key, wf_candidates) in by_targets(&wf, &wf_anchors) {
+            let Some(ee_candidates) = ee_targets.get(&key) else { continue; };
+            if wf_candidates.len() != 1 || ee_candidates.len() != 1 { continue; }
+            let (wf, ee) = (wf_candidates[0], ee_candidates[0]);
+            if wf.sha256 == ee.sha256 { continue; }
+            let metadata = names[&ee.start];
+            let anchors: Vec<_> = wf.targets.iter().zip(&ee.targets).zip(&key)
+                .filter_map(|((&a, &b), identity)| identity.map(|_| json!({
+                    "warframe_target": a, "ee_target": b,
+                }))).collect();
+            matches.push((wf.start, json!({
+                "warframe_start": wf.start, "ee_start": ee.start, "ee_name": metadata.name,
+                "ee_signature": metadata.signature, "instruction_count": wf.count,
+                "byte_length": wf.size, "warframe_body_sha256": wf.sha256, "ee_body_sha256": ee.sha256,
+                "normalized_sha256": hash, "external_targets": wf.external_targets,
+                "anchors": anchors, "status": "target_anchored_candidate_not_verified",
+            })));
+        }
+    }
+    matches.sort_by_key(|(start, _)| *start);
+    matches.into_iter().map(|(_, row)| row).collect()
+}
+
 pub fn matches(image: &[u8], donor_image: &[u8], index: &WarframeIndex,
                donor: &DonorIndex, minimum: usize) -> Result<Value> {
     if minimum == 0 { return Err("minimum instructions must be positive".into()); }
@@ -188,10 +265,12 @@ pub fn matches(image: &[u8], donor_image: &[u8], index: &WarframeIndex,
         ee.extend(item);
     }
     let matches = unique_candidates(&wf, &ee, donor);
+    let target_anchored = target_anchored_candidates(&wf, &ee, donor);
     Ok(json!({
         "warframe_sha256": index.executable_sha256, "ee_sha256": digest(donor_image),
         "summary": {"warframe": wf_counts, "donor": ee_counts, "normalized_candidates": matches.len()},
         "matches": matches,
+        "target_anchored_candidates": target_anchored,
     }))
 }
 
@@ -234,11 +313,33 @@ mod tests {
             {"start": 2, "instruction_count": 1, "byte_length": 5, "sha256": "b", "name": "donor"}
         ]})).unwrap();
         let candidate = |start, sha: &str| Fingerprint {start, count: 1, size: 5, sha256: sha.into(),
-            normalized_sha256: "key".into(), external_targets: 1};
+            normalized_sha256: "key".into(), external_targets: 1, targets: vec![9]};
         assert_eq!(unique_candidates(&[candidate(1, "a")], &[candidate(2, "b")], &donor).len(), 1);
         assert!(unique_candidates(&[candidate(1, "b")], &[candidate(2, "b")], &donor).is_empty());
         assert!(unique_candidates(&[candidate(1, "a"), candidate(3, "c")], &[candidate(2, "b")], &donor).is_empty());
         assert!(unique_candidates(&[candidate(1, "a")], &[candidate(2, "b"), candidate(2, "b")], &donor).is_empty());
+    }
+
+    #[test]
+    fn exact_target_anchors_disambiguate_without_promoting_unknowns() {
+        let donor: DonorIndex = serde_json::from_value(json!({"functions": [
+            {"start": 10, "instruction_count": 1, "byte_length": 5, "sha256": "a", "name": "first"},
+            {"start": 20, "instruction_count": 1, "byte_length": 5, "sha256": "b", "name": "second"}
+        ]})).unwrap();
+        let anchor = |start, sha: &str| Fingerprint {start, count: 1, size: 1,
+            sha256: sha.into(), normalized_sha256: sha.into(), external_targets: 0, targets: vec![]};
+        let candidate = |start, sha: &str, target| Fingerprint {start, count: 1, size: 5,
+            sha256: sha.into(), normalized_sha256: "branch".into(), external_targets: 1, targets: vec![target]};
+        let wf = vec![anchor(100, "x"), anchor(200, "y"), candidate(1, "c", 100), candidate(2, "d", 200)];
+        let mut ee = vec![anchor(300, "x"), anchor(400, "y"), candidate(10, "a", 300), candidate(20, "b", 400)];
+        let result = target_anchored_candidates(&wf, &ee, &donor);
+        assert_eq!(result.len(), 2);
+        assert_eq!(result[0]["ee_start"], 10);
+        assert_eq!(result[1]["anchors"], json!([{"warframe_target": 200, "ee_target": 400}]));
+        ee.push(anchor(500, "x"));
+        assert_eq!(target_anchored_candidates(&wf, &ee, &donor).len(), 1);
+        ee[3].targets = vec![300];
+        assert!(target_anchored_candidates(&wf, &ee, &donor).is_empty());
     }
 
     #[test]

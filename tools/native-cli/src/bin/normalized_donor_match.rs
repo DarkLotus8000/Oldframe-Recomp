@@ -43,9 +43,16 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         let mut expected: Value = serde_json::from_slice(&fs::read(reference)?)?;
         expected.as_object_mut().ok_or("invalid reference report")?.remove("input_key");
         expected["summary"].as_object_mut().ok_or("invalid reference summary")?.remove("elapsed_seconds");
-        if expected != result {
+        // Older reference reports did not contain the separate target evidence.
+        // Compare every legacy field exactly; compare new evidence when present.
+        let mut comparison = result.clone();
+        if expected.get("target_anchored_candidates").is_none() {
+            comparison.as_object_mut().unwrap().remove("target_anchored_candidates");
+            println!("Legacy reference; target-anchored candidates not compared");
+        }
+        if expected != comparison {
             let a = expected.as_object().unwrap();
-            let b = result.as_object().unwrap();
+            let b = comparison.as_object().unwrap();
             let keys: std::collections::BTreeSet<_> = a.keys().chain(b.keys()).collect();
             let differences: Vec<_> = keys.into_iter().filter(|key| a.get(*key) != b.get(*key)).collect();
             eprintln!("reference summary: {}", expected["summary"]);
@@ -75,6 +82,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     result["summary"]["elapsed_seconds"] = json!((started.elapsed().as_secs_f64() * 1000.0).round() / 1000.0);
     write_report(&output, &result)?;
     println!("{}", serde_json::to_string_pretty(&result["summary"])?);
+    println!("Target-anchored candidates: {}", result["target_anchored_candidates"].as_array().unwrap().len());
     Ok(())
 }
 
