@@ -407,6 +407,7 @@ mod tests {
         assert_eq!(production_blocker("[Error] unresolved indirect call at 0x401000: target 0x1234"),Some((0x401000,"indirect_call")));
         assert_eq!(production_blocker("[Error] unimplemented production import slot 0x10a7000"),Some((0x10a7000,"host_import")));
         assert_eq!(production_blocker("ERROR: unimplemented production import slot 0xf2209f"),Some((0xf2209f,"host_import")));
+        assert_eq!(production_blocker("ERROR: unresolved startup address 0x401000: esp=0x00020000; stack=0x00402000"),Some((0x401000,"untranslated_address")));
         assert_eq!(production_blocker("WARNING: unresolved startup address 0x1000"),None);
         assert_eq!(production_blocker("unresolved startup address 0x1000"),None);
         assert_eq!(production_blocker("[Error] startup execution budget exceeded at 0x1000"),None);

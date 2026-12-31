@@ -272,6 +272,17 @@ impl Memory {
         }else{self.observe_dispatch(pc);}
     }
 
+    // A dispatch miss is not a memory fault; capture the last observed stack
+    // without performing guest reads that could obscure the original error.
+    fn production_dispatch_error(&self,error:String)->String{
+        if !error.starts_with("unresolved startup address "){return error;}
+        let esp=self.production_registers.get()[6];
+        let words=self.bytes.get(esp as usize..).into_iter().flat_map(|bytes|bytes.chunks_exact(4))
+            .take(8).map(|word|format!("{:#010x}",u32::from_le_bytes(word.try_into().unwrap()))).collect::<Vec<_>>();
+        let stack=if words.is_empty(){"unavailable".into()}else{words.join(" ")};
+        format!("{error}: esp={esp:#010x}; stack={stack}")
+    }
+
     // Move the existing trace into the running fixture, without copying its bitmaps.
     // Avoid a thread-local lookup and RefCell borrow for every translated instruction.
     fn with_dispatch_trace(&mut self,run:impl FnOnce(&mut Self)->Result<(),String>)->Result<(),String>{
@@ -3190,7 +3201,7 @@ pub fn run_production() -> Result<(), String> {
     #[cfg(oldframe_native_remill)]
     eprintln!("AMD64 Remill production comparisons: {}",memory.production_native_blocks);
     match result {
-        Ok(result) => result?,
+        Ok(result) => result.map_err(|error|memory.production_dispatch_error(error))?,
         Err(payload) => match payload.downcast::<GuestMemoryFault>() {
             Ok(fault) => return Err(fault.to_string()),
             Err(other) => std::panic::resume_unwind(other),
@@ -5387,6 +5398,22 @@ fn run_locale_checkpoints() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn production_dispatch_error_preserves_address_and_stack_context(){
+        let mut m=Memory::new(true);
+        let mut r=crate::guest::CpuState{esp:INITIAL_STACK,..Default::default()};
+        for i in 0..9{m.write32(r.esp+4*i,0x1000+i);}
+        m.observe_dispatch_state(0x401000,&r);
+        let error=m.production_dispatch_error("unresolved startup address 0x401000".into());
+        assert_eq!(error,format!("unresolved startup address 0x401000: esp={:#010x}; stack=0x00001000 0x00001001 0x00001002 0x00001003 0x00001004 0x00001005 0x00001006 0x00001007",r.esp));
+        r.esp=u32::MAX;
+        m.observe_dispatch_state(0x401000,&r);
+        assert_eq!(m.production_dispatch_error("unresolved startup address 0x401000".into()),
+            "unresolved startup address 0x401000: esp=0xffffffff; stack=unavailable");
+        assert_eq!(m.production_dispatch_error("other error".into()),"other error");
+    }
+
     #[test]
     fn cookie_initialization_branches() {
         for (initial, entropy, expected, count) in [
