@@ -190,9 +190,17 @@ fn validate_production_image(reader:&mut (impl std::io::Read+std::io::Seek))->st
 }
 
 pub fn production_outcome(binary:&std::path::Path,log:&std::path::Path)->std::result::Result<ProductionOutcome,Box<dyn std::error::Error>>{
-    let binary=binary.canonicalize()?;
-    validate_production_image(&mut std::fs::File::open(&binary)?)?;
     if let Some(parent)=log.parent().filter(|p|!p.as_os_str().is_empty()){std::fs::create_dir_all(parent)?;}
+    let binary=match binary.canonicalize().and_then(|path|{
+        validate_production_image(&mut std::fs::File::open(&path)?)?;
+        Ok(path)
+    }){
+        Ok(path)=>path,
+        Err(error)=>{
+            std::fs::write(log,format!("Production probe failed: {error}\n"))?;
+            return Err(format!("production probe failed: {error}; log: {}",crate::logging::path_text(log)).into());
+        }
+    };
     let (status,stdout,stderr)=match crate::remill_audit::execute_input_status(
         std::process::Command::new(&binary).current_dir(binary.parent().ok_or("missing runtime directory")?),None,30){
         Ok(result)=>result,
@@ -236,39 +244,46 @@ pub fn probe_production(binary:&std::path::Path,log:&std::path::Path)->std::resu
         ProductionOutcome::TimedOut=>Err(format!("production probe timed out; log: {}",crate::logging::path_text(&log)).into()),
         ProductionOutcome::UnrecognizedFailure=>{
             let output=std::fs::read_to_string(&log)?;
-            let mut blank=false;
+            let mut error=None;
             for line in output.lines(){
-                if line.starts_with("Oldframe production startup:"){continue;}
-                let empty=line.trim().is_empty();
-                if !empty||!blank{println!("{line}");}
-                blank=empty;
+                if line.starts_with("Oldframe production startup:")||line.trim().is_empty(){continue;}
+                if let Some(message)=crate::logging::error_message(line){
+                    error=Some(message);
+                }else if let Some(message)=crate::logging::warning_message(line){
+                    crate::logging::warning(message);
+                }else{println!("{line}");}
             }
-            Err(format!("unrecognized production failure; log: {}",crate::logging::path_text(&log)).into())
+            Err(format!("{}; log: {}",error.unwrap_or("unrecognized production failure"),crate::logging::path_text(&log)).into())
         }
     }
 }
 
-/// Preserve the actual guest target rather than losing it when the blocker
-/// is converted into a worklist address.
-pub fn production_indirect_target(log: &str) -> Option<(u64,u64)> {
-    let (site, kind) = production_blocker(log)?;
-    if !matches!(kind, "indirect_call"|"indirect_jump") { return None; }
-    for line in log.lines().rev() {
-        let Some(error) = line.strip_prefix("ERROR: ").or_else(|| line.strip_prefix("[Error] ")) else { continue; };
-        let Some(rest) = error.strip_prefix("unresolved indirect call at ")
-            .or_else(|| error.strip_prefix("unresolved indirect jump at ")) else { continue; };
-        let Some((address_text, target_text)) = rest.split_once(": target ") else { continue; };
-        if address(address_text).ok() == Some(site) {
-            return Some((site, address(target_text.split(|c:char| c.is_whitespace() || c == '\u{1b}').next()?).ok()?));
+// Use only the most recent recognized blocker and its own diagnostic details.
+fn latest_blocker(log:&str)->Option<(u64,&'static str,&str)>{
+    for line in log.lines().rev(){
+        let Some(error)=crate::logging::error_message(line)else{continue;};
+        for (prefix,kind) in [("unresolved startup address ","untranslated_address"),("unimplemented production import slot ","host_import"),
+            ("unresolved indirect call at ","indirect_call"),("unresolved indirect jump at ","indirect_jump")]{
+            if let Some(rest)=error.strip_prefix(prefix){
+                let token=rest.split(|c:char|c.is_whitespace()||c==':'||c=='\u{1b}').next()?;
+                if let Ok(pc)=address(token){return Some((pc,kind,rest));}
+            }
         }
     }
     None
 }
 
+pub fn production_indirect_target(log:&str)->Option<(u64,u64)>{
+    let (site,kind,rest)=latest_blocker(log)?;
+    if !matches!(kind,"indirect_call"|"indirect_jump"){return None;}
+    let (_,target)=rest.split_once(": target ")?;
+    Some((site,address(target.split(|c:char|c.is_whitespace()||c=='\u{1b}').next()?).ok()?))
+}
+
 // Budget exhaustion is a distinct diagnostic, not an unresolved code target.
 pub fn production_budget_error(log:&str)->Option<(u64,&str)>{
     for line in log.lines().rev(){
-        let Some(error)=line.strip_prefix("ERROR: ").or_else(||line.strip_prefix("[Error] "))else{continue;};
+        let Some(error)=crate::logging::error_message(line)else{continue;};
         let Some(rest)=error.strip_prefix("startup execution budget exceeded at ")else{continue;};
         if let Some(pc)=rest.split_whitespace().next().and_then(|token|address(token).ok()){
             return Some((pc,rest));
@@ -278,31 +293,14 @@ pub fn production_budget_error(log:&str)->Option<(u64,&str)>{
 }
 
 pub fn production_import_dispatch(log:&str)->Option<u64>{
-    let (slot,kind)=production_blocker(log)?;
+    let (_,kind,rest)=latest_blocker(log)?;
     if kind!="host_import"{return None;}
-    for line in log.lines().rev(){
-        let Some(error)=line.strip_prefix("ERROR: ").or_else(||line.strip_prefix("[Error] "))else{continue;};
-        let Some(rest)=error.strip_prefix("unimplemented production import slot ")else{continue;};
-        let (reported,dispatch)=rest.split_once(": dispatch ")?;
-        if address(reported).ok()==Some(slot){
-            return address(dispatch.split(|c:char|c.is_whitespace()||c=='\u{1b}').next()?).ok();
-        }
-    }
-    None
+    let (_,dispatch)=rest.split_once(": dispatch ")?;
+    address(dispatch.split(|c:char|c.is_whitespace()||c=='\u{1b}').next()?).ok()
 }
 
 pub fn production_blocker(log:&str)->Option<(u64,&str)>{
-    for line in log.lines().rev(){
-        let Some(error)=line.strip_prefix("ERROR: ").or_else(||line.strip_prefix("[Error] "))else{continue;};
-        for (prefix,kind) in [("unresolved startup address ","untranslated_address"),("unimplemented production import slot ","host_import"),
-            ("unresolved indirect call at ","indirect_call"),("unresolved indirect jump at ","indirect_jump")]{
-            if let Some(rest)=error.strip_prefix(prefix){
-                let token=rest.split(|c:char|c.is_whitespace()||c==':'||c=='\u{1b}').next()?;
-                if let Ok(pc)=address(token){return Some((pc,kind));}
-            }
-        }
-    }
-    None
+    latest_blocker(log).map(|(pc,kind,_)|(pc,kind))
 }
 
 pub fn compact_worklist(report:&Value,limit:usize)->Result<Value>{
@@ -328,6 +326,33 @@ mod tests {
         assert_eq!(production_indirect_target(&format!("{log}\u{1b}[0m")), Some((0x41d075, 0xe88dd8)));
         assert_eq!(production_indirect_target("ERROR: unresolved indirect call at 0x41d075"), None);
         assert_eq!(production_indirect_target(&format!("{log}\nERROR: unresolved startup address 0x401000")), None);
+    }
+
+    #[test]
+    fn colored_blockers_and_latest_details_are_preserved(){
+        let call="\x1b[31mERROR:\x1b[0m unresolved indirect call at 0x401000: target 0x402000";
+        assert_eq!(production_blocker(call),Some((0x401000,"indirect_call")));
+        assert_eq!(production_indirect_target(call),Some((0x401000,0x402000)));
+        assert_eq!(production_indirect_target(&format!("{call}\nERROR: unresolved indirect call at 0x401000")),None);
+        assert_eq!(production_indirect_target(&format!("{call}\nERROR: unresolved indirect jump at 0x401000: target 0x403000")),Some((0x401000,0x403000)));
+        let import="\x1b[31mERROR:\x1b[0m unimplemented production import slot 0x10a7000: dispatch 0x401000";
+        assert_eq!(production_import_dispatch(import),Some(0x401000));
+        assert_eq!(production_import_dispatch(&format!("{import}\nERROR: unimplemented production import slot 0x10a7000")),None);
+        let budget="\x1b[31mERROR:\x1b[0m startup execution budget exceeded at 0x401000 after 1048576 dispatches";
+        assert_eq!(classify_production(false,budget),ProductionOutcome::BudgetExhausted{address:0x401000});
+    }
+
+    #[test]
+    fn invalid_production_binary_replaces_previous_log(){
+        let root=crate::test_scratch("invalid-production-probe-log");
+        let binary=root.join("invalid.exe");
+        let log=root.join("production-probe.log");
+        std::fs::write(&binary,[0u8;64]).unwrap();
+        std::fs::write(&log,"ERROR: unresolved startup address 0x401000\n").unwrap();
+        assert!(production_outcome(&binary,&log).is_err());
+        let output=std::fs::read_to_string(&log).unwrap();
+        assert!(output.starts_with("Production probe failed: "));
+        assert_eq!(production_blocker(&output),None);
     }
 
     #[test]

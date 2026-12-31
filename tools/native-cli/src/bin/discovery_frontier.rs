@@ -64,6 +64,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         if let Some(path)=runtime_log{
             if blocker.is_some(){return Err("--blocker and --runtime-log are mutually exclusive".into());}
             let log=fs::read_to_string(path)?;
+            if let Some((pc,_))=discovery_frontier::production_budget_error(&log){
+                return Err(format!("runtime log contains dispatch budget exhaustion at {pc:#x}, not a missing instruction or import").into());
+            }
             let (pc,kind)=discovery_frontier::production_blocker(&log).ok_or("no recognized production blocker in runtime log")?;
             blocker=Some(pc);
             let target = discovery_frontier::production_indirect_target(&log).map(|(_,target)| format!("{target:#010x}"));
@@ -224,9 +227,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         if !agent_text{println!("Full worklist: {}",oldframe_tools::logging::path_text(&output));}
         if let Some(log)=console_log{
             for line in log.lines().filter(|line|!line.is_empty()){
-                if let Some(message)=line.strip_prefix("ERROR: ").or_else(||line.strip_prefix("[Error] ")){
+                if let Some(message)=oldframe_tools::logging::error_message(line){
                     oldframe_tools::logging::error(message);
-                }else if let Some(message)=line.strip_prefix("WARNING: "){
+                }else if let Some(message)=oldframe_tools::logging::warning_message(line){
                     oldframe_tools::logging::warning(message);
                 }else if !agent_text||!line.starts_with("Oldframe production startup:"){
                     eprintln!("{line}");

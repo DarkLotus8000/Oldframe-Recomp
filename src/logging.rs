@@ -40,6 +40,21 @@ fn prefix(label: &str, color: &str, enabled: bool) -> String {
     if enabled { format!("\x1b[{color}m{label}:\x1b[0m") } else { format!("{label}:") }
 }
 
+pub fn error_message(line: &str) -> Option<&str> {
+    let message = line.strip_prefix("ERROR: ")
+        .or_else(|| line.strip_prefix("[Error] "))
+        .or_else(|| line.strip_prefix("\x1b[31mERROR:\x1b[0m "))
+        .or_else(|| line.strip_prefix("\x1b[31mERROR: "))?;
+    Some(message.strip_suffix("\x1b[0m").unwrap_or(message))
+}
+
+pub fn warning_message(line: &str) -> Option<&str> {
+    let message = line.strip_prefix("WARNING: ")
+        .or_else(|| line.strip_prefix("\x1b[33mWARNING:\x1b[0m "))
+        .or_else(|| line.strip_prefix("\x1b[33mWARNING: "))?;
+    Some(message.strip_suffix("\x1b[0m").unwrap_or(message))
+}
+
 pub fn error(message: impl Display) {
     eprintln!("{} {message}", prefix("ERROR", "31", color_enabled(true)));
 }
@@ -61,6 +76,21 @@ mod tests {
         let expected=std::path::Path::new("target").join("pipeline").join("build.log");
         assert_eq!(native_path("target/pipeline/build.log"),expected);
         assert_eq!(path_text("target/pipeline/build.log"),expected.to_string_lossy());
+    }
+
+    #[test]
+    fn diagnostic_parsing_preserves_plain_and_colored_messages() {
+        for colored in [false, true] {
+            let error = format!("{} missing address", prefix("ERROR", "31", colored));
+            let warning = format!("{} stale evidence", prefix("WARNING", "33", colored));
+            assert_eq!(error_message(&error), Some("missing address"));
+            assert_eq!(warning_message(&warning), Some("stale evidence"));
+            assert_eq!(error_message(&warning), None);
+            assert_eq!(warning_message(&error), None);
+        }
+        assert_eq!(error_message("\x1b[31mERROR: missing address\x1b[0m"), Some("missing address"));
+        assert_eq!(error_message("[Error] missing address"), Some("missing address"));
+        assert_eq!(error_message("INFO: ERROR: missing address"), None);
     }
 
     #[test]
