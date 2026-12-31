@@ -32,7 +32,7 @@ Serial verification: `OLDFRAME_VERIFY_NATIVE_JOBS=1`, `OLDFRAME_VERIFY_JOBS=1` o
 tools\generate.cmd "D:\Warframe 2012\Warframe.exe" --analysis-index target\ida-analysis.json --analysis-cache target\analysis-worklist-cache.json
 ```
 
-Use `--analysis-expand N` for bounded indexed admission. Use `tools\next-work.cmd 0xADDRESS` or `tools\function-evidence.cmd "0xADDRESS,0xADDRESS" "D:\Warframe 2012" --compact` for focused evidence. Omit `--compact` for full packets. Inspect `target\production-probe.log` after budget exhaustion; the standalone probe uses the same default budget as the pipeline and respects `OLDFRAME_PRODUCTION_STARTUP_BUDGET`.
+Use `--analysis-expand N` for bounded indexed admission. Use `tools\next-work.cmd 0xADDRESS` or `tools\function-evidence.cmd "0xADDRESS,0xADDRESS" "D:\Warframe 2012" --compact` for focused evidence. Omit `--compact` for full packets. Use `tools\probe-production.cmd --startup-only --already-built` for focused runtime ranking without loading semantic/LLVM evidence. Inspect `target\production-probe.log` after budget exhaustion.
 
 Use `oldframe-ir-probe INSTALLATION --replay-report PATH` for failed cases, `tools\prepare-integration.cmd` and `tools\verify-integration.cmd` for integration. `tools\automation.cmd "D:\Warframe 2012"` runs full automation; `tools\iterate.cmd` / `tools\iterate-agent.cmd` are serial fallbacks. `REMILL_LIMIT=0` means all eligible candidates; `--retry-failed` retries lifting failures. Partial progress is not a completed manifest.
 
