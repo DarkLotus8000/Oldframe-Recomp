@@ -112,17 +112,27 @@ fn worklist_roots(report:&Value,index:&oldframe_tools::coverage::Index,limit:usi
     let observed=observed_addresses(report);
     let candidates=report["candidates"].as_array().ok_or("missing worklist candidates")?;
     let ranked=candidates.iter().map(|row|{
-        oldframe_tools::discovery_frontier::address(row["address"].as_str().ok_or("missing candidate address")?)
+        (row["address"].as_str().ok_or_else(||"missing candidate address".to_owned())
+            .and_then(oldframe_tools::discovery_frontier::address),false)
     });
-    for root in observed.into_iter().map(Ok).chain(ranked){
+    let mut exact_count=0;
+    for (root,runtime) in observed.into_iter().map(|pc|(Ok(pc),true)).chain(ranked){
+        let full=selected.len()+exact_count==limit;
+        if full&&!runtime{break;}
         let root=root?;
         if !seen.insert(root){continue;}
         let owner=if indexed.contains(&root){Some(root)}else{index.instruction_owner(root)?};
         if let Some(owner)=owner{
+            if !owners.contains(&owner){
+                if full{continue;}
+                owners.insert(owner);
+                selected.push(owner);
+            }
             if root!=owner{interior.push((root,owner));}
-            if owners.insert(owner){selected.push(owner);}
-        }else{missing.push(root);}
-        if selected.len()==limit{break;}
+        }else if !full{
+            missing.push(root);
+            if runtime{exact_count+=1;}
+        }
     }
     Ok((selected,missing,interior))
 }
@@ -259,7 +269,6 @@ fn run()->Result<(),Box<dyn std::error::Error>>{
         // Include bounded disassembly even when IDA did not assign a function.
         unowned=observed_unowned(&report,&missing);
         functions=roots;
-        functions.truncate(worklist_limit.saturating_sub(unowned.len()));
         println!("Saved worklist: {} indexed candidates, {} exact runtime addresses (ranking may predate local edits)",functions.len(),unowned.len());
         if functions.is_empty()&&unowned.is_empty(){return Err("no inspectable candidates in saved worklist".into());}
         packet=true;
@@ -346,10 +355,28 @@ mod tests{
         let mut report=json!({"executable_sha256":"same","candidates":[{"address":"0x10"},{"address":"0x20"}],
             "observed_blocker":{"kind":"indirect_call","address":"0x20","target":"0x30"}});
         assert_eq!(worklist_roots(&report,&index,2).unwrap().0,vec![32,48]);
+        assert_eq!(worklist_roots(&report,&index,1).unwrap().0,vec![32]);
         report["observed_blocker"]["target"]=json!("0xff");
         let (roots,missing,_)=worklist_roots(&report,&index,2).unwrap();
-        assert_eq!(roots,vec![32,16]);
+        assert_eq!(roots,vec![32]);
         assert_eq!(observed_unowned(&report,&missing),vec![255]);
+        report["observed_blocker"]["address"]=json!("0xfe");
+        let (roots,missing,_)=worklist_roots(&report,&index,1).unwrap();
+        assert!(roots.is_empty());
+        assert_eq!(observed_unowned(&report,&missing),vec![254]);
+        let (roots,missing,_)=worklist_roots(&report,&index,2).unwrap();
+        assert!(roots.is_empty());
+        assert_eq!(observed_unowned(&report,&missing),vec![254,255]);
+    }
+
+    #[test]
+    fn observed_addresses_in_one_function_keep_both_focus_locations(){
+        let index:oldframe_tools::coverage::Index=serde_json::from_value(json!({"executable_sha256":"same","functions":[
+            {"start":16,"end":24,"instruction_count":3,"instruction_deltas":"AAQG","basic_blocks":[]}
+        ]})).unwrap();
+        let report=json!({"executable_sha256":"same","candidates":[],
+            "observed_blocker":{"kind":"indirect_call","address":"0x12","target":"0x15"}});
+        assert_eq!(worklist_roots(&report,&index,1).unwrap(),(vec![16],vec![],vec![(18,16),(21,16)]));
     }
 
     #[test]
