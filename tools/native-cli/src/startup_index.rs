@@ -29,12 +29,14 @@ fn metadata_with_workers(image:&[u8],index:&Index,workers:usize)->Result<Value>{
             scope.spawn(move||->Result<Vec<(usize,u64)>>{
                 let mut decoder=Decoder::with_details()?;
                 let mut result=Vec::new();
+                let mut raw=Vec::new();
+                let mut addresses=Vec::new();
                 loop{
                     let start=next.fetch_add(128,Ordering::Relaxed);
                     if start>=index.functions.len(){break;}
                     let end=(start+128).min(index.functions.len());
                     for (offset,function) in index.functions[start..end].iter().enumerate(){
-                        let addresses=decode(&function.instruction_deltas,function.start)?;
+                        crate::coverage::decode_into(&function.instruction_deltas,function.start,&mut raw,&mut addresses)?;
                         for &pc in addresses.iter().rev().take(16){
                             let Some(mapped)=mapped else{continue;};
                             let Some(instruction)=decoder.decode_detail(mapped.address_bytes(pc),pc)?else{continue;};

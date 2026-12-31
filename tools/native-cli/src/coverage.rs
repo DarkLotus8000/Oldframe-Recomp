@@ -58,10 +58,18 @@ pub(crate) fn address(base: u64, delta: i64) -> Result<u64> {
 }
 
 pub fn decode(encoded: &str, base: u64) -> Result<Vec<u64>> {
-    let raw = STANDARD.decode(encoded).map_err(|e| e.to_string())?;
-    let mut result = Vec::with_capacity(raw.len());
+    let mut result=Vec::new();
+    decode_into(encoded,base,&mut Vec::new(),&mut result)?;
+    Ok(result)
+}
+
+pub(crate) fn decode_into(encoded:&str,base:u64,raw:&mut Vec<u8>,result:&mut Vec<u64>)->Result<()>{
+    raw.clear();
+    result.clear();
+    STANDARD.decode_vec(encoded,raw).map_err(|e|e.to_string())?;
+    result.reserve(raw.len());
     let mut pc = base;
-    let mut bytes=raw.into_iter();
+    let mut bytes=raw.iter().copied();
     while let Some(first)=bytes.next(){
         // Most consecutive x86 instruction deltas fit in one byte.
         let mut value=u64::from(first&0x7f);
@@ -80,7 +88,7 @@ pub fn decode(encoded: &str, base: u64) -> Result<Vec<u64>> {
         pc=address(pc,delta)?;
         result.push(pc);
     }
-    Ok(result)
+    Ok(())
 }
 
 fn boundary(addresses: &[u64], pc: u64) -> usize {
@@ -105,13 +113,19 @@ pub fn coverage(index: &Index, imports: &BTreeSet<u64>) -> Result<Value> {
     let mut outside_blocks = Vec::new();
     let mut outside_addresses = BTreeSet::new();
     let mut outside_count = 0usize;
+    let mut raw=Vec::new();
+    let mut decoded=Vec::new();
+    let mut spans=Vec::new();
+    let mut outside=Vec::new();
+    let mut targets=Vec::new();
 
     for function in &index.functions {
         let root = function.start;
-        let mut decoded = decode(&function.instruction_deltas, root)?;
+        decode_into(&function.instruction_deltas,root,&mut raw,&mut decoded)?;
         decoded.sort_unstable();
         addresses.extend_from_slice(&decoded);
-        let mut spans = Vec::with_capacity(function.basic_blocks.len());
+        spans.clear();
+        spans.reserve(function.basic_blocks.len());
         for (start, end, successors) in &function.basic_blocks {
             let start = address(root, *start)?;
             let end = address(root, *end)?;
@@ -127,8 +141,8 @@ pub fn coverage(index: &Index, imports: &BTreeSet<u64>) -> Result<Value> {
         }
         spans.sort_unstable();
         let mut cursor = 0;
-        let mut outside = Vec::new();
-        for (first, last) in spans {
+        outside.clear();
+        for &(first, last) in &spans {
             if first > cursor { outside.extend_from_slice(&decoded[cursor..first]); }
             cursor = cursor.max(last);
         }
@@ -138,7 +152,11 @@ pub fn coverage(index: &Index, imports: &BTreeSet<u64>) -> Result<Value> {
             outside_addresses.extend(outside.iter().copied());
             outside_blocks.push(json!({"function": root, "addresses": outside}));
         }
-        for target in function.direct_callees.iter().copied().collect::<BTreeSet<_>>() {
+        targets.clear();
+        targets.extend_from_slice(&function.direct_callees);
+        targets.sort_unstable();
+        targets.dedup();
+        for &target in &targets {
             *references.entry(target).or_default() += 1;
             if !entries.contains(&target) && !imports.contains(&target) {
                 callers.entry(target).or_default().insert(root);
@@ -242,6 +260,24 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn reusable_decoder_matches_fresh_decoder_and_recovers_after_errors(){
+        let mut raw=Vec::new();
+        let mut addresses=Vec::new();
+        for data in [vec![0,2,4,1],vec![0;10000],vec![],vec![0x80],vec![0,2],vec![1]]{
+            let encoded=STANDARD.encode(data);
+            let fresh=decode(&encoded,100);
+            let reused=decode_into(&encoded,100,&mut raw,&mut addresses);
+            match fresh{
+                Ok(expected)=>{reused.unwrap();assert_eq!(addresses,expected);}
+                Err(expected)=>assert_eq!(reused.unwrap_err(),expected),
+            }
+        }
+        assert!(decode_into("invalid!",100,&mut raw,&mut addresses).is_err());
+        decode_into("AA==",100,&mut raw,&mut addresses).unwrap();
+        assert_eq!(addresses,[100]);
+    }
 
     #[test]
     fn delta_fast_path_preserves_signed_and_wide_values(){
