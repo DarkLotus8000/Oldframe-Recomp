@@ -100,7 +100,8 @@ fn unique(values:impl IntoIterator<Item=u64>)->Vec<u64>{
 fn parse<T:serde::de::DeserializeOwned>(value:&Value)->Result<T>{Ok(T::deserialize(value)?)}
 
 fn config(policy:&Policy,stops:&Addresses,imports:&Addresses,roots:&[u64],targets:&BTreeMap<u64,Vec<u64>>,
-    returning:&Addresses,ends:&BTreeMap<u64,u64>)->Result<startup_discovery::Config>{
+    returning:Option<&Addresses>,ends:&BTreeMap<u64,u64>)->Result<startup_discovery::Config>{
+    let returning=returning.map(|indexed|policy.returning_targets.union(indexed).copied().collect::<Addresses>()).unwrap_or_default();
     parse(&json!({"executable_sha256":policy.executable_sha256,"entry":policy.entry,"ranges":policy.ranges,
         "stops":stops,"imports":imports,"limit":policy.limit,"byte_limit":policy.byte_limit,
         "indirect_targets":targets,"indirect_imports":policy.indirect_imports.keys().collect::<Vec<_>>(),
@@ -295,7 +296,6 @@ pub fn generate_from_image(input:Inputs<'_>,image:&[u8])->Result<Value>{
         let (metadata,metadata_hit)=startup_index::cached_metadata(image,&loaded,index_digest.as_deref().unwrap(),metadata_path.as_deref())?;
         println!("Startup index metadata: {}",if metadata_hit{"reused"}else{"generated"});
         returning=parse(&metadata["returning_functions"])?;
-        returning.extend(policy.returning_targets.iter().copied());
         ends=parse::<Vec<(u64,u64)>>(&metadata["function_ends"])?.into_iter().collect();
         let excluded:Addresses=imports.union(&stops).copied().filter(|pc|!production_roots.contains(pc)).collect();
         let limit=(expand!=0).then_some(expand);
@@ -318,12 +318,12 @@ pub fn generate_from_image(input:Inputs<'_>,image:&[u8])->Result<Value>{
             "dependency_cycles":plan.cycles.iter().map(|part|part.iter().map(|pc|format!("{pc:#010x}")).collect::<Vec<_>>()).collect::<Vec<_>>(),
             "missing_index_targets":plan.missing.iter().map(|pc|format!("{pc:#010x}")).collect::<Vec<_>>(),
             "admitted_index_functions":plan.work.len().min(expand),"dependency_cache_hit":cache_hit,
-            "returning_functions":returning.len()});
+            "returning_functions":returning.union(&policy.returning_targets).count()});
         index=Some(loaded);
     }
     let fixture_roots:Vec<_>=roots.iter().copied().filter(|pc|!production_roots.contains(pc)).collect();
     let fixture_imports:Addresses=imports.iter().copied().chain(policy.fixture_imports.keys().copied()).collect();
-    let fixture=startup_discovery::discover_mapped(&mapped,&digest,&config(policy,&stops,&fixture_imports,&fixture_roots,&targets,&Addresses::new(),&BTreeMap::new())?)?;
+    let fixture=startup_discovery::discover_mapped(&mapped,&digest,&config(policy,&stops,&fixture_imports,&fixture_roots,&targets,None,&BTreeMap::new())?)?;
     if fixture_only{
         let mut fixture=fixture;
         fixture["allowed"]=json!(policy.translated_unverified);
@@ -401,7 +401,7 @@ pub fn generate_from_image(input:Inputs<'_>,image:&[u8])->Result<Value>{
         roots=unique(roots.into_iter().chain(entries.iter().copied()));
         Some((additional,entries.len()))
     }else{None};
-    let mut production_config=config(policy,&production_stops,&production_imports,&roots,&targets,&returning,&ends)?;
+    let mut production_config=config(policy,&production_stops,&production_imports,&roots,&targets,Some(&returning),&ends)?;
     production_config.set_observed_entries(policy.production_observed_entries.clone());
     let production=startup_discovery::discover_mapped(&mapped,&digest,&production_config)?;
     if let Some(directory)=compare_stages{
@@ -695,6 +695,30 @@ mod tests{
         imports.get_mut(&TIMER_FREQUENCY_SLOT).unwrap()["dll"] = json!("other.dll");
         assert!(!timer_frequency_import(&imports));
         assert!(!Policy::builtin().imports.contains_key(&TIMER_FREQUENCY_SLOT));
+    }
+
+    #[test]
+    fn production_returning_targets_do_not_require_an_analysis_index(){
+        let mut image=crate::pe::tests::fixture();
+        // Independent entry; secondary root calls an unresolved but known returning helper.
+        image[0x200..0x20a].copy_from_slice(&[0xc3,0x90,0x90,0x90,0xe8,0xf7,0x0f,0,0,0xc3]);
+        let mut policy=Policy::builtin();
+        policy.executable_sha256=format!("{:x}",Sha256::digest(&image));
+        policy.entry=0x401000;
+        policy.ranges=vec![[policy.entry,policy.entry+1]];
+        policy.returning_targets=Addresses::from([0x402000]);
+        let stops=Addresses::new();
+        let targets=BTreeMap::new();
+        let roots=[0x401004];
+        let observed=Addresses::from([0x401009]);
+        let mut fixture=config(&policy,&stops,&stops,&roots,&targets,None,&BTreeMap::new()).unwrap();
+        fixture.set_observed_entries(observed.clone());
+        assert!(startup_discovery::discover(&image,&fixture).is_err());
+        let mut production=config(&policy,&stops,&stops,&roots,&targets,Some(&Addresses::new()),&BTreeMap::new()).unwrap();
+        production.set_observed_entries(observed);
+        let report=startup_discovery::discover(&image,&production).unwrap();
+        assert_eq!(report["addresses"],json!([0x401000,0x401009]));
+        assert_eq!(report["report"]["unresolved_direct_targets"],json!(["0x00402000"]));
     }
 
     #[test]

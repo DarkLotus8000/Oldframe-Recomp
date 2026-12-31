@@ -65,6 +65,12 @@ fn scope(mapped:&FileMappings<'_>,decoder:&mut Decoder,cache:&mut BTreeMap<u64,I
     let mut pending=vec![root];
     let(mut addresses,mut calls)=(Addresses::new(),Addresses::new());
     let end=root.checked_add(config.byte_limit).ok_or("automatic scope overflow")?;
+    // Runtime-observed entries can be reached after a still-bounded callee.
+    // Resume only inside an explicitly known function extent, never a scan budget.
+    if let Some(&function_end)=config.function_ends.get(&root).or_else(||config.automatic_ends.get(&root)){
+        let local_end=function_end.min(end);
+        if root<local_end{pending.extend(config.observed_entries.range(root..local_end).copied());}
+    }
     while let Some(pc)=pending.pop(){
         if config.stops.contains(&pc)||config.automatic_ends.get(&root)==Some(&pc)||!addresses.insert(pc){continue;}
         if pc<root||pc>=end{return Err(format!("automatic function scope escaped {root:#x} at {pc:#x}"));}
@@ -384,6 +390,27 @@ mod tests{
         assert_eq!(discover(&image,&config).unwrap()["addresses"],json!([0x401000,0x401004,0x401005]));
         config.stops.insert(0x401004);
         assert!(discover(&image,&config).unwrap_err().contains("outside admitted discovery scope"));
+    }
+
+    #[test]
+    fn observed_continuation_can_resume_inside_a_known_function_extent(){
+        // Independent entry, then CALL an unresolved helper before the observed RET.
+        let (image,mut config)=fixture(&[0xc3,0x90,0x90,0x90,0xe8,0xf7,0x0f,0,0,0xc3]);
+        let root=0x401004;
+        let continuation=root+5;
+        config.ranges=vec![[0x401000,0x401001]];
+        config.auto_function_roots=vec![root];
+        config.observed_entries.insert(continuation);
+        assert!(discover(&image,&config).unwrap_err().contains("outside admitted discovery scope"));
+        config.automatic_ends.insert(root,continuation);
+        assert!(discover(&image,&config).is_err());
+        config.automatic_ends.insert(root,continuation+1);
+        let report=discover(&image,&config).unwrap();
+        assert_eq!(report["addresses"],json!([0x401000,continuation]));
+        assert_eq!(report["report"]["unresolved_direct_targets"],json!(["0x00402000"]));
+        assert_eq!(report["report"]["completed_automatic_functions"],0);
+        config.stops.insert(continuation);
+        assert!(discover(&image,&config).is_err());
     }
 
     #[test]
