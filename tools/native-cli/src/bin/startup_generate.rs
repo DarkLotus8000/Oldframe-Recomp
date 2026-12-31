@@ -62,4 +62,4 @@ fn run()->Result<(),Box<dyn std::error::Error>>{
     Ok(())
 }
 
-fn main(){if let Err(error)=run(){eprintln!("{error}");std::process::exit(1);}}
+fn main(){if let Err(error)=run(){oldframe_tools::logging::error(error);std::process::exit(1);}}

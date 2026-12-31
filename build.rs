@@ -1,6 +1,11 @@
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rustc-check-cfg=cfg(oldframe_native_remill)");
+    println!("cargo:rustc-check-cfg=cfg(oldframe_repeat_dword_fill)");
+    println!("cargo:rerun-if-changed=src/startup_lifted.rs");
+    if std::fs::read_to_string("src/startup_lifted.rs").is_ok_and(|source| source.contains("m.repeat_dword_fill(")) {
+        println!("cargo:rustc-cfg=oldframe_repeat_dword_fill");
+    }
     if cfg!(feature = "remill-production") {
         assert_eq!(std::env::var("TARGET").as_deref(), Ok("x86_64-pc-windows-msvc"));
         let directory = std::path::Path::new("target/remill-bridge-expanded/x64-experimental/production-register")

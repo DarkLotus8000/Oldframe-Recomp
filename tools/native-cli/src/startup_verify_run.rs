@@ -152,6 +152,13 @@ fn separate_group_timings(outputs:Vec<String>)->Result<(Vec<String>,Vec<u64>)>{
     Ok((clean,times.into_values().collect()))
 }
 
+fn native_shard_error(shard:usize,status:impl std::fmt::Display,stderr:&[u8])->String{
+    let diagnostic=String::from_utf8_lossy(stderr);
+    let diagnostic=diagnostic.trim_end();
+    let message=format!("native startup shard {shard} failed: {status}");
+    if diagnostic.is_empty(){message}else{format!("{message}; {}",diagnostic.strip_prefix("ERROR: ").unwrap_or(diagnostic))}
+}
+
 fn native_output(native:&std::path::Path,root:&std::path::Path,jobs:usize)->Result<(String,BTreeSet<u64>,CheckpointTraces,Vec<u64>)>{
     let timing_path=root.join("target").join("startup-verification").join("native-group-timings.json");
     let previous:Vec<u64>=fs::read(timing_path).ok().and_then(|bytes|serde_json::from_slice(&bytes).ok()).unwrap_or_default();
@@ -170,7 +177,7 @@ fn native_output(native:&std::path::Path,root:&std::path::Path,jobs:usize)->Resu
                     .env_remove("OLDFRAME_VERIFY_NATIVE_ASSIGNMENT").env_remove("OLDFRAME_VERIFY_NATIVE_TIMING");
                 if jobs>1{command.env("OLDFRAME_VERIFY_NATIVE_ASSIGNMENT",assignment).env("OLDFRAME_VERIFY_NATIVE_TIMING","1");}
                 let output=command.output().map_err(|e|e.to_string())?;
-                if !output.status.success(){return Err(format!("native startup shard {shard} failed: {}\n{}",output.status,String::from_utf8_lossy(&output.stderr)));}
+                if !output.status.success(){return Err(native_shard_error(shard,output.status,&output.stderr));}
                 String::from_utf8(output.stdout).map_err(|e|e.to_string())
             })
         }).collect();
@@ -514,6 +521,14 @@ pub fn verify(options:Options)->Result<()>{
 #[cfg(test)]
 mod tests{
     use super::*;
+
+    #[test]
+    fn native_shard_errors_have_one_diagnostic_and_no_trailing_blank_lines(){
+        assert_eq!(native_shard_error(1,"exit code: 1",b"ERROR: checkpoint failed\r\n\r\n"),
+            "native startup shard 1 failed: exit code: 1; checkpoint failed");
+        assert_eq!(native_shard_error(1,"exit code: 1",b"\n"),"native startup shard 1 failed: exit code: 1");
+    }
+
     fn row(index:usize)->Row{
         Row{index,visited:BTreeSet::from([1,index as u64+2]),
             expected:Some(json!([0x12345678u32,0xedcba987u32,0x20000,[]])),seconds:0.25}

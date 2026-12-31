@@ -646,6 +646,7 @@ impl Memory {
     // sub_e14250 loop at e14261: repeatedly read [EDX], write [EAX],
     // increment EAX by four, compare against ECX, and branch back.
     // Only batch complete, in-bounds iterations with an invariant source.
+    #[cfg(any(test, oldframe_repeat_dword_fill))]
     fn repeat_dword_fill(&mut self, r: &mut crate::guest::CpuState, remaining: usize) -> Option<usize> {
         let start = r.eax as usize;
         let end = r.ecx as usize;
