@@ -2,9 +2,9 @@
 
 ## Current verified checkpoint
 
-Windows report at `cb91b5b`: 76 runtime tests, 382 original-x86 checkpoint comparisons, 184 constructor comparisons; 49,911/50,315 fixture-scope instructions execution-verified. Indexed startup discovery generated 69,550 unique addresses. Production stopped at `0041BDA0`.
+Windows report at `fcfe5e6`: 78 runtime tests, 345 tooling library tests, 382 original-x86 checkpoint comparisons (reused reference evidence), 184 constructor comparisons; 49,911/50,315 fixture-scope instructions execution-verified. Indexed startup discovery generated 69,550 unique addresses. Production stopped at `0041BDA0`.
 
-The earlier `6e2f4ca` full verification recorded 321 tooling library tests and matching i686/AMD64 bridge comparisons (32,512 each across 127 entries, including 64 complete blocks). Regular Remill objects remain COFF-x86. Neither result establishes a bootable client.
+The full scheduled bridge stage passed 640 i686 and 640 AMD64 comparisons across 10 entries. Earlier expanded verification at `6e2f4ca` passed 32,512 comparisons per host across 127 entries, including 64 complete blocks. The regular 7,462 Remill objects remain COFF-x86; no production admission or bootable client is established.
 
 [Previous detailed technical reference](https://github.com/DarkLotus8000/Oldframe-Recomp/blob/bda2e1c1aeaf9b28f87f8051898eb6294659841c/INTERNALS.md) retains historical addresses, layouts, constructor and cache evidence.
 
