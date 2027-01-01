@@ -238,7 +238,7 @@ fn evidence(mapped:&FileMappings<'_>,decoder:&mut Decoder,index:&Index,function:
     let root=function.start;
     let mut instructions=Vec::with_capacity(function.instruction_count);
     let mut unsupported=BTreeMap::<String,usize>::new();
-    let mut lowered=0usize;
+    let (mut lowered,mut cfg,mut decode_failures)=(0usize,0usize,0usize);
     for pc in decode(&function.instruction_deltas,root)?{
         let body=mapped.address_bytes(pc);
         let mut row=json!({"address":format!("{pc:#010x}")});
@@ -250,7 +250,10 @@ fn evidence(mapped:&FileMappings<'_>,decoder:&mut Decoder,index:&Index,function:
                 bytes.push(char::from(HEX[(byte&15) as usize]));
             }
             if packet{
-                if crate::semantic::control(&insn.mnemonic){row["translation_status"]=json!("control_requires_cfg");}
+                if crate::semantic::control(&insn.mnemonic){
+                    row["translation_status"]=json!("control_requires_cfg");
+                    cfg+=1;
+                }
                 else if let Some(lines)=crate::semantic::translate(&insn,pc){
                     row["translation_status"]=json!("rendered_unverified");
                     if !compact{row["rust"]=json!(lines);}
@@ -265,6 +268,7 @@ fn evidence(mapped:&FileMappings<'_>,decoder:&mut Decoder,index:&Index,function:
             row["operands"]=json!(insn.operands_text);
         }else{
             row["status"]=json!("decode_failure");
+            decode_failures+=1;
         }
         instructions.push(row);
     }
@@ -281,6 +285,9 @@ fn evidence(mapped:&FileMappings<'_>,decoder:&mut Decoder,index:&Index,function:
         report["basic_blocks"]=json!(function.basic_blocks);
         report["direct_callers"]=json!(callers);
         report["native_lowered_instructions"]=json!(lowered);
+        report["control_requires_cfg_instructions"]=json!(cfg);
+        report["decode_failures"]=json!(decode_failures);
+        report["unsupported_instructions"]=json!(unsupported.values().sum::<usize>());
         report["unsupported_forms"]=json!(unsupported);
     }
     Ok(report)
@@ -428,6 +435,9 @@ mod tests{
         assert!(function_evidence(&image,&index,0x401001).is_err());
         let mut packet=function_packet(&image,&index,0x401000).unwrap();
         assert_eq!(packet["native_lowered_instructions"],1);
+        assert_eq!(packet["control_requires_cfg_instructions"],1);
+        assert_eq!(packet["unsupported_instructions"],0);
+        assert_eq!(packet["decode_failures"],0);
         assert!(packet["instructions"][0]["rust"].is_array());
         compact_packet(&mut packet);
         assert!(packet["instructions"][0]["rust"].is_null());

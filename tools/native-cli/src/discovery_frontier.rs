@@ -303,6 +303,10 @@ pub fn production_blocker(log:&str)->Option<(u64,&str)>{
     latest_blocker(log).map(|(pc,kind,_)|(pc,kind))
 }
 
+pub fn production_blocker_details(log:&str)->Option<&str>{
+    latest_blocker(log).map(|(_,_,details)|details)
+}
+
 pub fn compact_worklist(report:&Value,limit:usize)->Result<Value>{
     let rows=report["candidates"].as_array().ok_or("missing worklist candidates")?;
     let top:Vec<_>=rows.iter().take(limit).map(|row|{
@@ -333,6 +337,8 @@ mod tests {
         let call="\x1b[31mERROR:\x1b[0m unresolved indirect call at 0x401000: target 0x402000";
         assert_eq!(production_blocker(call),Some((0x401000,"indirect_call")));
         assert_eq!(production_indirect_target(call),Some((0x401000,0x402000)));
+        assert_eq!(production_blocker_details(&format!("{call}\nERROR: unresolved startup address 0x401010: esp=0x1000; stack=0x2000")),
+            Some("0x401010: esp=0x1000; stack=0x2000"));
         assert_eq!(production_indirect_target(&format!("{call}\nERROR: unresolved indirect call at 0x401000")),None);
         assert_eq!(production_indirect_target(&format!("{call}\nERROR: unresolved indirect jump at 0x401000: target 0x403000")),Some((0x401000,0x403000)));
         let import="\x1b[31mERROR:\x1b[0m unimplemented production import slot 0x10a7000: dispatch 0x401000";

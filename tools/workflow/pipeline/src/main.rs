@@ -436,7 +436,8 @@ fn agent_line(line:&str)->bool{
         "test result:","LLVM audit: reused","LLVM objects: reused complete",
         "Remill: reused","Translation IR: reused","Semantic census: reused","Startup generation: reused","Startup coverage:",
         "Remill link dependencies: reused","Index coverage: reused",
-        "LLVM signatures:","Bridge ABI inspections:","Bridge selection:","Remill bridge executable:"]
+        "LLVM signatures:","Bridge ABI inspections:","Bridge selection:","Remill bridge executable:",
+        "Native x64 objects:","Native x64 bridge executable:"]
         .into_iter().any(|prefix|line.starts_with(prefix))||
         line.contains(" passed, 0 failed, ")
 }
@@ -1173,6 +1174,8 @@ mod tests{
             "0x0044a690 | 66 instructions | unresolved call","integer: 10240 passed, 0 failed, 76 forms",
             "test result: ok. 193 passed; 0 failed","LLVM objects: reused complete content-checked report",
             "Startup generation: reused content-checked source files and discovery report",
+            "Native x64 objects: 0 compiled; 10 content-checked reused",
+            "Native x64 bridge executable: reused content-checked build",
             "Integration timing: signatures 0.1s; headers 0.2s; dispatch 0.3s; libraries 0.4s"]{
             assert!(agent_line(line),"{line}");
         }

@@ -8,9 +8,9 @@ fn print_agent_packet(report:&Value,limit:usize,mut out:impl Write)->std::io::Re
     if report["status"] == "unowned_address_disassembly_not_execution_verified" {
         writeln!(out, "Exact address {}..{}; unowned disassembly only; NOT execution-verified", string("start"), string("end"))?;
     } else {
-        writeln!(out,"Function {}..{}; {} instructions; {} native lowered; {} caller functions; NOT execution-verified",
+        writeln!(out,"Function {}..{}; {} indexed instructions; {} rendered; {} CFG; {} unsupported; {} decode failures; {} caller functions; NOT execution-verified",
             string("start"),string("end"),report["indexed_instruction_count"],report["native_lowered_instructions"],
-            report["direct_caller_count"])?;
+            report["control_requires_cfg_instructions"],report["unsupported_instructions"],report["decode_failures"],report["direct_caller_count"])?;
     }
     for (field,label) in [("direct_callers","Callers"),("direct_callees","Callees")]{
         if let Some(rows)=report[field].as_array(){
@@ -20,7 +20,7 @@ fn print_agent_packet(report:&Value,limit:usize,mut out:impl Write)->std::io::Re
             writeln!(out,"{label}: {addresses}{}",if total>16{" ... (sample)"}else{""})?;
         }
     }
-    writeln!(out,"CFG: {} basic blocks, {} indirect sites",count("basic_blocks"),count("indirect_sites"))?;
+    writeln!(out,"CFG: {} basic blocks; {} indirect sites",count("basic_blocks"),count("indirect_sites"))?;
     if let Some(sites)=report["indirect_sites"].as_array(){
         let mut groups=std::collections::BTreeMap::<Vec<&str>,Vec<&str>>::new();
         for site in sites{
@@ -157,6 +157,14 @@ fn observed_unowned(report:&Value,missing:&[u64])->Vec<u64>{
     observed_addresses(report).into_iter().filter(|pc|missing.contains(pc)).collect()
 }
 
+fn attach_observation(packet:&mut Value,worklist:&Value,interior:&[(u64,u64)]){
+    let Some(root)=packet["start"].as_str().and_then(|value|oldframe_tools::discovery_frontier::address(value).ok()) else{return;};
+    if observed_addresses(worklist).into_iter().any(|pc|pc==root||
+        interior.iter().any(|&(address,owner)|address==pc&&owner==root)){
+        packet["observed_blocker"]=worklist["observed_blocker"].clone();
+    }
+}
+
 fn run()->Result<(),Box<dyn std::error::Error>>{
     let mut args=env::args_os().skip(1);
     let installation=PathBuf::from(args.next().ok_or("usage: oldframe-startup-index INSTALLATION [--analysis-index PATH] [--output PATH] [--function ADDRESS]")?);
@@ -206,6 +214,7 @@ fn run()->Result<(),Box<dyn std::error::Error>>{
         (image,index,None)
     };
     let mut unowned = Vec::new();
+    let mut observation_worklist=None;
     if worklist.is_none() && !functions.is_empty() {
         let requested = serde_json::json!({"executable_sha256":index.executable_sha256,
             "candidates":functions.iter().map(|pc| serde_json::json!({"address":format!("{pc:#x}")})).collect::<Vec<_>>()});
@@ -227,7 +236,8 @@ fn run()->Result<(),Box<dyn std::error::Error>>{
         if report["observed_blocker"]["kind"]=="host_import"{
             let slot=oldframe_tools::discovery_frontier::address(report["observed_blocker"]["address"].as_str().ok_or("missing import slot")?)?;
             let dispatch=report["observed_blocker"]["dispatch"].as_str().map(oldframe_tools::discovery_frontier::address).transpose()?;
-            let packet=startup_index::import_evidence_with_dispatch(&image,&index,slot,dispatch)?;
+            let mut packet=startup_index::import_evidence_with_dispatch(&image,&index,slot,dispatch)?;
+            packet["observed_blocker"]=report["observed_blocker"].clone();
             if let Some(pc)=dispatch{
                 println!("Observed import dispatch: {pc:#010x}; indexed owner: {}",packet["observed_dispatch_owner"].as_str().unwrap_or("unknown"));
                 if let Some(instruction)=packet.get("observed_dispatch_instruction"){
@@ -268,6 +278,8 @@ fn run()->Result<(),Box<dyn std::error::Error>>{
         // An observed untranslated address outranks speculative indexed candidates.
         // Include bounded disassembly even when IDA did not assign a function.
         unowned=observed_unowned(&report,&missing);
+        observation_worklist=report.get("observed_blocker").filter(|row|row.is_object())
+            .map(|row|serde_json::json!({"observed_blocker":row}));
         functions=roots;
         println!("Saved worklist: {} indexed candidates, {} exact runtime addresses (ranking may predate local edits)",functions.len(),unowned.len());
         if functions.is_empty()&&unowned.is_empty(){return Err("no inspectable candidates in saved worklist".into());}
@@ -285,8 +297,10 @@ fn run()->Result<(),Box<dyn std::error::Error>>{
                     .map(|(pc,_)|format!("{pc:#010x}")).collect();
                 if !focus.is_empty(){report["focus_addresses"]=serde_json::json!(focus);}
                 if !agent_text{
-                    println!("Function {}: {} indexed instructions, {} native lowered, {} caller functions",
-                        report["start"],report["indexed_instruction_count"],report["native_lowered_instructions"],report["direct_caller_count"].as_u64().unwrap_or_else(||report["direct_callers"].as_array().map_or(0,|rows|rows.len() as u64)));
+                    println!("Function {}: {} indexed instructions; {} rendered; {} CFG; {} unsupported; {} decode failures; {} caller functions",
+                        report["start"],report["indexed_instruction_count"],report["native_lowered_instructions"],
+                        report["control_requires_cfg_instructions"],report["unsupported_instructions"],report["decode_failures"],
+                        report["direct_caller_count"].as_u64().unwrap_or_else(||report["direct_callers"].as_array().map_or(0,|rows|rows.len() as u64)));
                 }
             }
         }
@@ -294,6 +308,9 @@ fn run()->Result<(),Box<dyn std::error::Error>>{
         let mut exact=startup_index::exact_address_batch(&image,&unowned)?;
         exact.append(&mut reports);
         let mut reports=exact;
+        if let Some(worklist)=&observation_worklist{
+            for packet in &mut reports{attach_observation(packet,worklist,&interior);}
+        }
         let report=if reports.len()==1{reports.pop().unwrap()}else{serde_json::Value::Array(reports)};
         write_report(&output,&report)?;
         if agent_text{
@@ -380,6 +397,21 @@ mod tests{
     }
 
     #[test]
+    fn runtime_context_is_attached_to_related_packets_only(){
+        let worklist=json!({"observed_blocker":{"kind":"indirect_call","address":"0x12","target":"0x30",
+            "details":"0x12: target 0x30","log_sha256":"fixture"}});
+        let mut owner=json!({"start":"0x10"});
+        let mut target=json!({"start":"0x30"});
+        let mut unrelated=json!({"start":"0x20"});
+        for packet in [&mut owner,&mut target,&mut unrelated]{
+            attach_observation(packet,&worklist,&[(0x12,0x10)]);
+        }
+        assert_eq!(owner["observed_blocker"],worklist["observed_blocker"]);
+        assert_eq!(target["observed_blocker"],worklist["observed_blocker"]);
+        assert!(unrelated["observed_blocker"].is_null());
+    }
+
+    #[test]
     fn repeated_indirect_destinations_are_grouped_without_losing_unresolved_sites(){
         let report=json!({"start":"0x10","end":"0x30","indirect_sites":[
             {"address":"0x10","resolved_targets":["0x40"]},{"address":"0x20","resolved_targets":["0x40"]},
@@ -397,7 +429,8 @@ mod tests{
         let instructions:Vec<_>=(0..20).map(|i|json!({"address":format!("{i:#x}"),"bytes":"90",
             "mnemonic":"nop","operands":"","translation_status":if i==19{"unsupported"}else if i>=2{"control_requires_cfg"}else{"rendered_unverified"}})).collect();
         let report=json!({"start":"0x0","end":"0x14","indexed_instruction_count":20,
-            "native_lowered_instructions":19,"direct_caller_count":0,"instructions":instructions});
+            "native_lowered_instructions":2,"control_requires_cfg_instructions":17,"unsupported_instructions":1,
+            "decode_failures":0,"direct_caller_count":0,"instructions":instructions});
         let mut output=Vec::new();
         print_agent_packet(&report,4,&mut output).unwrap();
         let output=String::from_utf8(output).unwrap();
@@ -410,7 +443,7 @@ mod tests{
         let focus_output=String::from_utf8(focus_output).unwrap();
         assert!(focus_output.contains("0x12 90 nop"));
         assert!(focus_output.contains("0x13 90 nop  [unsupported]"));
-        assert!(output.contains("; 20 instructions; 19 native lowered; 0 caller functions; NOT execution-verified"));
+        assert!(output.contains("; 20 indexed instructions; 2 rendered; 17 CFG; 1 unsupported; 0 decode failures; 0 caller functions; NOT execution-verified"));
         let mut single=Vec::new();
         print_agent_packet(&focused,1,&mut single).unwrap();
         let single=String::from_utf8(single).unwrap();

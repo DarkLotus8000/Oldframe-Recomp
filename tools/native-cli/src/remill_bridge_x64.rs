@@ -28,6 +28,20 @@ fn cached_conversion(receipt:&Path,key:&str,promoted:&Path,native:&Path,object:&
     Some(row.clone())
 }
 
+fn native_executable(bytes:&[u8])->bool{
+    let Some(offset)=bytes.get(60..64).and_then(|b|b.try_into().ok()).map(u32::from_le_bytes) else{return false;};
+    let offset=offset as usize;
+    let Some(header)=bytes.get(offset..offset.saturating_add(26)) else{return false;};
+    bytes.starts_with(b"MZ") && &header[..6]==b"PE\0\0\x64\x86" &&
+        u16::from_le_bytes(header[20..22].try_into().unwrap())>=2&&header[24..26]==[0x0b,0x02]
+}
+
+fn cached_binary_digest(bytes:&[u8],receipt:&Value,key:&str)->Option<String>{
+    if receipt["key"]!=key||!native_executable(bytes){return None;}
+    let hash=receipt["binary_sha256"].as_str()?;
+    crate::report_cache::digest_matches(bytes,hash).then(||hash.to_owned())
+}
+
 fn clear_output(path:&Path)->Result<()>{
     match fs::remove_file(path){
         Ok(())=>Ok(()),
@@ -230,29 +244,88 @@ extern "C" const unsigned long long oldframe_layout[] = {
     let size=reference["state_bytes"].as_u64().ok_or("missing state byte contract")?;
     let alignment=reference["state_alignment"].as_u64().ok_or("missing state alignment contract")?;
     let shim=output.join("bridge.obj");
-    clear_output(&shim)?;
-    run(clang_command(TARGET)?.args(["-O2","-DPROBE_HOST_POINTER_BYTES=8"])
-        .arg(format!("-DPROBE_STATE_BYTES={size}")).arg(format!("-DPROBE_STATE_ALIGN={alignment}"))
-        .arg("-c").arg(crate::tool_paths::external(&root.join("tools/remill_bridge_probe.cpp"))?).arg("-o").arg(crate::tool_paths::external(&shim)?))?;
-    if object_format(&fs::read(&shim)?)!="COFF-x64"{return Err("native bridge shim is not AMD64 COFF".into());}
     let binary=output.join("bridge.exe");
-    clear_output(&binary)?;
-    let mut rust=Command::new("rustc");
-    rust.args(["--edition=2021","--target",TARGET,"--cfg","oldframe_x64_probe","-O"])
-        .arg(crate::tool_paths::external(&root.join("tools/remill_bridge_probe.rs"))?).arg("-C")
-        .arg(crate::tool_paths::argument("link-arg=",&shim)?);
-    for block in &blocks{
-        rust.arg(crate::tool_paths::argument("-Clink-arg=",Path::new(block["object"].as_str().ok_or("missing native object")?))?);
+    let cpp=root.join("tools/remill_bridge_probe.cpp");
+    let rust_source=root.join("tools/remill_bridge_probe.rs");
+    let native_source=source_dir.join("native_steps.rs");
+    let shim_command=||->Result<Command>{
+        let mut command=clang_command(TARGET)?;
+        command.args(["-O2","-DPROBE_HOST_POINTER_BYTES=8"])
+            .arg(format!("-DPROBE_STATE_BYTES={size}")).arg(format!("-DPROBE_STATE_ALIGN={alignment}"));
+        Ok(command)
+    };
+    // Match the reference bridge cache policy: fingerprint the actual headers,
+    // toolchain, build configuration and ordered objects. Checks still execute.
+    let compiler_inputs=crate::ir_generation_cache::parallel_map(&[0,1,2,3],crate::available_workers(),|kind|{
+        let result=match kind{
+            0=>shim_command().and_then(|mut command|run(command.args(["-E","-P"]).arg(crate::tool_paths::external(&cpp)?))),
+            1=>run(Command::new("rustc").args(["--version","--verbose"])),
+            2=>run(Command::new("rustc").args(["--print","target-libdir","--target",TARGET])),
+            _=>sha(clang),
+        };
+        result.map_err(|error|error.to_string())
+    })?;
+    let [preprocessed,rust_version,target_libdir,clang_sha]=compiler_inputs.as_slice()
+        else{return Err("incomplete native compiler query results".into());};
+    let mut shim_hash=Sha256::new();
+    for input in [preprocessed.as_bytes(),clang_sha.as_bytes(),TARGET.as_bytes(),
+        include_bytes!("remill_bridge_x64.rs").as_slice(),include_bytes!("tool_paths.rs").as_slice()]{
+        shim_hash.update(Sha256::digest(input));
     }
-    run(rust.arg("-o").arg(crate::tool_paths::external(&binary)?).env("OLDFRAME_NATIVE_PROBE",crate::tool_paths::external(&source_dir.join("native_steps.rs"))?))?;
-    let bytes=fs::read(&binary)?;
-    let offset=bytes.get(60..64).and_then(|b|b.try_into().ok()).map(u32::from_le_bytes).ok_or("invalid native PE header")? as usize;
-    let header=bytes.get(offset..offset.saturating_add(26)).ok_or("truncated native PE")?;
-    if !bytes.starts_with(b"MZ")||&header[..6]!=b"PE\0\0\x64\x86"||header[24..26]!=[0x0b,0x02]{
-        return Err("native probe is not AMD64 PE32+".into());
+    for variable in ["PATH","LIB","INCLUDE","LIBPATH","RUSTUP_TOOLCHAIN","RUSTUP_HOME","VCToolsInstallDir",
+        "WindowsSdkDir","WindowsSDKVersion","CL","_CL_","LINK","_LINK_"]{
+        shim_hash.update(Sha256::digest(std::env::var_os(variable).unwrap_or_default().to_string_lossy().as_bytes()));
     }
+    let shim_key=format!("{:x}",shim_hash.finalize());
+    let mut link_hash=Sha256::new();
+    for input in [shim_key.as_bytes(),rust_version.as_bytes(),target_libdir.as_bytes(),
+        fs::read(&rust_source)?.as_slice(),fs::read(&native_source)?.as_slice()]{
+        link_hash.update(Sha256::digest(input));
+    }
+    for (block,row) in blocks.iter().zip(&evidence){
+        // Conversion above verified every object and its digest, including cache hits.
+        let path=block["object"].as_str().ok_or("missing native object")?;
+        let hash=row["native_object_sha256"].as_str().ok_or("missing native object digest")?;
+        link_hash.update(Sha256::digest(path.as_bytes()));
+        link_hash.update(Sha256::digest(hash.as_bytes()));
+    }
+    let key=format!("{:x}",link_hash.finalize());
+    let stamp=output.join("link-cache.json");
+    let previous:Value=fs::read(&stamp).ok().and_then(|bytes|serde_json::from_slice(&bytes).ok()).unwrap_or_default();
+    let cached=fs::read(&binary).ok().and_then(|bytes|cached_binary_digest(&bytes,&previous,&key));
+    let binary_sha256=if let Some(digest)=cached{
+        println!("Native x64 bridge executable: reused content-checked build");
+        digest
+    }else{
+        let shim_reusable=previous["shim_key"]==shim_key&&fs::read(&shim).is_ok_and(|bytes|
+            object_format(&bytes)=="COFF-x64"&&previous["shim_sha256"].as_str().is_some_and(|hash|
+                crate::report_cache::digest_matches(&bytes,hash)));
+        if !shim_reusable{
+            clear_output(&shim)?;
+            run(shim_command()?.arg("-c").arg(crate::tool_paths::external(&cpp)?)
+                .arg("-o").arg(crate::tool_paths::external(&shim)?))?;
+            if object_format(&fs::read(&shim)?)!="COFF-x64"{return Err("native bridge shim is not AMD64 COFF".into());}
+        }
+        clear_output(&binary)?;
+        let mut rust=Command::new("rustc");
+        rust.args(["--edition=2021","--target",TARGET,"--cfg","oldframe_x64_probe","-O"])
+            .arg(crate::tool_paths::external(&rust_source)?).arg("-C")
+            .arg(crate::tool_paths::argument("link-arg=",&shim)?);
+        for block in &blocks{
+            rust.arg(crate::tool_paths::argument("-Clink-arg=",Path::new(block["object"].as_str().ok_or("missing native object")?))?);
+        }
+        run(rust.arg("-o").arg(crate::tool_paths::external(&binary)?)
+            .env("OLDFRAME_NATIVE_PROBE",crate::tool_paths::external(&native_source)?))?;
+        let bytes=fs::read(&binary)?;
+        if !native_executable(&bytes){return Err("native probe is not AMD64 PE32+".into());}
+        let digest=format!("{:x}",Sha256::digest(&bytes));
+        crate::write_report(&stamp,&json!({"key":key,"binary_sha256":digest,
+            "shim_key":shim_key,"shim_sha256":sha(&shim)?}))?;
+        println!("Native x64 bridge executable: compiled and linked");
+        digest
+    };
     Ok(json!({"target":TARGET,"guest_address_bits":32,"experimental":true,"production_admitted":false,
-        "binary":library_name(&binary),"binary_sha256":sha(&binary)?,
+        "binary":library_name(&binary),"binary_sha256":binary_sha256,
         "state_layout":x64,"state_bytes":size,"state_alignment":alignment,
         "blocks":blocks,"evidence":evidence}))
 }
@@ -411,6 +484,28 @@ mod tests{
         assert!(cached_conversion(&receipt,"original",&promoted,&native,&object).is_none());
         fs::remove_dir_all(root).unwrap();
     }
+    #[test]
+    fn native_link_cache_requires_current_amd64_pe_and_digest(){
+        let mut bytes=vec![0u8;100];
+        bytes[..2].copy_from_slice(b"MZ");
+        bytes[60..64].copy_from_slice(&64u32.to_le_bytes());
+        bytes[64..70].copy_from_slice(b"PE\0\0\x64\x86");
+        bytes[84..86].copy_from_slice(&2u16.to_le_bytes());
+        bytes[88..90].copy_from_slice(&[0x0b,0x02]);
+        let receipt=|bytes:&[u8]|json!({"key":"link","binary_sha256":format!("{:x}",Sha256::digest(bytes))});
+        let original=receipt(&bytes);
+        assert!(cached_binary_digest(&bytes,&original,"link").is_some());
+        assert!(cached_binary_digest(&bytes,&original,"different").is_none());
+        bytes[99]=1;
+        assert!(cached_binary_digest(&bytes,&original,"link").is_none());
+        bytes[68..70].copy_from_slice(&[0x4c,0x01]);
+        assert!(cached_binary_digest(&bytes,&receipt(&bytes),"link").is_none());
+        bytes[68..70].copy_from_slice(&[0x64,0x86]);
+        bytes[88..90].copy_from_slice(&[0x0b,0x01]);
+        assert!(cached_binary_digest(&bytes,&receipt(&bytes),"link").is_none());
+        assert!(!native_executable(&bytes[..80]));
+    }
+
     #[test]
     fn state_layout_witness_checks_every_reported_field(){
         let values=(0..19).map(|i|format!("i64 {i}")).collect::<Vec<_>>().join(", ");

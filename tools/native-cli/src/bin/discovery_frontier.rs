@@ -72,7 +72,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             let target = discovery_frontier::production_indirect_target(&log).map(|(_,target)| format!("{target:#010x}"));
             let dispatch=discovery_frontier::production_import_dispatch(&log).map(|site|format!("{site:#010x}"));
             let observation=serde_json::json!({"address":format!("{pc:#010x}"),"kind":kind,"target":target,"dispatch":dispatch,
-                "binary_sha256":binary_sha,"log_sha256":format!("{:x}",Sha256::digest(log.as_bytes())),
+                "details":discovery_frontier::production_blocker_details(&log),"binary_sha256":binary_sha,"log_sha256":format!("{:x}",Sha256::digest(log.as_bytes())),
                 "executable_sha256":startup["executable_sha256"],"analysis_index_sha256":startup["analysis_index_sha256"]});
             observed=Some(observation);
             if binary_sha.is_some(){console_log=Some(log);}
