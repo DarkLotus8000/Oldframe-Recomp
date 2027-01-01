@@ -505,7 +505,7 @@ pub fn verify(options:Options)->Result<()>{
     write_report(&directory.join("coverage-input.json"),&input)?;
     let coverage=startup_verification::report(&input)?;
     write_report(&directory.join("coverage.json"),&coverage)?;
-    println!("INFO: {} translated instructions are explicitly not execution-verified",coverage["missing"].as_array().unwrap().len());
+    println!("Info: {} translated instructions are explicitly not execution-verified",coverage["missing"].as_array().unwrap().len());
     if let Some(key)=evidence_key.filter(|_|save_expected){
         write_reference_evidence(&evidence_path,&key,ReferenceEvidence{expected:result.expected,visited:result.visited})?;
     }

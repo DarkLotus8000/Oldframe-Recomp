@@ -259,7 +259,8 @@ fn run()->Result<bool,Box<dyn std::error::Error>>{
     let unicorn=oldframe_tools::unicorn_location::resolve(unicorn.as_deref())?;
     let build_seconds=build_started.elapsed().as_secs_f64();
     let execution_started=Instant::now();
-    let results=remill_bridge_run::execute(&build,&unicorn,count)?;
+    let (results,reference_cases)=remill_bridge_run::execute_reference(&build,&unicorn,count)?;
+    let reference_cases=x64_experimental.then_some(reference_cases);
     println!("Bridge timing: selection {:.3}s, build/ABI {:.3}s, execution {:.3}s",
         selection_seconds,build_seconds,execution_started.elapsed().as_secs_f64());
     let existing=selection["existing"].as_array().unwrap().len();
@@ -326,7 +327,7 @@ fn run()->Result<bool,Box<dyn std::error::Error>>{
         let native=oldframe_tools::remill_bridge_x64::build(oldframe_tools::remill_bridge_x64::Inputs{
             reference:&build,remill_root:&root,output:&directory,clang:&clang,llc:&llc,dis:&dis,nm:&nm})?;
         let native_build_sha256=oldframe_tools::write_report_digest(&directory.join("build.json"),&native)?;
-        let native_results=remill_bridge_run::execute(&native,&unicorn,count)?;
+        let native_results=remill_bridge_run::execute_native(&native,reference_cases.as_ref().ok_or("missing original-x86 reference cases")?)?;
         let (passed,failed)=native_comparison_counts(results,&native_results,count)?;
         let mut native_report=json!({"target":native["target"],"guest_address_bits":32,
             "status":if failed!=0{"native_x64_differential_failed"}else if reference_failed!=0{"reference_x86_differential_failed"}else{"experimental_x64_host_x86_guest_differential"},

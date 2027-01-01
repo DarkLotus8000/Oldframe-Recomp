@@ -109,19 +109,20 @@ pub(crate) fn inputs(block:&Value,count:usize)->Result<Vec<Vec<u32>>>{
     Ok(rows)
 }
 
-fn compare(block:&Value,inputs:&[Vec<u32>],mut expected:Vec<Vec<u32>>,actual:&[Vec<u32>])->Result<Value>{
+fn compare(block:&Value,inputs:&[Vec<u32>],expected:&[Vec<u32>],actual:&[Vec<u32>])->Result<Value>{
     if expected.len()!=inputs.len()||actual.len()!=inputs.len()||expected.iter().chain(actual).any(|row|row.len()!=OUTPUT_WIDTH){
         return Err("unexpected native results".into());
     }
     let mask=block["flags_mask"].as_u64().unwrap_or(u64::from(FLAGS)) as u32;
     let mut failed=0;
     let mut first=Value::Null;
-    for (i,(want,got)) in expected.iter_mut().zip(actual).enumerate(){
-        want[8]&=mask;
-        if want[..8]!=got[..8]||want[8]!=(got[8]&mask)||want[9..]!=got[9..]{
+    for (i,(want,got)) in expected.iter().zip(actual).enumerate(){
+        if want[..8]!=got[..8]||(want[8]&mask)!=(got[8]&mask)||want[9..]!=got[9..]{
             failed+=1;
             if first.is_null(){
+                let mut want=want.clone();
                 let mut got=got.clone();
+                want[8]&=mask;
                 got[8]&=mask;
                 let differences:Vec<_>=want.iter().zip(&got).enumerate()
                     .filter(|(_, (expected,actual))|expected!=actual)
@@ -142,24 +143,63 @@ fn compare(block:&Value,inputs:&[Vec<u32>],mut expected:Vec<Vec<u32>>,actual:&[V
     Ok(json!({"cases":inputs.len(),"passed":inputs.len()-failed,"failed":failed,"first_divergence":first}))
 }
 
-pub fn execute(build:&Value,unicorn:&Path,count:usize)->Result<Vec<Value>>{
+// Keep the independent original-x86 oracle in memory for both host builds.
+// Only the COFF object path may change between their guest inventories.
+pub struct ReferenceCases{
+    blocks:Vec<Value>,
+    batches:Vec<Vec<Vec<u32>>>,
+    expected:Vec<Vec<Vec<u32>>>,
+    count:usize,
+}
+
+fn same_guest_block(reference:&Value,native:&Value)->bool{
+    let (Some(reference),Some(native))=(reference.as_object(),native.as_object())else{return false;};
+    reference.iter().filter(|(key,_)|key.as_str()!="object")
+        .eq(native.iter().filter(|(key,_)|key.as_str()!="object"))
+}
+
+fn native_rows(binary:&Path,batches:&[Vec<Vec<u32>>])->Result<Vec<Vec<u32>>>{
+    let mut stdin=Vec::new();
+    for row in batches.iter().flatten(){
+        for (i,value) in row.iter().enumerate(){
+            if i!=0{write!(stdin," ")?;}
+            write!(stdin,"{value}")?;
+        }
+        writeln!(stdin)?;
+    }
+    let (ok,out,err)=execute_input(&mut Command::new(binary),Some(stdin),180)?;
+    if !ok{return Err(format!("native bridge failed: {}",String::from_utf8_lossy(&err)).into());}
+    let output=String::from_utf8(out)?;
+    Ok(output.lines().map(|line|line.split_whitespace().map(str::parse)
+        .collect::<std::result::Result<Vec<u32>,_>>()).collect::<std::result::Result<Vec<_>,_>>()?)
+}
+
+fn compare_host(build:&Value,reference:&ReferenceCases,actual:&[Vec<u32>])->Result<Vec<Value>>{
+    let blocks=build["blocks"].as_array().ok_or("missing bridge blocks")?;
+    let evidence=build["evidence"].as_array().ok_or("missing bridge evidence")?;
+    if blocks.len()!=reference.blocks.len()||blocks.len()!=evidence.len()||
+        !blocks.iter().zip(&reference.blocks).all(|(block,original)|same_guest_block(block,original)){
+        return Err("bridge guest inventory differs from original-x86 reference".into());
+    }
+    let count=reference.count;
+    if actual.len()!=count.checked_mul(blocks.len()).ok_or("case count overflow")?{return Err("unexpected native result count".into());}
+    let mut results=Vec::new();
+    for (i,block) in blocks.iter().enumerate(){
+        let mut row=evidence[i].clone();
+        let comparison=compare(block,&reference.batches[i],&reference.expected[i],&actual[i*count..(i+1)*count])?;
+        row.as_object_mut().ok_or("invalid evidence row")?.extend(comparison.as_object().unwrap().clone());
+        results.push(row);
+    }
+    Ok(results)
+}
+
+pub fn execute_reference(build:&Value,unicorn:&Path,count:usize)->Result<(Vec<Value>,ReferenceCases)>{
+    if build["target"]!=crate::remill_bridge_build::TARGET{return Err("expected i686 reference bridge".into());}
     if count==0{return Err("case count must be positive".into());}
     let blocks=build["blocks"].as_array().ok_or("missing bridge blocks")?;
     let evidence=build["evidence"].as_array().ok_or("missing bridge evidence")?;
-    if blocks.len()!=evidence.len(){return Err("bridge evidence count mismatch".into());}
-    let mut batches=Vec::new();
-    let mut stdin=Vec::new();
-    for block in blocks{
-        let rows=inputs(block,count)?;
-        for row in &rows{
-            for (i,value) in row.iter().enumerate(){
-                if i!=0{write!(stdin," ")?;}
-                write!(stdin,"{value}")?;
-            }
-            writeln!(stdin)?;
-        }
-        batches.push(rows);
-    }
+    if blocks.is_empty()||blocks.len()!=evidence.len(){return Err("bridge evidence count mismatch".into());}
+    let batches=blocks.iter().map(|block|inputs(block,count)).collect::<Result<Vec<_>>>()?;
     let workers=std::env::var("OLDFRAME_BRIDGE_JOBS").ok().filter(|value|!value.is_empty())
         .map(|value|value.parse::<usize>()).transpose()?
         .unwrap_or_else(||crate::available_workers().min(32));
@@ -169,13 +209,7 @@ pub fn execute(build:&Value,unicorn:&Path,count:usize)->Result<Vec<Value>>{
     let binary=Path::new(build["binary"].as_str().ok_or("missing bridge binary")?).canonicalize()?;
     // The native executable and independent Unicorn cases have no shared mutable state.
     let (mut reference,actual)=std::thread::scope(|scope|->Result<(Vec<(usize,Vec<Vec<u32>>)>,Vec<Vec<u32>>)>{
-        let native=scope.spawn(move||->std::result::Result<Vec<Vec<u32>>,String>{
-            let (ok,out,err)=execute_input(&mut Command::new(binary),Some(stdin),180).map_err(|e|e.to_string())?;
-            if !ok{return Err(format!("native bridge failed: {}",String::from_utf8_lossy(&err)));}
-            let output=String::from_utf8(out).map_err(|e|e.to_string())?;
-            output.lines().map(|line|line.split_whitespace().map(str::parse)
-                .collect::<std::result::Result<Vec<u32>,_>>().map_err(|e|e.to_string())).collect()
-        });
+        let native=scope.spawn(||native_rows(&binary,&batches).map_err(|error|error.to_string()));
         let handles:Vec<_>=(0..workers).map(|_|{
             let (cursor,batches)=(&cursor,&batches);
             scope.spawn(move||->std::result::Result<Vec<(usize,Vec<Vec<u32>>)>,String>{
@@ -196,20 +230,68 @@ pub fn execute(build:&Value,unicorn:&Path,count:usize)->Result<Vec<Value>>{
     })?;
     reference.sort_by_key(|(i,_)|*i);
     if reference.len()!=blocks.len()||reference.iter().enumerate().any(|(i,(j,_))|i!=*j){return Err("incomplete bridge reference inventory".into());}
-    if actual.len()!=count.checked_mul(blocks.len()).ok_or("case count overflow")?{return Err("unexpected native result count".into());}
-    let mut results=Vec::new();
-    for (i,(inputs,(_,expected))) in batches.into_iter().zip(reference).enumerate(){
-        let mut row=evidence[i].clone();
-        let comparison=compare(&blocks[i],&inputs,expected,&actual[i*count..(i+1)*count])?;
-        row.as_object_mut().unwrap().extend(comparison.as_object().unwrap().clone());
-        results.push(row);
+    let reference=ReferenceCases{blocks:blocks.clone(),batches,expected:reference.into_iter().map(|(_,rows)|rows).collect(),count};
+    let results=compare_host(build,&reference,&actual)?;
+    Ok((results,reference))
+}
+
+pub fn execute_native(build:&Value,reference:&ReferenceCases)->Result<Vec<Value>>{
+    if build["target"]!=crate::production_admission::PRODUCTION_TARGET||build["guest_address_bits"]!=32{
+        return Err("expected AMD64 host with PE32 guest bridge".into());
     }
-    Ok(results)
+    let blocks=build["blocks"].as_array().ok_or("missing native bridge blocks")?;
+    if blocks.len()!=reference.blocks.len()||
+        !blocks.iter().zip(&reference.blocks).all(|(block,original)|same_guest_block(block,original)){
+        return Err("native bridge guest inventory differs from original-x86 reference".into());
+    }
+    let binary=Path::new(build["binary"].as_str().ok_or("missing native bridge binary")?).canonicalize()?;
+    let hash=build["binary_sha256"].as_str().ok_or("missing native bridge binary digest")?;
+    if !crate::report_cache::file_digest_matches(&binary,hash){return Err("native bridge binary changed after build".into());}
+    let actual=native_rows(&binary,&reference.batches)?;
+    compare_host(build,reference,&actual)
 }
 
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn original_oracle_is_immutable_and_requires_identical_guest_inputs(){
+        let x86=json!({"start":0x401000,"kind":"synthetic","body":"90","object":"x86.obj","flags_mask":0});
+        let mut x64=x86.clone();
+        x64["object"]=json!("x64.obj");
+        assert!(same_guest_block(&x86,&x64));
+        let input=vec![vec![0;INPUT_WIDTH]];
+        let mut expected=vec![vec![0;OUTPUT_WIDTH]];
+        expected[0][8]=FLAGS;
+        let reference=ReferenceCases{blocks:vec![x86],batches:vec![input],expected:vec![expected],count:1};
+        let build=json!({"blocks":[x64],"evidence":[{}]});
+        let actual=vec![vec![0;OUTPUT_WIDTH]];
+        assert_eq!(compare_host(&build,&reference,&actual).unwrap()[0]["passed"],1);
+        assert_eq!(reference.expected[0][0][8],FLAGS);
+        let mut wrong=build.clone();
+        wrong["blocks"][0]["body"]=json!("91");
+        assert!(compare_host(&wrong,&reference,&actual).is_err());
+        wrong=build.clone();
+        wrong["blocks"][0]["flags_mask"]=json!(FLAGS);
+        assert!(compare_host(&wrong,&reference,&actual).is_err());
+        let mut different=actual.clone();
+        different[0][0]=1;
+        assert_eq!(compare_host(&build,&reference,&different).unwrap()[0]["failed"],1);
+        assert_eq!(reference.expected[0][0][8],FLAGS);
+        let mut native=build.clone();
+        native["target"]=json!(crate::production_admission::PRODUCTION_TARGET);
+        native["guest_address_bits"]=json!(64);
+        assert!(execute_native(&native,&reference).unwrap_err().to_string().contains("PE32"));
+        native["guest_address_bits"]=json!(32);
+        let scratch=crate::test_scratch("bridge-native-identity");
+        let binary=scratch.join("bridge.exe");
+        std::fs::write(&binary,b"changed").unwrap();
+        native["binary"]=json!(binary);
+        native["binary_sha256"]=json!("0".repeat(64));
+        assert!(execute_native(&native,&reference).unwrap_err().to_string().contains("changed after build"));
+        std::fs::remove_dir_all(scratch).unwrap();
+    }
+
     #[test]
     fn exact_word_order_and_bridge_memory_patterns(){
         assert_eq!(words(0x0123456789abcdefdeadbeefcafebabe),[0xcafebabe,0xdeadbeef,0x89abcdef,0x01234567]);
@@ -247,7 +329,7 @@ mod tests{
         }
         let mut actual=expected.clone();
         actual[offset+2]|=0x40;
-        let result=compare(&block,&[rows[96].clone()],vec![expected],&[actual]).unwrap();
+        let result=compare(&block,&[rows[96].clone()],&[expected],&[actual]).unwrap();
         assert_eq!(result["failed"],1);
     }
 
@@ -258,10 +340,10 @@ mod tests{
         let expected=vec![vec![0;OUTPUT_WIDTH]];
         let mut actual=expected.clone();
         actual[0][8]=0x40;
-        assert_eq!(compare(&block,&input,expected.clone(),&actual).unwrap()["failed"],0);
+        assert_eq!(compare(&block,&input,&expected,&actual).unwrap()["failed"],0);
         actual[0][9]=1;
         actual[0][42]=0x40;
-        let result=compare(&block,&input,expected,&actual).unwrap();
+        let result=compare(&block,&input,&expected,&actual).unwrap();
         assert_eq!(result["failed"],1);
         assert_eq!(result["first_divergence"]["case"],0);
         assert_eq!(result["first_divergence"]["differences"],json!([

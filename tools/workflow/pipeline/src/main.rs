@@ -429,7 +429,7 @@ fn wait_with_progress(child:&mut std::process::Child,path:&Path)->std::io::Resul
 fn agent_line(line:&str)->bool{
     let line=line.trim_start();
     logging::error_message(line).is_some() || logging::warning_message(line).is_some() ||
-    ["ERROR:","WARNING:","error:","error[","warning:","warning[","PASS:","\x1b[32mPASS:","INFO:",
+    ["ERROR:","WARNING:","error:","error[","warning:","warning[","PASS:","\x1b[32mPASS:","Info:",
         "Timing:","Bridge timing:","Integration timing:","LLVM object timing:","Remill timing:","Remill selection:","IR case selection:","Worklist:","0x",
         "Shared failure ","Instruction priority:","Production budget:","Production indirect evidence:","Production checkpoint:","Production stack:","Production import stack:","Production fixture boundary:",
         "Rust original-x86 ","Dispatch observations:","Native checkpoint plans:",
@@ -1169,7 +1169,7 @@ mod tests{
         for line in ["ERROR: unresolved startup address 0x44a690","  warning: unused import",
             "\x1b[31mERROR:\x1b[0m missing report","\x1b[33mWARNING: stale report\x1b[0m",
             "[Error] missing report","\x1b[32mPASS:\x1b[0m checks complete",
-            "PASS: runtime validation","INFO: 606 translated instructions are explicitly not execution-verified",
+            "PASS: runtime validation","Info: 606 translated instructions are explicitly not execution-verified",
             "Timing: native startup checkpoints 1.417s (4 worker(s))",
             "0x0044a690 | 66 instructions | unresolved call","integer: 10240 passed, 0 failed, 76 forms",
             "test result: ok. 193 passed; 0 failed","LLVM objects: reused complete content-checked report",
