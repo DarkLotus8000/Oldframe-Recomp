@@ -83,8 +83,12 @@ fn lower(config:&Config,pc:u64,insn:&Instruction)->Result<Vec<String>>{
     let op=insn.mnemonic.as_str();
     if semantic::control(op)&&insn.prefix.contains(&0x66){return Err(format!("unsupported operand-size override on {op} at {pc:#x}"));}
     let arg=insn.operands.first();
-    let immediate=arg.and_then(|arg|match arg.kind{OperandKind::Immediate(v)=>Some(v as u64),_=>None});
+    let immediate=arg.and_then(|arg|match arg.kind{
+        OperandKind::Immediate(v)=>Some(if op=="ret"{u64::from(v as u16)}else{u64::from(v as u32)}),
+        _=>None,
+    });
     let register=arg.is_some_and(|arg|matches!(arg.kind,OperandKind::Register(_)));
+    let absolute_slot=crate::startup_discovery::absolute_import_slot(insn);
     let operand=||arg.and_then(semantic::value).ok_or_else(||format!("unsupported target operand at {pc:#x}"));
     let indirect_slot=||config.indirect_imports.get(&pc).copied().ok_or_else(||format!("missing indirect import at {pc:#x}"));
     let body=match op{
@@ -108,9 +112,7 @@ fn lower(config:&Config,pc:u64,insn:&Instruction)->Result<Vec<String>>{
                     body.push(format!("pc = {target:#x};"));
                     body
                 }
-            }else if let Some(OperandKind::Memory{disp,..})=arg.map(|arg|&arg.kind).filter(|kind|
-                matches!(kind,OperandKind::Memory{base,index,segment,disp,..} if base.is_empty()&&index.is_empty()&&segment.is_empty()&&config.imports.contains_key(&(*disp as u64)))){
-                let slot=*disp as u64;
+            }else if let Some(slot)=absolute_slot.filter(|slot|config.imports.contains_key(slot)){
                 import_call(config,slot,following,config.cleanup(slot)?)
             }else if let Some(targets)=config.indirect_targets.get(&pc){
                 let mut body=lines![format!("let target = {};",operand()?)];
@@ -127,8 +129,9 @@ fn lower(config:&Config,pc:u64,insn:&Instruction)->Result<Vec<String>>{
                     "}"]);
                 body
             }else{
-                let slot=if let Some(OperandKind::Memory{disp,..})=arg.map(|arg|&arg.kind){*disp as u64}else{indirect_slot()?};
-                if let Some(variants)=config.indirect_variants.get(&pc).filter(|v|register&&!v.is_empty()){
+                if !register{return Err(format!("unresolved indirect call at {pc:#x}: {}",insn.operands_text));}
+                let slot=indirect_slot()?;
+                if let Some(variants)=config.indirect_variants.get(&pc).filter(|v|!v.is_empty()){
                     let mut body=lines![format!("let target = {};",operand()?)];
                     body.extend(push_return(following));
                     body.push("match target {".into());
@@ -140,10 +143,8 @@ fn lower(config:&Config,pc:u64,insn:&Instruction)->Result<Vec<String>>{
                     body
                 }else{
                     let mut body=Vec::new();
-                    if register{
-                        let expected=config.indirect_expected.get(&pc).copied().unwrap_or(slot);
-                        body.push(format!("if {} != {expected:#x} {{ return Err(format!(\"unresolved indirect call at {pc:#x}\")); }}",operand()?));
-                    }
+                    let expected=config.indirect_expected.get(&pc).copied().unwrap_or(slot);
+                    body.push(format!("if {} != {expected:#x} {{ return Err(format!(\"unresolved indirect call at {pc:#x}\")); }}",operand()?));
                     // This matches the legacy register-call path's explicit stdcall contract.
                     let argc=config.imports.get(&slot).ok_or("missing register import contract")?;
                     body.extend(import_call(config,slot,following,(argc+1)*4));
@@ -168,9 +169,7 @@ fn lower(config:&Config,pc:u64,insn:&Instruction)->Result<Vec<String>>{
         "ret"=>lines!["pc = m.read32(r.esp);",format!("r.esp += {};",4+immediate.unwrap_or_default())],
         "int3"=>lines![format!("return Err(\"guest breakpoint at {pc:#x}\".into());")],
         "jmp"=>{
-            if let Some(OperandKind::Memory{disp,..})=arg.map(|arg|&arg.kind).filter(|kind|
-                matches!(kind,OperandKind::Memory{base,index,segment,disp,..} if base.is_empty()&&index.is_empty()&&segment.is_empty()&&config.host_import(*disp as u64))){
-                let target=*disp as u64;
+            if let Some(target)=absolute_slot.filter(|slot|config.host_import(*slot)){
                 let mut body=import_effects(config,target,format!("m.import({target:#x}, r.esp + 4, r.ecx)?"));
                 body.extend(lines!["pc = m.read32(r.esp);",format!("r.esp += {};",config.cleanup(target)?)]);
                 return Ok(body);
@@ -191,6 +190,7 @@ fn lower(config:&Config,pc:u64,insn:&Instruction)->Result<Vec<String>>{
             }
             let mut body=Vec::new();
             let target=if let Some(target)=immediate{target}else{
+                if !register{return Err(format!("unresolved indirect jump at {pc:#x}: {}",insn.operands_text));}
                 let target=indirect_slot()?;
                 let expected=config.indirect_expected.get(&pc).copied().unwrap_or(target);
                 body.push(format!("if {} != {expected:#x} {{ return Err(format!(\"unresolved indirect jump at {pc:#x}\")); }}",operand()?));
@@ -619,6 +619,29 @@ mod tests{
             assert!(!code.contains("while "));
             assert!(!code.contains("for _"));
         }
+    }
+
+    #[test]
+    fn absolute_guest_import_slots_and_computed_branches_remain_distinct(){
+        let mut decoder=Decoder::with_details().unwrap();
+        let config:Config=serde_json::from_value(serde_json::json!({"executable_sha256":"fixture",
+            "addresses":[],"entry":0x401000,"budget":100,"imports":{"4026535936":1,"4202496":2},
+            "fixture_imports":{},"cdecl":[],"production_roots":[],"indirect_targets":{},"indirect_imports":{},
+            "indirect_expected":{},"indirect_variants":{},"u64_div":[],"x87_i64":[]})).unwrap();
+        for opcode in [0x15,0x25]{
+            let mut insn=decoder.decode_detail(&[0xff,opcode,0,0x10,0,0xf0],0x401000).unwrap().unwrap();
+            let OperandKind::Memory{disp,..}=&mut insn.operands[0].kind else{panic!("expected memory operand");};
+            *disp=i64::from(0xf0001000u32 as i32);
+            let body=lower(&config,0x401000,&insn).unwrap().join("\n");
+            assert!(body.contains("m.import(0xf0001000, r.esp + 4, r.ecx)?"));
+            assert!(!body.contains("ffffffff"));
+        }
+        // A displacement coinciding with an IAT slot is not an absolute import.
+        let insn=decoder.decode_detail(&[0xff,0x90,0,0x20,0x40,0],0x401000).unwrap().unwrap();
+        assert!(lower(&config,0x401000,&insn).unwrap_err().contains("unresolved indirect call"));
+        let mut jump=decoder.decode_detail(&[0xe9,0,0,0,0],0x401000).unwrap().unwrap();
+        jump.operands[0].kind=OperandKind::Immediate(i64::from(0xf0002000u32 as i32));
+        assert_eq!(lower(&config,0x401000,&jump).unwrap(),vec!["pc = 0xf0002000;"]);
     }
 
     #[test]

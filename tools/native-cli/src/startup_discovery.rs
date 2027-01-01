@@ -39,14 +39,24 @@ fn branch(op:&str)->bool{
 
 fn immediate(insn:&Instruction)->Option<u64>{
     match insn.operands.first()?.kind{
-        OperandKind::Immediate(v)=>Some(v as u64),
+        OperandKind::Immediate(v)=>Some(u64::from(v as u32)),
+        _=>None,
+    }
+}
+
+// Absolute PE32 memory addresses wrap at 32 bits even on an AMD64 host.
+pub(crate) fn absolute_import_slot(insn:&Instruction)->Option<u64>{
+    let [operand]=insn.operands.as_slice() else{return None;};
+    if insn.address_size!=4||operand.size!=4{return None;}
+    match &operand.kind{
+        OperandKind::Memory{base,index,segment,disp,..} if base.is_empty()&&index.is_empty()&&segment.is_empty()=>
+            Some(u64::from(*disp as u32)),
         _=>None,
     }
 }
 
 fn absolute_import(insn:&Instruction,imports:&Addresses)->bool{
-    matches!(insn.operands.first().map(|operand|&operand.kind),
-        Some(OperandKind::Memory{base,index,segment,disp,..}) if base.is_empty()&&index.is_empty()&&segment.is_empty()&&imports.contains(&(*disp as u64)))
+    absolute_import_slot(insn).is_some_and(|slot|imports.contains(&slot))
 }
 
 fn validate(insn:&Instruction,pc:u64)->Result<()>{
@@ -65,6 +75,9 @@ fn scope(mapped:&FileMappings<'_>,decoder:&mut Decoder,cache:&mut BTreeMap<u64,I
     let mut pending=vec![root];
     let(mut addresses,mut calls)=(Addresses::new(),Addresses::new());
     let end=root.checked_add(config.byte_limit).ok_or("automatic scope overflow")?;
+    // Indexed direct and indirect branches must use the same local extent.
+    // Nearby external targets stay dependencies instead of poisoning this scan.
+    let local_end=config.function_ends.get(&root).copied().unwrap_or(end).min(end);
     // Runtime-observed entries can be reached after a still-bounded callee.
     // Resume only inside an explicitly known function extent, never a scan budget.
     if let Some(&function_end)=config.function_ends.get(&root).or_else(||config.automatic_ends.get(&root)){
@@ -97,7 +110,8 @@ fn scope(mapped:&FileMappings<'_>,decoder:&mut Decoder,cache:&mut BTreeMap<u64,I
                 if op=="call"{pending.push(following);}
                 continue;
             }
-            if matches!(op,"call"|"jmp")&&config.indirect_imports.contains(&pc){
+            if matches!(op,"call"|"jmp")&&config.indirect_imports.contains(&pc)&&
+                matches!(insn.operands.first().map(|o|&o.kind),Some(OperandKind::Register(_))){
                 if op=="call"{pending.push(following);}
                 continue;
             }
@@ -111,7 +125,6 @@ fn scope(mapped:&FileMappings<'_>,decoder:&mut Decoder,cache:&mut BTreeMap<u64,I
                     }else{
                         // Indexed switch targets inside this function are CFG
                         // edges; external targets remain explicit boundaries.
-                        let local_end=config.function_ends.get(&root).copied().unwrap_or(end).min(end);
                         for &target in targets{
                             if resolved.contains(&target){continue;}
                             if root<=target&&target<local_end{pending.push(target);}
@@ -124,7 +137,7 @@ fn scope(mapped:&FileMappings<'_>,decoder:&mut Decoder,cache:&mut BTreeMap<u64,I
             return Err(format!("unresolved {op} in automatic function {root:#x} at {pc:#x}: {}",insn.operands_text));
         };
         if op=="call"{
-            let local=config.function_ends.get(&root).is_some_and(|&end|root<=target&&target<end);
+            let local=config.function_ends.contains_key(&root)&&root<=target&&target<local_end;
             if local{pending.extend([target,following]);}
             else{
                 if resolved.contains(&target)||config.returning_targets.contains(&target){pending.push(following);}
@@ -134,7 +147,8 @@ fn scope(mapped:&FileMappings<'_>,decoder:&mut Decoder,cache:&mut BTreeMap<u64,I
                 }
             }
         }else if op=="jmp"&&resolved.contains(&target){
-        }else if root<=target&&target<end{
+        }else if root<=target&&(target<local_end||
+            (target<end&&config.automatic_ends.get(&root)==Some(&target))){
             pending.push(target);
             if op!="jmp"{pending.push(following);}
         }else{
@@ -493,6 +507,39 @@ mod tests{
             &config,0x401000,&Addresses::new()).unwrap();
         assert_eq!(addresses,Addresses::from([0x401000,0x401004]));
         assert_eq!(boundaries,Addresses::from([0x402000,0x403000]));
+    }
+
+    #[test]
+    fn indexed_direct_branches_keep_nearby_external_targets_as_boundaries(){
+        for (code,local_size,expected) in [
+            ([0xeb,2,0xcc,0x90,0x0f,0xa2],2,json!([0x401000])),
+            ([0x75,2,0xc3,0x90,0x0f,0xa2],3,json!([0x401000,0x401002])),
+        ]{
+            // The target is nearby but belongs outside the indexed extent.
+            // Its unsupported instruction must not invalidate the local root.
+            let (image,mut config)=fixture(&code);
+            config.ranges=vec![[0x401000,0x401000+local_size]];
+            config.function_ends.insert(0x401000,0x401000+local_size);
+            config.auto_function_roots=vec![0x401000];
+            let report=discover(&image,&config).unwrap();
+            assert_eq!(report["addresses"],expected);
+            assert_eq!(report["report"]["automatic_scan_errors"],json!([]));
+            assert_eq!(report["report"]["unresolved_direct_targets"],json!(["0x00401004"]));
+        }
+    }
+
+    #[test]
+    fn absolute_import_slot_uses_guest_width_not_host_sign_extension(){
+        let mut decoder=Decoder::with_details().unwrap();
+        let mut call=decoder.decode_detail(&[0xff,0x15,0,0x10,0,0xf0],0x401000).unwrap().unwrap();
+        let OperandKind::Memory{disp,..}=&mut call.operands[0].kind else{panic!("expected memory operand");};
+        *disp=i64::from(0xf0001000u32 as i32);
+        assert_eq!(absolute_import_slot(&call),Some(0xf0001000));
+        let computed=decoder.decode_detail(&[0xff,0x90,0,0x10,0,0xf0],0x401000).unwrap().unwrap();
+        assert_eq!(absolute_import_slot(&computed),None);
+        let mut branch=decoder.decode_detail(&[0xe9,0,0,0,0],0x401000).unwrap().unwrap();
+        branch.operands[0].kind=OperandKind::Immediate(i64::from(0xf0001000u32 as i32));
+        assert_eq!(immediate(&branch),Some(0xf0001000));
     }
 
     #[test]

@@ -56,13 +56,16 @@ pub(crate) fn module_evidence_for(ir:&str,name:&str,host_x64:bool)->Result<Value
         .and_then(|line|line.split_once('"')).map(|(value,_)|value));
     let triple=field("target triple = ").ok_or("missing target triple")?;
     let layout=field("target datalayout = ").ok_or("missing target data layout")?;
-    let architecture=if host_x64{triple.starts_with("x86_64-")}
-        else{["i386-","i486-","i586-","i686-"].iter().any(|prefix|triple.starts_with(prefix))};
-    if !architecture||!(triple.contains("windows")||triple.contains("win32")){
-        return Err("unexpected Windows bitcode host target".into());
-    }
-    // This verifier intentionally links COFF-x86. A matching triple alone
-    // does not establish a matching LLVM default address-space pointer ABI.
+    let target_matches=if host_x64{
+        // Native bridge conversion emits this exact MSVC target. Do not
+        // accept a different Windows ABI just because its CPU is AMD64.
+        triple==crate::production_admission::PRODUCTION_TARGET
+    }else{
+        ["i386-","i486-","i586-","i686-"].iter().any(|prefix|triple.starts_with(prefix))&&
+            (triple.contains("windows")||triple.contains("win32"))
+    };
+    if !target_matches{return Err("unexpected Windows bitcode host target".into());}
+    // A matching triple alone does not establish the default pointer ABI.
     let mut fields=layout.split('-');
     if fields.next()!=Some("e"){return Err("expected little-endian x86 data layout".into());}
     let width=if host_x64{"64"}else{"32"};
@@ -247,6 +250,8 @@ mod tests{
         assert!(module_evidence(&ir.replace("i686","x86_64"),"sub_401000").is_err());
         let x64=ir.replace("i686","x86_64").replace("p:32:32","p:64:64");
         assert!(module_evidence_for(&x64,"sub_401000",true).is_ok());
+        assert!(module_evidence_for(&x64.replace("windows-msvc","windows-gnu"),"sub_401000",true).is_err());
+        assert!(module_evidence_for(&x64.replace("windows-msvc","notwindows-msvc"),"sub_401000",true).is_err());
         assert!(module_evidence_for(&x64.replace("i32 %pc","i64 %pc"),"sub_401000",true).is_err());
         assert!(module_evidence_for(&x64.replace("p:64:64","p:32:32"),"sub_401000",true).is_err());
         assert!(module_evidence(&ir.replace("p:32:32","p:64:64"),"sub_401000").is_err());
