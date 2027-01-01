@@ -3,7 +3,7 @@
 mod cache;
 pub mod metadata_export;
 pub mod asset_inventory;
-pub mod bc5;
+pub mod texture_blocks;
 use serde_json::{json,Value};
 use sha2::{Digest,Sha256};
 use std::{collections::{BTreeMap,BTreeSet},fs::{self,File,OpenOptions},io::{self,BufReader,BufWriter,Read,Write},path::{Path,PathBuf},sync::{Mutex,atomic::{AtomicU64,AtomicUsize,Ordering}},time::{Duration,Instant}};

@@ -1,5 +1,5 @@
 use oldframe_tools::{archive_export,logging,write_report};
-use oldframe_tools::archive_export::{asset_inventory,bc5,metadata_export};
+use oldframe_tools::archive_export::{asset_inventory,metadata_export,texture_blocks};
 use std::{env,path::PathBuf};
 
 fn run()->Result<(),Box<dyn std::error::Error>>{
@@ -29,15 +29,22 @@ fn run()->Result<(),Box<dyn std::error::Error>>{
         logging::pass(format!("File signature: {}; report: {}",report["kind"],logging::path_text(&output)));
         return Ok(());
     }
-    if first=="--bc5-normal-png"||first=="--bc5-dds"{
-        let input=PathBuf::from(args.next().ok_or("missing BC5 input")?);
+    let texture=match first.to_str(){
+        Some("--bc5-normal-png")=>Some((texture_blocks::BlockFormat::Bc5,true)),
+        Some("--bc5-dds")=>Some((texture_blocks::BlockFormat::Bc5,false)),
+        Some("--reordered-dxt5-normal-png")=>Some((texture_blocks::BlockFormat::ReorderedDxt5,true)),
+        Some("--reordered-dxt5-dds")=>Some((texture_blocks::BlockFormat::ReorderedDxt5,false)),
+        _=>None,
+    };
+    if let Some((format,normal_preview))=texture{
+        let input=PathBuf::from(args.next().ok_or("missing texture input")?);
         let output=PathBuf::from(args.next().ok_or("missing output file")?);
         let width=args.next().ok_or("missing width")?.to_str().ok_or("invalid width")?.parse::<u32>()?;
         let height=args.next().ok_or("missing height")?.to_str().ok_or("invalid height")?.parse::<u32>()?;
         let order=args.next().ok_or("missing mip order")?;
         if args.next().is_some(){return Err("unexpected extra argument".into());}
-        let count=bc5::convert(&input,&output,width,height,order.to_str().ok_or("invalid mip order")?,first=="--bc5-normal-png")?;
-        logging::pass(format!("Converted {width}x{height} BC5; {count} input mip level(s); output: {}",logging::path_text(&output)));
+        let count=texture_blocks::convert(&input,&output,width,height,order.to_str().ok_or("invalid mip order")?,format,normal_preview)?;
+        logging::pass(format!("Converted {width}x{height} {}; {count} input mip level(s); output: {}",format.name(),logging::path_text(&output)));
         return Ok(());
     }
     if first=="--convert-metadata"{
