@@ -175,6 +175,8 @@ fn plan(game: &Path, reuse: bool, _jobs: usize) -> Vec<Stage<Task>> {
     let mut ir_probe = game_args();
     ir_probe.extend(args(&["--group", "all"]));
     if reuse { ir_probe.push("--reuse-evidence".into()); }
+    let mut bridge = game_args();
+    bridge.push("--x64-experimental".into());
     let mut production=args(&["target/startup-discovery.json", "target/ida-analysis.json", "--agent-limit", "12", "--agent-text",
         "--probe-production", "target/debug/oldframe-game.exe"]);
     if reuse{production.push("--reuse-report".into());}
@@ -196,7 +198,7 @@ fn plan(game: &Path, reuse: bool, _jobs: usize) -> Vec<Stage<Task>> {
         tool("link", &["objects"], "remill-link-dependencies", vec![]),
         tool("integration", &["link", "ir"], "remill-integration-evidence", vec![]),
         tool("ir-probe", &["ir"], "ir-probe", ir_probe),
-        tool("bridge", &["objects", "ir"], "remill-bridge-probe", game_args()),
+        tool("bridge", &["objects", "ir"], "remill-bridge-probe", bridge),
         tool("production", &["validation", "tooling-tests", "coverage", "integration", "ir-probe", "bridge"], "discovery-frontier",
             production),
     ];
@@ -426,7 +428,8 @@ fn wait_with_progress(child:&mut std::process::Child,path:&Path)->std::io::Resul
 // inventories or Cargo harness chatter. Failed stages always replay in full.
 fn agent_line(line:&str)->bool{
     let line=line.trim_start();
-    ["ERROR:","WARNING:","error:","error[","warning:","warning[","PASS:","INFO:",
+    logging::error_message(line).is_some() || logging::warning_message(line).is_some() ||
+    ["ERROR:","WARNING:","error:","error[","warning:","warning[","PASS:","\x1b[32mPASS:","INFO:",
         "Timing:","Bridge timing:","Integration timing:","LLVM object timing:","Remill timing:","Remill selection:","IR case selection:","Worklist:","0x",
         "Shared failure ","Instruction priority:","Production budget:","Production indirect evidence:","Production checkpoint:","Production stack:","Production import stack:","Production fixture boundary:",
         "Rust original-x86 ","Dispatch observations:","Native checkpoint plans:",
@@ -461,10 +464,16 @@ fn agent_metric(stage:&str,line:&str)->bool{
 // compiler spans and the original raw stage logs intact.
 fn diagnostic(line: &str) -> Option<(&'static str, String)> {
     let line = line.trim_start();
-    for (prefix, label) in [("ERROR: ", "ERROR"), ("error: ", "ERROR"),
-        ("WARNING: ", "WARNING"), ("warning: ", "WARNING"), ("PASS: ", "PASS")] {
+    if let Some(message) = logging::error_message(line) {
+        return Some(("ERROR", message.to_owned()));
+    }
+    if let Some(message) = logging::warning_message(line) {
+        return Some(("WARNING", message.to_owned()));
+    }
+    for (prefix, label) in [("error: ", "ERROR"), ("warning: ", "WARNING"),
+        ("PASS: ", "PASS"), ("\x1b[32mPASS:\x1b[0m ", "PASS"), ("\x1b[32mPASS: ", "PASS")] {
         if let Some(message) = line.strip_prefix(prefix) {
-            return Some((label, message.to_owned()));
+            return Some((label, message.strip_suffix("\x1b[0m").unwrap_or(message).to_owned()));
         }
     }
     for (prefix, label) in [("error[", "ERROR"), ("warning[", "WARNING")] {
@@ -1062,11 +1071,15 @@ mod tests{
         assert_eq!(disk_mode("ssd").unwrap(),Some(false));
         assert!(disk_mode("invalid").is_err());
         let mut stages=plan(Path::new("fixture"),true,12);
+        let bridge = stages.iter().find(|stage|stage.name=="bridge").unwrap();
+        assert!(bridge.task.args.iter().any(|arg|arg=="--x64-experimental"));
+        assert!(!bridge.task.args.iter().any(|arg|arg=="--prepare-production"));
         serialize_cold_artifact_scans(&mut stages);
         defer_validation(&mut stages);
         add_next_evidence(&mut stages,Path::new("fixture"),3);
         focus_startup(&mut stages);
         assert_eq!(stages.len(),6);
+        assert!(stages.iter().all(|stage|stage.name!="bridge"));
         assert_eq!(stages.iter().find(|stage|stage.name=="runtime-build").unwrap().dependencies,["preflight"]);
         assert_eq!(stages.iter().find(|stage|stage.name=="production").unwrap().dependencies,["validation"]);
         assert_eq!(stages.iter().find(|stage|stage.name=="evidence").unwrap().dependencies,["production"]);
@@ -1142,6 +1155,10 @@ mod tests{
         assert_eq!(diagnostic("error[E0624]: private method"), Some(("ERROR", "[E0624] private method".into())));
         assert_eq!(diagnostic("  warning: unused import"), Some(("WARNING", "unused import".into())));
         assert_eq!(diagnostic("ERROR: build failed"), Some(("ERROR", "build failed".into())));
+        assert_eq!(diagnostic("  \x1b[31mERROR:\x1b[0m build failed"), Some(("ERROR", "build failed".into())));
+        assert_eq!(diagnostic("\x1b[33mWARNING: stale report\x1b[0m"), Some(("WARNING", "stale report".into())));
+        assert_eq!(diagnostic("[Error] missing report"), Some(("ERROR", "missing report".into())));
+        assert_eq!(diagnostic("\x1b[32mPASS:\x1b[0m checks complete"), Some(("PASS", "checks complete".into())));
         assert_eq!(diagnostic("  --> src/ir_probe.rs:171:32"), None);
         assert_eq!(diagnostic("error count: 3"), None);
     }
@@ -1149,6 +1166,8 @@ mod tests{
     #[test]
     fn agent_output_retains_diagnostics_and_verification(){
         for line in ["ERROR: unresolved startup address 0x44a690","  warning: unused import",
+            "\x1b[31mERROR:\x1b[0m missing report","\x1b[33mWARNING: stale report\x1b[0m",
+            "[Error] missing report","\x1b[32mPASS:\x1b[0m checks complete",
             "PASS: runtime validation","INFO: 606 translated instructions are explicitly not execution-verified",
             "Timing: native startup checkpoints 1.417s (4 worker(s))",
             "0x0044a690 | 66 instructions | unresolved call","integer: 10240 passed, 0 failed, 76 forms",

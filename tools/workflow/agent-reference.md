@@ -38,7 +38,7 @@ Use `oldframe-ir-probe INSTALLATION --replay-report PATH` for failed cases, `too
 
 ## AMD64 comparison
 
-Run the bridge experiment after the full pipeline:
+The full scheduled pipeline compares both i686 and AMD64 bridges against Unicorn; to repeat only the bridge comparison:
 
 ```cmd
 target\native-cli\release\oldframe-remill-bridge-probe.exe "D:\Warframe 2012" --x64-experimental
