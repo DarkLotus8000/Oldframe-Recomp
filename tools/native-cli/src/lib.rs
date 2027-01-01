@@ -1,5 +1,6 @@
 #[path = "../../../src/logging.rs"]
 pub mod logging;
+pub mod archive_export;
 pub mod bulk_translation;
 pub mod cache_lift;
 pub mod coverage;
@@ -21,6 +22,7 @@ pub mod lua_xrefs;
 pub mod vtable_evidence;
 pub mod normalized_donor_match;
 pub mod pe;
+pub mod pdb_identity;
 pub mod remill_audit;
 mod tool_paths;
 mod llvm_cache_identity;

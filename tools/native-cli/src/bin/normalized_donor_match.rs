@@ -19,7 +19,8 @@ fn differing_fields<'a>(expected: &'a Value, actual: &'a Value, legacy_targets: 
     let keys: std::collections::BTreeSet<_> = a.keys().chain(b.keys()).map(String::as_str).collect();
     Ok(keys.into_iter().filter(|&key| {
         if (key == "target_anchored_candidates" && legacy_targets) ||
-            (key == "reference_anchored_candidates" && legacy_references) {
+            (key == "reference_anchored_candidates" && legacy_references) ||
+            (matches!(key,"exact_name_candidates"|"donor_pdb_identity") && !a.contains_key(key)) {
             return false;
         }
         a.get(key) != b.get(key)
@@ -34,6 +35,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut donor_path = oldframe_tools::logging::native_path("target/ee-function-index.json");
     let mut output = oldframe_tools::logging::native_path("target/normalized-donor-matches.json");
     let mut donor_executable = None;
+    let mut donor_pdb = None;
     let mut compare = None;
     let mut minimum = 12usize;
     let mut reference_evidence = false;
@@ -44,6 +46,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             Some("--analysis-index") => index_path = value.into(),
             Some("--ee-index") => donor_path = value.into(),
             Some("--ee-executable") => donor_executable = Some(PathBuf::from(value)),
+            Some("--ee-pdb") => donor_pdb = Some(PathBuf::from(value)),
             Some("--output") => output = value.into(),
             Some("--compare") => compare = Some(PathBuf::from(value)),
             Some("--minimum-instructions") => minimum = value.to_str().ok_or("invalid minimum")?.parse()?,
@@ -61,7 +64,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     if index.executable_sha256 != format!("{image_digest:x}") {
         return Err("analysis index belongs to a different executable".into());
     }
+    let pdb_identity=if let Some(path)=donor_pdb{
+        let (guid,age)=oldframe_tools::pdb_identity::verify_pe32(&donor_image,&mut fs::File::open(path)?)?;
+        let guid=guid.iter().map(|byte|format!("{byte:02x}")).collect::<Vec<_>>().join("");
+        Some(json!({"guid_bytes":guid,"age":age,"matches_donor_pe":true,"index_symbols_verified":false}))
+    }else{None};
     let mut result = normalized_donor_match::matches_with_references(&image, &donor_image, &index, &donor, minimum, reference_evidence)?;
+    if let Some(identity)=&pdb_identity{result["donor_pdb_identity"]=identity.clone();}
     if let Some(reference) = compare {
         let mut expected: Value = serde_json::from_slice(&fs::read(reference)?)?;
         expected.as_object_mut().ok_or("invalid reference report")?.remove("input_key");
@@ -96,6 +105,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     key.update([u8::from(reference_evidence)]);
     key.update(index_digest);
     key.update(donor_digest);
+    if let Some(identity)=&pdb_identity{
+        key.update(serde_json::to_vec(identity)?);
+        key.update(Sha256::digest(include_bytes!("../pdb_identity.rs")));
+    }
     for source in [include_str!("normalized_donor_match.rs"), include_str!("../normalized_donor_match.rs"),
                    include_str!("../cross_version_match.rs"), include_str!("../pe.rs"),
                    include_str!("../coverage.rs"), include_str!("../executable_gaps.rs"),
@@ -110,6 +123,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     write_report(&output, &result)?;
     println!("{}", serde_json::to_string_pretty(&result["summary"])?);
     println!("Target-anchored candidates: {}", result["target_anchored_candidates"].as_array().unwrap().len());
+    println!("Exact body name candidates: {}", result["exact_name_candidates"].as_array().unwrap().len());
+    if pdb_identity.is_some(){println!("Donor PDB: matching GUID and age; index symbols not independently verified");}
     if reference_evidence {
         println!("String/import/vtable-anchored candidates: {}", result["reference_anchored_candidates"].as_array().unwrap().len());
     }

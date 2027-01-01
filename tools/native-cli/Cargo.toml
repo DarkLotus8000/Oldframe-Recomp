@@ -16,6 +16,10 @@ incremental = true
 codegen-units = 16
 
 [[bin]]
+name = "oldframe-archive-export"
+path = "src/bin/archive_export.rs"
+
+[[bin]]
 name = "oldframe-index-coverage"
 path = "src/main.rs"
 

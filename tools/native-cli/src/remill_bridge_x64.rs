@@ -29,23 +29,7 @@ fn cached_conversion(receipt:&Path,key:&str,promoted:&Path,native:&Path,object:&
 }
 
 fn native_executable(bytes:&[u8])->bool{
-    let Some(offset)=bytes.get(60..64).and_then(|b|b.try_into().ok()).map(u32::from_le_bytes) else{return false;};
-    let offset=offset as usize;
-    if offset<64||!bytes.starts_with(b"MZ"){return false;}
-    let Some(optional_start)=offset.checked_add(24) else{return false;};
-    let Some(header)=bytes.get(offset..optional_start) else{return false;};
-    if &header[..6]!=b"PE\0\0\x64\x86"{return false;}
-    let sections=usize::from(u16::from_le_bytes(header[6..8].try_into().unwrap()));
-    let optional_size=usize::from(u16::from_le_bytes(header[20..22].try_into().unwrap()));
-    let characteristics=u16::from_le_bytes(header[22..24].try_into().unwrap());
-    // Require an executable image, not a DLL or a truncated PE32+ header.
-    if sections==0||characteristics&0x2002!=0x0002||optional_size<112{return false;}
-    let Some(optional_end)=optional_start.checked_add(optional_size) else{return false;};
-    let Some(optional)=bytes.get(optional_start..optional_end) else{return false;};
-    if optional[..2]!=[0x0b,0x02]{return false;}
-    let directories=u32::from_le_bytes(optional[108..112].try_into().unwrap()) as usize;
-    directories<=(optional_size-112)/8 &&
-        optional_end.checked_add(sections*40).is_some_and(|end|end<=bytes.len())
+    crate::pe::validate_amd64_executable(&mut std::io::Cursor::new(bytes)).is_ok()
 }
 
 fn cached_binary_digest(bytes:&[u8],receipt:&Value,key:&str)->Option<String>{

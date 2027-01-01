@@ -61,3 +61,15 @@ cargo run --release --manifest-path tools\ida-export\Cargo.toml -- "C:\Tools\IDA
 Replace the existing index only after exact comparison passes. Preserve executable hash and index identity.
 
 [Previous detailed workflow reference](https://github.com/DarkLotus8000/Oldframe-Recomp/blob/bda2e1c1aeaf9b28f87f8051898eb6294659841c/tools/workflow/agent-reference.md).
+
+## Local donor and archive tools
+
+Supply an IDA-exported donor index, its executable and optionally the matching PDB to the normalized donor matcher. Review exact body name candidates; GUID/age matching does not verify the index symbol names.
+
+For an authorized local archive pair, export into a new directory:
+
+```cmd
+cargo run --release --offline --locked --manifest-path tools\native-cli\Cargo.toml --target-dir target\native-cli --bin oldframe-archive-export -- "input.toc" "input.cache" "exported"
+```
+
+The manifest uses original TOC entry order and ordinal filenames, including duplicate paths. Keep the original pair for future round-trip work.

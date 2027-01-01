@@ -210,6 +210,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     else{row["indexed_instructions"].as_u64().map(|n|format!("{n} instructions")).unwrap_or_else(||"unindexed".into())};
                 if host_import{println!("{address}; host import; inspect PE metadata and ABI");}
                 else{println!("{address}; {count}; {reason}");}
+                if let Some(dependencies)=row["direct_dependency_evidence"].as_array().filter(|rows|!rows.is_empty()){
+                    let sample=dependencies.iter().take(8).map(|d|format!("{} ({})",
+                        d["address"].as_str().unwrap_or("?"),d["status"].as_str().unwrap_or("?"))).collect::<Vec<_>>().join("; ");
+                    println!("Observed direct dependencies ({}): {sample}",dependencies.len());
+                }
                 let context=&row["fixture_stop_context"];
                 if context["known_fixture_stop"]==true{
                     let range=context["range"].as_array().and_then(|v|Some((v.first()?.as_str()?,v.get(1)?.as_str()?)));

@@ -4,6 +4,34 @@ use std::collections::{BTreeMap,BTreeSet};
 
 type Result<T> = std::result::Result<T, String>;
 
+/// Check native host executable headers without reading the executable body.
+pub(crate) fn validate_amd64_executable(reader:&mut (impl std::io::Read+std::io::Seek))->std::io::Result<()>{
+    use std::io::{Error,ErrorKind,SeekFrom};
+    let invalid=||Error::new(ErrorKind::InvalidData,"expected AMD64 PE32+ executable image");
+    let file_size=reader.seek(SeekFrom::End(0))?;
+    reader.seek(SeekFrom::Start(0))?;
+    let mut dos=[0u8;64];
+    reader.read_exact(&mut dos)?;
+    if &dos[..2]!=b"MZ"{return Err(invalid());}
+    let offset=u64::from(u32::from_le_bytes(dos[60..64].try_into().unwrap()));
+    if offset<64||offset+24>file_size{return Err(invalid());}
+    reader.seek(SeekFrom::Start(offset))?;
+    let mut coff=[0u8;24];
+    reader.read_exact(&mut coff)?;
+    if &coff[..6]!=b"PE\0\0\x64\x86"{return Err(invalid());}
+    let sections=u64::from(u16::from_le_bytes(coff[6..8].try_into().unwrap()));
+    let optional_size=u64::from(u16::from_le_bytes(coff[20..22].try_into().unwrap()));
+    let flags=u16::from_le_bytes(coff[22..24].try_into().unwrap());
+    if sections==0||flags&0x2002!=2||optional_size<112||offset+24+optional_size+sections*40>file_size{
+        return Err(invalid());
+    }
+    let mut optional=[0u8;112];
+    reader.read_exact(&mut optional)?;
+    let directories=u64::from(u32::from_le_bytes(optional[108..112].try_into().unwrap()));
+    if optional[..2]!=[0x0b,0x02]||directories>(optional_size-112)/8{return Err(invalid());}
+    Ok(())
+}
+
 fn bytes(data: &[u8], offset: usize, len: usize) -> Result<&[u8]> {
     data.get(offset..offset.checked_add(len).ok_or("PE offset overflow")?)
         .ok_or_else(|| format!("truncated PE data at {offset:#x}"))
@@ -91,6 +119,28 @@ impl<'a> Pe<'a> {
         let offset = self.optional + 96 + index * 8;
         Ok((u64::from(dword(self.data, offset)?), dword(self.data, offset + 4)? as usize))
     }
+}
+
+/// Read the RSDS identifier from a PE32 CodeView debug directory.
+pub(crate) fn codeview_identity(image:&[u8])->Result<([u8;16],u32)>{
+    let pe=Pe::new(image)?;
+    let (rva,size)=pe.directory(6)?;
+    if rva==0||size==0||size%28!=0{return Err("missing or malformed PE debug directory".into());}
+    let records=pe.region(rva)?.get(..size).ok_or("truncated PE debug directory")?;
+    let mut result=None;
+    for record in records.chunks_exact(28){
+        if dword(record,12)?!=2{continue;}
+        let size=dword(record,16)? as usize;
+        let offset=dword(record,24)? as usize;
+        let body=bytes(image,offset,size)?;
+        if !body.starts_with(b"RSDS"){continue;}
+        let guid=bytes(body,4,16)?.try_into().unwrap();
+        let age=dword(body,20)?;
+        let identity=(guid,age);
+        if result.is_some_and(|previous|previous!=identity){return Err("ambiguous RSDS debug identity".into());}
+        result=Some(identity);
+    }
+    result.ok_or_else(||"no RSDS debug identity in PE32 donor".into())
 }
 
 pub(crate) struct FileSection<'a> {

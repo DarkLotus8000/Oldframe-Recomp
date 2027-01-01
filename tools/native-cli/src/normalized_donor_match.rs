@@ -146,6 +146,39 @@ fn donor_fingerprint(function: &Donor, mapped: &FileMappings<'_>, minimum: usize
     fingerprint(body, function.start, count, None, decoder)
 }
 
+// A name suggestion requires a unique, complete, byte-identical body on
+// both sides, plus unambiguous donor metadata. This is not a PDB or ABI proof.
+fn exact_name_candidates(warframe:&[Fingerprint],donor:&[Fingerprint],donor_index:&DonorIndex)->Vec<Value>{
+    fn groups(items:&[Fingerprint])->BTreeMap<&str,Vec<&Fingerprint>>{
+        let mut result=BTreeMap::<&str,Vec<&Fingerprint>>::new();
+        for item in items{result.entry(&item.sha256).or_default().push(item);}
+        result
+    }
+    let wf_groups=groups(warframe);
+    let ee_groups=groups(donor);
+    let mut names=BTreeMap::<u64,Vec<&Donor>>::new();
+    let mut counts=BTreeMap::<&str,usize>::new();
+    for row in &donor_index.functions{
+        names.entry(row.start).or_default().push(row);
+        *counts.entry(&row.name).or_default()+=1;
+    }
+    let mut result=Vec::new();
+    for (hash,wf) in wf_groups{
+        let Some(ee)=ee_groups.get(hash) else{continue;};
+        let ([a],[b])=(wf.as_slice(),ee.as_slice())else{continue;};
+        if a.count!=b.count||a.size!=b.size||a.external_targets!=0||b.external_targets!=0{continue;}
+        let Some(rows)=names.get(&b.start)else{continue;};
+        let [metadata]=rows.as_slice()else{continue;};
+        let name=metadata.name.as_str();
+        if counts.get(name)!=Some(&1)||name.is_empty()||["sub_","nullsub_","loc_"].iter().any(|&prefix|name.starts_with(prefix)){continue;}
+        result.push((a.start,json!({"warframe_start":a.start,"ee_start":b.start,"ee_name":name,
+            "instruction_count":a.count,"byte_length":a.size,"body_sha256":hash,
+            "status":"exact_body_name_candidate_not_abi_verified","name_source":"donor_index_not_pdb_validated"})));
+    }
+    result.sort_unstable_by_key(|row|row.0);
+    result.into_iter().map(|(_,row)|row).collect()
+}
+
 fn unique_candidates(warframe: &[Fingerprint], donor: &[Fingerprint], donor_index: &DonorIndex) -> Vec<Value> {
     let group = |items: &[Fingerprint]| {
         let mut groups = HashMap::<String, Vec<usize>>::new();
@@ -410,6 +443,7 @@ pub fn matches_with_references(image: &[u8], donor_image: &[u8], index: &Warfram
         "summary": {"warframe": wf_counts, "donor": ee_counts, "normalized_candidates": matches.len()},
         "matches": matches,
         "target_anchored_candidates": target_anchored,
+        "exact_name_candidates":exact_name_candidates(&wf,&ee,donor),
     });
     if references {
         let mut decoder=Decoder::with_details()?;
@@ -425,6 +459,24 @@ pub fn matches_with_references(image: &[u8], donor_image: &[u8], index: &Warfram
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exact_name_suggestions_require_unique_unmasked_bodies_and_names(){
+        let fingerprint=|start,external_targets|Fingerprint{start,count:12,size:24,sha256:"exact".into(),
+            normalized_sha256:"normalized".into(),external_targets,targets:Vec::new()};
+        let mut donor_index:DonorIndex=serde_json::from_value(json!({"functions":[
+            {"start":2,"instruction_count":12,"byte_length":24,"sha256":"exact","name":"Example::Read"}
+        ]})).unwrap();
+        let wf=fingerprint(1,0);
+        let ee=fingerprint(2,0);
+        let rows=exact_name_candidates(std::slice::from_ref(&wf),std::slice::from_ref(&ee),&donor_index);
+        assert_eq!(rows.len(),1);
+        assert_eq!(rows[0]["ee_name"],"Example::Read");
+        assert!(exact_name_candidates(&[fingerprint(1,0),fingerprint(3,0)],std::slice::from_ref(&ee),&donor_index).is_empty());
+        assert!(exact_name_candidates(std::slice::from_ref(&wf),&[fingerprint(2,1)],&donor_index).is_empty());
+        donor_index.functions[0].name="sub_00000002".into();
+        assert!(exact_name_candidates(&[wf],&[ee],&donor_index).is_empty());
+    }
 
     #[test]
     fn only_near_external_branches_are_masked() {

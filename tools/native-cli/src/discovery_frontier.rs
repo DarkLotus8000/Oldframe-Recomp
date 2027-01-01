@@ -78,22 +78,34 @@ pub fn agent_worklist(startup:&Value,ida:&Value,cache:&Value,integration:&Value,
         .filter_map(|row|Some((row["start"].as_u64()?,row))).collect();
     let mut rows=Vec::new();
     let mut buffer=Vec::new();
-    // Only the observed blocker needs an interior lookup. Decode only ranges
-    // containing that address, and never infer ownership from a range alone.
+    // Match exact indexed membership, including chunks outside the primary
+    // range. Do not assign a shared tail to an arbitrary function.
     let interior=if let Some(pc)=blocker.filter(|pc|!functions.contains_key(pc)){
         let mut owner=None;
-        for (&root,row) in functions.range(..pc){
-            if row["end"].as_u64().is_some_and(|end|pc<end){
-                let Some(encoded)=row["instruction_deltas"].as_str() else{continue;};
-                if crate::coverage::decode(encoded,root)?.contains(&pc){
-                    if owner.is_some(){owner=None;break;}
-                    owner=Some(root);
-                }
+        let mut raw=Vec::new();
+        let mut addresses=Vec::new();
+        for (&root,row) in &functions{
+            let Some(encoded)=row["instruction_deltas"].as_str() else{continue;};
+            crate::coverage::decode_into(encoded,root,&mut raw,&mut addresses)?;
+            if addresses.contains(&pc){
+                if owner.is_some(){owner=None;break;}
+                owner=Some(root);
             }
         }
         owner
     }else{None};
     let fixture_stop=blocker.and_then(|pc|crate::startup_generate::Policy::builtin().fixture_stop_context(sha,pc));
+    let dependency_evidence=blocker.and_then(|pc|functions.get(&interior.unwrap_or(pc))).map(|function|{
+        let targets:BTreeSet<_>=function["direct_callees"].as_array().into_iter().flatten().filter_map(Value::as_u64).collect();
+        targets.into_iter().map(|target|{
+            let candidate=candidates.get(&target);
+            let status=if candidate.is_some_and(|row|!row.errors.is_empty()){"scan_failure"}
+                else if candidate.is_some_and(|row|row.direct){"reported_boundary"}
+                else if functions.contains_key(&target){"indexed_not_execution_verified"}
+                else{"not_indexed"};
+            json!({"address":format!("{target:#010x}"),"status":status})
+        }).collect::<Vec<_>>()
+    });
     for (pc,candidate) in candidates{
         let function=functions.get(&pc).copied();
         let entry=&cache["functions"][&pc.to_string()];
@@ -128,6 +140,7 @@ pub fn agent_worklist(startup:&Value,ida:&Value,cache:&Value,integration:&Value,
         if let Some(owner)=owner{row["indexed_owner"]=json!(format!("{owner:#010x}"));}
         if candidate.runtime{
             if let Some(context)=&fixture_stop{row["fixture_stop_context"]=context.clone();}
+            if let Some(dependencies)=&dependency_evidence{row["direct_dependency_evidence"]=json!(dependencies);}
         }
         rows.push(((priority,std::cmp::Reverse(refs),std::cmp::Reverse(size),pc),row));
     }
@@ -175,18 +188,8 @@ pub fn classify_production(success:bool,output:&str)->ProductionOutcome{
 // Inspect only the native executable's headers, never the original PE32
 // input or the separately verified i686 Remill probe.
 fn validate_production_image(reader:&mut (impl std::io::Read+std::io::Seek))->std::io::Result<()>{
-    let invalid=||std::io::Error::new(std::io::ErrorKind::InvalidData,
-        "production executable must be AMD64 PE32+; rebuild for x86_64-pc-windows-msvc");
-    let mut dos=[0u8;64];
-    reader.read_exact(&mut dos)?;
-    if &dos[..2]!=b"MZ"{return Err(invalid());}
-    let offset=u32::from_le_bytes(dos[60..64].try_into().unwrap());
-    reader.seek(std::io::SeekFrom::Start(u64::from(offset)))?;
-    let mut pe=[0u8;26];
-    reader.read_exact(&mut pe)?;
-    if &pe[..6]!=b"PE\0\0\x64\x86"||u16::from_le_bytes(pe[20..22].try_into().unwrap())<2||
-        pe[24..26]!=[0x0b,0x02]{return Err(invalid());}
-    Ok(())
+    crate::pe::validate_amd64_executable(reader).map_err(|error|std::io::Error::new(error.kind(),
+        format!("{error}; rebuild for x86_64-pc-windows-msvc")))
 }
 
 pub fn production_outcome(binary:&std::path::Path,log:&std::path::Path)->std::result::Result<ProductionOutcome,Box<dyn std::error::Error>>{
@@ -319,7 +322,8 @@ pub fn compact_worklist(report:&Value,limit:usize)->Result<Value>{
     let top:Vec<_>=rows.iter().take(limit).map(|row|{
         let first_error=row["scan_errors"].as_array().and_then(|v|v.first()).cloned();
         json!({"address":row["address"],"action":row["action"],"reasons":row["reasons"],
-            "indexed_instructions":row["indexed_instruction_count"],"indexed_owner":row["indexed_owner"],"first_scan_error":first_error,"fixture_stop_context":row["fixture_stop_context"]})
+            "indexed_instructions":row["indexed_instruction_count"],"indexed_owner":row["indexed_owner"],"first_scan_error":first_error,"fixture_stop_context":row["fixture_stop_context"],
+            "direct_dependency_evidence":row["direct_dependency_evidence"]})
     }).collect();
     let groups:Vec<_>=report["failure_groups"].as_array().into_iter().flatten().take(6).collect();
     Ok(json!({"status":report["status"],"candidate_count":rows.len(),"shown":top.len(),"next":top,"top_failure_groups":groups,
@@ -409,18 +413,45 @@ mod tests {
         assert!(run(&index,17)["candidates"][0]["indexed_owner"].is_null());
         index["functions"].as_array_mut().unwrap().push(json!({"start":17,"end":20,"instruction_count":2,"instruction_deltas":"AAI="}));
         assert!(run(&index,18)["candidates"][0]["indexed_owner"].is_null());
+        index["functions"]=json!([{"start":16,"end":20,"instruction_count":3,
+            "instruction_deltas":crate::ida_index_export::encode(&[10,16,30],16).unwrap()}]);
+        assert_eq!(run(&index,10)["candidates"][0]["indexed_owner"],"0x00000010");
+        assert_eq!(run(&index,30)["candidates"][0]["indexed_owner"],"0x00000010");
+        assert!(run(&index,29)["candidates"][0]["indexed_owner"].is_null());
+    }
+
+    #[test]
+    fn observed_entry_lists_direct_dependency_evidence_without_admission(){
+        let startup=json!({"executable_sha256":"synthetic","unresolved_direct_targets":["0x30"],
+            "automatic_scan_errors":[{"root":"0x20","error":"unresolved branch"}]});
+        let index=json!({"executable_sha256":"synthetic","functions":[
+            {"start":16,"direct_callees":[32,48,64,80,32]},
+            {"start":32},{"start":48},{"start":64}
+        ]});
+        let report=agent_worklist(&startup,&index,&Value::Null,&Value::Null,Some(16)).unwrap();
+        let top=compact_worklist(&report,1).unwrap();
+        assert_eq!(top["next"][0]["direct_dependency_evidence"],json!([
+            {"address":"0x00000020","status":"scan_failure"},
+            {"address":"0x00000030","status":"reported_boundary"},
+            {"address":"0x00000040","status":"indexed_not_execution_verified"},
+            {"address":"0x00000050","status":"not_indexed"}
+        ]));
+        assert_eq!(report["candidates"][0]["execution_verified"],false);
     }
 
     #[test]
     fn production_probe_rejects_wrong_machine_or_optional_header(){
-        let mut image=vec![0u8;154];
+        let mut image=vec![0u8;432];
         image[..2].copy_from_slice(b"MZ");
         image[60..64].copy_from_slice(&128u32.to_le_bytes());
         image[128..134].copy_from_slice(b"PE\0\0\x64\x86");
+        image[134..136].copy_from_slice(&1u16.to_le_bytes());
         image[148..150].copy_from_slice(&0xf0u16.to_le_bytes());
+        image[150..152].copy_from_slice(&2u16.to_le_bytes());
         image[152..154].copy_from_slice(&0x20bu16.to_le_bytes());
         let check=|bytes:&[u8]|validate_production_image(&mut std::io::Cursor::new(bytes)).is_ok();
         assert!(check(&image));
+        assert!(!check(&image[..431]));
         image[132..134].copy_from_slice(&0x14cu16.to_le_bytes());
         assert!(!check(&image));
         image[132..134].copy_from_slice(&0x8664u16.to_le_bytes());
