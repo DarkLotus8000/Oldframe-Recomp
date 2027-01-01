@@ -299,6 +299,13 @@ pub fn production_import_dispatch(log:&str)->Option<u64>{
     address(dispatch.split(|c:char|c.is_whitespace()||c=='\u{1b}').next()?).ok()
 }
 
+pub fn production_previous_dispatch(log:&str)->Option<u64>{
+    let (_,kind,rest)=latest_blocker(log)?;
+    if kind!="untranslated_address"{return None;}
+    let (_,previous)=rest.split_once("; previous=")?;
+    address(previous.split(|c:char|c.is_whitespace()||c==';'||c=='\u{1b}').next()?).ok()
+}
+
 pub fn production_blocker(log:&str)->Option<(u64,&str)>{
     latest_blocker(log).map(|(pc,kind,_)|(pc,kind))
 }
@@ -420,6 +427,15 @@ mod tests {
         image[152..154].copy_from_slice(&0x10bu16.to_le_bytes());
         assert!(!check(&image));
         assert!(!check(&image[..64]));
+    }
+
+    #[test]
+    fn unresolved_dispatch_predecessor_uses_only_latest_miss(){
+        let log="ERROR: unresolved startup address 0x401020: esp=0x1000; stack=0x2000; previous=0x401010";
+        assert_eq!(production_previous_dispatch(log),Some(0x401010));
+        assert_eq!(production_previous_dispatch(&format!("{log}\nERROR: unresolved startup address 0x401030")),None);
+        assert_eq!(production_previous_dispatch(&format!("{log}\nERROR: unresolved indirect call at 0x401030: target 0x401040")),None);
+        assert_eq!(production_previous_dispatch("ERROR: unresolved startup address 0x401020; previous=not-address"),None);
     }
 
     #[test]

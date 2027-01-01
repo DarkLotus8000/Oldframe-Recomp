@@ -20,6 +20,14 @@ fn print_agent_packet(report:&Value,limit:usize,mut out:impl Write)->std::io::Re
             writeln!(out,"{label}: {addresses}{}",if total>16{" ... (sample)"}else{""})?;
         }
     }
+    if let Some(previous)=report.get("previous_dispatch_evidence"){
+        let instruction=&previous["instruction"];
+        let mnemonic=instruction["mnemonic"].as_str().unwrap_or("undecoded");
+        let operands=instruction["operands"].as_str().unwrap_or("");
+        writeln!(out,"Previous dispatch: {}; indexed owner: {}; {}",
+            previous["address"].as_str().unwrap_or("?"),previous["indexed_owner"].as_str().unwrap_or("unknown"),
+            format!("{mnemonic} {operands}").trim_end())?;
+    }
     writeln!(out,"CFG: {} basic blocks; {} indirect sites",count("basic_blocks"),count("indirect_sites"))?;
     if let Some(sites)=report["indirect_sites"].as_array(){
         let mut groups=std::collections::BTreeMap::<Vec<&str>,Vec<&str>>::new();
@@ -309,7 +317,20 @@ fn run()->Result<(),Box<dyn std::error::Error>>{
         exact.append(&mut reports);
         let mut reports=exact;
         if let Some(worklist)=&observation_worklist{
-            for packet in &mut reports{attach_observation(packet,worklist,&interior);}
+            let previous=worklist["observed_blocker"]["previous_dispatch"].as_str()
+                .map(oldframe_tools::discovery_frontier::address).transpose()?;
+            let predecessor=if let Some(pc)=previous{
+                let exact=startup_index::exact_address_batch(&image,&[pc])?;
+                Some(serde_json::json!({"address":format!("{pc:#010x}"),
+                    "indexed_owner":index.instruction_owner(pc)?.map(|root|format!("{root:#010x}")),
+                    "instruction":exact.first().and_then(|row|row["instructions"].get(0))}))
+            }else{None};
+            for packet in &mut reports{
+                attach_observation(packet,worklist,&interior);
+                if packet["observed_blocker"].is_object(){
+                    if let Some(evidence)=&predecessor{packet["previous_dispatch_evidence"]=evidence.clone();}
+                }
+            }
         }
         let report=if reports.len()==1{reports.pop().unwrap()}else{serde_json::Value::Array(reports)};
         write_report(&output,&report)?;

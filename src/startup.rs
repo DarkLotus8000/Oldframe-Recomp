@@ -105,6 +105,26 @@ impl std::fmt::Display for GuestMemoryFault {
     }
 }
 
+// Host-only CRITICAL_SECTION storage. The PE32 guest still owns a
+// separate 24-byte structure; never pass its address to the host API.
+#[repr(C)]
+#[derive(Default)]
+struct NativeCriticalSection {
+    _debug_info: usize,
+    _lock_count: i32,
+    _recursion_count: i32,
+    _owning_thread: usize,
+    _lock_semaphore: usize,
+    _spin_count: usize,
+}
+
+const _: () = {
+    let pointer = std::mem::size_of::<usize>();
+    assert!(std::mem::size_of::<NativeCriticalSection>() == 4 * pointer + 8);
+    assert!(std::mem::align_of::<NativeCriticalSection>() == pointer);
+    assert!(std::mem::offset_of!(NativeCriticalSection, _spin_count) == 3 * pointer + 8);
+};
+
 struct Memory {
     bytes: Vec<u8>,
     entropy: u32,
@@ -142,6 +162,7 @@ struct Memory {
     production: bool,
     dispatch_trace: Option<DispatchTrace>,
     production_pc: std::cell::Cell<u32>,
+    production_previous_pc: std::cell::Cell<u32>,
     production_registers: std::cell::Cell<[u32;8]>,
     production_heap: isize,
     production_allocations: BTreeMap<u32, u32>,
@@ -152,7 +173,7 @@ struct Memory {
     #[cfg(windows)]
     production_module_tokens: Vec<(u32, isize)>,
     production_encoded_pointers: Vec<(u32, u32)>,
-    production_critical_sections: Vec<(u32, Box<[usize; 8]>)>,
+    production_critical_sections: Vec<(u32, Box<NativeCriticalSection>)>,
     production_handles: Vec<(u32, isize)>,
     #[cfg(windows)]
     production_owned_handles: Vec<isize>,
@@ -215,6 +236,7 @@ impl Memory {
             production,
             dispatch_trace: None,
             production_pc: std::cell::Cell::new(0),
+            production_previous_pc: std::cell::Cell::new(0),
             production_registers: std::cell::Cell::new([0;8]),
             production_heap: 0,
             production_allocations: BTreeMap::new(),
@@ -256,7 +278,7 @@ impl Memory {
 
     #[inline]
     fn observe_dispatch(&mut self,pc:u32){
-        if self.production{self.production_pc.set(pc);return;}
+        if self.production{self.production_previous_pc.set(self.production_pc.replace(pc));return;}
         if let Some(trace)=self.dispatch_trace.as_mut(){
             let index=pc as usize/64;
             let bit=1u64<<(pc%64);
@@ -267,7 +289,7 @@ impl Memory {
 
     fn observe_dispatch_state(&mut self,pc:u32,r:&crate::guest::CpuState){
         if self.production{
-            self.production_pc.set(pc);
+            self.production_previous_pc.set(self.production_pc.replace(pc));
             self.production_registers.set([r.eax,r.ebx,r.ecx,r.edx,r.esi,r.edi,r.esp,r.ebp]);
         }else{self.observe_dispatch(pc);}
     }
@@ -280,7 +302,10 @@ impl Memory {
         let words=self.bytes.get(esp as usize..).into_iter().flat_map(|bytes|bytes.chunks_exact(4))
             .take(8).map(|word|format!("{:#010x}",u32::from_le_bytes(word.try_into().unwrap()))).collect::<Vec<_>>();
         let stack=if words.is_empty(){"unavailable".into()}else{words.join(" ")};
-        format!("{error}: esp={esp:#010x}; stack={stack}")
+        let previous=self.production_previous_pc.get();
+        let mut detail=format!("{error}: esp={esp:#010x}; stack={stack}");
+        if previous!=0{detail.push_str(&format!("; previous={previous:#010x}"));}
+        detail
     }
 
     // Move the existing trace into the running fixture, without copying its bitmaps.
@@ -1905,13 +1930,13 @@ impl Memory {
             fn TlsGetValue(index: u32) -> *mut std::ffi::c_void;
             fn TlsSetValue(index: u32, value: *mut std::ffi::c_void) -> i32;
             fn TlsFree(index: u32) -> i32;
-            fn InitializeCriticalSectionAndSpinCount(section: *mut std::ffi::c_void,
+            fn InitializeCriticalSectionAndSpinCount(section: *mut NativeCriticalSection,
                 spin: u32) -> i32;
-            fn InitializeCriticalSection(section: *mut std::ffi::c_void);
-            fn DeleteCriticalSection(section: *mut std::ffi::c_void);
-            fn EnterCriticalSection(section: *mut std::ffi::c_void);
-            fn LeaveCriticalSection(section: *mut std::ffi::c_void);
-            fn TryEnterCriticalSection(section: *mut std::ffi::c_void) -> i32;
+            fn InitializeCriticalSection(section: *mut NativeCriticalSection);
+            fn DeleteCriticalSection(section: *mut NativeCriticalSection);
+            fn EnterCriticalSection(section: *mut NativeCriticalSection);
+            fn LeaveCriticalSection(section: *mut NativeCriticalSection);
+            fn TryEnterCriticalSection(section: *mut NativeCriticalSection) -> i32;
             fn WaitForSingleObject(handle: isize, timeout: u32) -> u32;
             fn PostQueuedCompletionStatus(port: isize, bytes: u32, key: usize,
                 overlapped: *mut std::ffi::c_void) -> i32;
@@ -2881,8 +2906,8 @@ impl Memory {
                 if self.production_critical_sections.iter().any(|(address, _)| *address == guest) {
                     return Err(format!("critical section {guest:#x} initialized twice"));
                 }
-                let mut storage = Box::new([0usize; 8]);
-                let pointer = storage.as_mut_ptr().cast();
+                let mut storage = Box::new(NativeCriticalSection::default());
+                let pointer = &mut *storage as *mut NativeCriticalSection;
                 let result = if slot == 0x10a71a4 {
                     unsafe { InitializeCriticalSectionAndSpinCount(pointer, self.read32(stack + 4)) }
                 } else {
@@ -2901,7 +2926,7 @@ impl Memory {
                 let storage = self.production_critical_sections.iter_mut()
                     .find(|(address, _)| *address == guest)
                     .ok_or_else(|| format!("unknown critical section {guest:#x}"))?;
-                let pointer = storage.1.as_mut_ptr().cast();
+                let pointer = &mut *storage.1 as *mut NativeCriticalSection;
                 match slot {
                     0x10a70c8 => unsafe { EnterCriticalSection(pointer) },
                     0x10a70c4 => unsafe { LeaveCriticalSection(pointer) },
@@ -2915,7 +2940,7 @@ impl Memory {
                     .position(|(address, _)| *address == guest)
                     .ok_or_else(|| format!("unknown critical section {guest:#x}"))?;
                 let mut storage = self.production_critical_sections.swap_remove(index).1;
-                unsafe { DeleteCriticalSection(storage.as_mut_ptr().cast()) };
+                unsafe { DeleteCriticalSection(&mut *storage) };
                 Ok(0)
             }
             0x10a72f8 | 0x10a72fc => {
@@ -3070,7 +3095,7 @@ impl Drop for Memory {
         if self.production {
             #[link(name = "kernel32")]
             extern "system" {
-                fn DeleteCriticalSection(section: *mut std::ffi::c_void);
+                fn DeleteCriticalSection(section: *mut NativeCriticalSection);
                 fn HeapDestroy(heap: isize) -> i32;
                 fn CloseHandle(handle: isize) -> i32;
                 fn FreeLibrary(module: isize) -> i32;
@@ -3104,7 +3129,7 @@ impl Drop for Memory {
                 unsafe { timeEndPeriod(period) };
             }
             for (_, mut storage) in self.production_critical_sections.drain(..) {
-                unsafe { DeleteCriticalSection(storage.as_mut_ptr().cast()) };
+                unsafe { DeleteCriticalSection(&mut *storage) };
             }
             if self.production_heap != 0 {
                 unsafe { HeapDestroy(self.production_heap) };
@@ -5408,9 +5433,9 @@ mod tests {
         let error=m.production_dispatch_error("unresolved startup address 0x401000".into());
         assert_eq!(error,format!("unresolved startup address 0x401000: esp={:#010x}; stack=0x00001000 0x00001001 0x00001002 0x00001003 0x00001004 0x00001005 0x00001006 0x00001007",r.esp));
         r.esp=u32::MAX;
-        m.observe_dispatch_state(0x401000,&r);
-        assert_eq!(m.production_dispatch_error("unresolved startup address 0x401000".into()),
-            "unresolved startup address 0x401000: esp=0xffffffff; stack=unavailable");
+        m.observe_dispatch_state(0x401004,&r);
+        assert_eq!(m.production_dispatch_error("unresolved startup address 0x401004".into()),
+            "unresolved startup address 0x401004: esp=0xffffffff; stack=unavailable; previous=0x00401000");
         assert_eq!(m.production_dispatch_error("other error".into()),"other error");
     }
 
@@ -6378,6 +6403,19 @@ mod tests {
         assert!(m.production_host_handle(token).is_err());
         assert_eq!(m.import(0x10a70d4, stack, 0).unwrap(), 0);
         assert_eq!(m.import(0x10a70dc, stack, 0).unwrap(), 6);
+    }
+
+    #[test]
+    fn critical_section_host_layout_tracks_native_pointer_width(){
+        use std::mem::{align_of,offset_of,size_of};
+        let pointer=size_of::<usize>();
+        assert_eq!(size_of::<NativeCriticalSection>(),if pointer==8{40}else{24});
+        assert_eq!(align_of::<NativeCriticalSection>(),pointer);
+        assert_eq!(offset_of!(NativeCriticalSection,_lock_count),pointer);
+        assert_eq!(offset_of!(NativeCriticalSection,_recursion_count),pointer+4);
+        assert_eq!(offset_of!(NativeCriticalSection,_owning_thread),pointer+8);
+        assert_eq!(offset_of!(NativeCriticalSection,_lock_semaphore),2*pointer+8);
+        assert_eq!(offset_of!(NativeCriticalSection,_spin_count),3*pointer+8);
     }
 
     #[cfg(windows)]
