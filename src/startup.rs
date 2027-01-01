@@ -1853,6 +1853,22 @@ impl Memory {
             processor_level: u16,
             processor_revision: u16,
         }
+        // Check the host layouts independently of the fixed-width PE32 guest output.
+        const _: () = {
+            use std::mem::{offset_of, size_of};
+            let pointer = size_of::<usize>();
+            assert!(size_of::<StartupInfoW>() == 32 + 9 * pointer);
+            assert!(offset_of!(StartupInfoW, reserved) == pointer);
+            assert!(offset_of!(StartupInfoW, x) == 4 * pointer);
+            assert!(offset_of!(StartupInfoW, flags) == 4 * pointer + 28);
+            assert!(offset_of!(StartupInfoW, reserved_bytes) == 32 + 5 * pointer);
+            assert!(offset_of!(StartupInfoW, stderr_handle) == 32 + 8 * pointer);
+            assert!(size_of::<SystemInfo>() == 24 + 3 * pointer);
+            assert!(offset_of!(SystemInfo, minimum_address) == 8);
+            assert!(offset_of!(SystemInfo, active_processor_mask) == 8 + 2 * pointer);
+            assert!(offset_of!(SystemInfo, processor_count) == 8 + 3 * pointer);
+            assert!(offset_of!(SystemInfo, processor_revision) == 22 + 3 * pointer);
+        };
         #[link(name = "kernel32")]
         extern "system" {
             fn GetSystemTimeAsFileTime(value: *mut u64);

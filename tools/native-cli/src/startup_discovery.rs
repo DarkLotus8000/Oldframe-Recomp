@@ -24,6 +24,8 @@ pub struct Config {
     auto_function_roots:Vec<u64>,
     returning_targets:Addresses,
     function_ends:BTreeMap<u64,u64>,
+    #[serde(default)]
+    indexed_fragments:BTreeMap<u64,Addresses>,
     automatic_ends:BTreeMap<u64,u64>,
     returning_call_sites:Addresses,
     special_boundaries:Addresses,
@@ -31,6 +33,7 @@ pub struct Config {
 
 impl Config{
     pub(crate) fn set_observed_entries(&mut self,entries:Addresses){self.observed_entries=entries;}
+    pub(crate) fn set_indexed_fragments(&mut self,fragments:BTreeMap<u64,Addresses>){self.indexed_fragments=fragments;}
 }
 
 fn branch(op:&str)->bool{
@@ -78,15 +81,21 @@ fn scope(mapped:&FileMappings<'_>,decoder:&mut Decoder,cache:&mut BTreeMap<u64,I
     // Indexed direct and indirect branches must use the same local extent.
     // Nearby external targets stay dependencies instead of poisoning this scan.
     let local_end=config.function_ends.get(&root).copied().unwrap_or(end).min(end);
+    let fragments=config.indexed_fragments.get(&root);
+    let fragment=|pc|fragments.is_some_and(|pcs|pcs.contains(&pc));
+    let local=|pc|(root<=pc&&pc<local_end)||fragment(pc);
     // Runtime-observed entries can be reached after a still-bounded callee.
     // Resume only inside an explicitly known function extent, never a scan budget.
     if let Some(&function_end)=config.function_ends.get(&root).or_else(||config.automatic_ends.get(&root)){
         let local_end=function_end.min(end);
         if root<local_end{pending.extend(config.observed_entries.range(root..local_end).copied());}
     }
+    if let Some(fragments)=fragments{
+        pending.extend(config.observed_entries.intersection(fragments).copied());
+    }
     while let Some(pc)=pending.pop(){
         if config.stops.contains(&pc)||config.automatic_ends.get(&root)==Some(&pc)||!addresses.insert(pc){continue;}
-        if pc<root||pc>=end{return Err(format!("automatic function scope escaped {root:#x} at {pc:#x}"));}
+        if (pc<root||pc>=end)&&!fragment(pc){return Err(format!("automatic function scope escaped {root:#x} at {pc:#x}"));}
         let insn=match cache.entry(pc){
             std::collections::btree_map::Entry::Occupied(entry)=>entry.into_mut(),
             std::collections::btree_map::Entry::Vacant(entry)=>{
@@ -98,21 +107,28 @@ fn scope(mapped:&FileMappings<'_>,decoder:&mut Decoder,cache:&mut BTreeMap<u64,I
         };
         let op=insn.mnemonic.as_str();
         let following=pc+insn.size as u64;
+        // Exact fragment membership must not turn an unindexed gap into
+        // an implicitly admitted region through sequential fallthrough.
+        let follow=|pending:&mut Vec<u64>,calls:&mut Addresses|{
+            if fragment(pc)&&!local(following){
+                if !resolved.contains(&following){calls.insert(following);}
+            }else{pending.push(following);}
+        };
         if matches!(op,"ret"|"int3"){continue;}
         if !branch(op){
-            pending.push(following);
+            follow(&mut pending,&mut calls);
             continue;
         }
         let Some(target)=immediate(insn) else{
             // Confirmed absolute IAT calls return; tail jumps terminate this
             // guest scope and transfer to the same host import contract.
             if matches!(op,"call"|"jmp")&&absolute_import(insn,&config.imports){
-                if op=="call"{pending.push(following);}
+                if op=="call"{follow(&mut pending,&mut calls);}
                 continue;
             }
             if matches!(op,"call"|"jmp")&&config.indirect_imports.contains(&pc)&&
                 matches!(insn.operands.first().map(|o|&o.kind),Some(OperandKind::Register(_))){
-                if op=="call"{pending.push(following);}
+                if op=="call"{follow(&mut pending,&mut calls);}
                 continue;
             }
             if matches!(op,"call"|"jmp")&&insn.address_size==4&&insn.operands.first().and_then(semantic::value).is_some(){
@@ -122,7 +138,7 @@ fn scope(mapped:&FileMappings<'_>,decoder:&mut Decoder,cache:&mut BTreeMap<u64,I
                         // continuation reachable; unresolved alternatives
                         // remain separate dependencies and runtime boundaries.
                         if targets.iter().any(|target|resolved.contains(target)||config.returning_targets.contains(target)){
-                            pending.push(following);
+                            follow(&mut pending,&mut calls);
                         }
                         calls.extend(targets.iter().copied().filter(|target|!resolved.contains(target)));
                     }else{
@@ -130,7 +146,7 @@ fn scope(mapped:&FileMappings<'_>,decoder:&mut Decoder,cache:&mut BTreeMap<u64,I
                         // edges; external targets remain explicit boundaries.
                         for &target in targets{
                             if resolved.contains(&target){continue;}
-                            if root<=target&&target<local_end{pending.push(target);}
+                            if local(target){pending.push(target);}
                             else{calls.insert(target);}
                         }
                     }
@@ -140,23 +156,21 @@ fn scope(mapped:&FileMappings<'_>,decoder:&mut Decoder,cache:&mut BTreeMap<u64,I
             return Err(format!("unresolved {op} in automatic function {root:#x} at {pc:#x}: {}",insn.operands_text));
         };
         if op=="call"{
-            let local=config.function_ends.contains_key(&root)&&root<=target&&target<local_end;
-            if local{pending.extend([target,following]);}
+            if config.function_ends.contains_key(&root)&&local(target){pending.push(target);follow(&mut pending,&mut calls);}
             else{
-                if resolved.contains(&target)||config.returning_targets.contains(&target){pending.push(following);}
+                if resolved.contains(&target)||config.returning_targets.contains(&target){follow(&mut pending,&mut calls);}
                 if !resolved.contains(&target){
                     calls.insert(target);
-                    if config.returning_call_sites.contains(&pc)&&!config.returning_targets.contains(&target){pending.push(following);}
+                    if config.returning_call_sites.contains(&pc)&&!config.returning_targets.contains(&target){follow(&mut pending,&mut calls);}
                 }
             }
         }else if op=="jmp"&&resolved.contains(&target){
-        }else if root<=target&&(target<local_end||
-            (target<end&&config.automatic_ends.get(&root)==Some(&target))){
+        }else if local(target)||(root<=target&&target<end&&config.automatic_ends.get(&root)==Some(&target)){
             pending.push(target);
-            if op!="jmp"{pending.push(following);}
+            if op!="jmp"{follow(&mut pending,&mut calls);}
         }else{
             if !resolved.contains(&target){calls.insert(target);}
-            if op!="jmp"{pending.push(following);}
+            if op!="jmp"{follow(&mut pending,&mut calls);}
         }
     }
     Ok((addresses,calls))
@@ -315,6 +329,29 @@ mod tests{
             "byte_limit":0x100,"indirect_targets":{},"indirect_imports":[],"auto_function_roots":[],"returning_targets":[],
             "function_ends":{},"automatic_ends":{},"returning_call_sites":[],"special_boundaries":[]})).unwrap();
         (image,config)
+    }
+
+    #[test]
+    fn automatic_scope_respects_exact_noncontiguous_fragments(){
+        let mut code=vec![0x90;0x22];
+        code[..2].copy_from_slice(&[0xeb,0x1e]); // jmp to separate fragment
+        code[0x20..].copy_from_slice(&[0x40,0xc3]); // inc eax; ret
+        let(image,mut config)=fixture(&code);
+        let root=0x401000;
+        config.ranges=vec![[root,root+2]];
+        config.byte_limit=0x10;
+        config.auto_function_roots.push(root);
+        config.function_ends.insert(root,root+2);
+        let before=discover(&image,&config).unwrap();
+        assert_eq!(before["addresses"],json!([root]));
+        config.set_indexed_fragments(BTreeMap::from([(root,Addresses::from([root+0x20,root+0x21]))]));
+        let complete=discover(&image,&config).unwrap();
+        assert_eq!(complete["addresses"],json!([root,root+0x20,root+0x21]));
+        assert_eq!(complete["report"]["unresolved_direct_targets"],json!([]));
+        config.indexed_fragments.get_mut(&root).unwrap().remove(&(root+0x21));
+        let bounded=discover(&image,&config).unwrap();
+        assert_eq!(bounded["addresses"],json!([root,root+0x20]));
+        assert_eq!(bounded["report"]["unresolved_direct_targets"],json!(["0x00401021"]));
     }
 
     #[test]

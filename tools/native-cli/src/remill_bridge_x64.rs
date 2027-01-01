@@ -31,9 +31,21 @@ fn cached_conversion(receipt:&Path,key:&str,promoted:&Path,native:&Path,object:&
 fn native_executable(bytes:&[u8])->bool{
     let Some(offset)=bytes.get(60..64).and_then(|b|b.try_into().ok()).map(u32::from_le_bytes) else{return false;};
     let offset=offset as usize;
-    let Some(header)=bytes.get(offset..offset.saturating_add(26)) else{return false;};
-    bytes.starts_with(b"MZ") && &header[..6]==b"PE\0\0\x64\x86" &&
-        u16::from_le_bytes(header[20..22].try_into().unwrap())>=2&&header[24..26]==[0x0b,0x02]
+    if offset<64||!bytes.starts_with(b"MZ"){return false;}
+    let Some(optional_start)=offset.checked_add(24) else{return false;};
+    let Some(header)=bytes.get(offset..optional_start) else{return false;};
+    if &header[..6]!=b"PE\0\0\x64\x86"{return false;}
+    let sections=usize::from(u16::from_le_bytes(header[6..8].try_into().unwrap()));
+    let optional_size=usize::from(u16::from_le_bytes(header[20..22].try_into().unwrap()));
+    let characteristics=u16::from_le_bytes(header[22..24].try_into().unwrap());
+    // Require an executable image, not a DLL or a truncated PE32+ header.
+    if sections==0||characteristics&0x2002!=0x0002||optional_size<112{return false;}
+    let Some(optional_end)=optional_start.checked_add(optional_size) else{return false;};
+    let Some(optional)=bytes.get(optional_start..optional_end) else{return false;};
+    if optional[..2]!=[0x0b,0x02]{return false;}
+    let directories=u32::from_le_bytes(optional[108..112].try_into().unwrap()) as usize;
+    directories<=(optional_size-112)/8 &&
+        optional_end.checked_add(sections*40).is_some_and(|end|end<=bytes.len())
 }
 
 fn cached_binary_digest(bytes:&[u8],receipt:&Value,key:&str)->Option<String>{
@@ -501,15 +513,26 @@ mod tests{
     }
     #[test]
     fn native_link_cache_requires_current_amd64_pe_and_digest(){
-        let mut bytes=vec![0u8;100];
+        let mut bytes=vec![0u8;248];
         bytes[..2].copy_from_slice(b"MZ");
         bytes[60..64].copy_from_slice(&64u32.to_le_bytes());
         bytes[64..70].copy_from_slice(b"PE\0\0\x64\x86");
-        bytes[84..86].copy_from_slice(&2u16.to_le_bytes());
+        bytes[70..72].copy_from_slice(&1u16.to_le_bytes());
+        bytes[84..86].copy_from_slice(&120u16.to_le_bytes());
+        bytes[86..88].copy_from_slice(&2u16.to_le_bytes());
         bytes[88..90].copy_from_slice(&[0x0b,0x02]);
         let receipt=|bytes:&[u8]|json!({"key":"link","binary_sha256":format!("{:x}",Sha256::digest(bytes))});
+        bytes[196..200].copy_from_slice(&1u32.to_le_bytes());
         let original=receipt(&bytes);
         assert!(cached_binary_digest(&bytes,&original,"link").is_some());
+        assert!(!native_executable(&bytes[..100]));
+        assert!(!native_executable(&bytes[..247]));
+        bytes[196..200].copy_from_slice(&2u32.to_le_bytes());
+        assert!(!native_executable(&bytes));
+        bytes[196..200].copy_from_slice(&1u32.to_le_bytes());
+        bytes[86..88].copy_from_slice(&0x2002u16.to_le_bytes());
+        assert!(!native_executable(&bytes));
+        bytes[86..88].copy_from_slice(&2u16.to_le_bytes());
         assert!(cached_binary_digest(&bytes,&original,"different").is_none());
         bytes[99]=1;
         assert!(cached_binary_digest(&bytes,&original,"link").is_none());

@@ -281,6 +281,7 @@ pub fn generate_from_image(input:Inputs<'_>,image:&[u8])->Result<Value>{
     targets.insert(0xf207eb,parse(&scan["constructor_targets"])?);
     let mut returning=Addresses::new();
     let mut ends=BTreeMap::new();
+    let mut fragments=BTreeMap::new();
     let production_roots:Addresses=policy.production_roots.iter().copied().collect();
     let imports:Addresses=policy.imports.keys().copied().collect();
     let mut analysis=Value::Null;
@@ -297,6 +298,7 @@ pub fn generate_from_image(input:Inputs<'_>,image:&[u8])->Result<Value>{
         println!("Startup index metadata: {}",if metadata_hit{"reused"}else{"generated"});
         returning=parse(&metadata["returning_functions"])?;
         ends=parse::<Vec<(u64,u64)>>(&metadata["function_ends"])?.into_iter().collect();
+        fragments=parse::<Vec<(u64,Addresses)>>(&metadata["indexed_fragments"])?.into_iter().collect();
         let excluded:Addresses=imports.union(&stops).copied().filter(|pc|!production_roots.contains(pc)).collect();
         let limit=(expand!=0).then_some(expand);
         let key=cache.map(|_|worklist::cache_key_hashes(&digest,index_digest.as_deref().unwrap(),&policy.production_roots,&excluded,limit)).transpose()?;
@@ -403,6 +405,7 @@ pub fn generate_from_image(input:Inputs<'_>,image:&[u8])->Result<Value>{
     }else{None};
     let mut production_config=config(policy,&production_stops,&production_imports,&roots,&targets,Some(&returning),&ends)?;
     production_config.set_observed_entries(policy.production_observed_entries.clone());
+    production_config.set_indexed_fragments(fragments);
     let production=startup_discovery::discover_mapped(&mapped,&digest,&production_config)?;
     if let Some(directory)=compare_stages{
         compare_report(&directory.join("discovery/production-reference.json"),&production)?;

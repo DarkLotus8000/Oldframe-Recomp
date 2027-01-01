@@ -25,13 +25,15 @@ fn metadata_with_workers(image:&[u8],index:&Index,workers:usize)->Result<Value>{
     // Inspect CFG terminals as well as the legacy tail window. A near RET
     // proves a possible return; an external direct tail JMP inherits that
     // property only from an exact indexed destination with return evidence.
-    let evidence=std::thread::scope(|scope|->Result<Vec<(u64,Option<u64>)>>{
+    type Evidence=(Vec<(u64,Option<u64>)>,Vec<(u64,Vec<u64>)>);
+    let (evidence,mut fragments)=std::thread::scope(|scope|->Result<Evidence>{
         let workers=workers.max(1).min(index.functions.len().div_ceil(128).max(1));
         let handles:Vec<_>=(0..workers).map(|_|{
             let (mapped,next,entries)=(&mapped,&next,&entries);
-            scope.spawn(move||->Result<Vec<(u64,Option<u64>)>>{
+            scope.spawn(move||->Result<Evidence>{
                 let mut decoder=Decoder::with_details()?;
                 let mut result=Vec::new();
+                let mut fragments=Vec::new();
                 let mut raw=Vec::new();
                 let mut addresses=Vec::new();
                 let mut terminals=Vec::new();
@@ -40,10 +42,20 @@ fn metadata_with_workers(image:&[u8],index:&Index,workers:usize)->Result<Value>{
                     if start>=index.functions.len(){break;}
                     let end=(start+128).min(index.functions.len());
                     for function in &index.functions[start..end]{
-                        let Some(mapped)=mapped else{continue;};
                         let root=function.start;
                         crate::coverage::decode_into(&function.instruction_deltas,root,&mut raw,&mut addresses)?;
                         addresses.sort_unstable();
+                        if function.end>root{
+                            let lo=addresses.partition_point(|&pc|pc<root);
+                            let hi=addresses.partition_point(|&pc|pc<function.end);
+                            if lo!=0||hi!=addresses.len(){
+                                let mut extra=addresses[..lo].to_vec();
+                                extra.extend_from_slice(&addresses[hi..]);
+                                extra.dedup();
+                                fragments.push((root,extra));
+                            }
+                        }
+                        let Some(mapped)=mapped else{continue;};
                         terminals.clear();
                         // A block end is exclusive. Never infer a terminal
                         // from a gap or an instruction crossing its bound.
@@ -83,13 +95,19 @@ fn metadata_with_workers(image:&[u8],index:&Index,workers:usize)->Result<Value>{
                         }
                     }
                 }
-                Ok(result)
+                Ok((result,fragments))
             })
         }).collect();
         let mut result=Vec::new();
-        for handle in handles{result.extend(handle.join().map_err(|_|"startup index worker panicked")??);}
-        Ok(result)
+        let mut fragments=Vec::new();
+        for handle in handles{
+            let (rows,extra)=handle.join().map_err(|_|"startup index worker panicked")??;
+            result.extend(rows);
+            fragments.extend(extra);
+        }
+        Ok((result,fragments))
     })?;
+    fragments.sort_unstable_by_key(|row|row.0);
     let mut returning=BTreeSet::new();
     let mut callers=BTreeMap::<u64,Vec<u64>>::new();
     for (root,target) in evidence{
@@ -102,7 +120,7 @@ fn metadata_with_workers(image:&[u8],index:&Index,workers:usize)->Result<Value>{
             for root in roots{if returning.insert(root){pending.push(root);}}
         }
     }
-    Ok(json!({"function_ends":ends,"indirect_sites":indirect,"returning_functions":
+    Ok(json!({"function_ends":ends,"indexed_fragments":fragments,"indirect_sites":indirect,"returning_functions":
         index.function_starts().filter(|root|returning.contains(root)).collect::<Vec<_>>()}))
 }
 
@@ -119,7 +137,7 @@ pub fn cached_metadata(image:&[u8],index:&Index,index_digest:&str,path:Option<&s
             let data=&row["metadata"];
             if row["key"]==key && row["metadata_sha256"]==crate::report_cache::digest_hex(&crate::report_cache::json_digest(data)?) &&
                 data["function_ends"].as_array().is_some_and(|v|v.len()==index.functions.len()) &&
-                data["returning_functions"].is_array() && data["indirect_sites"].is_array(){
+                data["returning_functions"].is_array() && data["indirect_sites"].is_array() && data["indexed_fragments"].is_array(){
                 return Ok((row["metadata"].take(),true));
             }
         }
@@ -456,6 +474,18 @@ mod tests{
         assert_eq!(rows[0]["executable_sha256"],rows[1]["executable_sha256"]);
         assert_eq!(rows[1]["instructions"][0]["bytes"],"31c0");
         assert!(exact_address_batch(&[],&[]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn metadata_retains_exact_instructions_outside_primary_extent(){
+        let image=crate::pe::tests::fixture();
+        let root=0x401020;
+        let pcs=[0x401000,root,root+2,0x401080,0x401081];
+        let index:Index=serde_json::from_value(json!({"executable_sha256":"synthetic",
+            "functions":[{"start":root,"end":root+4,"instruction_deltas":crate::ida_index_export::encode(&pcs,root).unwrap(),"basic_blocks":[]}]})).unwrap();
+        let report=metadata_with_workers(&image,&index,1).unwrap();
+        assert_eq!(report["indexed_fragments"],json!([[root,[0x401000,0x401080,0x401081]]]));
+        assert_eq!(report["function_ends"],json!([[root,root+4]]));
     }
 
     #[test]

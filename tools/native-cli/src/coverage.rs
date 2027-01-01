@@ -10,6 +10,8 @@ type Result<T> = std::result::Result<T, String>;
 pub struct Index {
     pub executable_sha256: String,
     pub(crate) functions: Vec<Function>,
+    #[serde(skip)]
+    instruction_bounds: std::sync::OnceLock<Result<Vec<Option<(u64,u64)>>>>,
 }
 
 impl Index {
@@ -20,10 +22,26 @@ impl Index {
     /// Resolve an exact indexed instruction, not merely a containing range.
     /// Ambiguous ownership is left unresolved rather than guessing a root.
     pub fn instruction_owner(&self,pc:u64)->Result<Option<u64>>{
+        if self.functions.iter().any(|function|function.start==pc){return Ok(Some(pc));}
+        // IDA can attach noncontiguous tails before or after a primary range.
+        // Cache only bounds; exact decoded membership still decides ownership.
+        let bounds=self.instruction_bounds.get_or_init(||{
+            let mut bounds=Vec::with_capacity(self.functions.len());
+            let mut raw=Vec::new();
+            let mut addresses=Vec::new();
+            for function in &self.functions{
+                decode_into(&function.instruction_deltas,function.start,&mut raw,&mut addresses)?;
+                bounds.push(addresses.iter().min().zip(addresses.iter().max()).map(|(&lo,&hi)|(lo,hi)));
+            }
+            Ok(bounds)
+        }).as_ref().map_err(|error|error.clone())?;
         let mut owner=None;
-        for function in self.functions.iter().filter(|function|function.start<=pc&&pc<function.end){
-            if function.start==pc{return Ok(Some(pc));}
-            if decode(&function.instruction_deltas,function.start)?.contains(&pc){
+        let mut raw=Vec::new();
+        let mut addresses=Vec::new();
+        for (function,bounds) in self.functions.iter().zip(bounds){
+            if !bounds.is_some_and(|(lo,hi)|lo<=pc&&pc<=hi){continue;}
+            decode_into(&function.instruction_deltas,function.start,&mut raw,&mut addresses)?;
+            if addresses.contains(&pc){
                 if owner.is_some_and(|root|root!=function.start){return Ok(None);}
                 owner=Some(function.start);
             }
@@ -260,6 +278,23 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn instruction_owner_preserves_noncontiguous_and_shared_tails(){
+        let function=|root:u64,end:u64,pcs:&[u64]|json!({
+            "start":root,"end":end,"instruction_deltas":crate::ida_index_export::encode(pcs,root).unwrap(),
+            "basic_blocks":[]
+        });
+        let index:Index=serde_json::from_value(json!({"executable_sha256":"synthetic","functions":[
+            function(0x401020,0x401024,&[0x401000,0x401020,0x401022,0x401080,0x401090]),
+            function(0x401040,0x401042,&[0x401040,0x401090])
+        ]})).unwrap();
+        assert_eq!(index.instruction_owner(0x401000).unwrap(),Some(0x401020));
+        assert_eq!(index.instruction_owner(0x401080).unwrap(),Some(0x401020));
+        assert_eq!(index.instruction_owner(0x401090).unwrap(),None);
+        assert_eq!(index.instruction_owner(0x401081).unwrap(),None);
+        assert_eq!(index.instruction_owner(0x401020).unwrap(),Some(0x401020));
+    }
 
     #[test]
     fn reusable_decoder_matches_fresh_decoder_and_recovers_after_errors(){
