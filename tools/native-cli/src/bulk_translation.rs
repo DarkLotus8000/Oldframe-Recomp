@@ -180,7 +180,7 @@ fn inventory(mut imports:BTreeMap<u64,Value>,functions:&[Value],results:&[&Value
             for slot in slots {add_field(imports.get_mut(&slot).ok_or("unknown thunk slot")?,"thunk_references",1);}
         }
     }
-    let fixtures:Vec<(u64,String,u64,bool)>=serde_json::from_slice(include_bytes!("../../fixture_imports.json")).map_err(|e|e.to_string())?;
+    let fixtures:Vec<(u64,String,u64,bool)>=serde_json::from_slice(include_bytes!("../../fixture-imports.json")).map_err(|e|e.to_string())?;
     for row in imports.values_mut() {row["fixture_binding"]=json!("missing");}
     for (slot,name,slots,cdecl) in fixtures {
         if let Some(row)=imports.get_mut(&slot) {
@@ -252,8 +252,8 @@ fn summarize(index:&Value,functions:&[Value],results:&[&Value],imports:BTreeMap<
 pub fn translator_digest() -> String {
     static DIGEST:std::sync::OnceLock<String>=std::sync::OnceLock::new();
     DIGEST.get_or_init(||content(&json!([include_str!("bulk_translation.rs"),include_str!("semantic.rs"),include_str!("fallback_lower.rs"),include_str!("executable_gaps.rs"),
-        include_str!("coverage.rs"),include_str!("pe.rs"),include_str!("../../native_lower.rs"),
-        include_str!("../../fixture_imports.json"),include_str!("../Cargo.toml"),include_str!("../Cargo.lock")]))).clone()
+        include_str!("coverage.rs"),include_str!("pe.rs"),include_str!("../../native-lower.rs"),
+        include_str!("../../fixture-imports.json"),include_str!("../Cargo.toml"),include_str!("../Cargo.lock")]))).clone()
 }
 
 fn current_entry_buffered(row: &Value, function: &Value, hash: &str, buffer: &mut Vec<u8>) -> bool {

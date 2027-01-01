@@ -58,8 +58,8 @@ pub struct Contracts(BTreeMap<String,Contract>,BTreeMap<String,Specialized>);
 
 impl Contracts{
     pub fn load()->Self{
-        Self(serde_json::from_str(include_str!("../../startup_checkpoints.json")).expect("invalid checkpoint contracts"),
-            serde_json::from_str(include_str!("../../startup_specialized.json")).expect("invalid specialized checkpoint contracts"))
+        Self(serde_json::from_str(include_str!("../../startup-checkpoints.json")).expect("invalid checkpoint contracts"),
+            serde_json::from_str(include_str!("../../startup-specialized.json")).expect("invalid specialized checkpoint contracts"))
     }
 
     pub fn validate_inventory(&self,plans:&[Option<Plan>])->Result<()>{
@@ -211,7 +211,7 @@ impl Contracts{
 }
 
 pub fn validate_fixture_inputs(plans:&[Option<Plan>],complete:bool)->Result<()>{
-    let inventory:BTreeMap<String,Vec<BTreeMap<String,Value>>>=serde_json::from_str(include_str!("../../startup_fixture_inputs.json")).map_err(|e|e.to_string())?;
+    let inventory:BTreeMap<String,Vec<BTreeMap<String,Value>>>=serde_json::from_str(include_str!("../../startup-fixture-inputs.json")).map_err(|e|e.to_string())?;
     let mut seen=std::collections::BTreeSet::new();
     for plan in plans.iter().flatten(){
         let allowed=inventory.get(&plan.label).ok_or_else(||format!("missing fixed fixture input contract {}",plan.label))?;

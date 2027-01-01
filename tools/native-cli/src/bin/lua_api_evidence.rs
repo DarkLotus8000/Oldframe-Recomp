@@ -24,14 +24,14 @@ fn ensure_scripts(root: &Path, installation: &Path, directory: &Path) -> Result<
     if absolute(directory)? != absolute(&default)? { return Ok(()); }
     let binary = root.join("target").join(if cfg!(windows) { "extract-lua.exe" } else { "extract-lua" });
     let stamp = binary.with_extension("sha256");
-    let source = root.join("tools/extract_lua.rs");
+    let source = root.join("tools/extract-lua.rs");
     let mut digest = Sha256::new();
     digest.update(fs::read(&source)?);
     digest.update(fs::read(root.join("src/cache.rs"))?);
     let digest = format!("{:x}", digest.finalize());
     fs::create_dir_all(binary.parent().unwrap())?;
     if !binary.is_file() || fs::read_to_string(&stamp).ok().as_deref() != Some(digest.as_str()) {
-        if !Command::new("rustc").arg("--edition=2021").arg("-O").arg(&source).arg("-o").arg(&binary).status()?.success() {
+        if !Command::new("rustc").args(["--crate-name","extract_lua","--edition=2021"]).arg("-O").arg(&source).arg("-o").arg(&binary).status()?.success() {
             return Err("Lua extractor compilation failed".into());
         }
         fs::write(stamp, digest)?;

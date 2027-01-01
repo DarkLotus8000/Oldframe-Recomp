@@ -215,6 +215,16 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         d["address"].as_str().unwrap_or("?"),d["status"].as_str().unwrap_or("?"))).collect::<Vec<_>>().join("; ");
                     println!("Observed direct dependencies ({}): {sample}",dependencies.len());
                 }
+                let closure=&row["dependency_closure"];
+                if let Some(indexed)=closure["indexed_functions"].as_u64(){
+                    println!("Dependency closure: {indexed} indexed; {} leaves; {} missing; {} indirect; {} unknown",
+                        closure["leaf_functions"],closure["missing_targets"],closure["indirect_functions"],closure["unknown_edges"]);
+                    if let Some(rows)=closure["nearest_dependency_evidence"].as_array().filter(|rows|!rows.is_empty()){
+                        let sample=rows.iter().take(6).map(|d|format!("{} (depth {}; {})",
+                            d["address"].as_str().unwrap_or("?"),d["depth"],d["status"].as_str().unwrap_or("?"))).collect::<Vec<_>>().join("; ");
+                        println!("Nearest dependency evidence: {sample}");
+                    }
+                }
                 let context=&row["fixture_stop_context"];
                 if context["known_fixture_stop"]==true{
                     let range=context["range"].as_array().and_then(|v|Some((v.first()?.as_str()?,v.get(1)?.as_str()?)));

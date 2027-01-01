@@ -38,7 +38,7 @@ pub mod remill_integration_evidence;
 pub mod remill_link_dependencies;
 mod semantic;
 pub mod translation_ir;
-#[path = "../../native_lower.rs"]
+#[path = "../../native-lower.rs"]
 pub mod native_lower;
 pub mod winapi_abi;
 pub mod winapi_bindings;

@@ -160,7 +160,7 @@ mod constructor_evidence_tests{
         write_word(&uc,0x1359da8,0x80000^0xa5a55a5a).unwrap();
         write_word(&uc,0x1359da4,0x80000^0xa5a55a5a).unwrap();
         write_word(&uc,0x131ad88,0x80000).unwrap();
-        let contracts:Value=serde_json::from_str(include_str!("../../startup_specialized.json")).unwrap();
+        let contracts:Value=serde_json::from_str(include_str!("../../startup-specialized.json")).unwrap();
         let mut count=0;
         for (label,contract) in contracts.as_object().unwrap(){
             let Some(number)=label.strip_prefix("STARTUP_CONSTRUCTOR_").and_then(|v|v.strip_suffix("_READY"))else{continue;};

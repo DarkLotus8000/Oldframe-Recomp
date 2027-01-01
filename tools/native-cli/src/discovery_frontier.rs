@@ -56,29 +56,34 @@ struct Candidate{
 // Walk only indexed direct edges; this is a dependency inventory, not an
 // execution proof. A visited set bounds recursive and shared callees.
 fn dependency_closure(root:u64,functions:&BTreeMap<u64,&Value>)->Value{
-    let mut pending=vec![root];
-    let mut visited=BTreeSet::new();
+    let mut pending=std::collections::VecDeque::from([(root,0usize)]);
+    let mut visited=BTreeSet::from([root]);
     let mut missing=BTreeSet::new();
     let mut indirect=BTreeSet::new();
     let mut unknown=BTreeSet::new();
     let mut leaves=0usize;
-    while let Some(pc)=pending.pop(){
-        if !visited.insert(pc){continue;}
-        let Some(row)=functions.get(&pc)else{missing.insert(pc);continue;};
-        let Some(callees)=row["direct_callees"].as_array()else{unknown.insert(pc);continue;};
-        if row["indirect_transfers"].as_u64().is_some_and(|n|n>0){indirect.insert(pc);}
-        else if row["indirect_transfers"].as_u64().is_none(){unknown.insert(pc);}
-        else if callees.is_empty(){leaves+=1;}
+    let mut next=Vec::new();
+    while let Some((pc,depth))=pending.pop_front(){
+        let mut note=|status:&str|{
+            if next.len()<16{next.push(json!({"address":format!("{pc:#010x}"),"depth":depth,"status":status}));}
+        };
+        let Some(row)=functions.get(&pc)else{missing.insert(pc);note("not_indexed");continue;};
+        let Some(callees)=row["direct_callees"].as_array()else{unknown.insert(pc);note("unknown_edges");continue;};
+        if row["indirect_transfers"].as_u64().is_some_and(|n|n>0){indirect.insert(pc);note("indirect_transfers");}
+        else if row["indirect_transfers"].as_u64().is_none(){unknown.insert(pc);note("unknown_edges");}
+        else if callees.is_empty(){leaves+=1;note("indexed_leaf");}
         for target in callees{
-            if let Some(target)=target.as_u64(){pending.push(target);}
-            else{unknown.insert(pc);}
+            if let Some(target)=target.as_u64(){
+                if visited.insert(target){pending.push_back((target,depth+1));}
+            }else if unknown.insert(pc){note("unknown_edges");}
         }
     }
     let sample=|values:&BTreeSet<u64>|values.iter().take(16).map(|pc|format!("{pc:#010x}")).collect::<Vec<_>>();
     json!({"indexed_functions":visited.len()-missing.len(),"leaf_functions":leaves,
         "missing_targets":missing.len(),"missing_sample":sample(&missing),
         "indirect_functions":indirect.len(),"indirect_sample":sample(&indirect),
-        "unknown_edges":unknown.len(),"unknown_sample":sample(&unknown),"execution_verified":false})
+        "unknown_edges":unknown.len(),"unknown_sample":sample(&unknown),"nearest_dependency_evidence":next,
+        "execution_verified":false})
 }
 
 pub fn agent_worklist(startup:&Value,ida:&Value,cache:&Value,integration:&Value,blocker:Option<u64>)->Result<Value>{
@@ -487,6 +492,11 @@ mod tests {
         assert_eq!(closure["missing_sample"],json!(["0x00000050"]));
         assert_eq!(closure["indirect_functions"],1);
         assert_eq!(closure["unknown_edges"],0);
+        assert_eq!(closure["nearest_dependency_evidence"],json!([
+            {"address":"0x00000020","depth":1,"status":"indirect_transfers"},
+            {"address":"0x00000050","depth":2,"status":"not_indexed"},
+            {"address":"0x00000040","depth":2,"status":"indexed_leaf"}
+        ]));
         assert_eq!(closure["execution_verified"],false);
     }
 

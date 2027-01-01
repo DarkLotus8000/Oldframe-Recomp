@@ -152,7 +152,7 @@ pub fn cached_metadata(image:&[u8],index:&Index,index_digest:&str,path:Option<&s
 
 fn fixture_import_contract(digest:&str,slot:u64)->Result<Option<Value>>{
     if digest!="614c08f25b531d590c5aa6d9cf35b1e406e83d35fbd50e61188f19247fb176ae"{return Ok(None);}
-    let contracts:Vec<(u64,String,usize,bool)>=serde_json::from_str(include_str!("../../fixture_imports.json")).map_err(|error|error.to_string())?;
+    let contracts:Vec<(u64,String,usize,bool)>=serde_json::from_str(include_str!("../../fixture-imports.json")).map_err(|error|error.to_string())?;
     Ok(contracts.iter().find(|row|row.0==slot).map(|row|
         json!({"name":row.1,"argument_count":row.2,"cdecl":row.3})))
 }

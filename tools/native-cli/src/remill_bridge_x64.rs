@@ -15,13 +15,43 @@ fn artifact_matches(path:&Path,expected:&Value)->bool{
     expected.as_str().is_some_and(|hash|crate::report_cache::file_digest_matches(path,hash))
 }
 
+// Machine bytes alone cannot identify a complete relocatable AMD64 object.
+// Check ordinary and bigobj section/symbol layouts before accepting receipts.
+fn native_object(bytes:&[u8])->bool{
+    if object_format(bytes)!="COFF-x64"{return false;}
+    let u16_at=|offset:usize|u16::from_le_bytes(bytes[offset..offset+2].try_into().unwrap()) as usize;
+    let u32_at=|offset:usize|u32::from_le_bytes(bytes[offset..offset+4].try_into().unwrap()) as usize;
+    let big=bytes.starts_with(b"\0\0\xff\xff");
+    let (header,sections,symbol_offset,symbol_count,symbol_width)=if big{
+        if bytes.len()<56||u16_at(4)<2{return false;}
+        (56usize,u32_at(44),u32_at(48),u32_at(52),20usize)
+    }else{
+        if u16_at(16)!=0{return false;}
+        (20usize,u16_at(2),u32_at(8),u32_at(12),18usize)
+    };
+    let Some(table_end)=sections.checked_mul(40).and_then(|n|header.checked_add(n))else{return false;};
+    if sections==0||table_end>bytes.len(){return false;}
+    let in_file=|offset:usize,length:usize|offset>=table_end&&offset.checked_add(length).is_some_and(|end|end<=bytes.len());
+    if symbol_count!=0&&!symbol_count.checked_mul(symbol_width).is_some_and(|n|in_file(symbol_offset,n)){return false;}
+    for offset in (header..table_end).step_by(40){
+        let size=u32_at(offset+16);
+        let raw=u32_at(offset+20);
+        let reloc=u32_at(offset+24);
+        let count=u16_at(offset+32);
+        // Uninitialized sections can have a nonzero size and no raw data.
+        if raw!=0&&!in_file(raw,size){return false;}
+        if count!=0&&!count.checked_mul(10).is_some_and(|n|in_file(reloc,n)){return false;}
+    }
+    true
+}
+
 fn cached_conversion(receipt:&Path,key:&str,promoted:&Path,native:&Path,object:&Path)->Option<Value>{
     let cached=crate::remill_frontier::read_receipt(receipt,key)?;
     let row=&cached["evidence"];
     if !row.is_object()||!artifact_matches(promoted,&row["promoted_x86_ir_sha256"])||
         !artifact_matches(native,&row["native_ir_sha256"]){return None;}
     let bytes=fs::read(object).ok()?;
-    if object_format(&bytes)!="COFF-x64"||
+    if !native_object(&bytes)||
         !row["native_object_sha256"].as_str().is_some_and(|hash|crate::report_cache::digest_matches(&bytes,hash)){
         return None;
     }
@@ -253,7 +283,7 @@ extern "C" const unsigned long long oldframe_layout[] = {
         run(Command::new(&opt).args(["-passes=verify","-disable-output"]).arg(crate::tool_paths::external(&ll)?))?;
         run(Command::new(llc).args(["-O2","-filetype=obj"]).arg(crate::tool_paths::external(&ll)?).arg("-o").arg(crate::tool_paths::external(&obj)?))?;
         let object_bytes=fs::read(&obj)?;
-        if object_format(&object_bytes)!="COFF-x64"{return Err("native bridge object is not AMD64 COFF".into());}
+        if !native_object(&object_bytes){return Err("native bridge object is not AMD64 COFF".into());}
         let undefined=external_symbols(nm,&obj,"undefined")?;
         let expected:BTreeSet<_>=external_symbols(nm,x86_object,"undefined")?.into_iter()
             .map(|symbol|symbol.strip_prefix('_').unwrap_or(&symbol).to_owned()).collect();
@@ -281,8 +311,8 @@ extern "C" const unsigned long long oldframe_layout[] = {
     let alignment=reference["state_alignment"].as_u64().ok_or("missing state alignment contract")?;
     let shim=output.join("bridge.obj");
     let binary=output.join("bridge.exe");
-    let cpp=root.join("tools/remill_bridge_probe.cpp");
-    let rust_source=root.join("tools/remill_bridge_probe.rs");
+    let cpp=root.join("tools/remill-bridge-probe.cpp");
+    let rust_source=root.join("tools/remill-bridge-probe.rs");
     let native_source=source_dir.join("native_steps.rs");
     let shim_command=||->Result<Command>{
         let mut command=clang_command(TARGET)?;
@@ -334,17 +364,17 @@ extern "C" const unsigned long long oldframe_layout[] = {
         digest
     }else{
         let shim_reusable=previous["shim_key"]==shim_key&&fs::read(&shim).is_ok_and(|bytes|
-            object_format(&bytes)=="COFF-x64"&&previous["shim_sha256"].as_str().is_some_and(|hash|
+            native_object(&bytes)&&previous["shim_sha256"].as_str().is_some_and(|hash|
                 crate::report_cache::digest_matches(&bytes,hash)));
         if !shim_reusable{
             clear_output(&shim)?;
             run(shim_command()?.arg("-c").arg(crate::tool_paths::external(&cpp)?)
                 .arg("-o").arg(crate::tool_paths::external(&shim)?))?;
-            if object_format(&fs::read(&shim)?)!="COFF-x64"{return Err("native bridge shim is not AMD64 COFF".into());}
+            if !native_object(&fs::read(&shim)?){return Err("native bridge shim is not AMD64 COFF".into());}
         }
         clear_output(&binary)?;
         let mut rust=Command::new("rustc");
-        rust.args(["--edition=2021","--target",TARGET,"--cfg","oldframe_x64_probe","-O"])
+        rust.args(["--crate-name","remill_bridge_probe","--edition=2021","--target",TARGET,"--cfg","oldframe_x64_probe","-O"])
             .arg(crate::tool_paths::external(&rust_source)?).arg("-C")
             .arg(crate::tool_paths::argument("link-arg=",&shim)?);
         for block in &blocks{
@@ -430,7 +460,7 @@ pub fn prepare_production_register_blocks(input:Inputs<'_>,native:&Value,results
         }
         let object=Path::new(block["object"].as_str().ok_or("missing AMD64 object")?);
         let object_bytes=fs::read(object)?;
-        if proof["native_object_sha256"]!=format!("{:x}",Sha256::digest(&object_bytes))||object_format(&object_bytes)!="COFF-x64"{
+        if proof["native_object_sha256"]!=format!("{:x}",Sha256::digest(&object_bytes))||!native_object(&object_bytes){
             return Err("AMD64 production object identity mismatch".into());
         }
         let dependencies=external_symbols(nm,object,"undefined")?;
@@ -456,8 +486,8 @@ pub fn prepare_production_register_blocks(input:Inputs<'_>,native:&Value,results
         "-DADDRESS_SIZE_BITS=32","-DREMILL_DISABLE_INT128","-DPROBE_HOST_POINTER_BYTES=8","-DOLDFRAME_PRODUCTION_REGISTER_BLOCKS"])
         .arg(format!("-DPROBE_STATE_BYTES={size}")).arg(format!("-DPROBE_STATE_ALIGN={alignment}"))
         .arg("-I").arg(crate::tool_paths::external(&remill_root.join("install/include"))?).arg("-I").arg(crate::tool_paths::external(&remill_root.join("include"))?)
-        .arg("-I").arg(crate::tool_paths::external(&directory)?).arg("-c").arg(crate::tool_paths::external(&root.join("tools/remill_bridge_probe.cpp"))?).arg("-o").arg(crate::tool_paths::external(&shim)?))?;
-    if object_format(&fs::read(&shim)?)!="COFF-x64"{return Err("wrong production shim architecture".into());}
+        .arg("-I").arg(crate::tool_paths::external(&directory)?).arg("-c").arg(crate::tool_paths::external(&root.join("tools/remill-bridge-probe.cpp"))?).arg("-o").arg(crate::tool_paths::external(&shim)?))?;
+    if !native_object(&fs::read(&shim)?){return Err("wrong production shim architecture".into());}
     let librarian=crate::remill_compile::find_tool("llvm-lib",Some(llc)).ok_or("llvm-lib not found")?;
     let archive=directory.join("oldframe_remill_native.lib");
     if archive.exists(){fs::remove_file(&archive)?;}
@@ -499,6 +529,37 @@ mod tests{
         }
     }
 
+    fn fixture_coff()->Vec<u8>{
+        let mut bytes=vec![0u8;64];
+        bytes[..2].copy_from_slice(&0x8664u16.to_le_bytes());
+        bytes[2..4].copy_from_slice(&1u16.to_le_bytes());
+        bytes[36..40].copy_from_slice(&4u32.to_le_bytes());
+        bytes[40..44].copy_from_slice(&60u32.to_le_bytes());
+        bytes
+    }
+
+    #[test]
+    fn native_objects_require_complete_amd64_section_tables(){
+        let bytes=fixture_coff();
+        assert!(native_object(&bytes));
+        assert!(!native_object(&bytes[..20]));
+        assert!(!native_object(&bytes[..63]));
+        let mut changed=bytes.clone();
+        changed[2..4].copy_from_slice(&2u16.to_le_bytes());
+        assert!(!native_object(&changed));
+        changed=bytes.clone();
+        changed[16..18].copy_from_slice(&1u16.to_le_bytes());
+        assert!(!native_object(&changed));
+        changed=bytes.clone();
+        changed[12..16].copy_from_slice(&1u32.to_le_bytes());
+        assert!(!native_object(&changed));
+        let mut big=vec![0u8;96];
+        big[..8].copy_from_slice(&[0,0,255,255,2,0,0x64,0x86]);
+        big[44..48].copy_from_slice(&1u32.to_le_bytes());
+        assert!(native_object(&big));
+        assert!(!native_object(&big[..95]));
+    }
+
     #[test]
     fn cached_conversion_rejects_changed_artifacts_and_keys(){
         let root=crate::test_scratch("native-x64-conversion");
@@ -508,8 +569,7 @@ mod tests{
         let receipt=root.join("receipt.json");
         fs::write(&promoted,b"promoted").unwrap();
         fs::write(&native,b"native").unwrap();
-        let mut coff=vec![0u8;20];
-        coff[..2].copy_from_slice(&0x8664u16.to_le_bytes());
+        let coff=fixture_coff();
         fs::write(&object,coff).unwrap();
         let row=json!({"promoted_x86_ir_sha256":sha(&promoted).unwrap(),
             "native_ir_sha256":sha(&native).unwrap(),"native_object_sha256":sha(&object).unwrap()});

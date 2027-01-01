@@ -721,7 +721,7 @@ const INDIRECT_TARGETS:&[(u64,&[u64])]=&[
 ];
 
 pub(super) fn builtin()->Policy{
-    let contracts:Vec<(u64,String,usize,bool)>=serde_json::from_str(include_str!("../../fixture_imports.json")).expect("invalid import contracts");
+    let contracts:Vec<(u64,String,usize,bool)>=serde_json::from_str(include_str!("../../fixture-imports.json")).expect("invalid import contracts");
     let ends:BTreeMap<_,_>=AUTO_FACTORY_BATCH_ENDS.iter().copied().collect();
     let registrars:BTreeMap<_,_>=FACTORY_REGISTRARS.iter().copied().collect();
     let factory_batches=AUTO_FACTORY_BATCH_ROOTS.iter().map(|root|

@@ -26,7 +26,7 @@ pub fn proof_identity(image:&[u8],index_sha256:&str)->Value{
         include_bytes!("remill_bridge_x64.rs"),include_bytes!("tool_paths.rs"),
         include_bytes!("remill_bridge_sources.rs"),include_bytes!("unicorn_probe.rs"),include_bytes!("probe_vectors.rs"),
         include_bytes!("startup_emit.rs"),include_bytes!("bin/remill_bridge_probe.rs"),
-        include_bytes!("../../remill_bridge_probe.rs"),include_bytes!("../../remill_bridge_probe.cpp"),
+        include_bytes!("../../remill-bridge-probe.rs"),include_bytes!("../../remill-bridge-probe.cpp"),
         include_bytes!("../../../src/guest.rs"),include_bytes!("../Cargo.lock")]{
         hash.update(Sha256::digest(source));
     }

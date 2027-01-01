@@ -7,7 +7,7 @@ type Result<T>=std::result::Result<T,String>;
 type Addresses=BTreeSet<u64>;
 
 pub fn expected_counts()->Vec<(String,usize)>{
-    serde_json::from_str(include_str!("../../startup_case_counts.json")).expect("invalid checkpoint contract")
+    serde_json::from_str(include_str!("../../startup-case-counts.json")).expect("invalid checkpoint contract")
 }
 
 pub fn validate_counts(counts:&BTreeMap<String,usize>)->Result<()>{

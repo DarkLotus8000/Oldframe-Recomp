@@ -263,8 +263,8 @@ fn reference_implementation()->String{
         include_bytes!("startup_checkpoints.rs"),include_bytes!("startup_verification.rs"),
         include_bytes!("unicorn_probe.rs"),include_bytes!("pe.rs"),
         include_bytes!("../../../src/dirty_pages.rs"),
-        include_bytes!("../../fixture_imports.json"),include_bytes!("../../startup_checkpoints.json"),
-        include_bytes!("../../startup_specialized.json"),include_bytes!("../../startup_fixture_inputs.json"),
+        include_bytes!("../../fixture-imports.json"),include_bytes!("../../startup-checkpoints.json"),
+        include_bytes!("../../startup-specialized.json"),include_bytes!("../../startup-fixture-inputs.json"),
     ]{
         hash.update(Sha256::digest(source));
     }

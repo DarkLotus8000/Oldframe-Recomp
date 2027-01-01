@@ -286,12 +286,12 @@ fn slow_artifact_history(history: &str, jobs: usize, reuse: bool, capacity: usiz
 fn runtime_generation_inputs_changed() -> bool {
     let Ok(saved) = fs::metadata("target/startup-discovery.generation.json").and_then(|row| row.modified()) else { return true; };
     ["tools/native-cli/src/fallback_lower.rs", "tools/native-cli/src/semantic.rs",
-        "tools/native_lower.rs", "tools/native-cli/src/startup_generate.rs",
+        "tools/native-lower.rs", "tools/native-cli/src/startup_generate.rs",
         "tools/native-cli/src/startup_emit.rs", "tools/native-cli/src/startup_scan.rs",
         "tools/native-cli/src/startup_discovery.rs", "tools/native-cli/src/worklist.rs",
         "tools/native-cli/src/bin/startup_generate.rs", "tools/native-cli/src/generation_cache.rs",
         "tools/native-cli/src/startup_index.rs", "tools/native-cli/src/startup_policy.rs",
-        "tools/fixture_imports.json", "target/ida-analysis.json"]
+        "tools/fixture-imports.json", "target/ida-analysis.json"]
         .iter().any(|path| fs::metadata(path).and_then(|row| row.modified()).is_ok_and(|modified| modified > saved))
 }
 
@@ -308,8 +308,8 @@ fn reference_sources_changed(directory:&Path)->bool{
         "tools/native-cli/src/startup_constructor_evidence.rs","tools/native-cli/src/startup_trace.rs",
         "tools/native-cli/src/startup_checkpoints.rs","tools/native-cli/src/startup_verification.rs",
         "tools/native-cli/src/unicorn_probe.rs","tools/native-cli/src/pe.rs",
-        "src/dirty_pages.rs","tools/fixture_imports.json",
-        "tools/startup_checkpoints.json","tools/startup_specialized.json","tools/startup_fixture_inputs.json"]
+        "src/dirty_pages.rs","tools/fixture-imports.json",
+        "tools/startup-checkpoints.json","tools/startup-specialized.json","tools/startup-fixture-inputs.json"]
         .iter().any(|path|fs::metadata(path).and_then(|row|row.modified()).is_ok_and(|modified|modified>saved))
 }
 

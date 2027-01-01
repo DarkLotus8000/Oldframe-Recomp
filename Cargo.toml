@@ -8,7 +8,7 @@ remill-production = []
 
 [[test]]
 name = "native_lower"
-path = "tools/native_lower.rs"
+path = "tools/native-lower.rs"
 
 # Preserve source locations in backtraces without emitting full variable debug information.
 [profile.dev]

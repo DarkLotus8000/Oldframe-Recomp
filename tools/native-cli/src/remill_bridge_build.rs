@@ -310,8 +310,8 @@ pub fn build(input:Inputs<'_>)->Result<Value>{
     }
     let root=Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let absolute=|path:&Path|->Result<PathBuf>{Ok(env::current_dir()?.join(path))};
-    let cpp=root.join("tools/remill_bridge_probe.cpp");
-    let rust=root.join("tools/remill_bridge_probe.rs");
+    let cpp=root.join("tools/remill-bridge-probe.cpp");
+    let rust=root.join("tools/remill-bridge-probe.rs");
     let clang_command=||->Result<Command>{
         let mut command=Command::new(clang);
         command.arg(format!("--target={TARGET}")).args(["-std=c++17","-O2","-DADDRESS_SIZE_BITS=32","-DREMILL_DISABLE_INT128"])
@@ -364,7 +364,7 @@ pub fn build(input:Inputs<'_>)->Result<Value>{
         println!("Remill bridge C++ shim: {}",if shim_reusable{"reused content-checked object"}else{"compiled"});
         fresh_output(&binary)?;
         let mut command=Command::new("rustc");
-        command.args(["--edition=2021","--target",TARGET,"-O"]).arg(crate::tool_paths::external(&rust)?)
+        command.args(["--crate-name","remill_bridge_probe","--edition=2021","--target",TARGET,"-O"]).arg(crate::tool_paths::external(&rust)?)
             .arg("-C").arg(crate::tool_paths::argument("link-arg=",&absolute(&shim)?)?);
         for block in &blocks{
             command.arg(crate::tool_paths::argument("-Clink-arg=",&absolute(Path::new(block["object"].as_str().ok_or("missing object")?))?)?);

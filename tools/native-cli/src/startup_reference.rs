@@ -205,7 +205,7 @@ impl FixtureImports{
 fn fixture_imports()->&'static FixtureImports{
     static IMPORTS:std::sync::OnceLock<FixtureImports>=std::sync::OnceLock::new();
     IMPORTS.get_or_init(||{
-        let contracts:Vec<(u32,String,u32,bool)>=serde_json::from_str(include_str!("../../fixture_imports.json"))
+        let contracts:Vec<(u32,String,u32,bool)>=serde_json::from_str(include_str!("../../fixture-imports.json"))
             .expect("invalid embedded fixture imports");
         let mut slots:BTreeMap<_,_>=contracts.into_iter().filter(|(slot,_,_,_)|*slot!=0x41d560)
             .map(|(slot,name,argc,cdecl)|(slot,(name,argc,cdecl))).collect();

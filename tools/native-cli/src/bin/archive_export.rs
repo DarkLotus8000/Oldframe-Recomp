@@ -10,8 +10,8 @@ fn run()->Result<(),Box<dyn std::error::Error>>{
         if args.next().is_some(){return Err("usage: oldframe-archive-export --directory|--reorganize SOURCE OUTPUT".into());}
         let report=if first=="--reorganize"{archive_export::reorganize(&directory,&output)?}else{archive_export::export_directory(&directory,&output)?};
         if report["complete"]!=true{return Err(format!("{} archive pairs failed; manifest: {}",report["failed_archives"],logging::path_text(&output.join("manifest.json"))).into());}
-        logging::pass(format!("Exported {} entries; {} of {} archive pairs; manifest: {}",report["entry_count"],
-            report["completed_archives"],report["archive_count"],logging::path_text(&output.join("manifest.json"))));
+        logging::pass(format!("Exported {} entries; {} of {} archive pairs; {} fallback entries; manifest: {}",report["entry_count"],
+            report["completed_archives"],report["archive_count"],report["fallback_entries"],logging::path_text(&output.join("manifest.json"))));
         return Ok(());
     }
     let toc=PathBuf::from(first);

@@ -2,7 +2,7 @@
 
 ## Current verified checkpoint
 
-Windows report at `538dd22`: 79 runtime tests, 365 tooling library tests, 382 original-x86 checkpoint comparisons (reused reference evidence), 184 constructor comparisons; 49,911/50,315 fixture-scope instructions execution-verified. Indexed startup discovery generated 69,597 unique addresses. Production stopped at `0041BDA0`.
+Windows report at `bcba846`: 79 runtime tests, 371 tooling library tests, 382 original-x86 checkpoint comparisons (reused reference evidence), 184 constructor comparisons; 49,911/50,315 fixture-scope instructions execution-verified. Indexed startup discovery generated 69,597 unique addresses. Production stopped at `0041BDA0`.
 
 The full scheduled bridge stage passed 640 i686 and 640 AMD64 comparisons across 10 entries; AMD64 objects and linked executable were rebuilt and compared. Earlier expanded verification at `6e2f4ca` passed 32,512 comparisons per host across 127 entries, including 64 complete blocks. The regular 7,462 Remill objects remain COFF-x86; no production admission or bootable client is established.
 
@@ -24,7 +24,7 @@ The full scheduled bridge stage passed 640 i686 and 640 AMD64 comparisons across
 
 ## Cache and asset path
 
-`src/cache.rs` and `src/archive.rs` handle cache TOC, archive pages, frame decoding and asset lookup. The archive path currently uses a bounded synchronous I/O model; asynchronous completion, release, queue and job interleaving remain incomplete. The preview uses locally supplied assets, not original rendering. `tools\extract-assets.cmd` exports supported TOC/data pairs, preserving safe logical paths and recording entry offsets, sizes, paths and decoded hashes. Unsafe or colliding paths use ordinal fallback names. The top-level manifest records incomplete archives. Format conversion and cache repacking are not implemented.
+`src/cache.rs` and `src/archive.rs` handle cache TOC, archive pages, frame decoding and asset lookup. The archive path currently uses a bounded synchronous I/O model; asynchronous completion, release, queue and job interleaving remain incomplete. The preview uses locally supplied assets, not original rendering. `tools\extract-assets.cmd` exports supported TOC/data pairs, merging safe logical paths into a shared output tree. Manifests in `_oldframe` record offsets, sizes, original paths and decoded hashes; unsafe or colliding entries remain separate. The top-level manifest records incomplete archives. Format conversion and cache repacking are not implemented.
 
 ## Verification and production boundary
 

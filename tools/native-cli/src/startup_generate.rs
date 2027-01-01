@@ -575,7 +575,7 @@ mod tests{
         assert_eq!(policy.imports.get(&0x415ae0),Some(&1));
         assert!(!policy.cdecl.contains(&0x415ae0));
         assert!(!policy.fixture_imports.contains_key(&0x415ae0));
-        let fixture:Vec<(u64,String,usize,bool)>=serde_json::from_str(include_str!("../../fixture_imports.json")).unwrap();
+        let fixture:Vec<(u64,String,usize,bool)>=serde_json::from_str(include_str!("../../fixture-imports.json")).unwrap();
         assert!(fixture.iter().any(|row|row.0==0x415ae0&&row.1=="copy_small_string"&&row.2==1&&!row.3));
     }
 
@@ -585,7 +585,7 @@ mod tests{
         assert!(policy.production_roots.contains(&0x4137d0));
         assert_eq!(policy.imports.get(&0x4137d0),Some(&2));
         assert!(policy.cdecl.contains(&0x4137d0));
-        let fixture:Vec<(u64,String,usize,bool)>=serde_json::from_str(include_str!("../../fixture_imports.json")).unwrap();
+        let fixture:Vec<(u64,String,usize,bool)>=serde_json::from_str(include_str!("../../fixture-imports.json")).unwrap();
         assert!(fixture.iter().any(|row|row.0==0x4137d0&&row.1=="game_free"&&row.2==2&&row.3));
     }
 

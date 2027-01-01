@@ -72,4 +72,4 @@ tools\extract-assets.cmd --reorganize "legacy export directory" "new export dire
 
 The donor tool reads matching public function names and generates a symbol inventory and Rust address aliases in `target`. It does not change callable symbols or infer an ABI.
 
-The exporter preserves safe logical filenames; unsafe or colliding paths fall back to ordinal names. Reorganization copies a completed legacy export, verifies hashes and leaves the original intact. The decoded payloads are not format-converted.
+The exporter merges safe logical filenames across cache pairs. Collisions and unsafe names are preserved under `_oldframe/unmapped`; manifests identify their original paths. Reorganization merges completed version 1 or 2 exports into a fresh directory, checks hashes and leaves the originals intact. Payload formats are unchanged.
