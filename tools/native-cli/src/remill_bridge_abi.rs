@@ -78,7 +78,8 @@ pub(crate) fn module_evidence_for(ir:&str,name:&str,host_x64:bool)->Result<Value
             let preferred=values.next();
             let index=values.next();
             if size!=Some(width)||alignment!=Some(width)||index.is_some_and(|index_width|index_width!=width)||
-                preferred.is_some_and(|width|width.parse::<u32>().is_err())||values.next().is_some()||
+                preferred.is_some_and(|value|value.parse::<u32>().map_or(true,|alignment|
+                    !alignment.is_power_of_two()||alignment < (if host_x64{64}else{32})))||values.next().is_some()||
                 default_pointer.replace(()).is_some(){
                 return Err("bridge requires a single native-width default pointer layout".into());
             }
@@ -276,6 +277,10 @@ mod tests{
         assert!(module_evidence_for(&x64.replace("windows-msvc","notwindows-msvc"),"sub_401000",true).is_err());
         assert!(module_evidence_for(&x64.replace("i32 %pc","i64 %pc"),"sub_401000",true).is_err());
         assert!(module_evidence_for(&x64.replace("p:64:64","p:32:32"),"sub_401000",true).is_err());
+        for malformed in ["p:64:64:0","p:64:64:32","p:64:64:96","p:64:64:64:32"]{
+            assert!(module_evidence_for(&x64.replace("p:64:64",malformed),"sub_401000",true).is_err());
+        }
+        assert!(module_evidence_for(&x64.replace("p:64:64","p:64:64:128:64"),"sub_401000",true).is_ok());
         assert!(module_evidence(&ir.replace("p:32:32","p:64:64"),"sub_401000").is_err());
         assert!(module_evidence(&ir.replace("p:32:32","p:32:32:32:64"),"sub_401000").is_err());
         assert!(module_evidence(&ir.replace("e-p:32:32","E-p:32:32"),"sub_401000").is_err());

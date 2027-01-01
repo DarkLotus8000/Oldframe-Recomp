@@ -53,6 +53,34 @@ struct Candidate{
     integration:Option<Value>,
 }
 
+// Walk only indexed direct edges; this is a dependency inventory, not an
+// execution proof. A visited set bounds recursive and shared callees.
+fn dependency_closure(root:u64,functions:&BTreeMap<u64,&Value>)->Value{
+    let mut pending=vec![root];
+    let mut visited=BTreeSet::new();
+    let mut missing=BTreeSet::new();
+    let mut indirect=BTreeSet::new();
+    let mut unknown=BTreeSet::new();
+    let mut leaves=0usize;
+    while let Some(pc)=pending.pop(){
+        if !visited.insert(pc){continue;}
+        let Some(row)=functions.get(&pc)else{missing.insert(pc);continue;};
+        let Some(callees)=row["direct_callees"].as_array()else{unknown.insert(pc);continue;};
+        if row["indirect_transfers"].as_u64().is_some_and(|n|n>0){indirect.insert(pc);}
+        else if row["indirect_transfers"].as_u64().is_none(){unknown.insert(pc);}
+        else if callees.is_empty(){leaves+=1;}
+        for target in callees{
+            if let Some(target)=target.as_u64(){pending.push(target);}
+            else{unknown.insert(pc);}
+        }
+    }
+    let sample=|values:&BTreeSet<u64>|values.iter().take(16).map(|pc|format!("{pc:#010x}")).collect::<Vec<_>>();
+    json!({"indexed_functions":visited.len()-missing.len(),"leaf_functions":leaves,
+        "missing_targets":missing.len(),"missing_sample":sample(&missing),
+        "indirect_functions":indirect.len(),"indirect_sample":sample(&indirect),
+        "unknown_edges":unknown.len(),"unknown_sample":sample(&unknown),"execution_verified":false})
+}
+
 pub fn agent_worklist(startup:&Value,ida:&Value,cache:&Value,integration:&Value,blocker:Option<u64>)->Result<Value>{
     let sha=ida["executable_sha256"].as_str().ok_or("missing index executable hash")?;
     if startup["executable_sha256"]!=sha{return Err("startup report has missing or different executable identity; regenerate startup".into());}
@@ -106,6 +134,8 @@ pub fn agent_worklist(startup:&Value,ida:&Value,cache:&Value,integration:&Value,
             json!({"address":format!("{target:#010x}"),"status":status})
         }).collect::<Vec<_>>()
     });
+    let closure=blocker.map(|pc|interior.unwrap_or(pc)).filter(|pc|functions.contains_key(pc))
+        .map(|pc|dependency_closure(pc,&functions));
     for (pc,candidate) in candidates{
         let function=functions.get(&pc).copied();
         let entry=&cache["functions"][&pc.to_string()];
@@ -125,6 +155,7 @@ pub fn agent_worklist(startup:&Value,ida:&Value,cache:&Value,integration:&Value,
             else if owner.is_some(){"inspect_indexed_interior_address"}
             else if candidate.runtime&&function.is_none(){"inspect_exact_runtime_address"}
             else if !candidate.errors.is_empty(){"resolve_reported_scan_failure"}
+            else if native_ready&&function.is_some_and(|f|f["direct_callees"].as_array().is_some_and(|v|!v.is_empty())){"verify_dependency_closure"}
             else if native_ready{"verify_native_admission_candidate"}
             else if matches!(integration_status,"native_ir_entry"|"remill_range_at_entry"){"verify_existing_entry_artifact_and_abi"}
             else if function.is_some(){"inspect_indexed_function_and_dependencies"}
@@ -141,6 +172,7 @@ pub fn agent_worklist(startup:&Value,ida:&Value,cache:&Value,integration:&Value,
         if candidate.runtime{
             if let Some(context)=&fixture_stop{row["fixture_stop_context"]=context.clone();}
             if let Some(dependencies)=&dependency_evidence{row["direct_dependency_evidence"]=json!(dependencies);}
+            if let Some(closure)=&closure{row["dependency_closure"]=closure.clone();}
         }
         rows.push(((priority,std::cmp::Reverse(refs),std::cmp::Reverse(size),pc),row));
     }
@@ -323,7 +355,7 @@ pub fn compact_worklist(report:&Value,limit:usize)->Result<Value>{
         let first_error=row["scan_errors"].as_array().and_then(|v|v.first()).cloned();
         json!({"address":row["address"],"action":row["action"],"reasons":row["reasons"],
             "indexed_instructions":row["indexed_instruction_count"],"indexed_owner":row["indexed_owner"],"first_scan_error":first_error,"fixture_stop_context":row["fixture_stop_context"],
-            "direct_dependency_evidence":row["direct_dependency_evidence"]})
+            "direct_dependency_evidence":row["direct_dependency_evidence"],"dependency_closure":row["dependency_closure"]})
     }).collect();
     let groups:Vec<_>=report["failure_groups"].as_array().into_iter().flatten().take(6).collect();
     Ok(json!({"status":report["status"],"candidate_count":rows.len(),"shown":top.len(),"next":top,"top_failure_groups":groups,
@@ -437,6 +469,25 @@ mod tests {
             {"address":"0x00000050","status":"not_indexed"}
         ]));
         assert_eq!(report["candidates"][0]["execution_verified"],false);
+    }
+
+    #[test]
+    fn dependency_closure_counts_shared_and_recursive_edges_once(){
+        let index=json!([
+            {"start":16,"direct_callees":[32,48,32],"indirect_transfers":0},
+            {"start":32,"direct_callees":[16,80],"indirect_transfers":1},
+            {"start":48,"direct_callees":[64],"indirect_transfers":0},
+            {"start":64,"direct_callees":[],"indirect_transfers":0}
+        ]);
+        let functions=index.as_array().unwrap().iter().map(|row|(row["start"].as_u64().unwrap(),row)).collect();
+        let closure=dependency_closure(16,&functions);
+        assert_eq!(closure["indexed_functions"],4);
+        assert_eq!(closure["leaf_functions"],1);
+        assert_eq!(closure["missing_targets"],1);
+        assert_eq!(closure["missing_sample"],json!(["0x00000050"]));
+        assert_eq!(closure["indirect_functions"],1);
+        assert_eq!(closure["unknown_edges"],0);
+        assert_eq!(closure["execution_verified"],false);
     }
 
     #[test]

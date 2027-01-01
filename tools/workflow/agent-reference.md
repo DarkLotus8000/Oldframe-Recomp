@@ -67,8 +67,9 @@ Replace the existing index only after exact comparison passes. Preserve executab
 ```cmd
 tools\match-pdb.cmd "installation" "EE.exe" "EE.pdb" "target\ee-function-index.json"
 tools\extract-assets.cmd "cache directory" "new export directory"
+tools\extract-assets.cmd --reorganize "legacy export directory" "new export directory"
 ```
 
 The donor tool reads matching public function names and generates a symbol inventory and Rust address aliases in `target`. It does not change callable symbols or infer an ABI.
 
-The exporter processes supported TOC/cache pairs; per-archive manifests use original entry order and ordinal filenames, including duplicate paths. Keep the original pairs for future round-trip work.
+The exporter preserves safe logical filenames; unsafe or colliding paths fall back to ordinal names. Reorganization copies a completed legacy export, verifies hashes and leaves the original intact. The decoded payloads are not format-converted.

@@ -24,7 +24,7 @@ The full scheduled bridge stage passed 640 i686 and 640 AMD64 comparisons across
 
 ## Cache and asset path
 
-`src/cache.rs` and `src/archive.rs` handle cache TOC, archive pages, frame decoding and asset lookup. The archive path currently uses a bounded synchronous I/O model; asynchronous completion, release, queue and job interleaving remain incomplete. The preview uses locally supplied assets, not original rendering. `tools\extract-assets.cmd` exports supported TOC/data pairs, recording entry offsets, sizes, paths and decoded hashes. The top-level manifest records incomplete archives. Format conversion and cache repacking are not implemented.
+`src/cache.rs` and `src/archive.rs` handle cache TOC, archive pages, frame decoding and asset lookup. The archive path currently uses a bounded synchronous I/O model; asynchronous completion, release, queue and job interleaving remain incomplete. The preview uses locally supplied assets, not original rendering. `tools\extract-assets.cmd` exports supported TOC/data pairs, preserving safe logical paths and recording entry offsets, sizes, paths and decoded hashes. Unsafe or colliding paths use ordinal fallback names. The top-level manifest records incomplete archives. Format conversion and cache repacking are not implemented.
 
 ## Verification and production boundary
 

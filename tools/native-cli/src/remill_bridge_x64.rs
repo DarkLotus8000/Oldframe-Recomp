@@ -129,6 +129,7 @@ fn layout_witness(ir:&str)->Result<Vec<u64>>{
 // The host pointer size is witnessed independently, not compared as part of
 // the guest state layout. State fields used by the shim must remain identical.
 fn matching_layouts(reference:&[u64],native:&[u64])->Result<()>{
+    if reference.len()!=31||native.len()!=31{return Err("incomplete host layout witness".into());}
     let (Some((&reference_pointer,reference_state)),Some((&native_pointer,native_state)))=
         (reference.split_last(),native.split_last())else{return Err("missing host layout witness".into());};
     if reference_pointer!=4||native_pointer!=8{return Err("bridge host pointer widths are not i686 and AMD64".into());}
@@ -563,6 +564,7 @@ mod tests{
         let mut native=reference.clone();
         native[30]=8;
         assert!(matching_layouts(&reference,&native).is_ok());
+        assert!(matching_layouts(&[4],&[8]).is_err());
         native[30]=4;
         assert!(matching_layouts(&reference,&native).is_err());
         native[30]=8;
