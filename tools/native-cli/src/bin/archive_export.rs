@@ -13,8 +13,8 @@ fn run()->Result<(),Box<dyn std::error::Error>>{
         if report["failed_variants"].as_u64().unwrap_or(0)!=0{
             return Err(format!("{} metadata variants failed; manifest: {}",report["failed_variants"],logging::path_text(&output.join("manifest.json"))).into());
         }
-        logging::pass(format!("Converted {} package records; {} language entries; output: {}",
-            report["package_records"],report["language_entries"],logging::path_text(&output)));
+        logging::pass(format!("Converted {} package paths; {} language entries; output: {}",
+            report["package_paths"],report["language_entries"],logging::path_text(&output)));
         return Ok(());
     }
     if first=="--inspect"{

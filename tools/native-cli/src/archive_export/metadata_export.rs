@@ -241,9 +241,78 @@ fn package_variant(base:&Value,variant:&Value)->Value{
     result
 }
 
-/// Convert the primary metadata and retain distinct variants in the same JSON
-/// document. The manifest maps every original file to that document and, when
-/// applicable, a zero-based variant index.
+// The human-facing package inventory has only a full path and meaningful
+// nonempty values. Preserve the format details separately, including the
+// exact directory/name split, record order and original newline semantics.
+fn package_display_value(value:&Value)->Value{
+    if let Some(lossy)=value.get("text_lossy"){return package_display_value(lossy);}
+    if let Some(lines)=value.get("lines"){return lines.clone();}
+    value.clone()
+}
+
+fn package_display_field(record:&mut Value,field:&str,view:&mut Value,label:&str)->Result<()>{
+    let Some(value)=record.as_object_mut().ok_or("invalid package record")?.remove(field)else{return Ok(());};
+    match value{
+        Value::Object(parts) if parts.contains_key("raw_hex")=>{
+            // Lossy display is never used as a replacement for original bytes.
+            let value=Value::Object(parts);
+            view[label]=package_display_value(&value);
+            record[field]=value;
+        }
+        Value::Object(mut parts)=>{
+            let lines=parts.remove("lines").ok_or("missing multiline package value")?;
+            let trailing=parts.remove("trailing_newline").ok_or("missing package newline marker")?;
+            record[format!("{field}_trailing_newline").as_str()]=trailing;
+            view[label]=lines;
+        }
+        value=>view[label]=value,
+    }
+    Ok(())
+}
+
+fn package_row(record:&mut Value)->Result<Value>{
+    let directory=record["directory"].as_str().ok_or("non-UTF-8 package directory")?;
+    let name=record["name"].as_str().ok_or("non-UTF-8 package name")?;
+    let path=format!("{}/{}",directory.trim_end_matches('/'),name.trim_start_matches('/'));
+    let mut view=json!({"path":path});
+    package_display_field(record,"field_a",&mut view,"reference")?;
+    package_display_field(record,"text_pool_entry",&mut view,"data")?;
+    Ok(view)
+}
+
+fn package_view(mut report:Value)->Result<(Value,Value)>{
+    let records=report["records"].as_array_mut().ok_or("missing package records")?;
+    let mut rows=Vec::with_capacity(records.len());
+    let mut seen=BTreeSet::new();
+    for record in records{
+        let view=package_row(record)?;
+        seen.insert(view["path"].as_str().ok_or("missing package path")?.to_owned());
+        rows.push(view);
+    }
+    // Keep all additional paths visible, while existing paths retain the
+    // primary values. The exact ordered alternate records remain in metadata.
+    if let Some(variants)=report.get("variants").and_then(Value::as_array){
+        for variant in variants{
+            let delta=&variant["records"];
+            let added=delta.get("full").or_else(||delta.get("added")).and_then(Value::as_array)
+                .ok_or("missing package variant records")?;
+            for record in added{
+                let mut record=record.clone();
+                let view=package_row(&mut record)?;
+                if seen.insert(view["path"].as_str().ok_or("missing package path")?.to_owned()){
+                    rows.push(view);
+                }
+            }
+        }
+    }
+    report["json_version"]=json!(3);
+    report["view_count"]=json!(rows.len());
+    Ok((Value::Array(rows),report))
+}
+
+/// Convert the readable primary views and preserve exact format metadata
+/// separately. The manifest maps every original file to its JSON document
+/// and, when applicable, a zero-based variant index.
 pub fn convert(source:&Path,output:&Path)->Result<Value>{
     crate::archive_export::check_source(source,true)?;
     let mut checked=BTreeSet::new();
@@ -297,7 +366,7 @@ pub fn convert(source:&Path,output:&Path)->Result<Value>{
                     let variants=document["variants"].as_array_mut().unwrap();
                     let index=variants.len();
                     variants.push(variant);
-                    let name=if kind=="Languages"{"Languages.metadata.json".to_owned()}else{"Packages.json".to_owned()};
+                    let name=if kind=="Languages"{"Languages.metadata.json".to_owned()}else{"Packages.metadata.json".to_owned()};
                     seen.insert(key,(name.clone(),Some(index)));
                     result["output"]=json!(name);
                     result["variant_index"]=json!(index);
@@ -314,14 +383,18 @@ pub fn convert(source:&Path,output:&Path)->Result<Value>{
             rows.push(result);
         }
     }
-    let report=json!({"json_version":2,"package_records":documents["Packages"]["record_count"],
+    let packages=documents.remove("Packages").ok_or("missing package document")?;
+    let (inventory,package_metadata)=package_view(packages)?;
+    let report=json!({"json_version":3,"package_records":package_metadata["record_count"],
+        "package_paths":package_metadata["view_count"],"package_metadata":"Packages.metadata.json",
         "language_entries":documents["Languages"]["entry_count"],"language_metadata":"Languages.metadata.json",
         "failed_variants":failed,"files":rows});
     let languages=documents.remove("Languages").ok_or("missing language document")?;
     let (strings,metadata)=language_view(languages)?;
     crate::write_report(&output.join("Languages.json"),&strings)?;
     crate::write_report(&output.join("Languages.metadata.json"),&metadata)?;
-    crate::write_report(&output.join("Packages.json"),&documents["Packages"])?;
+    crate::write_report(&output.join("Packages.json"),&inventory)?;
+    crate::write_report(&output.join("Packages.metadata.json"),&package_metadata)?;
     crate::write_report(&output.join("manifest.json"),&report)?;
     Ok(report)
 }
@@ -400,6 +473,32 @@ mod tests{
             {"path":"/Fixture/","entries":[{"key":"one","text":"Second"}]}
         ]});
         assert!(language_view(catalog).unwrap_err().to_string().contains("duplicate language path"));
+    }
+
+    #[test]
+    fn package_view_keeps_paths_and_values_separate_from_format_details(){
+        let base=json!({"record_count":2,"records":[
+            {"directory":"/Fixture/","name":"Empty","kind":1,"flags":64},
+            {"directory":"/Fixture/","name":"Data","kind":2,"flags":66,"field_a":"/Fixture/Type",
+                "text_pool_entry":{"lines":["One","Two"],"trailing_newline":true}}
+        ],"variants":[{"records":{"added":[
+            {"directory":"/Fixture/","name":"VariantOnly","kind":1,"flags":64}
+        ]}}]});
+        let (view,metadata)=package_view(base).unwrap();
+        assert_eq!(view,json!([
+            {"path":"/Fixture/Empty"},
+            {"path":"/Fixture/Data","reference":"/Fixture/Type","data":["One","Two"]},
+            {"path":"/Fixture/VariantOnly"}
+        ]));
+        assert_eq!(metadata["records"][0]["kind"],1);
+        assert_eq!(metadata["records"][1]["flags"],66);
+        assert_eq!(metadata["records"][1]["text_pool_entry_trailing_newline"],true);
+        assert!(metadata["records"][1].get("text_pool_entry").is_none());
+        assert_eq!(metadata["view_count"],3);
+        let mut invalid=json!({"directory":"/Fixture/","name":"Invalid",
+            "text_pool_entry":{"text_lossy":"replacement","raw_hex":"ff"}});
+        assert_eq!(package_row(&mut invalid).unwrap()["data"],"replacement");
+        assert_eq!(invalid["text_pool_entry"]["raw_hex"],"ff");
     }
 
     #[test]

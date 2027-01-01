@@ -32,13 +32,25 @@ fn native_object(bytes:&[u8])->bool{
     let Some(table_end)=sections.checked_mul(40).and_then(|n|header.checked_add(n))else{return false;};
     if sections==0||table_end>bytes.len(){return false;}
     let in_file=|offset:usize,length:usize|offset>=table_end&&offset.checked_add(length).is_some_and(|end|end<=bytes.len());
-    if symbol_count!=0&&!symbol_count.checked_mul(symbol_width).is_some_and(|n|in_file(symbol_offset,n)){return false;}
+    if symbol_count!=0&&symbol_offset==0{return false;}
+    if symbol_offset!=0{
+        // COFF symbol records are immediately followed by the string table.
+        // Its size includes the four-byte size field, even when empty.
+        let Some(symbol_bytes)=symbol_count.checked_mul(symbol_width)else{return false;};
+        if !in_file(symbol_offset,symbol_bytes){return false;}
+        let Some(strings)=symbol_offset.checked_add(symbol_bytes)else{return false;};
+        if !in_file(strings,4){return false;}
+        let string_bytes=u32_at(strings);
+        if string_bytes<4||!in_file(strings,string_bytes){return false;}
+    }
     for offset in (header..table_end).step_by(40){
         let size=u32_at(offset+16);
         let raw=u32_at(offset+20);
         let reloc=u32_at(offset+24);
         let count=u16_at(offset+32);
-        // Uninitialized sections can have a nonzero size and no raw data.
+        let characteristics=u32_at(offset+36);
+        // Only uninitialized sections may have a nonzero size without raw data.
+        if raw==0&&size!=0&&characteristics&0x80==0{return false;}
         if raw!=0&&!in_file(raw,size){return false;}
         if count!=0&&!count.checked_mul(10).is_some_and(|n|in_file(reloc,n)){return false;}
     }
@@ -620,6 +632,31 @@ mod tests{
         big[44..48].copy_from_slice(&1u32.to_le_bytes());
         assert!(native_object(&big));
         assert!(!native_object(&big[..95]));
+        let mut missing=fixture_coff();
+        missing[40..44].copy_from_slice(&0u32.to_le_bytes());
+        assert!(!native_object(&missing));
+        missing[56..60].copy_from_slice(&0x80u32.to_le_bytes());
+        assert!(native_object(&missing));
+    }
+
+    #[test]
+    fn native_objects_require_complete_symbol_and_string_tables(){
+        let mut bytes=fixture_coff();
+        bytes[8..12].copy_from_slice(&64u32.to_le_bytes());
+        bytes[12..16].copy_from_slice(&1u32.to_le_bytes());
+        bytes.extend([0;18]);
+        assert!(!native_object(&bytes));
+        bytes.extend(4u32.to_le_bytes());
+        assert!(native_object(&bytes));
+        let end=bytes.len();
+        bytes[end-4..].copy_from_slice(&3u32.to_le_bytes());
+        assert!(!native_object(&bytes));
+        bytes[end-4..].copy_from_slice(&5u32.to_le_bytes());
+        assert!(!native_object(&bytes));
+        bytes.push(0);
+        assert!(native_object(&bytes));
+        bytes[8..12].copy_from_slice(&0u32.to_le_bytes());
+        assert!(!native_object(&bytes));
     }
 
     #[test]
