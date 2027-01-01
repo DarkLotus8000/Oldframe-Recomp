@@ -9,7 +9,6 @@ if not "%TEST_RESULT%"=="0" (
     for /f "usebackq delims=" %%L in ("target\workflow\pipeline-tests.log") do echo(%%L
     exit /b %TEST_RESULT%
 )
-for /f "usebackq delims=" %%L in ("target\workflow\pipeline-tests.log") do echo(%%L
-echo(
+set "OLDFRAME_PIPELINE_TEST_LOG=target\workflow\pipeline-tests.log"
 cargo run --quiet --release --offline --locked --manifest-path tools\workflow\Cargo.toml --target-dir target\workflow --bin oldframe-pipeline -- %*
 exit /b %errorlevel%

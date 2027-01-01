@@ -2,7 +2,7 @@
 
 ## Current verified checkpoint
 
-Windows report at `bcba846`: 79 runtime tests, 371 tooling library tests, 382 original-x86 checkpoint comparisons (reused reference evidence), 184 constructor comparisons; 49,911/50,315 fixture-scope instructions execution-verified. Indexed startup discovery generated 69,597 unique addresses. Production stopped at `0041BDA0`.
+Windows report at `8d52ed8`: 79 runtime tests, 374 tooling library tests, 382 original-x86 checkpoint comparisons (reused reference evidence), 184 constructor comparisons; 49,911/50,315 fixture-scope instructions execution-verified. Indexed startup discovery generated 69,597 unique addresses. Production stopped at `0041BDA0`.
 
 The full scheduled bridge stage passed 640 i686 and 640 AMD64 comparisons across 10 entries; AMD64 objects and linked executable were rebuilt and compared. Earlier expanded verification at `6e2f4ca` passed 32,512 comparisons per host across 127 entries, including 64 complete blocks. The regular 7,462 Remill objects remain COFF-x86; no production admission or bootable client is established.
 

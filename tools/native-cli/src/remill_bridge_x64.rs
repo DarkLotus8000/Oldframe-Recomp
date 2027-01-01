@@ -81,9 +81,33 @@ fn field<'a>(ir:&'a str,key:&str)->Result<&'a str>{
         .ok_or_else(||format!("missing LLVM field {key}").into())
 }
 
+// Named LLVM aggregates can hide a target-sized pointer behind multiple
+// layers of type aliases. Resolve those dependencies before retargeting.
+fn type_tokens(text:&str)->impl Iterator<Item=&str>{
+    text.split(|c:char|c.is_ascii_whitespace()||matches!(c,'['|']'|'{'|'}'|'<'|'>'|'('|')'|','))
+        .filter(|token|!token.is_empty())
+}
+
+fn pointer_types(ir:&str)->BTreeSet<&str>{
+    let types:Vec<_>=ir.lines().filter_map(|line|{
+        let (name,body)=line.trim().split_once(" = type ")?;
+        name.starts_with('%').then_some((name,body.split(';').next().unwrap_or("")))
+    }).collect();
+    let mut pointers=BTreeSet::new();
+    loop{
+        let previous=pointers.len();
+        for &(name,body) in &types{
+            if type_tokens(body).any(|token|token=="ptr"||pointers.contains(token)){
+                pointers.insert(name);
+            }
+        }
+        if pointers.len()==previous{return pointers;}
+    }
+}
+
 // LLVM opaque pointers still have a target-sized representation when stored
 // or used as GEP element types. Catch these even inside literal aggregates.
-fn pointer_storage_operation(line:&str)->Option<&'static str>{
+fn pointer_storage_operation(line:&str,pointers:&BTreeSet<&str>)->Option<&'static str>{
     let instruction=line.split_once(" = ").map_or(line,|(_,body)|body);
     for opcode in ["getelementptr","alloca","load","store"]{
         let Some(body)=instruction.strip_prefix(opcode).and_then(|body|body.strip_prefix(' '))else{continue;};
@@ -95,7 +119,7 @@ fn pointer_storage_operation(line:&str)->Option<&'static str>{
             _=>None,
         }).unwrap_or(body.len());
         // A bare ptr token is a type, not a local variable such as %ptr.
-        if body[..end].split(|c:char|c.is_ascii_whitespace()||matches!(c,'['|']'|'{'|'}'|'<'|'>'|'('|')'|',')).any(|token|token=="ptr"){
+        if type_tokens(&body[..end]).any(|token|token=="ptr"||pointers.contains(token)){
             return Some(opcode);
         }
     }
@@ -107,10 +131,11 @@ fn pointer_storage_operation(line:&str)->Option<&'static str>{
 // Even accepted modules MUST be executed against the independent x86 oracle.
 fn retarget(ir:&str,name:&str,layout:&str)->Result<String>{
     module_evidence_for(ir,name,false)?;
+    let pointers=pointer_types(ir);
     for line in ir.lines(){
         let line=line.split(';').next().unwrap_or("").trim();
         if line.starts_with('!'){continue;}
-        if let Some(opcode)=pointer_storage_operation(line){
+        if let Some(opcode)=pointer_storage_operation(line,&pointers){
             return Err(format!("bounded x64 retarget rejected {name}: host pointer storage in {opcode}; IR: {}",line.chars().take(240).collect::<String>()).into());
         }
         for marker in ["ptrtoint","inttoptr","addrspacecast","addrspace("," asm ","x86_fp80",
@@ -648,6 +673,11 @@ mod tests{
             let bad=ir.replace(" ret ptr",&format!(" {instruction}\n ret ptr"));
             assert!(retarget(&bad,"sub_401000","e-p:64:64").is_err(),"{instruction}");
         }
+        let named=ir.replace("define ptr", "%Nested = type { %Pointer }\n%Pointer = type { i32, ptr }\ndefine ptr")
+            .replace(" ret ptr", " %slot = alloca %Nested, align 4\n ret ptr");
+        assert!(retarget(&named,"sub_401000","e-p:64:64").is_err());
+        let scalar=named.replace("i32, ptr","i32, i32");
+        assert!(retarget(&scalar,"sub_401000","e-p:64:64").is_ok());
         let safe=ir.replace(" ret ptr"," %ptr = getelementptr i8, ptr %memory, i32 1\n %v = load i32, ptr %ptr\n ret ptr");
         assert!(retarget(&safe,"sub_401000","e-p:64:64").is_ok());
     }

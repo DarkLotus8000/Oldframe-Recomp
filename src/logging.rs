@@ -67,6 +67,22 @@ pub fn pass(message: impl Display) {
     println!("{} {message}", prefix("PASS", "32", color_enabled(false)));
 }
 
+fn format_test_result(line:&str,enabled:bool)->Option<String>{
+    let tail=line.strip_prefix("test result: ")?;
+    let (label,color)=if tail.starts_with("ok."){("ok","32")}else if tail.starts_with("FAILED."){("FAILED","31")}else{return None;};
+    if enabled{Some(format!("test result: \x1b[{color}m{label}\x1b[0m{}", &tail[label.len()..]))}
+    else{Some(line.to_owned())}
+}
+
+/// Color only the Rust test result word, preserving the harness's counts.
+pub fn rust_test_result(line:&str)->bool{
+    if !line.starts_with("test result: "){return false;}
+    if let Some(text)=format_test_result(line,color_enabled(false)){
+        println!("{text}");
+        true
+    }else{false}
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -91,6 +107,15 @@ mod tests {
         assert_eq!(error_message("\x1b[31mERROR: missing address\x1b[0m"), Some("missing address"));
         assert_eq!(error_message("[Error] missing address"), Some("missing address"));
         assert_eq!(error_message("INFO: ERROR: missing address"), None);
+    }
+
+    #[test]
+    fn test_result_uses_the_same_green_and_red(){
+        let line="test result: ok. 2 passed; 0 failed";
+        assert_eq!(format_test_result(line,false).as_deref(),Some(line));
+        assert_eq!(format_test_result(line,true).as_deref(),Some("test result: \x1b[32mok\x1b[0m. 2 passed; 0 failed"));
+        assert_eq!(format_test_result("test result: FAILED. 1 failed",true).as_deref(),Some("test result: \x1b[31mFAILED\x1b[0m. 1 failed"));
+        assert!(format_test_result("other ok",true).is_none());
     }
 
     #[test]

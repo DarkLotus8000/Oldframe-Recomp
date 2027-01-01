@@ -62,50 +62,74 @@ pub fn read_toc(path: &Path) -> io::Result<Vec<Entry>> {
     Ok(entries)
 }
 
+// Bind the scratch buffers and stream position to one archive reader. Entries
+// read in physical order can reuse buffered bytes without a redundant seek.
+pub struct Decoder<R> {
+    reader: R,
+    position: Option<u64>,
+    packed: Vec<u8>,
+    decoded: Vec<u8>,
+}
+
+impl<R: Read + Seek> Decoder<R> {
+    pub fn new(reader: R) -> Self {
+        Self { reader, position: None, packed: Vec::new(), decoded: Vec::new() }
+    }
+
+    pub fn extract(&mut self, entry: &Entry, output: &mut impl Write) -> io::Result<()> {
+        let end = entry.offset.checked_add(u64::from(entry.packed_size))
+            .ok_or_else(|| invalid("archive entry offset overflow"))?;
+        let previous = self.position.take();
+        if previous != Some(entry.offset) {
+            self.reader.seek(SeekFrom::Start(entry.offset))?;
+        }
+        let mut input = (&mut self.reader).take(u64::from(entry.packed_size));
+        if entry.packed_size == entry.size {
+            if io::copy(&mut input, output)? != u64::from(entry.size) {
+                return Err(invalid("truncated uncompressed entry"));
+            }
+        } else {
+            let mut remaining = entry.size as usize;
+            while remaining != 0 {
+                let mut header = [0; 4];
+                input.read_exact(&mut header)?;
+                let packed_len = usize::from(u16::from_be_bytes([header[0], header[1]]));
+                let decoded_len = usize::from(u16::from_be_bytes([header[2], header[3]]));
+                if packed_len == 0 || decoded_len == 0 || decoded_len > remaining {
+                    return Err(invalid("invalid legacy LZ block lengths"));
+                }
+                self.packed.resize(packed_len, 0);
+                input.read_exact(&mut self.packed)?;
+                if packed_len == decoded_len {
+                    output.write_all(&self.packed)?;
+                } else {
+                    decode_lz(&self.packed, decoded_len, &mut self.decoded)?;
+                    output.write_all(&self.decoded)?;
+                }
+                remaining -= decoded_len;
+            }
+        }
+        if input.limit() != 0 {
+            return Err(invalid("extra bytes after the last legacy LZ block"));
+        }
+        self.position = Some(end);
+        Ok(())
+    }
+}
+
+// Also compiled by the standalone archive exporter, which uses Decoder.
+#[allow(dead_code)]
 pub fn extract(
     cache: &mut (impl Read + Seek),
     entry: &Entry,
     output: &mut impl Write,
 ) -> io::Result<()> {
-    cache.seek(SeekFrom::Start(entry.offset))?;
-    let mut input = cache.take(u64::from(entry.packed_size));
-    if entry.packed_size == entry.size {
-        if io::copy(&mut input, output)? != u64::from(entry.size) {
-            return Err(invalid("truncated uncompressed entry"));
-        }
-        return Ok(());
-    }
-
-    let mut remaining = entry.size as usize;
-    let mut packed = Vec::new();
-    let mut decoded = Vec::new();
-    // Each block has big-endian packed and unpacked lengths.
-    while remaining != 0 {
-        let mut header = [0; 4];
-        input.read_exact(&mut header)?;
-        let packed_len = usize::from(u16::from_be_bytes([header[0], header[1]]));
-        let decoded_len = usize::from(u16::from_be_bytes([header[2], header[3]]));
-        if packed_len == 0 || decoded_len == 0 || decoded_len > remaining {
-            return Err(invalid("invalid legacy LZ block lengths"));
-        }
-        packed.resize(packed_len, 0);
-        input.read_exact(&mut packed)?;
-        if packed_len == decoded_len {
-            output.write_all(&packed)?;
-        } else {
-            decode_lz(&packed, decoded_len, &mut decoded)?;
-            output.write_all(&decoded)?;
-        }
-        remaining -= decoded_len;
-    }
-    if input.limit() != 0 {
-        return Err(invalid("extra bytes after the last legacy LZ block"));
-    }
-    Ok(())
+    Decoder::new(cache).extract(entry, output)
 }
 
 fn decode_lz(mut input: &[u8], expected: usize, output: &mut Vec<u8>) -> io::Result<()> {
     output.clear();
+    output.reserve(expected);
     while let Some((&control, rest)) = input.split_first() {
         input = rest;
         if control < 32 {
@@ -135,9 +159,14 @@ fn decode_lz(mut input: &[u8], expected: usize, output: &mut Vec<u8>) -> io::Res
         if distance > output.len() || length > expected - output.len() {
             return Err(invalid("invalid LZ back-reference"));
         }
-        // A match may read bytes copied earlier in the same match.
-        for _ in 0..length {
-            output.push(output[output.len() - distance]);
+        // Copy the initial match and then double the available repeating
+        // window. This preserves overlapping LZ matches without bytewise pushes.
+        let start = output.len() - distance;
+        let mut remaining = length;
+        while remaining != 0 {
+            let chunk = remaining.min(output.len() - start);
+            output.extend_from_within(start..start + chunk);
+            remaining -= chunk;
         }
     }
     if output.len() != expected {
@@ -163,6 +192,27 @@ mod tests {
 
         extract(&mut io::Cursor::new(data), &entry, &mut output).unwrap();
         assert_eq!(output, b"XAAAAAA");
+    }
+
+    #[test]
+    fn decoder_reuses_position_and_recovers_after_a_failed_read() {
+        let mut decoder = Decoder::new(io::Cursor::new(b"abcdefgh"));
+        let entry = |offset, size| Entry { path: "fixture".into(), offset, packed_size: size, size };
+        let mut output = Vec::new();
+        decoder.extract(&entry(0, 3), &mut output).unwrap();
+        decoder.extract(&entry(3, 3), &mut output).unwrap();
+        assert_eq!(output, b"abcdef");
+        assert!(decoder.extract(&entry(6, 3), &mut output).is_err());
+        output.clear();
+        decoder.extract(&entry(1, 2), &mut output).unwrap();
+        assert_eq!(output, b"bc");
+    }
+
+    #[test]
+    fn overlapping_matches_repeat_a_multibyte_window() {
+        let mut decoded=Vec::new();
+        decode_lz(&[1,b'A',b'B',0xe0,5,1],16,&mut decoded).unwrap();
+        assert_eq!(decoded,b"ABABABABABABABAB");
     }
 
     #[test]

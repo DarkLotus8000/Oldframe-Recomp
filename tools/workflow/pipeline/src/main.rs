@@ -430,7 +430,7 @@ fn agent_line(line:&str)->bool{
     let line=line.trim_start();
     logging::error_message(line).is_some() || logging::warning_message(line).is_some() ||
     ["ERROR:","WARNING:","error:","error[","warning:","warning[","PASS:","\x1b[32mPASS:","Info:",
-        "Timing:","Bridge timing:","Integration timing:","LLVM object timing:","Remill timing:","Remill selection:","IR case selection:","Worklist:","0x",
+        "Timing:","Bridge timing:","Integration timing:","LLVM object timing:","Remill timing:","Remill selection:","IR case selection:","Worklist:","0x","Observed direct dependencies","Dependency closure:","Nearest dependency evidence:",
         "Shared failure ","Instruction priority:","Production budget:","Production indirect evidence:","Production checkpoint:","Production stack:","Production import stack:","Production fixture boundary:",
         "Rust original-x86 ","Dispatch observations:","Native checkpoint plans:",
         "test result:","LLVM audit: reused","LLVM objects: reused complete",
@@ -511,6 +511,7 @@ fn replay(path: &Path, stage:&str, compact: bool, agent:bool) -> std::io::Result
                 _ => logging::pass(message),
             }
         }
+        else if logging::rust_test_result(line){}
         else if cfg!(windows)&&["Running unittests ","Executable unittests "].into_iter().any(|prefix|line.trim_start().starts_with(prefix)){
             // Cargo itself may print a mixture of native and portable path separators.
             println!("{}",line.replace('/',"\\"));
@@ -775,6 +776,10 @@ fn focus_startup(stages:&mut Vec<Stage<Task>>){
 }
 
 fn main_result() -> Result<(), Box<dyn std::error::Error>> {
+    if let Some(path)=env::var_os("OLDFRAME_PIPELINE_TEST_LOG"){
+        replay(Path::new(&path),"pipeline-tests",false,false)?;
+        println!();
+    }
     // Check the architecture of the actual Cargo-built executable, not
     // localized or line-ending-sensitive rustc command output in CMD.
     #[cfg(windows)]
@@ -1173,6 +1178,7 @@ mod tests{
             "Timing: native startup checkpoints 1.417s (4 worker(s))",
             "0x0044a690 | 66 instructions | unresolved call","integer: 10240 passed, 0 failed, 76 forms",
             "test result: ok. 193 passed; 0 failed","LLVM objects: reused complete content-checked report",
+            "Dependency closure: 5 indexed; 1 leaves; 2 missing; 0 indirect; 0 unknown","Nearest dependency evidence: fixture",
             "Startup generation: reused content-checked source files and discovery report",
             "Native x64 objects: 0 compiled; 10 content-checked reused",
             "Native x64 bridge executable: reused content-checked build",

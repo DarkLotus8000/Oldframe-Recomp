@@ -66,10 +66,11 @@ Replace the existing index only after exact comparison passes. Preserve executab
 
 ```cmd
 tools\match-pdb.cmd "installation" "EE.exe" "EE.pdb" "target\ee-function-index.json"
-tools\extract-assets.cmd "cache directory" "new export directory"
+tools\extract-assets.cmd "cache directory" "new export directory" [--workers N|auto]
 tools\extract-assets.cmd --reorganize "legacy export directory" "new export directory"
+tools\extract-assets.cmd --inspect "merged export directory" target\asset-inspection.json
 ```
 
 The donor tool reads matching public function names and generates a symbol inventory and Rust address aliases in `target`. It does not change callable symbols or infer an ABI.
 
-The exporter merges safe logical filenames across cache pairs. Collisions and unsafe names are preserved under `_oldframe/unmapped`; manifests identify their original paths. Reorganization merges completed version 1 or 2 exports into a fresh directory, checks hashes and leaves the originals intact. Payload formats are unchanged.
+The exporter merges safe logical filenames across cache pairs. The default uses one archive reader for HDDs; `--workers auto` uses the logical CPU count, limited by archive pairs. Collisions and unsafe names are preserved under `_oldframe/unmapped`; manifests identify their original paths. Reorganization merges completed version 1 or 2 exports into a fresh directory, checks hashes and leaves the originals intact. Payload formats are unchanged. Inspection summarizes fallback reasons and metadata header evidence without copying or converting files.
