@@ -51,6 +51,27 @@ fn field<'a>(ir:&'a str,key:&str)->Result<&'a str>{
         .ok_or_else(||format!("missing LLVM field {key}").into())
 }
 
+// LLVM opaque pointers still have a target-sized representation when stored
+// or used as GEP element types. Catch these even inside literal aggregates.
+fn pointer_storage_operation(line:&str)->Option<&'static str>{
+    let instruction=line.split_once(" = ").map_or(line,|(_,body)|body);
+    for opcode in ["getelementptr","alloca","load","store"]{
+        let Some(body)=instruction.strip_prefix(opcode).and_then(|body|body.strip_prefix(' '))else{continue;};
+        let mut depth=0usize;
+        let end=body.char_indices().find_map(|(i,c)|match c{
+            '['|'{'|'<'|'('=>{depth+=1;None},
+            ']'|'}'|'>'|')'=>{depth=depth.saturating_sub(1);None},
+            ',' if depth==0=>Some(i),
+            _=>None,
+        }).unwrap_or(body.len());
+        // A bare ptr token is a type, not a local variable such as %ptr.
+        if body[..end].split(|c:char|c.is_ascii_whitespace()||matches!(c,'['|']'|'{'|'}'|'<'|'>'|'('|')'|',')).any(|token|token=="ptr"){
+            return Some(opcode);
+        }
+    }
+    None
+}
+
 // This intentionally accepts only bounded bridge modules without operations
 // that encode the original native pointer representation or special call ABI.
 // Even accepted modules MUST be executed against the independent x86 oracle.
@@ -59,6 +80,9 @@ fn retarget(ir:&str,name:&str,layout:&str)->Result<String>{
     for line in ir.lines(){
         let line=line.split(';').next().unwrap_or("").trim();
         if line.starts_with('!'){continue;}
+        if let Some(opcode)=pointer_storage_operation(line){
+            return Err(format!("bounded x64 retarget rejected {name}: host pointer storage in {opcode}; IR: {}",line.chars().take(240).collect::<String>()).into());
+        }
         for marker in ["ptrtoint","inttoptr","addrspacecast","addrspace("," asm ","x86_fp80",
             "x86_mmx","x86_stdcallcc","x86_fastcallcc","x86_thiscallcc","inalloca",
             "load ptr","store ptr","alloca ptr","llvm.x86.","llvm.frameaddress","llvm.returnaddress",
@@ -556,5 +580,13 @@ mod tests{
         assert!(error.contains("alloca ptr"));
         assert!(error.contains("%slot = alloca ptr"));
         assert!(retarget(&ir.replace(" ret ptr"," %bad = ptrtoint ptr %memory to i32\n ret ptr"),"sub_401000","e-p:64:64").is_err());
+        for instruction in ["%slot = getelementptr inbounds ptr, ptr %memory, i32 1",
+            "%slot = getelementptr [2 x ptr], ptr %memory, i32 0, i32 1",
+            "%slot = load volatile ptr, ptr %memory","store [2 x ptr] zeroinitializer, ptr %memory"]{
+            let bad=ir.replace(" ret ptr",&format!(" {instruction}\n ret ptr"));
+            assert!(retarget(&bad,"sub_401000","e-p:64:64").is_err(),"{instruction}");
+        }
+        let safe=ir.replace(" ret ptr"," %ptr = getelementptr i8, ptr %memory, i32 1\n %v = load i32, ptr %ptr\n ret ptr");
+        assert!(retarget(&safe,"sub_401000","e-p:64:64").is_ok());
     }
 }

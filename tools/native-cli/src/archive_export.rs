@@ -61,6 +61,49 @@ pub fn export(toc:&Path,data:&Path,output:&Path)->Result<Value>{
     Ok(report)
 }
 
+/// Export all directly paired TOC/cache files in a directory. Each pair gets
+/// its own namespace; failures remain visible in the top-level manifest.
+pub fn export_directory(source:&Path,output:&Path)->Result<Value>{
+    let mut tables=Vec::new();
+    for row in fs::read_dir(source)?{
+        let path=row?.path();
+        if path.is_file()&&path.extension().and_then(|ext|ext.to_str()).is_some_and(|ext|ext.eq_ignore_ascii_case("toc")){
+            tables.push(path);
+        }
+    }
+    tables.sort();
+    if tables.is_empty(){return Err("no TOC files found in archive directory".into());}
+    fs::create_dir(output)?;
+    let mut rows=Vec::with_capacity(tables.len());
+    let mut completed=0;
+    let mut entries=0u64;
+    for (ordinal,toc) in tables.iter().enumerate(){
+        let data=toc.with_extension("cache");
+        let name=format!("archive-{ordinal:04}");
+        let directory=output.join(&name);
+        let toc_name=toc.file_name().ok_or("missing TOC filename")?;
+        let data_name=data.file_name().ok_or("missing data filename")?;
+        let mut row=json!({"toc":toc_name.to_string_lossy(),"data":data_name.to_string_lossy(),"directory":name});
+        match export(toc,&data,&directory){
+            Ok(report)=>{
+                completed+=1;
+                entries+=report["entry_count"].as_u64().unwrap_or(0);
+                row["status"]=json!("exported");
+                row["entry_count"]=report["entry_count"].clone();
+            }
+            Err(error)=>{
+                row["status"]=json!("failed");
+                row["error"]=json!(error.to_string());
+            }
+        }
+        rows.push(row);
+    }
+    let report=json!({"version":1,"complete":completed==tables.len(),"archive_count":tables.len(),
+        "completed_archives":completed,"failed_archives":tables.len()-completed,"entry_count":entries,"archives":rows});
+    crate::write_report(&output.join("manifest.json"),&report)?;
+    Ok(report)
+}
+
 #[cfg(test)]
 mod tests{
     use super::*;
@@ -95,6 +138,27 @@ mod tests{
         assert_eq!(report["entries"][1]["sha256"],format!("{:x}",Sha256::digest(b"raw")));
         assert!(export(&toc,&data,&output).is_err());
         assert!(!root.join("duplicate").exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn directory_export_reports_missing_pairs_and_keeps_successful_pairs(){
+        let root=crate::test_scratch("archive-export-directory");
+        let source=root.join("input");
+        fs::create_dir(&source).unwrap();
+        let mut toc=vec![0x4e,0xc6,0x67,0x18,16,0,0,0];
+        toc.extend_from_slice(&record("example",0,3,3));
+        fs::write(source.join("a.toc"),&toc).unwrap();
+        fs::write(source.join("a.cache"),b"abc").unwrap();
+        fs::write(source.join("b.toc"),&toc).unwrap();
+        let output=root.join("export");
+        let report=export_directory(&source,&output).unwrap();
+        assert_eq!(report["complete"],false);
+        assert_eq!(report["completed_archives"],1);
+        assert_eq!(report["failed_archives"],1);
+        assert_eq!(report["archives"][1]["status"],"failed");
+        assert_eq!(fs::read(output.join("archive-0000/entries/00000000.bin")).unwrap(),b"abc");
+        assert!(output.join("manifest.json").is_file());
         fs::remove_dir_all(root).unwrap();
     }
 

@@ -20,7 +20,7 @@ fn differing_fields<'a>(expected: &'a Value, actual: &'a Value, legacy_targets: 
     Ok(keys.into_iter().filter(|&key| {
         if (key == "target_anchored_candidates" && legacy_targets) ||
             (key == "reference_anchored_candidates" && legacy_references) ||
-            (matches!(key,"exact_name_candidates"|"donor_pdb_identity") && !a.contains_key(key)) {
+            (matches!(key,"exact_name_candidates"|"donor_pdb_identity"|"pdb_exact_name_candidates") && !a.contains_key(key)) {
             return false;
         }
         a.get(key) != b.get(key)
@@ -64,13 +64,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     if index.executable_sha256 != format!("{image_digest:x}") {
         return Err("analysis index belongs to a different executable".into());
     }
-    let pdb_identity=if let Some(path)=donor_pdb{
-        let (guid,age)=oldframe_tools::pdb_identity::verify_pe32(&donor_image,&mut fs::File::open(path)?)?;
-        let guid=guid.iter().map(|byte|format!("{byte:02x}")).collect::<Vec<_>>().join("");
-        Some(json!({"guid_bytes":guid,"age":age,"matches_donor_pe":true,"index_symbols_verified":false}))
-    }else{None};
-    let mut result = normalized_donor_match::matches_with_references(&image, &donor_image, &index, &donor, minimum, reference_evidence)?;
-    if let Some(identity)=&pdb_identity{result["donor_pdb_identity"]=identity.clone();}
+    let pdb=donor_pdb.map(|path|oldframe_tools::pdb_identity::public_functions(&donor_image,&mut fs::File::open(path)?)).transpose()?;
+    let mut result = normalized_donor_match::matches_with_pdb(&image,&donor_image,&index,&donor,minimum,reference_evidence,pdb.as_ref())?;
+    if let Some(pdb)=&pdb{
+        result["donor_pdb_identity"]=json!({"guid_bytes":pdb.guid_bytes,"age":pdb.age,"matches_donor_pe":true,
+            "index_symbols_verified":false,"public_function_addresses":pdb.symbols.len()});
+    }
     if let Some(reference) = compare {
         let mut expected: Value = serde_json::from_slice(&fs::read(reference)?)?;
         expected.as_object_mut().ok_or("invalid reference report")?.remove("input_key");
@@ -105,8 +104,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     key.update([u8::from(reference_evidence)]);
     key.update(index_digest);
     key.update(donor_digest);
-    if let Some(identity)=&pdb_identity{
-        key.update(serde_json::to_vec(identity)?);
+    if let Some(pdb)=&pdb{
+        key.update(Sha256::digest(serde_json::to_vec(pdb)?));
         key.update(Sha256::digest(include_bytes!("../pdb_identity.rs")));
     }
     for source in [include_str!("normalized_donor_match.rs"), include_str!("../normalized_donor_match.rs"),
@@ -124,7 +123,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     println!("{}", serde_json::to_string_pretty(&result["summary"])?);
     println!("Target-anchored candidates: {}", result["target_anchored_candidates"].as_array().unwrap().len());
     println!("Exact body name candidates: {}", result["exact_name_candidates"].as_array().unwrap().len());
-    if pdb_identity.is_some(){println!("Donor PDB: matching GUID and age; index symbols not independently verified");}
+    if let Some(pdb)=&pdb{
+        let symbols=output.with_extension("pdb-symbols.json");
+        let aliases=output.with_extension("aliases.rs");
+        write_report(&symbols,&serde_json::to_value(pdb)?)?;
+        fs::write(&aliases,normalized_donor_match::render_pdb_aliases(&result)?)?;
+        println!("Donor PDB: {} public function addresses; {} exact name candidates",pdb.symbols.len(),
+            result["pdb_exact_name_candidates"].as_array().unwrap().len());
+        println!("Symbols: {}; source aliases: {}",oldframe_tools::logging::path_text(&symbols),oldframe_tools::logging::path_text(&aliases));
+    }
     if reference_evidence {
         println!("String/import/vtable-anchored candidates: {}", result["reference_anchored_candidates"].as_array().unwrap().len());
     }

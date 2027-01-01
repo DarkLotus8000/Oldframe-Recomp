@@ -19,6 +19,10 @@ impl Index {
         self.functions.iter().map(|function|function.start)
     }
 
+    pub fn direct_callees(&self,root:u64)->Option<&[u64]>{
+        self.functions.iter().find(|function|function.start==root).map(|function|function.direct_callees.as_slice())
+    }
+
     /// Resolve an exact indexed instruction, not merely a containing range.
     /// Ambiguous ownership is left unresolved rather than guessing a root.
     pub fn instruction_owner(&self,pc:u64)->Result<Option<u64>>{

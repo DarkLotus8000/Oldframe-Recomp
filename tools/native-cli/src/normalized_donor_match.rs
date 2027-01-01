@@ -148,7 +148,8 @@ fn donor_fingerprint(function: &Donor, mapped: &FileMappings<'_>, minimum: usize
 
 // A name suggestion requires a unique, complete, byte-identical body on
 // both sides, plus unambiguous donor metadata. This is not a PDB or ABI proof.
-fn exact_name_candidates(warframe:&[Fingerprint],donor:&[Fingerprint],donor_index:&DonorIndex)->Vec<Value>{
+fn exact_name_candidates(warframe:&[Fingerprint],donor:&[Fingerprint],donor_index:&DonorIndex,
+    pdb:Option<&crate::pdb_identity::PublicFunctions>)->Vec<Value>{
     fn groups(items:&[Fingerprint])->BTreeMap<&str,Vec<&Fingerprint>>{
         let mut result=BTreeMap::<&str,Vec<&Fingerprint>>::new();
         for item in items{result.entry(&item.sha256).or_default().push(item);}
@@ -162,6 +163,10 @@ fn exact_name_candidates(warframe:&[Fingerprint],donor:&[Fingerprint],donor_inde
         names.entry(row.start).or_default().push(row);
         *counts.entry(&row.name).or_default()+=1;
     }
+    let mut pdb_counts=BTreeMap::<&str,usize>::new();
+    if let Some(pdb)=pdb{
+        for name in pdb.symbols.values().flatten(){*pdb_counts.entry(name).or_default()+=1;}
+    }
     let mut result=Vec::new();
     for (hash,wf) in wf_groups{
         let Some(ee)=ee_groups.get(hash) else{continue;};
@@ -169,11 +174,20 @@ fn exact_name_candidates(warframe:&[Fingerprint],donor:&[Fingerprint],donor_inde
         if a.count!=b.count||a.size!=b.size||a.external_targets!=0||b.external_targets!=0{continue;}
         let Some(rows)=names.get(&b.start)else{continue;};
         let [metadata]=rows.as_slice()else{continue;};
-        let name=metadata.name.as_str();
-        if counts.get(name)!=Some(&1)||name.is_empty()||["sub_","nullsub_","loc_"].iter().any(|&prefix|name.starts_with(prefix)){continue;}
+        let (name,source)=if let Some(pdb)=pdb{
+            let Some(symbols)=pdb.symbols.get(&b.start).filter(|symbols|symbols.len()==1)else{continue;};
+            let name=symbols.first().unwrap().as_str();
+            if pdb_counts.get(name)!=Some(&1){continue;}
+            (name,"matching_pdb_public_function")
+        }else{
+            let name=metadata.name.as_str();
+            if counts.get(name)!=Some(&1){continue;}
+            (name,"donor_index_not_pdb_validated")
+        };
+        if name.is_empty()||["sub_","nullsub_","loc_"].iter().any(|&prefix|name.starts_with(prefix)){continue;}
         result.push((a.start,json!({"warframe_start":a.start,"ee_start":b.start,"ee_name":name,
             "instruction_count":a.count,"byte_length":a.size,"body_sha256":hash,
-            "status":"exact_body_name_candidate_not_abi_verified","name_source":"donor_index_not_pdb_validated"})));
+            "status":"exact_body_name_candidate_not_abi_verified","name_source":source})));
     }
     result.sort_unstable_by_key(|row|row.0);
     result.into_iter().map(|(_,row)|row).collect()
@@ -418,6 +432,11 @@ pub fn matches(image: &[u8], donor_image: &[u8], index: &WarframeIndex,
 
 pub fn matches_with_references(image: &[u8], donor_image: &[u8], index: &WarframeIndex,
                                donor: &DonorIndex, minimum: usize, references: bool) -> Result<Value> {
+    matches_with_pdb(image,donor_image,index,donor,minimum,references,None)
+}
+
+pub fn matches_with_pdb(image:&[u8],donor_image:&[u8],index:&WarframeIndex,donor:&DonorIndex,
+    minimum:usize,references:bool,pdb:Option<&crate::pdb_identity::PublicFunctions>)->Result<Value>{
     if minimum == 0 { return Err("minimum instructions must be positive".into()); }
     let mapped = FileMappings::new(image)?;
     let mapped_donor = FileMappings::new(donor_image)?;
@@ -443,8 +462,9 @@ pub fn matches_with_references(image: &[u8], donor_image: &[u8], index: &Warfram
         "summary": {"warframe": wf_counts, "donor": ee_counts, "normalized_candidates": matches.len()},
         "matches": matches,
         "target_anchored_candidates": target_anchored,
-        "exact_name_candidates":exact_name_candidates(&wf,&ee,donor),
+        "exact_name_candidates":exact_name_candidates(&wf,&ee,donor,None),
     });
+    if let Some(pdb)=pdb{result["pdb_exact_name_candidates"]=json!(exact_name_candidates(&wf,&ee,donor,Some(pdb)));}
     if references {
         let mut decoder=Decoder::with_details()?;
         let mut wf_catalog=ReferenceCatalog::new(image,&mapped,index.functions.iter().map(|row|row.start))?;
@@ -454,6 +474,26 @@ pub fn matches_with_references(image: &[u8], donor_image: &[u8], index: &Warfram
         result["reference_anchored_candidates"]=json!(reference_candidates(&wf_refs,&ee_refs,donor));
     }
     Ok(result)
+}
+
+/// Emit address aliases, not replacements of executable symbols or guest ABI contracts.
+pub fn render_pdb_aliases(report:&Value)->Result<String>{
+    use std::fmt::Write;
+    let rows=report["pdb_exact_name_candidates"].as_array().ok_or("missing PDB name evidence")?;
+    let mut output=String::from("// Generated address aliases; no callable ABI or execution proof.\n");
+    let mut seen=BTreeMap::new();
+    for row in rows{
+        if row["name_source"]!="matching_pdb_public_function"||row["status"]!="exact_body_name_candidate_not_abi_verified"{
+            return Err("unverified PDB name source".into());
+        }
+        let name=row["ee_name"].as_str().ok_or("missing PDB name")?;
+        if name.is_empty(){return Err("empty PDB alias name".into());}
+        let address=u32::try_from(row["warframe_start"].as_u64().ok_or("missing guest address")?).map_err(|_|"PDB alias exceeds PE32 address width")?;
+        if seen.insert(address,()).is_some(){return Err("duplicate PDB alias address".into());}
+        let stem:String=name.chars().take(80).map(|c|if c.is_ascii_alphanumeric(){c.to_ascii_uppercase()}else{'_'}).collect();
+        writeln!(output,"#[doc = {name:?}]\npub const SYMBOL_{stem}_{address:08X}: u32 = 0x{address:08x};").map_err(|e|e.to_string())?;
+    }
+    Ok(output)
 }
 
 #[cfg(test)]
@@ -469,13 +509,19 @@ mod tests {
         ]})).unwrap();
         let wf=fingerprint(1,0);
         let ee=fingerprint(2,0);
-        let rows=exact_name_candidates(std::slice::from_ref(&wf),std::slice::from_ref(&ee),&donor_index);
+        let rows=exact_name_candidates(std::slice::from_ref(&wf),std::slice::from_ref(&ee),&donor_index,None);
         assert_eq!(rows.len(),1);
         assert_eq!(rows[0]["ee_name"],"Example::Read");
-        assert!(exact_name_candidates(&[fingerprint(1,0),fingerprint(3,0)],std::slice::from_ref(&ee),&donor_index).is_empty());
-        assert!(exact_name_candidates(std::slice::from_ref(&wf),&[fingerprint(2,1)],&donor_index).is_empty());
+        assert!(exact_name_candidates(&[fingerprint(1,0),fingerprint(3,0)],std::slice::from_ref(&ee),&donor_index,None).is_empty());
+        assert!(exact_name_candidates(std::slice::from_ref(&wf),&[fingerprint(2,1)],&donor_index,None).is_empty());
+        let pdb=crate::pdb_identity::PublicFunctions{guid_bytes:"synthetic".into(),age:1,
+            symbols:BTreeMap::from([(2,std::collections::BTreeSet::from(["?Read@Example@@".into()]))])};
+        let pdb_rows=exact_name_candidates(std::slice::from_ref(&wf),std::slice::from_ref(&ee),&donor_index,Some(&pdb));
+        assert_eq!(pdb_rows[0]["ee_name"],"?Read@Example@@");
+        let aliases=render_pdb_aliases(&json!({"pdb_exact_name_candidates":pdb_rows})).unwrap();
+        assert!(aliases.contains("pub const SYMBOL__READ_EXAMPLE___00000001: u32 = 0x00000001;"));
         donor_index.functions[0].name="sub_00000002".into();
-        assert!(exact_name_candidates(&[wf],&[ee],&donor_index).is_empty());
+        assert!(exact_name_candidates(&[wf],&[ee],&donor_index,None).is_empty());
     }
 
     #[test]

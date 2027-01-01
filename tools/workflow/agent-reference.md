@@ -64,12 +64,11 @@ Replace the existing index only after exact comparison passes. Preserve executab
 
 ## Local donor and archive tools
 
-Supply an IDA-exported donor index, its executable and optionally the matching PDB to the normalized donor matcher. Review exact body name candidates; GUID/age matching does not verify the index symbol names.
-
-For an authorized local archive pair, export into a new directory:
-
 ```cmd
-cargo run --release --offline --locked --manifest-path tools\native-cli\Cargo.toml --target-dir target\native-cli --bin oldframe-archive-export -- "input.toc" "input.cache" "exported"
+tools\match-pdb.cmd "installation" "EE.exe" "EE.pdb" "target\ee-function-index.json"
+tools\extract-assets.cmd "cache directory" "new export directory"
 ```
 
-The manifest uses original TOC entry order and ordinal filenames, including duplicate paths. Keep the original pair for future round-trip work.
+The donor tool reads matching public function names and generates a symbol inventory and Rust address aliases in `target`. It does not change callable symbols or infer an ABI.
+
+The exporter processes supported TOC/cache pairs; per-archive manifests use original entry order and ordinal filenames, including duplicate paths. Keep the original pairs for future round-trip work.

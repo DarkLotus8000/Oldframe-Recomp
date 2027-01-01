@@ -118,13 +118,19 @@ fn worklist_roots(report:&Value,index:&oldframe_tools::coverage::Index,limit:usi
     let mut seen=BTreeSet::new();
     let mut owners=BTreeSet::new();
     let observed=observed_addresses(report);
+    // For an observed unresolved entry, inspect its exact indexed direct
+    // dependencies before filling the remaining budget with unrelated ranks.
+    let dependencies=if report["observed_blocker"]["kind"]=="untranslated_address"{
+        observed.first().and_then(|&pc|index.direct_callees(pc)).unwrap_or_default()
+    }else{&[]};
+    let dependencies=dependencies.iter().copied().filter(|pc|indexed.contains(pc)).map(|pc|(Ok(pc),false));
     let candidates=report["candidates"].as_array().ok_or("missing worklist candidates")?;
     let ranked=candidates.iter().map(|row|{
         (row["address"].as_str().ok_or_else(||"missing candidate address".to_owned())
             .and_then(oldframe_tools::discovery_frontier::address),false)
     });
     let mut exact_count=0;
-    for (root,runtime) in observed.into_iter().map(|pc|(Ok(pc),true)).chain(ranked){
+    for (root,runtime) in observed.into_iter().map(|pc|(Ok(pc),true)).chain(dependencies).chain(ranked){
         let full=selected.len()+exact_count==limit;
         if full&&!runtime{break;}
         let root=root?;
@@ -381,6 +387,20 @@ mod tests{
         assert!(worklist_roots(&report,&index,0).is_err());
         report["executable_sha256"]=json!("other");
         assert!(worklist_roots(&report,&index,2).is_err());
+    }
+
+    #[test]
+    fn observed_direct_dependencies_precede_unrelated_ranked_functions(){
+        let index:oldframe_tools::coverage::Index=serde_json::from_value(json!({"executable_sha256":"same","functions":[
+            {"start":16,"instruction_deltas":"","basic_blocks":[],"direct_callees":[32,48,255,32]},
+            {"start":32,"instruction_deltas":"","basic_blocks":[]},
+            {"start":48,"instruction_deltas":"","basic_blocks":[]},
+            {"start":64,"instruction_deltas":"","basic_blocks":[]}
+        ]})).unwrap();
+        let report=json!({"executable_sha256":"same","candidates":[{"address":"0x40"}],
+            "observed_blocker":{"kind":"untranslated_address","address":"0x10"}});
+        assert_eq!(worklist_roots(&report,&index,3).unwrap().0,vec![16,32,48]);
+        assert_eq!(worklist_roots(&report,&index,4).unwrap().0,vec![16,32,48,64]);
     }
 
     #[test]

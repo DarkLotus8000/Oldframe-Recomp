@@ -2,7 +2,7 @@
 
 ## Current verified checkpoint
 
-Windows report at `70b5e11`: 79 runtime tests, 358 tooling library tests, 382 original-x86 checkpoint comparisons (reused reference evidence), 184 constructor comparisons; 49,911/50,315 fixture-scope instructions execution-verified. Indexed startup discovery generated 69,597 unique addresses. Production stopped at `0041BDA0`.
+Windows report at `538dd22`: 79 runtime tests, 365 tooling library tests, 382 original-x86 checkpoint comparisons (reused reference evidence), 184 constructor comparisons; 49,911/50,315 fixture-scope instructions execution-verified. Indexed startup discovery generated 69,597 unique addresses. Production stopped at `0041BDA0`.
 
 The full scheduled bridge stage passed 640 i686 and 640 AMD64 comparisons across 10 entries; AMD64 objects and linked executable were rebuilt and compared. Earlier expanded verification at `6e2f4ca` passed 32,512 comparisons per host across 127 entries, including 64 complete blocks. The regular 7,462 Remill objects remain COFF-x86; no production admission or bootable client is established.
 
@@ -24,7 +24,7 @@ The full scheduled bridge stage passed 640 i686 and 640 AMD64 comparisons across
 
 ## Cache and asset path
 
-`src/cache.rs` and `src/archive.rs` handle cache TOC, archive pages, frame decoding and asset lookup. The archive path currently uses a bounded synchronous I/O model; asynchronous completion, release, queue and job interleaving remain incomplete. The preview uses locally supplied assets, not original rendering. `oldframe-archive-export` exports a supplied supported TOC/data pair and records entry offsets, sizes, paths and decoded hashes. Format conversion and cache repacking are not implemented.
+`src/cache.rs` and `src/archive.rs` handle cache TOC, archive pages, frame decoding and asset lookup. The archive path currently uses a bounded synchronous I/O model; asynchronous completion, release, queue and job interleaving remain incomplete. The preview uses locally supplied assets, not original rendering. `tools\extract-assets.cmd` exports supported TOC/data pairs, recording entry offsets, sizes, paths and decoded hashes. The top-level manifest records incomplete archives. Format conversion and cache repacking are not implemented.
 
 ## Verification and production boundary
 
@@ -41,6 +41,6 @@ Startup discovery policy: `tools/native-cli/src/startup_policy.rs`. Indexed boun
 - `bulk-translation-report.json`, `index-coverage.json`, `translation-ir/`.
 - `remill-link-dependencies.json`, `remill-integration-evidence.json` and target-specific comparison reports.
 
-The matching IDA index has 44,130 functions and 3,956,350 instruction instances. No matching original PDB was found. Donor symbols, Lua catalogs and modern contract names are candidates only. `oldframe-normalized-donor-match --ee-pdb` checks the donor PDB GUID and age; exact byte name suggestions require unique bodies. PDB symbol extraction and automatic source renaming are not implemented.
+The matching IDA index has 44,130 functions and 3,956,350 instruction instances. No matching original PDB was found. Donor symbols, Lua catalogs and modern contract names are candidates only. `tools\match-pdb.cmd` verifies the donor PDB GUID and age, extracts public function symbols and generates address aliases for unique exact-body candidates. Private symbols, types, ABI inference and direct callable-symbol renaming remain unsupported.
 
 See [workflow reference](tools/workflow/agent-reference.md) for focused commands, index refresh and specialist verification.
