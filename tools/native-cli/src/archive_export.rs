@@ -1,6 +1,7 @@
 //! Export independently supplied archives without interpreting asset formats.
 #[path = "../../../src/cache.rs"]
 mod cache;
+pub mod metadata_export;
 use serde_json::{json,Value};
 use sha2::{Digest,Sha256};
 use std::{collections::{BTreeMap,BTreeSet},fs::{self,File,OpenOptions},io::{self,BufReader,BufWriter,Read,Write},path::{Path,PathBuf},sync::{Mutex,atomic::{AtomicU64,AtomicUsize,Ordering}},time::{Duration,Instant}};
@@ -212,8 +213,12 @@ fn export_entries(toc:&Path,archive:BufReader<File>,length:u64,tree:&mut OutputT
     Ok(report)
 }
 
+pub fn default_workers()->usize{
+    std::thread::available_parallelism().map_or(1,usize::from).min(1024)
+}
+
 pub fn export_directory(source:&Path,output:&Path)->Result<Value>{
-    export_directory_with_workers(source,output,1)
+    export_directory_with_workers(source,output,default_workers())
 }
 
 /// Plan paths before starting workers so collisions are deterministic.

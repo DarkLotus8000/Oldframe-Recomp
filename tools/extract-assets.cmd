@@ -3,6 +3,7 @@ setlocal
 cd /d "%~dp0.."
 if /i "%~1"=="--reorganize" goto special
 if /i "%~1"=="--inspect" goto special
+if /i "%~1"=="--convert-metadata" goto special
 if "%~1"=="" goto usage
 if "%~2"=="" goto usage
 if not "%~5"=="" goto usage
@@ -34,4 +35,5 @@ exit /b %errorlevel%
 echo Usage: tools\extract-assets.cmd CACHE_DIRECTORY NEW_OUTPUT_DIRECTORY [--workers N^|auto]
 echo        tools\extract-assets.cmd --reorganize OLD_OUTPUT_DIRECTORY NEW_OUTPUT_DIRECTORY
 echo        tools\extract-assets.cmd --inspect MERGED_OUTPUT_DIRECTORY REPORT_JSON
+echo        tools\extract-assets.cmd --convert-metadata MERGED_OUTPUT_DIRECTORY NEW_METADATA_DIRECTORY
 exit /b 2

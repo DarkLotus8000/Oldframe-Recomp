@@ -495,11 +495,15 @@ fn replay(path: &Path, stage:&str, compact: bool, agent:bool) -> std::io::Result
     let mut reader=BufReader::with_capacity(65536,fs::File::open(path)?);
     let mut bytes=Vec::new();
     let mut previous_blank=false;
+    let mut test_failed=false;
     loop {
         bytes.clear();
         if reader.read_until(b'\n',&mut bytes)?==0{break;}
         let line = String::from_utf8_lossy(&bytes);
         let line = line.trim_end_matches(['\r','\n']);
+        if stage=="pipeline-tests"&&line.trim().is_empty(){continue;}
+        if line.starts_with("test result: FAILED."){test_failed=true;}
+        if test_failed&&line.trim_start().starts_with("error: test failed, to rerun pass"){continue;}
         if compact && line.starts_with("LLVM objects: ") && !line.starts_with("LLVM objects: reused complete") { continue; }
         if compact&&agent&&stage!="evidence"&&!agent_line(line)&&!agent_metric(stage,line){continue;}
         if agent&&line.starts_with("Oldframe production startup:"){continue;}

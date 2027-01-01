@@ -83,15 +83,29 @@ fn field<'a>(ir:&'a str,key:&str)->Result<&'a str>{
 
 // Named LLVM aggregates can hide a target-sized pointer behind multiple
 // layers of type aliases. Resolve those dependencies before retargeting.
+// Quoted LLVM identifiers may contain spaces and punctuation. Ignore
+// delimiters inside them so a named pointer-bearing aggregate cannot evade
+// the storage check simply because its name contains a separator.
 fn type_tokens(text:&str)->impl Iterator<Item=&str>{
-    text.split(|c:char|c.is_ascii_whitespace()||matches!(c,'['|']'|'{'|'}'|'<'|'>'|'('|')'|','))
-        .filter(|token|!token.is_empty())
+    let mut quoted=false;
+    text.split(move |c:char|{
+        if c=='"'{quoted=!quoted;return false;}
+        !quoted&&(c.is_ascii_whitespace()||matches!(c,'['|']'|'{'|'}'|'<'|'>'|'('|')'|','))
+    }).filter(|token|!token.is_empty())
+}
+
+fn ir_without_comment(line:&str)->&str{
+    let mut quoted=false;
+    line.split(|c|{
+        if c=='"'{quoted=!quoted;}
+        !quoted&&c==';'
+    }).next().unwrap_or("")
 }
 
 fn pointer_types(ir:&str)->BTreeSet<&str>{
     let types:Vec<_>=ir.lines().filter_map(|line|{
         let (name,body)=line.trim().split_once(" = type ")?;
-        name.starts_with('%').then_some((name,body.split(';').next().unwrap_or("")))
+        name.starts_with('%').then_some((name,ir_without_comment(body)))
     }).collect();
     let mut pointers=BTreeSet::new();
     loop{
@@ -112,11 +126,16 @@ fn pointer_storage_operation(line:&str,pointers:&BTreeSet<&str>)->Option<&'stati
     for opcode in ["getelementptr","alloca","load","store"]{
         let Some(body)=instruction.strip_prefix(opcode).and_then(|body|body.strip_prefix(' '))else{continue;};
         let mut depth=0usize;
-        let end=body.char_indices().find_map(|(i,c)|match c{
-            '['|'{'|'<'|'('=>{depth+=1;None},
-            ']'|'}'|'>'|')'=>{depth=depth.saturating_sub(1);None},
-            ',' if depth==0=>Some(i),
-            _=>None,
+        let mut quoted=false;
+        let end=body.char_indices().find_map(|(i,c)|{
+            if c=='"'{quoted=!quoted;return None;}
+            if quoted{return None;}
+            match c{
+                '['|'{'|'<'|'('=>{depth+=1;None},
+                ']'|'}'|'>'|')'=>{depth=depth.saturating_sub(1);None},
+                ',' if depth==0=>Some(i),
+                _=>None,
+            }
         }).unwrap_or(body.len());
         // A bare ptr token is a type, not a local variable such as %ptr.
         if type_tokens(&body[..end]).any(|token|token=="ptr"||pointers.contains(token)){
@@ -133,7 +152,7 @@ fn retarget(ir:&str,name:&str,layout:&str)->Result<String>{
     module_evidence_for(ir,name,false)?;
     let pointers=pointer_types(ir);
     for line in ir.lines(){
-        let line=line.split(';').next().unwrap_or("").trim();
+        let line=ir_without_comment(line).trim();
         if line.starts_with('!'){continue;}
         if let Some(opcode)=pointer_storage_operation(line,&pointers){
             return Err(format!("bounded x64 retarget rejected {name}: host pointer storage in {opcode}; IR: {}",line.chars().take(240).collect::<String>()).into());
@@ -676,8 +695,14 @@ mod tests{
         let named=ir.replace("define ptr", "%Nested = type { %Pointer }\n%Pointer = type { i32, ptr }\ndefine ptr")
             .replace(" ret ptr", " %slot = alloca %Nested, align 4\n ret ptr");
         assert!(retarget(&named,"sub_401000","e-p:64:64").is_err());
-        let scalar=named.replace("i32, ptr","i32, i32");
-        assert!(retarget(&scalar,"sub_401000","e-p:64:64").is_ok());
+        let scalar=named.replace("%Pointer = type { i32, ptr }","%Pointer = type { i32, i32 }");
+        assert!(scalar.contains("declare ptr @__remill_missing_block(ptr, i32, ptr)"));
+        retarget(&scalar,"sub_401000","e-p:64:64").unwrap();
+        let quoted=named.replace("%Nested","%\"Nested, type; name\"").replace("%Pointer","%\"Pointer type\"");
+        let pointers=pointer_types(&quoted);
+        assert!(pointers.contains("%\"Nested, type; name\""));
+        assert_eq!(pointer_storage_operation("%slot = alloca %\"Nested, type; name\", align 4",&pointers),Some("alloca"));
+        assert!(retarget(&quoted,"sub_401000","e-p:64:64").is_err());
         let safe=ir.replace(" ret ptr"," %ptr = getelementptr i8, ptr %memory, i32 1\n %v = load i32, ptr %ptr\n ret ptr");
         assert!(retarget(&safe,"sub_401000","e-p:64:64").is_ok());
     }
