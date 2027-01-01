@@ -118,11 +118,15 @@ fn worklist_roots(report:&Value,index:&oldframe_tools::coverage::Index,limit:usi
     let mut seen=BTreeSet::new();
     let mut owners=BTreeSet::new();
     let observed=observed_addresses(report);
-    // For an observed unresolved entry, inspect its exact indexed direct
-    // dependencies before filling the remaining budget with unrelated ranks.
-    let dependencies=if report["observed_blocker"]["kind"]=="untranslated_address"{
-        observed.first().and_then(|&pc|index.direct_callees(pc)).unwrap_or_default()
-    }else{&[]};
+    // Resolve interior runtime addresses to their indexed owner before
+    // prioritizing its direct dependencies. Reuse the owner lookup below.
+    let observed_entry=observed.first().copied().filter(|_|report["observed_blocker"]["kind"]=="untranslated_address");
+    let observed_owner=match observed_entry{
+        Some(pc) if indexed.contains(&pc)=>Some(pc),
+        Some(pc)=>index.instruction_owner(pc)?,
+        None=>None,
+    };
+    let dependencies=observed_owner.and_then(|pc|index.direct_callees(pc)).unwrap_or_default();
     let dependencies=dependencies.iter().copied().filter(|pc|indexed.contains(pc)).map(|pc|(Ok(pc),false));
     let candidates=report["candidates"].as_array().ok_or("missing worklist candidates")?;
     let ranked=candidates.iter().map(|row|{
@@ -135,7 +139,8 @@ fn worklist_roots(report:&Value,index:&oldframe_tools::coverage::Index,limit:usi
         if full&&!runtime{break;}
         let root=root?;
         if !seen.insert(root){continue;}
-        let owner=if indexed.contains(&root){Some(root)}else{index.instruction_owner(root)?};
+        let owner=if Some(root)==observed_entry{observed_owner}
+            else if indexed.contains(&root){Some(root)}else{index.instruction_owner(root)?};
         if let Some(owner)=owner{
             if !owners.contains(&owner){
                 if full{continue;}
@@ -295,7 +300,8 @@ fn run()->Result<(),Box<dyn std::error::Error>>{
         observation_worklist=report.get("observed_blocker").filter(|row|row.is_object())
             .map(|row|serde_json::json!({"observed_blocker":row}));
         functions=roots;
-        println!("Saved worklist: {} indexed candidates, {} exact runtime addresses (ranking may predate local edits)",functions.len(),unowned.len());
+        println!("Saved worklist: {} indexed candidates; {} observed runtime addresses, {} unowned (ranking may predate local edits)",
+            functions.len(),observed_addresses(&report).len(),unowned.len());
         if functions.is_empty()&&unowned.is_empty(){return Err("no inspectable candidates in saved worklist".into());}
         packet=true;
         compact=true;
@@ -401,6 +407,18 @@ mod tests{
             "observed_blocker":{"kind":"untranslated_address","address":"0x10"}});
         assert_eq!(worklist_roots(&report,&index,3).unwrap().0,vec![16,32,48]);
         assert_eq!(worklist_roots(&report,&index,4).unwrap().0,vec![16,32,48,64]);
+    }
+
+    #[test]
+    fn observed_interior_address_prioritizes_owners_direct_dependencies(){
+        let index:oldframe_tools::coverage::Index=serde_json::from_value(json!({"executable_sha256":"same","functions":[
+            {"start":16,"end":24,"instruction_count":3,"instruction_deltas":"AAQG","basic_blocks":[],"direct_callees":[32]},
+            {"start":32,"instruction_deltas":"","basic_blocks":[]},
+            {"start":64,"instruction_deltas":"","basic_blocks":[]}
+        ]})).unwrap();
+        let report=json!({"executable_sha256":"same","candidates":[{"address":"0x40"}],
+            "observed_blocker":{"kind":"untranslated_address","address":"0x12"}});
+        assert_eq!(worklist_roots(&report,&index,2).unwrap(),(vec![16,32],vec![],vec![(18,16)]));
     }
 
     #[test]

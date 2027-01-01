@@ -41,11 +41,19 @@ fn hex(bytes:&[u8])->String{
     result
 }
 
-// Preserve the original bytes even for the occasional invalid UTF-8 field.
+// Represent multiline fields as visible lines, preserving their final LF
+// and any internal empty lines. Invalid UTF-8 retains the original bytes.
+fn readable(value:&str)->Value{
+    if value.contains('\n'){
+        json!({"lines":value.split_terminator('\n').collect::<Vec<_>>(),
+            "trailing_newline":value.ends_with('\n')})
+    }else{json!(value)}
+}
+
 fn text(bytes:&[u8])->Value{
     match std::str::from_utf8(bytes){
-        Ok(value)=>json!(value),
-        Err(_)=>json!({"text_lossy":String::from_utf8_lossy(bytes),"raw_hex":hex(bytes)}),
+        Ok(value)=>readable(value),
+        Err(_)=>json!({"text_lossy":readable(&String::from_utf8_lossy(bytes)),"raw_hex":hex(bytes)}),
     }
 }
 
@@ -78,26 +86,34 @@ pub fn packages(bytes:&[u8])->Result<Value>{
     for _ in 0..directory_count{
         let path=reader.text()?;
         let value=reader.u32()?;
-        directories.push(json!({"path":path,"value":value}));
+        let mut row=json!({"path":path});
+        if value!=3{row["value"]=json!(value);}
+        directories.push(row);
     }
     let pool=reader.blob()?;
     let texts=strings(pool)?;
     let record_count=reader.count(21)?;
     if texts.len()!=record_count{return Err("package text pool and record counts differ".into());}
     let mut records=Vec::with_capacity(record_count);
-    for ordinal in 0..record_count{
+    for pool_entry in texts{
         let directory=reader.text()?;
         let name=reader.text()?;
         let flags=reader.u32()?;
         let kind=reader.u8()?;
         let field_a=reader.text()?;
         let field_b=reader.text()?;
-        records.push(json!({"ordinal":ordinal,"directory":directory,"name":name,
-            "flags":flags,"kind":kind,"field_a":field_a,"field_b":field_b}));
+        let mut row=json!({"directory":directory,"name":name,"flags":flags,"kind":kind});
+        if field_a!=""{row["field_a"]=field_a;}
+        if field_b!=""{row["field_b"]=field_b;}
+        if !pool_entry.is_empty(){row["text_pool_entry"]=text(pool_entry);}
+        records.push(row);
     }
     reader.finish()?;
-    Ok(json!({"header":header,"directory_count":directory_count,"record_count":record_count,
-        "directories":directories,"text_pool":texts.into_iter().map(text).collect::<Vec<_>>(),"records":records}))
+    // The pool and record arrays have identical cardinality. Keep each
+    // entry at its original ordinal rather than dumping a second array.
+    Ok(json!({"json_version":2,"header":header,"directory_count":directory_count,"record_count":record_count,
+        "defaults":{"directory_value":3,"field_a":"","field_b":"","text_pool_entry":""},
+        "directories":directories,"records":records}))
 }
 
 /// Version 17 records contain exactly one text pool per group, not a separate
@@ -128,14 +144,22 @@ pub fn languages(bytes:&[u8])->Result<Value>{
             let flags=reader.u8()?;
             let length=reader.u16()? as usize;
             if length!=value.len(){return Err("language text length differs from pool entry".into());}
-            entries.push(json!({"key":key,"hash":key_hash,"field":field,"flags":flags,"text":text(value)}));
+            let value=match std::str::from_utf8(value){
+                Ok(value)=>json!(value),
+                Err(_)=>json!({"text_lossy":String::from_utf8_lossy(value),"raw_hex":hex(value)}),
+            };
+            let mut row=json!({"key":key,"hash":key_hash,"text":value});
+            if field!=0{row["field"]=json!(field);}
+            if flags!=0{row["flags"]=json!(flags);}
+            entries.push(row);
         }
         entry_count+=count;
         groups.push(json!({"path":path,"hash":hash,"entries":entries}));
     }
     reader.finish()?;
-    Ok(json!({"header":header,"declared_locale_codes":locale_codes,"group_count":group_count,
-        "entry_count":entry_count,"text_sets":1,"locale_assignment":"not_encoded_per_entry","groups":groups}))
+    Ok(json!({"json_version":2,"header":header,"declared_locale_codes":locale_codes,"group_count":group_count,
+        "entry_count":entry_count,"text_sets":1,"locale_assignment":"not_encoded_per_entry",
+        "defaults":{"field":0,"flags":0},"groups":groups}))
 }
 
 fn parse(name:&str,bytes:&[u8])->Result<Value>{
@@ -146,39 +170,105 @@ fn parse(name:&str,bytes:&[u8])->Result<Value>{
     }
 }
 
-/// Convert the primary two metadata files, then any distinct copies listed in
-/// a merged export. Identical payloads share a JSON result in the report.
+// The editable language document is a plain full-path-to-text dictionary.
+// Keep the original grouping, key order, hashes and nondefault fields in
+// a separate metadata document. Never overwrite a colliding translation.
+fn language_view(mut report:Value)->Result<(Value,Value)>{
+    let mut strings=serde_json::Map::new();
+    for group in report["groups"].as_array_mut().ok_or("missing language groups")?{
+        let path=group["path"].as_str().ok_or("non-UTF-8 language group path")?.to_owned();
+        for row in group["entries"].as_array_mut().ok_or("missing language entries")?{
+            let key=row["key"].as_str().ok_or("non-UTF-8 language key")?;
+            let full=format!("{}/{}",path.trim_end_matches('/'),key.trim_start_matches('/'));
+            let value=row.as_object_mut().and_then(|row|row.remove("text")).ok_or("missing language text")?;
+            if strings.insert(full.clone(),value).is_some(){
+                return Err(format!("duplicate language path: {full}").into());
+            }
+        }
+    }
+    if let Some(variants)=report.get_mut("variants").and_then(Value::as_array_mut){
+        for variant in variants{
+            let catalog=variant.as_object_mut().and_then(|row|row.remove("catalog")).ok_or("missing variant catalog")?;
+            let (strings,metadata)=language_view(catalog)?;
+            variant["strings"]=strings;
+            variant["metadata"]=metadata;
+        }
+    }
+    Ok((Value::Object(strings),report))
+}
+
+// Reuse exact record identities but preserve variant order with contiguous
+// runs of base or added ordinals. If identities are not unique, keep a
+// complete variant array instead of making an ambiguous match.
+fn ordered_delta(base:&[Value],variant:&[Value],fields:&[&str])->Value{
+    let key=|row:&Value|serde_json::to_string(&fields.iter().map(|name|&row[*name]).collect::<Vec<_>>()).unwrap();
+    let mut index=BTreeMap::new();
+    for (i,row) in base.iter().enumerate(){
+        if index.insert(key(row),i).is_some(){return json!({"full":variant});}
+    }
+    let mut unique=BTreeSet::new();
+    let mut added=Vec::new();
+    let mut changed=Vec::new();
+    let mut runs=Vec::<(&str,usize,usize)>::new();
+    let mut reused=BTreeSet::new();
+    for row in variant{
+        let identity=key(row);
+        if !unique.insert(identity.clone()){return json!({"full":variant});}
+        let (source,ordinal)=if let Some(&i)=index.get(&identity){
+            reused.insert(i);
+            if &base[i]!=row{changed.push(json!({"base_ordinal":i,"record":row}));}
+            ("base",i)
+        }else{
+            let i=added.len();
+            added.push(row);
+            ("added",i)
+        };
+        if let Some((kind,start,count))=runs.last_mut(){
+            if *kind==source&&*start+*count==ordinal{*count+=1;continue;}
+        }
+        runs.push((source,ordinal,1));
+    }
+    let removed=(0..base.len()).filter(|i|!reused.contains(i)).collect::<Vec<_>>();
+    json!({"changed":changed,"added":added,"removed_base_ordinals":removed,
+        "order":runs.into_iter().map(|(source,start,count)|json!({"source":source,"start":start,"count":count})).collect::<Vec<_>>()})
+}
+
+fn package_variant(base:&Value,variant:&Value)->Value{
+    let mut result=json!({"directory_count":variant["directory_count"],"record_count":variant["record_count"],
+        "directories":ordered_delta(base["directories"].as_array().unwrap(),variant["directories"].as_array().unwrap(),&["path"]),
+        "records":ordered_delta(base["records"].as_array().unwrap(),variant["records"].as_array().unwrap(),&["directory","name"])});
+    if variant["header"]!=base["header"]{result["header"]=variant["header"].clone();}
+    result
+}
+
+/// Convert the primary metadata and retain distinct variants in the same JSON
+/// document. The manifest maps every original file to that document and, when
+/// applicable, a zero-based variant index.
 pub fn convert(source:&Path,output:&Path)->Result<Value>{
     crate::archive_export::check_source(source,true)?;
     let mut checked=BTreeSet::new();
-    let mut primary=Vec::new();
+    let mut documents=BTreeMap::new();
+    let mut seen=BTreeMap::<(String,String),(String,Option<usize>)>::new();
+    let mut rows=Vec::new();
     for name in ["Packages","Languages"]{
         let file=format!("{name}.bin");
         let path=crate::archive_export::legacy_file(source,&file,&mut checked)?;
         let bytes=fs::read(path)?;
         let digest=format!("{:x}",Sha256::digest(&bytes));
-        let report=parse(name,&bytes)?;
-        primary.push((name,file,digest,report));
+        let mut report=parse(name,&bytes)?;
+        report["variants"]=json!([]);
+        documents.insert(name,report);
+        let json_name=format!("{name}.json");
+        seen.insert((name.to_owned(),digest.clone()),(json_name.clone(),None));
+        rows.push(json!({"source":file,"sha256":digest,"output":json_name,"status":"converted"}));
     }
     let inspection=if source.join("manifest.json").is_file(){
         Some(crate::archive_export::inspect(source)?)
     }else{None};
     fs::create_dir(output)?;
-    let mut seen=BTreeMap::<(String,String),String>::new();
-    let mut rows=Vec::new();
-    let mut package_records=0;
-    let mut language_entries=0;
-    for (name,file,digest,report) in primary{
-        let json_name=format!("{name}.json");
-        if name=="Packages"{package_records=report["record_count"].as_u64().unwrap_or(0);}
-        else{language_entries=report["entry_count"].as_u64().unwrap_or(0);}
-        crate::write_report(&output.join(&json_name),&report)?;
-        seen.insert((name.to_owned(),digest.clone()),json_name.clone());
-        rows.push(json!({"source":file,"sha256":digest,"output":json_name,"status":"converted"}));
-    }
     let mut failed=0usize;
     if let Some(inspection)=inspection{
-        for (i,row) in inspection["metadata"].as_array().into_iter().flatten().enumerate(){
+        for row in inspection["metadata"].as_array().into_iter().flatten(){
             let Some(logical)=row["path"].as_str()else{continue;};
             let kind=match logical.trim_start_matches('/').to_ascii_lowercase().as_str(){
                 "packages.bin"=>"Packages","languages.bin"=>"Languages",_=>continue,
@@ -191,16 +281,26 @@ pub fn convert(source:&Path,output:&Path)->Result<Value>{
                 let bytes=fs::read(path)?;
                 let digest=format!("{:x}",Sha256::digest(&bytes));
                 result["sha256"]=json!(digest);
-                let key=(kind.to_owned(),digest);
-                if let Some(existing)=seen.get(&key){
+                let key=(kind.to_owned(),digest.clone());
+                if let Some((existing,index))=seen.get(&key){
                     result["output"]=json!(existing);
+                    if let Some(index)=index{result["variant_index"]=json!(index);}
                     result["status"]=json!("identical");
                 }else{
                     let report=parse(kind,&bytes)?;
-                    let name=format!("{kind}-variant-{i:04}.json");
-                    crate::write_report(&output.join(&name),&report)?;
-                    seen.insert(key,name.clone());
+                    let document=documents.get_mut(kind).unwrap();
+                    let mut variant=if kind=="Packages"{package_variant(document,&report)}
+                        else{json!({"catalog":report})};
+                    variant["source"]=json!(relative);
+                    variant["archive"]=row["archive"].clone();
+                    variant["sha256"]=json!(digest);
+                    let variants=document["variants"].as_array_mut().unwrap();
+                    let index=variants.len();
+                    variants.push(variant);
+                    let name=if kind=="Languages"{"Languages.metadata.json".to_owned()}else{"Packages.json".to_owned()};
+                    seen.insert(key,(name.clone(),Some(index)));
                     result["output"]=json!(name);
+                    result["variant_index"]=json!(index);
                     result["status"]=json!("converted");
                 }
                 Ok(())
@@ -214,8 +314,14 @@ pub fn convert(source:&Path,output:&Path)->Result<Value>{
             rows.push(result);
         }
     }
-    let report=json!({"package_records":package_records,"language_entries":language_entries,
+    let report=json!({"json_version":2,"package_records":documents["Packages"]["record_count"],
+        "language_entries":documents["Languages"]["entry_count"],"language_metadata":"Languages.metadata.json",
         "failed_variants":failed,"files":rows});
+    let languages=documents.remove("Languages").ok_or("missing language document")?;
+    let (strings,metadata)=language_view(languages)?;
+    crate::write_report(&output.join("Languages.json"),&strings)?;
+    crate::write_report(&output.join("Languages.metadata.json"),&metadata)?;
+    crate::write_report(&output.join("Packages.json"),&documents["Packages"])?;
     crate::write_report(&output.join("manifest.json"),&report)?;
     Ok(report)
 }
@@ -244,8 +350,10 @@ mod tests{
         }
         let report=packages(&bytes).unwrap();
         assert_eq!(report["record_count"],2);
-        assert_eq!(report["text_pool"][0],"");
-        assert_eq!(report["text_pool"][1]["raw_hex"],"61ff");
+        assert!(report["records"][0].get("text_pool_entry").is_none());
+        assert_eq!(report["records"][1]["text_pool_entry"]["raw_hex"],"61ff");
+        assert!(report["records"][0].get("field_b").is_none());
+        assert_eq!(report["defaults"]["field_b"],"");
         assert_eq!(report["records"][1]["field_a"],"Field");
         let mut trailing=bytes.clone();trailing.push(0);
         assert!(packages(&trailing).is_err());
@@ -268,7 +376,43 @@ mod tests{
         assert_eq!(report["text_sets"],1);
         assert_eq!(report["entry_count"],2);
         assert_eq!(report["groups"][0]["entries"][1]["text"],"");
+        assert!(report["groups"][0]["entries"][0].get("flags").is_none());
+        assert_eq!(report["defaults"]["flags"],0);
+        let (strings,metadata)=language_view(report).unwrap();
+        assert_eq!(strings,json!({"/Fixture/one":"First","/Fixture/two":""}));
+        assert_eq!(metadata["groups"][0]["entries"][0]["key"],"one");
+        assert!(metadata["groups"][0]["entries"][0].get("text").is_none());
         let end=bytes.len();bytes[end-2]=2;
         assert!(languages(&bytes).is_err());
+    }
+
+    #[test]
+    fn multiline_text_preserves_line_boundaries(){
+        assert_eq!(readable("a\n\nb\n"),json!({"lines":["a","","b"],"trailing_newline":true}));
+        assert_eq!(readable("a\nb"),json!({"lines":["a","b"],"trailing_newline":false}));
+        assert_eq!(readable("a"),json!("a"));
+    }
+
+    #[test]
+    fn duplicate_language_paths_do_not_silently_overwrite_text(){
+        let catalog=json!({"groups":[
+            {"path":"/Fixture/","entries":[{"key":"one","text":"First"}]},
+            {"path":"/Fixture/","entries":[{"key":"one","text":"Second"}]}
+        ]});
+        assert!(language_view(catalog).unwrap_err().to_string().contains("duplicate language path"));
+    }
+
+    #[test]
+    fn variant_delta_preserves_order_edits_and_additions(){
+        let base=vec![json!({"name":"A","value":1}),json!({"name":"B"}),json!({"name":"C"})];
+        let variant=vec![json!({"name":"B"}),json!({"name":"A","value":2}),json!({"name":"D"})];
+        let delta=ordered_delta(&base,&variant,&["name"]);
+        assert_eq!(delta["changed"],json!([{"base_ordinal":0,"record":{"name":"A","value":2}}]));
+        assert_eq!(delta["added"],json!([{"name":"D"}]));
+        assert_eq!(delta["removed_base_ordinals"],json!([2]));
+        assert_eq!(delta["order"],json!([{"source":"base","start":1,"count":1},
+            {"source":"base","start":0,"count":1},{"source":"added","start":0,"count":1}]));
+        let duplicate=vec![json!({"name":"B"}),json!({"name":"B"})];
+        assert_eq!(ordered_delta(&base,&duplicate,&["name"])["full"],json!(duplicate));
     }
 }

@@ -102,9 +102,21 @@ fn ir_without_comment(line:&str)->&str{
     }).next().unwrap_or("")
 }
 
+fn ir_split_unquoted<'a>(line:&'a str,separator:&str)->Option<(&'a str,&'a str)>{
+    if !line.contains('"'){return line.split_once(separator);}
+    let mut quoted=false;
+    for (i,c) in line.char_indices(){
+        if c=='"'{quoted=!quoted;continue;}
+        if !quoted&&line[i..].starts_with(separator){
+            return Some((&line[..i],&line[i+separator.len()..]));
+        }
+    }
+    None
+}
+
 fn pointer_types(ir:&str)->BTreeSet<&str>{
     let types:Vec<_>=ir.lines().filter_map(|line|{
-        let (name,body)=line.trim().split_once(" = type ")?;
+        let (name,body)=ir_split_unquoted(line.trim()," = type ")?;
         name.starts_with('%').then_some((name,ir_without_comment(body)))
     }).collect();
     let mut pointers=BTreeSet::new();
@@ -122,8 +134,8 @@ fn pointer_types(ir:&str)->BTreeSet<&str>{
 // LLVM opaque pointers still have a target-sized representation when stored
 // or used as GEP element types. Catch these even inside literal aggregates.
 fn pointer_storage_operation(line:&str,pointers:&BTreeSet<&str>)->Option<&'static str>{
-    let instruction=line.split_once(" = ").map_or(line,|(_,body)|body);
-    for opcode in ["getelementptr","alloca","load","store"]{
+    let instruction=ir_split_unquoted(line," = ").map_or(line,|(_,body)|body);
+    for opcode in ["getelementptr","alloca","load","store","atomicrmw","cmpxchg"]{
         let Some(body)=instruction.strip_prefix(opcode).and_then(|body|body.strip_prefix(' '))else{continue;};
         let mut depth=0usize;
         let mut quoted=false;
@@ -137,8 +149,14 @@ fn pointer_storage_operation(line:&str,pointers:&BTreeSet<&str>)->Option<&'stati
                 _=>None,
             }
         }).unwrap_or(body.len());
+        // Atomic instructions take an address first, then the stored value.
+        // The address is allowed; storing/comparing a host-sized pointer is not.
+        let stored=if matches!(opcode,"atomicrmw"|"cmpxchg"){
+            if end==body.len(){continue;}
+            &body[end+1..]
+        }else{&body[..end]};
         // A bare ptr token is a type, not a local variable such as %ptr.
-        if type_tokens(&body[..end]).any(|token|token=="ptr"||pointers.contains(token)){
+        if type_tokens(stored).any(|token|token=="ptr"||pointers.contains(token)){
             return Some(opcode);
         }
     }
@@ -703,6 +721,18 @@ mod tests{
         assert!(pointers.contains("%\"Nested, type; name\""));
         assert_eq!(pointer_storage_operation("%slot = alloca %\"Nested, type; name\", align 4",&pointers),Some("alloca"));
         assert!(retarget(&quoted,"sub_401000","e-p:64:64").is_err());
+        let unusual=named.replace("%Nested","%\"Nested = type name\"")
+            .replace("%slot","%\"slot = name\"");
+        let pointers=pointer_types(&unusual);
+        assert!(pointers.contains("%\"Nested = type name\""));
+        assert_eq!(pointer_storage_operation("%\"slot = name\" = alloca %\"Nested = type name\", align 4",&pointers),Some("alloca"));
+        for (instruction,opcode) in [
+            ("%old = atomicrmw xchg ptr %memory, ptr %value seq_cst","atomicrmw"),
+            ("%old = cmpxchg ptr %memory, ptr %expected, ptr %desired seq_cst seq_cst","cmpxchg")
+        ]{
+            assert_eq!(pointer_storage_operation(instruction,&pointers),Some(opcode));
+        }
+        assert_eq!(pointer_storage_operation("%old = atomicrmw add ptr %memory, i32 1 seq_cst",&pointers),None);
         let safe=ir.replace(" ret ptr"," %ptr = getelementptr i8, ptr %memory, i32 1\n %v = load i32, ptr %ptr\n ret ptr");
         assert!(retarget(&safe,"sub_401000","e-p:64:64").is_ok());
     }
