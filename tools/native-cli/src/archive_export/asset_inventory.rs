@@ -1,0 +1,212 @@
+//! Manifest-based extension inventory and bounded file-signature evidence.
+use serde_json::{json,Value};
+use std::{collections::{BTreeMap,BTreeSet},fs::File,io::Read,path::Path};
+
+type Result<T>=std::result::Result<T,Box<dyn std::error::Error>>;
+
+fn extension(path:&str)->String{
+    let name=path.rsplit(['/','\\']).next().unwrap_or("");
+    match name.rsplit_once('.'){
+        Some((stem,ext)) if !stem.is_empty()&&!ext.is_empty()=>format!(".{}",ext.to_ascii_lowercase()),
+        _=>"(none)".to_owned(),
+    }
+}
+
+// Recognize a bounded, plausible common header without assigning meaning to
+// its type code. The same prefix shape does not establish version compatibility.
+fn common_header(data:&[u8])->Option<Value>{
+    let mut pos=16usize;
+    fn word(data:&[u8],pos:&mut usize)->Option<u32>{
+        let end=pos.checked_add(4)?;
+        let value=u32::from_le_bytes(data.get(*pos..end)?.try_into().ok()?);
+        *pos=end;
+        Some(value)
+    }
+    let count=word(data,&mut pos)?;
+    if !(1..=1500).contains(&count){return None;}
+    for _ in 0..count{
+        let length=word(data,&mut pos)? as usize;
+        if !(1..=200).contains(&length){return None;}
+        let end=pos.checked_add(length)?;
+        let path=std::str::from_utf8(data.get(pos..end)?).ok()?;
+        if !path.starts_with('/')||path.chars().any(char::is_control){return None;}
+        pos=end;
+    }
+    let attributes=word(data,&mut pos)? as usize;
+    let end=pos.checked_add(attributes)?;
+    if attributes!=0{
+        std::str::from_utf8(data.get(pos..end)?).ok()?;
+        if *data.get(end)?!=0{return None;}
+        pos=end.checked_add(1)?;
+    }
+    let raw_type=word(data,&mut pos)?;
+    Some(json!({"kind":"common_header_candidate","source_paths":count,"attribute_bytes":attributes,
+        "type":raw_type&0xffff,"raw_type":raw_type,"header_bytes":pos}))
+}
+
+fn signature(data:&[u8])->Value{
+    let kind=if data.starts_with(b"\x89PNG\r\n\x1a\n"){"png"}
+        else if data.starts_with(b"DDS "){"dds"}
+        else if data.starts_with(b"OggS"){"ogg"}
+        else if data.starts_with(b"fLaC"){"flac"}
+        else if data.starts_with(b"RIFF")&&data.get(8..12).is_some_and(|x|x==b"WAVE"){"wave"}
+        else if data.starts_with(b"RIFF"){"riff"}
+        else if data.starts_with(b"\xff\xd8\xff"){"jpeg"}
+        else if data.starts_with(b"GIF87a")||data.starts_with(b"GIF89a"){"gif"}
+        else if data.starts_with(b"PK\x03\x04"){"zip"}
+        else if data.starts_with(b"\x1bLua"){"lua_bytecode"}
+        else if data.starts_with(b"\x7fELF"){"elf"}
+        else if data.is_empty(){"empty"}
+        else if let Some(header)=common_header(data){return header;}
+        else{"unknown"};
+    json!({"kind":kind})
+}
+
+pub fn probe_file(path:&Path)->Result<Value>{
+    let mut file=File::open(path)?;
+    let size=file.metadata()?.len();
+    let mut prefix=Vec::with_capacity(4096);
+    (&mut file).take(4096).read_to_end(&mut prefix)?;
+    let mut report=signature(&prefix);
+    report["size"]=json!(size);
+    report["prefix_bytes"]=json!(prefix.len());
+    Ok(report)
+}
+
+#[derive(Default)]
+struct Extension{
+    entries:u64,bytes:u64,
+    archives:BTreeMap<String,u64>,
+    signatures:BTreeMap<String,u64>,
+    common_types:BTreeMap<u64,u64>,
+    samples:Vec<Value>,
+}
+
+/// Use original logical paths rather than physical fallback .bin names.
+/// The default only reads manifests; --probe performs bounded payload reads.
+pub fn inventory(source:&Path,probe:bool)->Result<Value>{
+    super::check_source(source,true)?;
+    let root=super::read_manifest(&source.join("manifest.json"))?;
+    if root["version"]!=3||root["complete"]!=true{return Err("expected a complete merged version 3 export".into());}
+    super::check_source(&source.join("_oldframe"),true)?;
+    let mut extensions=BTreeMap::<String,Extension>::new();
+    let mut extensionless=Vec::new();
+    let mut checked=BTreeSet::new();
+    let mut errors=Vec::new();
+    let(mut entries,mut bytes,mut failed)=(0u64,0u64,0u64);
+    if probe{println!("Asset inventory: 0/{} entries inspected",root["entry_count"]);}
+    for (i,archive) in root["archives"].as_array().ok_or("missing archive inventory")?.iter().enumerate(){
+        let manifest=super::archive_manifest(i);
+        if archive["manifest"]!=manifest||archive["status"]!="exported"{return Err("invalid merged archive manifest".into());}
+        let table=super::read_manifest(&source.join(manifest))?;
+        let rows=table["entries"].as_array().ok_or("missing archived entries")?;
+        if archive["entry_count"]!=rows.len(){return Err("inconsistent merged entry count".into());}
+        let archive_name=archive["toc"].as_str().ok_or("missing archive name")?;
+        for (ordinal,row) in rows.iter().enumerate(){
+            let logical=row["path"].as_str().ok_or("missing logical path")?;
+            let physical=row["file"].as_str().ok_or("missing exported filename")?;
+            if row["ordinal"]!=ordinal{return Err("invalid entry ordinal".into());}
+            let size=row["size"].as_u64().ok_or("missing asset size")?;
+            let ext=extension(logical);
+            let stats=extensions.entry(ext.clone()).or_default();
+            stats.entries+=1;
+            stats.bytes=stats.bytes.checked_add(size).ok_or("asset size overflow")?;
+            *stats.archives.entry(archive_name.to_owned()).or_default()+=1;
+            let mut evidence=json!({"path":logical,"file":physical,"archive":archive_name,"size":size});
+            if probe{
+                let result=(||->Result<Value>{
+                    let path=super::legacy_file(source,physical,&mut checked)?;
+                    let signature=probe_file(&path)?;
+                    if signature["size"]!=size{return Err("exported size differs from manifest".into());}
+                    Ok(signature)
+                })();
+                match result{
+                    Ok(found)=>{
+                        let kind=found["kind"].as_str().unwrap_or("unknown");
+                        *stats.signatures.entry(kind.to_owned()).or_default()+=1;
+                        if let Some(value)=found["type"].as_u64(){*stats.common_types.entry(value).or_default()+=1;}
+                        evidence["signature"]=found;
+                    }
+                    Err(error)=>{
+                        failed+=1;
+                        if errors.len()<16{errors.push(json!({"file":physical,"error":error.to_string()}));}
+                        *stats.signatures.entry("probe_error".to_owned()).or_default()+=1;
+                    }
+                }
+            }
+            if stats.samples.len()<3{stats.samples.push(evidence.clone());}
+            if ext=="(none)"{extensionless.push(evidence);}
+            entries+=1;
+            bytes=bytes.checked_add(size).ok_or("asset size overflow")?;
+            if probe&&entries%1000==0{println!("Asset inventory: {entries}/{} entries inspected",root["entry_count"]);}
+        }
+    }
+    if root["entry_count"]!=entries{return Err("inconsistent merged export entry count".into());}
+    let extension_count=extensions.len()-if extensions.contains_key("(none)"){1}else{0};
+    let extensions:Vec<_>=extensions.into_iter().map(|(extension,stats)|{
+        let mut row=json!({"extension":extension,"entries":stats.entries,"bytes":stats.bytes,
+            "archives":stats.archives,"samples":stats.samples});
+        if probe{
+            row["signatures"]=json!(stats.signatures);
+            row["common_header_types"]=json!(stats.common_types);
+        }
+        row
+    }).collect();
+    Ok(json!({"entries":entries,"bytes":bytes,"extension_count":extension_count,
+        "extensionless_count":extensionless.len(),"extensions":extensions,"extensionless":extensionless,
+        "probed":probe,"probe_errors":failed,"sample_errors":errors}))
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]
+    fn logical_extension_ignores_dots_in_directories_and_case(){
+        assert_eq!(extension("/Fixture.v2/Icon.PNG"),".png");
+        assert_eq!(extension("/Fixture.v2/NoExtension"),"(none)");
+        assert_eq!(extension("/Fixture/.hidden"),"(none)");
+        assert_eq!(extension("A\\B.LUA"),".lua");
+    }
+
+    #[test]
+    fn inventory_counts_manifest_extensions_not_fallback_names(){
+        let root=crate::test_scratch("asset-inventory");
+        std::fs::create_dir_all(root.join("_oldframe/unmapped/0000")).unwrap();
+        std::fs::write(root.join("Icon.png"),b"\x89PNG\r\n\x1a\n").unwrap();
+        std::fs::write(root.join("_oldframe/unmapped/0000/00000001.bin"),b"raw").unwrap();
+        std::fs::write(root.join("Extensionless"),b"raw").unwrap();
+        let manifest="_oldframe/archive-0000.json";
+        crate::write_report(&root.join(manifest),&json!({"entries":[
+            {"ordinal":0,"path":"/Icon.png","file":"Icon.png","size":8},
+            {"ordinal":1,"path":"/Icon.PNG","file":"_oldframe/unmapped/0000/00000001.bin","size":3},
+            {"ordinal":2,"path":"/Extensionless","file":"Extensionless","size":3}
+        ]})).unwrap();
+        crate::write_report(&root.join("manifest.json"),&json!({"version":3,"complete":true,"entry_count":3,
+            "archives":[{"toc":"Fixture.toc","manifest":manifest,"status":"exported","entry_count":3}]})).unwrap();
+        let report=inventory(&root,true).unwrap();
+        assert_eq!(report["extension_count"],1);
+        assert_eq!(report["extensionless_count"],1);
+        let png=report["extensions"].as_array().unwrap().iter().find(|row|row["extension"]==".png").unwrap();
+        assert_eq!(png["entries"],2);
+        assert_eq!(png["signatures"]["png"],1);
+        assert_eq!(png["signatures"]["unknown"],1);
+        assert_eq!(report["probe_errors"],0);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn signature_distinguishes_containers_and_common_header_candidates(){
+        assert_eq!(signature(b"\x89PNG\r\n\x1a\n")["kind"],"png");
+        assert_eq!(signature(b"raw pixels")["kind"],"unknown");
+        let mut header=vec![0;16];
+        header.extend(1u32.to_le_bytes());
+        header.extend(8u32.to_le_bytes());
+        header.extend(b"/Fixture");
+        header.extend(0u32.to_le_bytes());
+        header.extend(123u32.to_le_bytes());
+        assert_eq!(signature(&header)["type"],123);
+        assert_eq!(signature(&header)["header_bytes"],header.len());
+        header.pop();
+        assert_eq!(signature(&header)["kind"],"unknown");
+    }
+}

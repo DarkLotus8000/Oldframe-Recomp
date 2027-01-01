@@ -1,10 +1,45 @@
 use oldframe_tools::{archive_export,logging,write_report};
-use oldframe_tools::archive_export::metadata_export;
+use oldframe_tools::archive_export::{asset_inventory,bc5,metadata_export};
 use std::{env,path::PathBuf};
 
 fn run()->Result<(),Box<dyn std::error::Error>>{
     let mut args=env::args_os().skip(1);
-    let first=args.next().ok_or("missing TOC path, --directory, --reorganize, --inspect or --convert-metadata")?;
+    let first=args.next().ok_or("missing archive action or input path")?;
+    if first=="--inventory"{
+        let directory=PathBuf::from(args.next().ok_or("missing merged export directory")?);
+        let output=PathBuf::from(args.next().ok_or("missing inventory report path")?);
+        let probe=match args.next(){None=>false,Some(flag) if flag=="--probe"=>true,
+            _=>return Err("expected --probe or no additional argument".into())};
+        if args.next().is_some(){return Err("unexpected extra argument".into());}
+        let report=asset_inventory::inventory(&directory,probe)?;
+        write_report(&output,&report)?;
+        if report["probe_errors"].as_u64().unwrap_or(0)!=0{
+            return Err(format!("{} asset probes failed; report: {}",report["probe_errors"],logging::path_text(&output)).into());
+        }
+        logging::pass(format!("{} extensions; {} extensionless entries; {} total entries; report: {}",
+            report["extension_count"],report["extensionless_count"],report["entries"],logging::path_text(&output)));
+        return Ok(());
+    }
+    if first=="--inspect-file"{
+        let input=PathBuf::from(args.next().ok_or("missing input file")?);
+        let output=PathBuf::from(args.next().ok_or("missing report path")?);
+        if args.next().is_some(){return Err("unexpected extra argument".into());}
+        let report=asset_inventory::probe_file(&input)?;
+        write_report(&output,&report)?;
+        logging::pass(format!("File signature: {}; report: {}",report["kind"],logging::path_text(&output)));
+        return Ok(());
+    }
+    if first=="--bc5-normal-png"||first=="--bc5-dds"{
+        let input=PathBuf::from(args.next().ok_or("missing BC5 input")?);
+        let output=PathBuf::from(args.next().ok_or("missing output file")?);
+        let width=args.next().ok_or("missing width")?.to_str().ok_or("invalid width")?.parse::<u32>()?;
+        let height=args.next().ok_or("missing height")?.to_str().ok_or("invalid height")?.parse::<u32>()?;
+        let order=args.next().ok_or("missing mip order")?;
+        if args.next().is_some(){return Err("unexpected extra argument".into());}
+        let count=bc5::convert(&input,&output,width,height,order.to_str().ok_or("invalid mip order")?,first=="--bc5-normal-png")?;
+        logging::pass(format!("Converted {width}x{height} BC5; {count} input mip level(s); output: {}",logging::path_text(&output)));
+        return Ok(());
+    }
     if first=="--convert-metadata"{
         let directory=PathBuf::from(args.next().ok_or("missing merged export directory")?);
         let output=PathBuf::from(args.next().ok_or("missing new metadata output directory")?);

@@ -52,7 +52,23 @@ fn native_object(bytes:&[u8])->bool{
         // Only uninitialized sections may have a nonzero size without raw data.
         if raw==0&&size!=0&&characteristics&0x80==0{return false;}
         if raw!=0&&!in_file(raw,size){return false;}
-        if count!=0&&!count.checked_mul(10).is_some_and(|n|in_file(reloc,n)){return false;}
+        let (relocations,skip)=if characteristics&0x0100_0000!=0{
+            // The extended count occupies a dummy first relocation record.
+            if count!=0xffff||!in_file(reloc,10){return false;}
+            let stored=u32_at(reloc);
+            if stored<=0xffff||u32_at(reloc+4)!=0||u16_at(reloc+8)!=0{return false;}
+            (stored,1usize)
+        }else{(count,0usize)};
+        if relocations!=0{
+            let Some(length)=relocations.checked_mul(10)else{return false;};
+            if !in_file(reloc,length){return false;}
+            for entry in (reloc+skip*10..reloc+length).step_by(10){
+                let kind=u16_at(entry+8);
+                // Ordinary AMD64 relocations name existing COFF symbols.
+                // Absolute and special span-dependent records are distinct.
+                if (1..=0x0d).contains(&kind)&&u32_at(entry+4)>=symbol_count{return false;}
+            }
+        }
     }
     true
 }
@@ -656,6 +672,25 @@ mod tests{
         bytes.push(0);
         assert!(native_object(&bytes));
         bytes[8..12].copy_from_slice(&0u32.to_le_bytes());
+        assert!(!native_object(&bytes));
+    }
+
+    #[test]
+    fn native_objects_reject_invalid_relocation_symbol_indices(){
+        let mut bytes=fixture_coff();
+        bytes[44..48].copy_from_slice(&64u32.to_le_bytes());
+        bytes[52..54].copy_from_slice(&1u16.to_le_bytes());
+        bytes[8..12].copy_from_slice(&74u32.to_le_bytes());
+        bytes[12..16].copy_from_slice(&1u32.to_le_bytes());
+        bytes.extend([0;10]);
+        bytes[72..74].copy_from_slice(&4u16.to_le_bytes());
+        bytes.extend([0;18]);
+        bytes.extend(4u32.to_le_bytes());
+        assert!(native_object(&bytes));
+        bytes[68..72].copy_from_slice(&1u32.to_le_bytes());
+        assert!(!native_object(&bytes));
+        bytes[68..72].copy_from_slice(&0u32.to_le_bytes());
+        bytes[56..60].copy_from_slice(&0x0100_0000u32.to_le_bytes());
         assert!(!native_object(&bytes));
     }
 

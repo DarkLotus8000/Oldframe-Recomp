@@ -4,6 +4,10 @@ cd /d "%~dp0.."
 if /i "%~1"=="--reorganize" goto special
 if /i "%~1"=="--inspect" goto special
 if /i "%~1"=="--convert-metadata" goto special
+if /i "%~1"=="--inspect-file" goto special
+if /i "%~1"=="--inventory" goto inventory
+if /i "%~1"=="--bc5-normal-png" goto texture
+if /i "%~1"=="--bc5-dds" goto texture
 if "%~1"=="" goto usage
 if "%~2"=="" goto usage
 if not "%~5"=="" goto usage
@@ -31,9 +35,37 @@ cargo build --quiet --release --offline --locked --manifest-path tools\native-cl
 target\native-cli\release\oldframe-archive-export.exe %1 "%~2" "%~3"
 exit /b %errorlevel%
 
+:inventory
+if "%~2"=="" goto usage
+if "%~3"=="" goto usage
+if not "%~5"=="" goto usage
+if not "%~4"=="" if not "%~4"=="--probe" goto usage
+cargo build --quiet --release --offline --locked --manifest-path tools\native-cli\Cargo.toml --target-dir target\native-cli --bin oldframe-archive-export || exit /b 1
+if "%~4"=="" (
+    target\native-cli\release\oldframe-archive-export.exe --inventory "%~2" "%~3"
+) else (
+    target\native-cli\release\oldframe-archive-export.exe --inventory "%~2" "%~3" --probe
+)
+exit /b %errorlevel%
+
+:texture
+if "%~2"=="" goto usage
+if "%~3"=="" goto usage
+if "%~4"=="" goto usage
+if "%~5"=="" goto usage
+if "%~6"=="" goto usage
+if not "%~7"=="" goto usage
+cargo build --quiet --release --offline --locked --manifest-path tools\native-cli\Cargo.toml --target-dir target\native-cli --bin oldframe-archive-export || exit /b 1
+target\native-cli\release\oldframe-archive-export.exe %1 "%~2" "%~3" "%~4" "%~5" "%~6"
+exit /b %errorlevel%
+
 :usage
 echo Usage: tools\extract-assets.cmd CACHE_DIRECTORY NEW_OUTPUT_DIRECTORY [--workers N^|auto]
 echo        tools\extract-assets.cmd --reorganize OLD_OUTPUT_DIRECTORY NEW_OUTPUT_DIRECTORY
 echo        tools\extract-assets.cmd --inspect MERGED_OUTPUT_DIRECTORY REPORT_JSON
 echo        tools\extract-assets.cmd --convert-metadata MERGED_OUTPUT_DIRECTORY NEW_METADATA_DIRECTORY
+echo        tools\extract-assets.cmd --inventory MERGED_OUTPUT_DIRECTORY REPORT_JSON [--probe]
+echo        tools\extract-assets.cmd --inspect-file INPUT_FILE REPORT_JSON
+echo        tools\extract-assets.cmd --bc5-normal-png INPUT OUTPUT WIDTH HEIGHT SMALLEST_FIRST_OR_LARGEST_FIRST
+echo        tools\extract-assets.cmd --bc5-dds INPUT OUTPUT WIDTH HEIGHT SMALLEST_FIRST_OR_LARGEST_FIRST
 exit /b 2

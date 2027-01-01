@@ -241,6 +241,68 @@ fn package_variant(base:&Value,variant:&Value)->Value{
     result
 }
 
+// A deliberately small, lossless-view-only subset of line-based assignments.
+// Duplicate keys, mixed object/list blocks, unmatched braces and unknown
+// syntax retain their original line display rather than guessing semantics.
+fn assignment(line:&str)->Option<(&str,&str)>{
+    let (key,value)=line.split_once('=')?;
+    let key=key.trim();
+    let mut chars=key.bytes();
+    if !chars.next().is_some_and(|c|c.is_ascii_alphabetic()||c==b'_')||
+        !chars.all(|c|c.is_ascii_alphanumeric()||matches!(c,b'_'|b'.')){return None;}
+    Some((key,value.trim()))
+}
+
+fn config_object(lines:&[&str],cursor:&mut usize,nested:bool,depth:usize)->Option<Value>{
+    if depth>32{return None;}
+    let mut fields=serde_json::Map::new();
+    while let Some(&line)=lines.get(*cursor){
+        if line=="}"{
+            if !nested||fields.is_empty(){return None;}
+            *cursor+=1;
+            return Some(Value::Object(fields));
+        }
+        let (key,raw)=assignment(line)?;
+        *cursor+=1;
+        let value=if raw=="{"{
+            let next=*lines.get(*cursor)?;
+            if assignment(next).is_some(){
+                config_object(lines,cursor,true,depth+1)?
+            }else{
+                let mut values=Vec::new();
+                loop{
+                    let item=*lines.get(*cursor)?;
+                    *cursor+=1;
+                    if item=="}"{break;}
+                    if item.contains(['{','}'])||assignment(item).is_some(){return None;}
+                    values.push(json!(item));
+                }
+                // Empty braces may describe an empty object or array.
+                if values.is_empty(){return None;}
+                Value::Array(values)
+            }
+        }else{
+            if raw.is_empty()||raw.contains(['{','}']){return None;}
+            json!(raw)
+        };
+        if fields.insert(key.to_owned(),value).is_some(){return None;}
+    }
+    (!nested&&!fields.is_empty()).then_some(Value::Object(fields))
+}
+
+fn structured_config(value:&Value)->Option<Value>{
+    if value.get("raw_hex").is_some(){return None;}
+    let lines=if let Some(lines)=value.get("lines").and_then(Value::as_array){
+        lines.iter().map(Value::as_str).collect::<Option<Vec<_>>>()?
+    }else{
+        vec![value.as_str()?]
+    };
+    let lines:Vec<_>=lines.into_iter().map(str::trim).filter(|line|!line.is_empty()).collect();
+    let mut cursor=0;
+    let result=config_object(&lines,&mut cursor,false,0)?;
+    (cursor==lines.len()).then_some(result)
+}
+
 // The human-facing package inventory has only a full path and meaningful
 // nonempty values. Preserve the format details separately, including the
 // exact directory/name split, record order and original newline semantics.
@@ -252,6 +314,13 @@ fn package_display_value(value:&Value)->Value{
 
 fn package_display_field(record:&mut Value,field:&str,view:&mut Value,label:&str)->Result<()>{
     let Some(value)=record.as_object_mut().ok_or("invalid package record")?.remove(field)else{return Ok(());};
+    if field=="text_pool_entry"{
+        if let Some(structured)=structured_config(&value){
+            view[label]=structured;
+            record[field]=value;
+            return Ok(());
+        }
+    }
     match value{
         Value::Object(parts) if parts.contains_key("raw_hex")=>{
             // Lossy display is never used as a replacement for original bytes.
@@ -473,6 +542,20 @@ mod tests{
             {"path":"/Fixture/","entries":[{"key":"one","text":"Second"}]}
         ]});
         assert!(language_view(catalog).unwrap_err().to_string().contains("duplicate language path"));
+    }
+
+    #[test]
+    fn simple_configuration_views_preserve_original_text_and_reject_ambiguity(){
+        let value=readable("Hosts={\nhttps://example.test\n}\n");
+        assert_eq!(structured_config(&value).unwrap(),json!({"Hosts":["https://example.test"]}));
+        let mut record=json!({"directory":"/Fixture/","name":"Config","text_pool_entry":value});
+        let view=package_row(&mut record).unwrap();
+        assert_eq!(view["data"],json!({"Hosts":["https://example.test"]}));
+        assert_eq!(record["text_pool_entry"],value);
+        assert!(structured_config(&readable("Same=one\nSame=two\n")).is_none());
+        assert!(structured_config(&readable("Items={\nvalue\n")).is_none());
+        assert!(structured_config(&readable("Items={}\n")).is_none());
+        assert_eq!(structured_config(&readable("Parent={\nChild=value\n}\n")).unwrap(),json!({"Parent":{"Child":"value"}}));
     }
 
     #[test]
