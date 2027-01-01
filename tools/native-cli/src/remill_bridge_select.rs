@@ -452,12 +452,12 @@ fn select_prefixes(image:&[u8],index:&crate::coverage::Index,selection:&Value,li
                             }){break;}
                         memory_operand=single_memory_operand(&insn);
                     }else{
-                        if !matches!(insn.mnemonic.as_str(),"mov"|"movdqa"|"movdqu"|"movaps"|"movups"){break;}
+                        if !matches!(insn.mnemonic.as_str(),"mov"|"movdqa"|"movdqu"|"movaps"|"movups"|"movapd"|"movupd"){break;}
                         let row=Decoded{pc,instruction:insn.clone(),writes:Vec::new()};
                         memory_operand=bounded_memory(&[row]);
                     }
                     let Some(operand)=memory_operand.as_mut()else{break;};
-                    operand["aligned"]=json!(matches!(insn.mnemonic.as_str(),"movdqa"|"movaps"));
+                    operand["aligned"]=json!(matches!(insn.mnemonic.as_str(),"movdqa"|"movaps"|"movapd"));
                 }else if !(register_arithmetic(&insn)||register_instruction(&insn)&&!has_xmm(&insn)){break;}
                 if complete||memory||register_arithmetic(&insn){
                     signatures.push(insn.form());
@@ -713,6 +713,26 @@ mod tests{
         assert_eq!(found[0]["memory_operand"]["disp"],4);
         assert_eq!(found[0]["memory_arithmetic"],true);
         assert!(select_original_memory_prefixes(&image,&index,&json!({}),4).unwrap().is_empty());
+    }
+
+    #[test]
+    fn packed_double_memory_prefixes_distinguish_aligned_and_unaligned_moves(){
+        let mut image=crate::pe::tests::fixture();
+        // MOVAPD xmm0,[eax]; MOVUPD [eax],xmm0 in separate generic blocks.
+        image[0x220..0x224].copy_from_slice(&[0x66,0x0f,0x28,0x00]);
+        image[0x230..0x234].copy_from_slice(&[0x66,0x0f,0x11,0x00]);
+        let index:crate::coverage::Index=serde_json::from_value(json!({
+            "executable_sha256":digest(&image),"functions":[
+                {"start":0x401020,"end":0x401024,"instruction_deltas":"AA==","basic_blocks":[[0,4,[]]]},
+                {"start":0x401030,"end":0x401034,"instruction_deltas":"AA==","basic_blocks":[[0,4,[]]]}
+            ]
+        })).unwrap();
+        let found=select_original_memory_prefixes(&image,&index,&json!({}),4).unwrap();
+        assert_eq!(found.len(),2);
+        assert_eq!(found[0]["body"],"660f2800");
+        assert_eq!(found[0]["memory_operand"]["aligned"],true);
+        assert_eq!(found[1]["body"],"660f1100");
+        assert_eq!(found[1]["memory_operand"]["aligned"],false);
     }
 
     #[test]

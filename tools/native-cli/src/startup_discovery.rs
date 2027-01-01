@@ -118,7 +118,10 @@ fn scope(mapped:&FileMappings<'_>,decoder:&mut Decoder,cache:&mut BTreeMap<u64,I
             if matches!(op,"call"|"jmp")&&insn.address_size==4&&insn.operands.first().and_then(semantic::value).is_some(){
                 if let Some(targets)=config.indirect_targets.get(&pc).filter(|targets|!targets.is_empty()){
                     if op=="call"{
-                        if targets.iter().all(|target|resolved.contains(target)||config.returning_targets.contains(target)){
+                        // A single possible returning target makes the call
+                        // continuation reachable; unresolved alternatives
+                        // remain separate dependencies and runtime boundaries.
+                        if targets.iter().any(|target|resolved.contains(target)||config.returning_targets.contains(target)){
                             pending.push(following);
                         }
                         calls.extend(targets.iter().copied().filter(|target|!resolved.contains(target)));
@@ -507,6 +510,16 @@ mod tests{
             &config,0x401000,&Addresses::new()).unwrap();
         assert_eq!(addresses,Addresses::from([0x401000,0x401004]));
         assert_eq!(boundaries,Addresses::from([0x402000,0x403000]));
+        config.returning_targets.remove(&0x403000);
+        let (mixed,unresolved)=scope(&mapped,&mut Decoder::with_details().unwrap(),&mut BTreeMap::new(),
+            &config,0x401000,&Addresses::new()).unwrap();
+        assert_eq!(mixed,addresses);
+        assert_eq!(unresolved,boundaries);
+        config.returning_targets.clear();
+        let (none,unresolved)=scope(&mapped,&mut Decoder::with_details().unwrap(),&mut BTreeMap::new(),
+            &config,0x401000,&Addresses::new()).unwrap();
+        assert_eq!(none,Addresses::from([0x401000]));
+        assert_eq!(unresolved,boundaries);
     }
 
     #[test]

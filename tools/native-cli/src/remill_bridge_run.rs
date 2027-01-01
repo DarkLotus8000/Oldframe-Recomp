@@ -75,6 +75,16 @@ pub(crate) fn inputs(block:&Value,count:usize)->Result<Vec<Vec<u32>>>{
     let original=(kind=="original_leaf_call").then(||prepare_original_memory(block)).transpose()?;
     let raw_block=block["complete_indexed_block"]==true;
     if count>0x80000000{return Err("bridge case count exceeds protocol range".into());}
+    // Verify SSE2 bit transfers with payloads that must not be changed
+    // by either native floating-point calling convention.
+    let packed_double=block["memory_forms"].as_array().is_some_and(|forms|forms.iter().any(|form|
+        form.as_str().is_some_and(|form|form.starts_with("movapd ")||form.starts_with("movupd "))));
+    const DOUBLE_EDGES:[(u64,u64);4]=[
+        (0x7ff0000000000001,0xfff0000000000001),
+        (0,0x8000000000000000),
+        (0x7ff0000000000000,0xfff0000000000000),
+        (0x7ff8123456789abc,1),
+    ];
     for (i,input) in probe_vectors::inputs(count,0x51,false).into_iter().enumerate(){
         let mut values=input.registers;
         let flags=(input.flags|((i as u32&1)<<4))&FLAGS;
@@ -102,7 +112,16 @@ pub(crate) fn inputs(block:&Value,count:usize)->Result<Vec<Vec<u32>>>{
         let mut row=Vec::with_capacity(INPUT_WIDTH);
         row.extend(values);
         row.extend([flags,u32::try_from(pc)?,u32::try_from(i)?|if raw_block{0x80000000}else{0}]);
-        row.extend(probe_vectors::xmm_inputs(i).into_iter().flat_map(words));
+        let mut xmm=probe_vectors::xmm_inputs(i);
+        if packed_double&&i<DOUBLE_EDGES.len(){
+            let (lo,hi)=DOUBLE_EDGES[i];
+            xmm.fill(u128::from(lo)|(u128::from(hi)<<64));
+            let (lo,hi)=DOUBLE_EDGES[(i+1)%DOUBLE_EDGES.len()];
+            let offset=128+if block["memory_operand"]["aligned"]==true{16*(i%3)}else{i%16};
+            initial[offset..offset+8].copy_from_slice(&lo.to_le_bytes());
+            initial[offset+8..offset+16].copy_from_slice(&hi.to_le_bytes());
+        }
+        row.extend(xmm.into_iter().flat_map(words));
         row.extend(initial.into_iter().map(u32::from));
         rows.push(row);
     }
@@ -314,6 +333,18 @@ mod tests{
         assert_eq!(&rows[0][43+28..43+32],&pointer);
         assert_eq!(&rows[1][43+28..43+32],&pointer);
         assert_ne!(rows[0][43],rows[1][43]);
+    }
+
+    #[test]
+    fn packed_double_cases_preserve_exact_ieee_payloads(){
+        let block=json!({"kind":"original_prefix","start":0x401000,"body":"660f1100",
+            "memory_forms":["movupd mem:16,reg:16"],"memory_operand":{"aligned":false,"base":"eax","disp":0}});
+        let rows=inputs(&block,4).unwrap();
+        assert_eq!(&rows[0][11..15],&[1,0x7ff00000,1,0xfff00000]);
+        let start=43+128;
+        assert_eq!(&rows[0][start..start+8],&[0;8]);
+        assert_eq!(&rows[0][start+8..start+16],&[0,0,0,0,0,0,0,128]);
+        assert_eq!(&rows[1][11..15],&[0,0,0,0x80000000]);
     }
 
     #[test]

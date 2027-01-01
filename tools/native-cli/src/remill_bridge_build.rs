@@ -91,7 +91,7 @@ fn artifact_hash(path:&Path)->Result<String>{
 fn bitwise_float_transfer(block:&Value)->bool{
     block["kind"]=="original_prefix"&&block["instruction_addresses"].as_array().is_some_and(|pcs|pcs.len()==1)&&
         block["memory_forms"].as_array().is_some_and(|forms|forms.len()==1&&forms[0].as_str().is_some_and(|form|
-            form.starts_with("movaps ")||form.starts_with("movups ")))
+            ["movaps ","movups ","movapd ","movupd "].iter().any(|prefix|form.starts_with(*prefix))))
 }
 
 fn lift_synthetic(block:&Value,lifter:&Path,llc:&Path,dis:&Path,directory:&Path,tool_key:&str)->Result<Value>{
@@ -136,7 +136,8 @@ fn lift_synthetic(block:&Value,lifter:&Path,llc:&Path,dis:&Path,directory:&Path,
                 run(Command::new(&opt).args(["-passes=always-inline,function(mem2reg,instcombine),verify"])
                     .arg(crate::tool_paths::external(&adapted_path)?).arg("-o").arg(crate::tool_paths::external(&bitcode)?))?;
                 let normalized=run(Command::new(dis).arg(crate::tool_paths::external(&bitcode)?).args(["-o","-"]))?;
-                if normalized.contains("@__remill_read_memory_f32")||normalized.contains("@__remill_write_memory_f32"){
+                if ["@__remill_read_memory_f32","@__remill_write_memory_f32","@__remill_read_memory_f64","@__remill_write_memory_f64"]
+                    .iter().any(|name|normalized.contains(*name)){
                     return Err(format!("bitwise memory normalization left a float ABI in {name}").into());
                 }
                 remill_bridge_abi::module_evidence_for(&normalized,name,false)?;
@@ -159,7 +160,7 @@ fn lift_synthetic(block:&Value,lifter:&Path,llc:&Path,dis:&Path,directory:&Path,
     let receipt:Value=serde_json::from_slice(&fs::read(&stamp)?)?;
     if let Some(digest)=receipt["original_bitcode_sha256"].as_str(){
         result["bitwise_memory_normalization"]=json!({"original_bitcode_sha256":digest,"original_bitcode":library_name(&original),
-            "normalized_bitcode_sha256":receipt["bitcode_sha256"],"method":"inline_i32_memory_callbacks"});
+            "normalized_bitcode_sha256":receipt["bitcode_sha256"],"method":"inline_integer_memory_callbacks"});
     }
     Ok(result)
 }

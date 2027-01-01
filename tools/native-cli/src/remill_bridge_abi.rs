@@ -89,7 +89,7 @@ pub(crate) fn module_evidence_for(ir:&str,name:&str,host_x64:bool)->Result<Value
     let boundary=signature(ir,"__remill_missing_block","declare","ptr",&["ptr","i32","ptr"])?;
     let declared:BTreeSet<_>=ir.lines().filter_map(function_name).filter_map(|(kind,name)|(kind=="declare").then_some(name)).collect();
     let mut memory=BTreeMap::new();
-    for (width,ty) in [("8","i8"),("16","i16"),("32","i32"),("64","i64"),("f32","float")]{
+    for (width,ty) in [("8","i8"),("16","i16"),("32","i32"),("64","i64"),("f32","float"),("f64","double")]{
         let read=format!("__remill_read_memory_{width}");
         let write=format!("__remill_write_memory_{width}");
         if declared.contains(read.as_str()){let sig=signature(ir,&read,"declare",ty,&["ptr","i32"])?;memory.insert(read,sig);}
@@ -105,38 +105,42 @@ pub(crate) fn module_evidence_for(ir:&str,name:&str,host_x64:bool)->Result<Value
         "memory_signatures":memory,"guest_signatures":guests}))
 }
 
-// MOVAPS/MOVUPS are bitwise transfers, even when Remill describes their
-// lanes using float. An i686 C float ABI can round-trip through x87 and
-// quiet a signaling NaN. Inline integer memory adapters before codegen,
-// not inside the native callback (where the payload may already be lost).
+// Packed SSE floating-point moves are bitwise transfers. An i686 C
+// float/double ABI can round-trip through x87 and quiet a signaling NaN.
+// Inline integer memory adapters before codegen, not inside the native callback.
 pub(crate) fn bitwise_float_memory_ir(ir:&str,name:&str)->Result<Option<String>>{
     let evidence=module_evidence(ir,name)?;
     let memory=&evidence["memory_signatures"];
-    let read=memory.get("__remill_read_memory_f32").is_some();
-    let write=memory.get("__remill_write_memory_f32").is_some();
-    if !read&&!write{return Ok(None);}
-    let mut output=String::with_capacity(ir.len()+512);
-    for line in ir.lines(){
-        match function_name(line){
-            Some(("declare","__remill_read_memory_f32")) if read=>continue,
-            Some(("declare","__remill_write_memory_f32")) if write=>continue,
-            _=>{}
+    let mut adapters=Vec::new();
+    let mut declarations=BTreeSet::new();
+    for (width,ty,word,bits) in [("f32","float","32","i32"),("f64","double","64","i64")]{
+        let read=format!("__remill_read_memory_{width}");
+        let write=format!("__remill_write_memory_{width}");
+        let read_word=format!("__remill_read_memory_{word}");
+        let write_word=format!("__remill_write_memory_{word}");
+        if memory.get(&read).is_some(){
+            if memory.get(&read_word).is_none(){
+                adapters.push(format!("\ndeclare {bits} @{read_word}(ptr, i32)\n"));
+            }
+            adapters.push(format!("\ndefine internal {ty} @{read}(ptr %memory, i32 %address) alwaysinline {{\n  %bits = call {bits} @{read_word}(ptr %memory, i32 %address)\n  %value = bitcast {bits} %bits to {ty}\n  ret {ty} %value\n}}\n"));
+            declarations.insert(read);
         }
+        if memory.get(&write).is_some(){
+            if memory.get(&write_word).is_none(){
+                adapters.push(format!("\ndeclare ptr @{write_word}(ptr, i32, {bits})\n"));
+            }
+            adapters.push(format!("\ndefine internal ptr @{write}(ptr %memory, i32 %address, {ty} %value) alwaysinline {{\n  %bits = bitcast {ty} %value to {bits}\n  %next = call ptr @{write_word}(ptr %memory, i32 %address, {bits} %bits)\n  ret ptr %next\n}}\n"));
+            declarations.insert(write);
+        }
+    }
+    if adapters.is_empty(){return Ok(None);}
+    let mut output=String::with_capacity(ir.len()+1024);
+    for line in ir.lines(){
+        if function_name(line).is_some_and(|(kind,name)|kind=="declare"&&declarations.contains(name)){continue;}
         output.push_str(line);
         output.push('\n');
     }
-    if read{
-        if memory.get("__remill_read_memory_32").is_none(){
-            output.push_str("\ndeclare i32 @__remill_read_memory_32(ptr, i32)\n");
-        }
-        output.push_str("\ndefine internal float @__remill_read_memory_f32(ptr %memory, i32 %address) alwaysinline {\n  %bits = call i32 @__remill_read_memory_32(ptr %memory, i32 %address)\n  %value = bitcast i32 %bits to float\n  ret float %value\n}\n");
-    }
-    if write{
-        if memory.get("__remill_write_memory_32").is_none(){
-            output.push_str("\ndeclare ptr @__remill_write_memory_32(ptr, i32, i32)\n");
-        }
-        output.push_str("\ndefine internal ptr @__remill_write_memory_f32(ptr %memory, i32 %address, float %value) alwaysinline {\n  %bits = bitcast float %value to i32\n  %next = call ptr @__remill_write_memory_32(ptr %memory, i32 %address, i32 %bits)\n  ret ptr %next\n}\n");
-    }
+    for adapter in adapters{output.push_str(&adapter);}
     Ok(Some(output))
 }
 
@@ -223,6 +227,24 @@ mod tests{
         assert!(!adapted.contains("declare ptr @__remill_write_memory_f32"));
         assert!(!adapted.contains("declare float @__remill_read_memory_f32"));
         assert!(bitwise_float_memory_ir(&ir.replace("i32, float","i64, float"),"sub_401000").is_err());
+    }
+
+    #[test]
+    fn bitwise_double_memory_adapter_preserves_i64_payload_and_guest_address_width(){
+        let ir="target triple = \"i686-pc-windows-msvc\"\ntarget datalayout = \"e-p:32:32\"\ndefine ptr @sub_401000(ptr %state, i32 %pc, ptr %memory) {\n}\ndeclare ptr @__remill_missing_block(ptr, i32, ptr)\ndeclare double @__remill_read_memory_f64(ptr, i32)\ndeclare ptr @__remill_write_memory_f64(ptr, i32, double)\ndeclare i64 @__remill_read_memory_64(ptr, i32)\n";
+        let adapted=bitwise_float_memory_ir(ir,"sub_401000").unwrap().unwrap();
+        assert_eq!(adapted.matches("declare i64 @__remill_read_memory_64(").count(),1);
+        assert!(adapted.contains("bitcast i64 %bits to double"));
+        assert!(adapted.contains("bitcast double %value to i64"));
+        assert!(adapted.contains("call ptr @__remill_write_memory_64(ptr %memory, i32 %address, i64 %bits)"));
+        assert!(!adapted.contains("declare double @__remill_read_memory_f64"));
+        assert!(!adapted.contains("declare ptr @__remill_write_memory_f64"));
+        let x64=ir.replace("i686","x86_64").replace("p:32:32","p:64:64");
+        assert!(module_evidence_for(&x64,"sub_401000",true).is_ok());
+        assert!(module_evidence_for(&x64.replace("ptr, i32, double","ptr, i32, i64"),"sub_401000",true).is_err());
+        assert!(bitwise_float_memory_ir(&ir.replace("ptr, i32, double","ptr, i64, double"),"sub_401000").is_err());
+        // Unnormalized f64 callbacks still cannot be linked by the probe.
+        assert!(!helpers("___remill_read_memory_f64"));
     }
 
     #[test]
