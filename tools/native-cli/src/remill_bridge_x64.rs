@@ -102,8 +102,18 @@ fn layout_witness(ir:&str)->Result<Vec<u64>>{
     let (_,values)=line.split_once("[i64 ").ok_or("missing state layout values")?;
     let (values,_)=values.split_once(']').ok_or("unterminated state layout values")?;
     let values=values.split(", i64 ").map(str::parse).collect::<std::result::Result<Vec<u64>,_>>()?;
-    if values.len()!=19{return Err("incomplete state layout witness".into());}
+    if values.len()!=31{return Err("incomplete state layout witness".into());}
     Ok(values)
+}
+
+// The host pointer size is witnessed independently, not compared as part of
+// the guest state layout. State fields used by the shim must remain identical.
+fn matching_layouts(reference:&[u64],native:&[u64])->Result<()>{
+    let (Some((&reference_pointer,reference_state)),Some((&native_pointer,native_state)))=
+        (reference.split_last(),native.split_last())else{return Err("missing host layout witness".into());};
+    if reference_pointer!=4||native_pointer!=8{return Err("bridge host pointer widths are not i686 and AMD64".into());}
+    if reference_state!=native_state{return Err(format!("native state layout differs from x86 bridge: {reference_state:?}; {native_state:?}").into());}
+    Ok(())
 }
 
 pub struct Inputs<'a>{
@@ -145,7 +155,12 @@ extern "C" const unsigned long long oldframe_layout[] = {
  offsetof(State,gpr.rip.dword), offsetof(State,rflag),
  offsetof(State,aflag), sizeof(((State*)0)->aflag),
  offsetof(State,vec[0].xmm), offsetof(State,vec[1].xmm),
- sizeof(((State*)0)->vec[0].xmm), sizeof(((State*)0)->vec[0])
+ sizeof(((State*)0)->vec[0].xmm), sizeof(((State*)0)->vec[0]),
+ offsetof(State,aflag.cf), offsetof(State,aflag.pf), offsetof(State,aflag.af),
+ offsetof(State,aflag.zf), offsetof(State,aflag.sf), offsetof(State,aflag.df),
+ offsetof(State,aflag.of), offsetof(State,rflag.flat), sizeof(((State*)0)->rflag.flat),
+ sizeof(((State*)0)->gpr.rax.dword), offsetof(State,vec[7].xmm),
+ sizeof(void*)
 };
 "#)?;
     let mut layouts=Vec::new();
@@ -157,7 +172,7 @@ extern "C" const unsigned long long oldframe_layout[] = {
     }
     let x86=layout_witness(&layouts[0])?;
     let x64=layout_witness(&layouts[1])?;
-    if x86!=x64{return Err(format!("native state layout differs from x86 bridge: {x86:?}; {x64:?}").into());}
+    matching_layouts(&x86,&x64)?;
     let native_layout=field(&layouts[1],"target datalayout = ")?;
     // LLVM x64's implicit address space zero is 64-bit. Make that explicit
     // for the common ABI inspector; retain the compiler's other layout rules.
@@ -326,7 +341,7 @@ extern "C" const unsigned long long oldframe_layout[] = {
     };
     Ok(json!({"target":TARGET,"guest_address_bits":32,"experimental":true,"production_admitted":false,
         "binary":library_name(&binary),"binary_sha256":binary_sha256,
-        "state_layout":x64,"state_bytes":size,"state_alignment":alignment,
+        "state_layout":&x64[..x64.len()-1],"host_pointer_bytes":x64.last(),"state_bytes":size,"state_alignment":alignment,
         "blocks":blocks,"evidence":evidence}))
 }
 
@@ -508,10 +523,20 @@ mod tests{
 
     #[test]
     fn state_layout_witness_checks_every_reported_field(){
-        let values=(0..19).map(|i|format!("i64 {i}")).collect::<Vec<_>>().join(", ");
-        let ir=format!("@oldframe_layout = dso_local constant [19 x i64] [{values}], align 8");
-        assert_eq!(layout_witness(&ir).unwrap(),(0..19).collect::<Vec<u64>>());
+        let values=(0..31).map(|i|format!("i64 {i}")).collect::<Vec<_>>().join(", ");
+        let ir=format!("@oldframe_layout = dso_local constant [31 x i64] [{values}], align 8");
+        assert_eq!(layout_witness(&ir).unwrap(),(0..31).collect::<Vec<u64>>());
         assert!(layout_witness("@oldframe_layout = constant [1 x i64] [i64 4]").is_err());
+        let mut reference=(0..31).collect::<Vec<u64>>();
+        reference[30]=4;
+        let mut native=reference.clone();
+        native[30]=8;
+        assert!(matching_layouts(&reference,&native).is_ok());
+        native[30]=4;
+        assert!(matching_layouts(&reference,&native).is_err());
+        native[30]=8;
+        native[19]+=1;
+        assert!(matching_layouts(&reference,&native).is_err());
     }
     #[test]
     fn retarget_preserves_i32_guest_abi_and_rejects_pointer_casts(){

@@ -10,9 +10,11 @@ pub fn metadata(image:&[u8],index:&Index)->Result<Value>{
 }
 
 fn metadata_with_workers(image:&[u8],index:&Index,workers:usize)->Result<Value>{
+    use crate::semantic::OperandKind;
     let mapped=FileMappings::new(image).ok();
     let mut ends=Vec::with_capacity(index.functions.len());
     let mut indirect=Vec::new();
+    let entries:BTreeSet<_>=index.function_starts().collect();
     for function in &index.functions{
         ends.push(json!([function.start,function.end]));
         for site in &function.indirect_sites{
@@ -20,29 +22,63 @@ fn metadata_with_workers(image:&[u8],index:&Index,workers:usize)->Result<Value>{
         }
     }
     let next=AtomicUsize::new(0);
-    // Dynamic batches balance functions with different numbers of tail instructions.
-    // Each worker owns a decoder; the immutable image mapping is shared.
-    let mut returning=std::thread::scope(|scope|->Result<Vec<(usize,u64)>>{
+    // Inspect CFG terminals as well as the legacy tail window. A near RET
+    // proves a possible return; an external direct tail JMP inherits that
+    // property only from an exact indexed destination with return evidence.
+    let evidence=std::thread::scope(|scope|->Result<Vec<(u64,Option<u64>)>>{
         let workers=workers.max(1).min(index.functions.len().div_ceil(128).max(1));
         let handles:Vec<_>=(0..workers).map(|_|{
-            let (mapped,next)=(&mapped,&next);
-            scope.spawn(move||->Result<Vec<(usize,u64)>>{
+            let (mapped,next,entries)=(&mapped,&next,&entries);
+            scope.spawn(move||->Result<Vec<(u64,Option<u64>)>>{
                 let mut decoder=Decoder::with_details()?;
                 let mut result=Vec::new();
                 let mut raw=Vec::new();
                 let mut addresses=Vec::new();
+                let mut terminals=Vec::new();
                 loop{
                     let start=next.fetch_add(128,Ordering::Relaxed);
                     if start>=index.functions.len(){break;}
                     let end=(start+128).min(index.functions.len());
-                    for (offset,function) in index.functions[start..end].iter().enumerate(){
-                        crate::coverage::decode_into(&function.instruction_deltas,function.start,&mut raw,&mut addresses)?;
-                        for &pc in addresses.iter().rev().take(16){
-                            let Some(mapped)=mapped else{continue;};
-                            let Some(instruction)=decoder.decode_detail(mapped.address_bytes(pc),pc)?else{continue;};
-                            if matches!(instruction.mnemonic.as_str(),"ret"|"retf"){
-                                result.push((start+offset,function.start));
+                    for function in &index.functions[start..end]{
+                        let Some(mapped)=mapped else{continue;};
+                        let root=function.start;
+                        crate::coverage::decode_into(&function.instruction_deltas,root,&mut raw,&mut addresses)?;
+                        addresses.sort_unstable();
+                        terminals.clear();
+                        // A block end is exclusive. Never infer a terminal
+                        // from a gap or an instruction crossing its bound.
+                        for &(lo,hi,_) in &function.basic_blocks{
+                            let (Ok(lo),Ok(hi))=(crate::coverage::address(root,lo),crate::coverage::address(root,hi))else{continue;};
+                            let last=addresses.partition_point(|&pc|pc<hi);
+                            if let Some(&pc)=last.checked_sub(1).and_then(|i|addresses.get(i)).filter(|&&pc|pc>=lo){
+                                terminals.push((pc,Some(hi)));
+                            }
+                        }
+                        // Preserve the tail-window fallback for incomplete CFGs.
+                        terminals.extend(addresses.iter().rev().take(16).map(|&pc|(pc,None)));
+                        terminals.sort_unstable();
+                        terminals.dedup();
+                        for &(pc,bound) in &terminals{
+                            let bytes=mapped.address_bytes(pc);
+                            // Skip decoding terminals that cannot be a near RET
+                            // or a direct JMP, including prefixed x86 forms.
+                            let opcode=bytes.iter().take(15).copied().find(|byte|!matches!(*byte,
+                                0x26|0x2e|0x36|0x3e|0x64|0x65|0x66|0x67|0xf0|0xf2|0xf3));
+                            if !matches!(opcode,Some(0xc2|0xc3|0xe9|0xeb)){continue;}
+                            let Some(insn)=decoder.decode_detail(bytes,pc)?else{continue;};
+                            if insn.prefix.contains(&0x66)||bound.is_some_and(|end|pc+insn.size as u64!=end){continue;}
+                            if insn.mnemonic=="ret"{
+                                result.push((root,None));
                                 break;
+                            }
+                            // The unbounded tail window can identify a thunk
+                            // only at the last indexed instruction.
+                            if insn.mnemonic!="jmp"||(bound.is_none()&&addresses.last()!=Some(&pc)){continue;}
+                            if let Some(OperandKind::Immediate(target))=insn.operands.first().map(|operand|&operand.kind){
+                                let target=u64::from(*target as u32);
+                                if target!=root&&entries.contains(&target)&&addresses.binary_search(&target).is_err(){
+                                    result.push((root,Some(target)));
+                                }
                             }
                         }
                     }
@@ -54,9 +90,20 @@ fn metadata_with_workers(image:&[u8],index:&Index,workers:usize)->Result<Value>{
         for handle in handles{result.extend(handle.join().map_err(|_|"startup index worker panicked")??);}
         Ok(result)
     })?;
-    returning.sort_unstable_by_key(|row|row.0);
+    let mut returning=BTreeSet::new();
+    let mut callers=BTreeMap::<u64,Vec<u64>>::new();
+    for (root,target) in evidence{
+        if let Some(target)=target{callers.entry(target).or_default().push(root);}
+        else{returning.insert(root);}
+    }
+    let mut pending:Vec<_>=returning.iter().copied().collect();
+    while let Some(target)=pending.pop(){
+        if let Some(roots)=callers.remove(&target){
+            for root in roots{if returning.insert(root){pending.push(root);}}
+        }
+    }
     Ok(json!({"function_ends":ends,"indirect_sites":indirect,"returning_functions":
-        returning.into_iter().map(|(_,root)|root).collect::<Vec<_>>()}))
+        index.function_starts().filter(|root|returning.contains(root)).collect::<Vec<_>>()}))
 }
 
 pub fn cached_metadata(image:&[u8],index:&Index,index_digest:&str,path:Option<&std::path::Path>)->std::result::Result<(Value,bool),Box<dyn std::error::Error>>{
@@ -409,6 +456,46 @@ mod tests{
         assert_eq!(rows[0]["executable_sha256"],rows[1]["executable_sha256"]);
         assert_eq!(rows[1]["instructions"][0]["bytes"],"31c0");
         assert!(exact_address_batch(&[],&[]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn returning_metadata_handles_direct_tail_thunks_and_early_cfg_returns(){
+        let mut image=crate::pe::tests::fixture();
+        // Direct tail jumps to a near return; a separate cycle has no return.
+        image[0x200..0x202].copy_from_slice(&[0xeb,0x0e]);
+        image[0x210..0x212].copy_from_slice(&[0xeb,0x0e]);
+        image[0x220]=0xc3;
+        image[0x230..0x232].copy_from_slice(&[0xeb,0x0e]);
+        image[0x240..0x242].copy_from_slice(&[0xeb,0xee]);
+        image[0x250]=0xcb;
+        image[0x260..0x281].fill(0x90);
+        image[0x260]=0xc3;
+        // A caller whose target is bounded but known to possibly return.
+        image[0x290..0x296].copy_from_slice(&[0xe8,0x6b,0xff,0xff,0xff,0xc3]);
+        let mut functions:Vec<_>=[(0x401000,2),(0x401010,2),(0x401020,1),(0x401030,2),
+            (0x401040,2),(0x401050,1)].into_iter().map(|(start,size)|json!({
+                "start":start,"end":start+size,"instruction_deltas":"AA==","basic_blocks":[[0,size,[]]]
+            })).collect();
+        use base64::{engine::general_purpose::STANDARD,Engine};
+        let deltas:Vec<_>=std::iter::once(0u8).chain(std::iter::repeat(2u8).take(32)).collect();
+        functions.push(json!({"start":0x401060,"end":0x401081,"instruction_deltas":STANDARD.encode(deltas),
+            "basic_blocks":[[0,1,[]],[1,33,[]]]}));
+        let index:Index=serde_json::from_value(json!({"executable_sha256":"fixture","functions":functions})).unwrap();
+        let report=metadata_with_workers(&image,&index,1).unwrap();
+        assert_eq!(report["returning_functions"],json!([0x401000,0x401010,0x401020,0x401060]));
+        assert_eq!(metadata_with_workers(&image,&index,4).unwrap(),report);
+        use sha2::{Digest,Sha256};
+        let mut config=json!({"executable_sha256":format!("{:x}",Sha256::digest(&image)),
+            "entry":0x401090,"ranges":[[0x401090,0x401096]],"stops":[],"imports":[],"limit":100,
+            "byte_limit":0x100,"indirect_targets":{},"indirect_imports":[],"auto_function_roots":[0x401090],
+            "returning_targets":[],"function_ends":{"4198544":0x401096},"automatic_ends":{},
+            "returning_call_sites":[],"special_boundaries":[]});
+        let before=crate::startup_discovery::discover(&image,&serde_json::from_value(config.clone()).unwrap()).unwrap();
+        assert_eq!(before["addresses"],json!([0x401090]));
+        config["returning_targets"]=report["returning_functions"].clone();
+        let after=crate::startup_discovery::discover(&image,&serde_json::from_value(config).unwrap()).unwrap();
+        assert_eq!(after["addresses"],json!([0x401090,0x401095]));
+        assert_eq!(after["report"]["unresolved_direct_targets"],json!(["0x00401000"]));
     }
 
     #[test]
