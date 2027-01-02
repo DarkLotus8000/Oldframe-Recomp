@@ -9,7 +9,9 @@ pub enum BlockFormat{
     Bc1,
     ReorderedBc1,
     Bc5,
+    Dxt5,
     ReorderedDxt5,
+    ReorderedYCoCg,
     ReorderedDxt3,
     Bgra8,
 }
@@ -19,17 +21,17 @@ pub enum OutputFormat{NormalPng,ColorPng,Dds}
 
 impl BlockFormat{
     pub fn name(self)->&'static str{
-        match self{Self::Bc1=>"BC1",Self::ReorderedBc1=>"reordered BC1",Self::Bc5=>"BC5",Self::ReorderedDxt5=>"reordered DXT5",Self::ReorderedDxt3=>"reordered DXT3",Self::Bgra8=>"BGRA8"}
+        match self{Self::Bc1=>"BC1",Self::ReorderedBc1=>"reordered BC1",Self::Bc5=>"BC5",Self::Dxt5=>"DXT5",Self::ReorderedDxt5=>"reordered DXT5",Self::ReorderedYCoCg=>"reordered YCoCg DXT5",Self::ReorderedDxt3=>"reordered DXT3",Self::Bgra8=>"BGRA8"}
     }
 
     fn block_bytes(self)->usize{
         match self{Self::Bc1|Self::ReorderedBc1=>8,Self::Bgra8=>4,_=>16}
     }
 
-    fn reordered(self)->bool{matches!(self,Self::ReorderedBc1|Self::ReorderedDxt5|Self::ReorderedDxt3)}
+    fn reordered(self)->bool{matches!(self,Self::ReorderedBc1|Self::ReorderedDxt5|Self::ReorderedDxt3|Self::ReorderedYCoCg)}
 
     fn fourcc(self)->[u8;4]{
-        match self{Self::Bc1|Self::ReorderedBc1=>*b"DXT1",Self::Bc5=>*b"ATI2",Self::ReorderedDxt5=>*b"DXT5",Self::ReorderedDxt3=>*b"DXT3",Self::Bgra8=>unreachable!("not a block-compressed format")}
+        match self{Self::Bc1|Self::ReorderedBc1=>*b"DXT1",Self::Bc5=>*b"ATI2",Self::Dxt5|Self::ReorderedDxt5|Self::ReorderedYCoCg=>*b"DXT5",Self::ReorderedDxt3=>*b"DXT3",Self::Bgra8=>unreachable!("not a block-compressed format")}
     }
 }
 
@@ -156,19 +158,40 @@ fn color_alpha_block(block:&[u8],alpha:[u8;16])->[[u8;4];16]{
     })
 }
 
+// Type 171 encodes linear luminance in alpha, centered chroma in
+// red/green, and chroma scale in blue. The inverse was checked against
+// stored source statistics and adjacent mipmaps in three supplied textures.
+fn ycocg_pixel(p:[u8;4],display:bool)->[u8;4]{
+    let y=f64::from(p[3])/255.0;
+    let scale=255.0+3.0*f64::from(p[2]);
+    let co=(f64::from(p[0])-128.0)/scale;
+    let cg=(f64::from(p[1])-128.0)/scale;
+    let encode=|v:f64|{
+        let v=v.clamp(0.0,1.0);
+        ((if display{v.powf(1.0/2.2)}else{v})*255.0).round() as u8
+    };
+    [encode(y+co-cg),encode(y+cg),encode(y-co-cg),255]
+}
+
 fn color_block(data:&[u8],format:BlockFormat)->[[u8;4];16]{
     match format{BlockFormat::Bc1|BlockFormat::ReorderedBc1=>bc1_block(data),
-        BlockFormat::ReorderedDxt3=>dxt3_block(data),_=>dxt5_block(data)}
+        BlockFormat::ReorderedDxt3=>dxt3_block(data),
+        BlockFormat::ReorderedYCoCg=>dxt5_block(data).map(|p|ycocg_pixel(p,false)),
+        _=>dxt5_block(data)}
 }
 
 fn color_rgba(data:&[u8],width:u32,height:u32,format:BlockFormat)->Vec<u8>{
+    color_rgba_space(data,width,height,format,false)
+}
+
+fn color_rgba_space(data:&[u8],width:u32,height:u32,format:BlockFormat,display:bool)->Vec<u8>{
     if format==BlockFormat::Bgra8{
         return data.chunks_exact(4).flat_map(|p|[p[2],p[1],p[0],p[3]]).collect();
     }
     let mut pixels=vec![0;width as usize*height as usize*4];
     let row=width.div_ceil(4) as usize;
     for (i,block) in data.chunks_exact(format.block_bytes()).enumerate(){
-        let colors=color_block(block,format);
+        let colors=if format==BlockFormat::ReorderedYCoCg&&display{dxt5_block(block).map(|p|ycocg_pixel(p,true))}else{color_block(block,format)};
         let(bx,by)=(i%row*4,i/row*4);
         for (j,pixel) in colors.iter().enumerate(){
             let(x,y)=(bx+j%4,by+j/4);
@@ -187,7 +210,7 @@ fn normal_rgb(data:&[u8],width:u32,height:u32,format:BlockFormat)->Vec<u8>{
         let red=channel(&block[..8]);
         let green=match format{
             BlockFormat::Bc5=>channel(&block[8..]),
-            BlockFormat::ReorderedDxt5=>dxt5_green(&block[8..]),
+            BlockFormat::Dxt5|BlockFormat::ReorderedDxt5=>dxt5_green(&block[8..]),
             _=>unreachable!("BC1 does not have a two-channel normal preview"),
         };
         let(bx,by)=(i%row*4,i/row*4);
@@ -280,9 +303,9 @@ pub fn convert(input:&Path,output:&Path,width:u32,height:u32,order:&str,format:B
     if format.reordered(){reinterleave(&mut data,format)?;}
     let levels=levels(&data,&sizes,smallest_first)?;
     let bytes=match output_format{
-        OutputFormat::NormalPng if matches!(format,BlockFormat::Bc5|BlockFormat::ReorderedDxt5)=>png(width,height,&normal_rgb(levels[0],width,height,format),3),
+        OutputFormat::NormalPng if matches!(format,BlockFormat::Bc5|BlockFormat::Dxt5|BlockFormat::ReorderedDxt5)=>png(width,height,&normal_rgb(levels[0],width,height,format),3),
         OutputFormat::NormalPng=>return Err("normal preview requires BC5 or DXT5".into()),
-        OutputFormat::ColorPng if format!=BlockFormat::Bc5=>png(width,height,&color_rgba(levels[0],width,height,format),4),
+        OutputFormat::ColorPng if format!=BlockFormat::Bc5=>png(width,height,&color_rgba_space(levels[0],width,height,format,true),4),
         OutputFormat::ColorPng=>return Err("raw RGBA preview requires BC1 or DXT5".into()),
         OutputFormat::Dds if format!=BlockFormat::Bgra8=>dds(width,height,&levels,format),
         OutputFormat::Dds=>return Err("DDS requires a block-compressed format".into()),
@@ -331,9 +354,14 @@ fn sample(data:&[u8],width:u32,x:u32,y:u32,format:BlockFormat)->[u8;4]{
 // Compare actual spatial texels across adjacent levels, not just byte
 // patterns. Normalize by per-channel variance to reject uniform payloads.
 fn mip_error(large:&[u8],small:&[u8],width:u32,height:u32,format:BlockFormat)->Option<f64>{
+    let(error,variance)=mip_measure(large,small,width,height,format,64)?;
+    (variance>=4.0).then(||error/variance)
+}
+
+fn mip_measure(large:&[u8],small:&[u8],width:u32,height:u32,format:BlockFormat,min_count:usize)->Option<(f64,f64)>{
     let(w,h)=(width/2,height/2);
     let count=(w*h) as usize;
-    if count<64{return None;}
+    if count<min_count{return None;}
     let stride=count.div_ceil(2048);
     let(mut sums,mut squares)=([0.0;4],[0.0;4]);
     let(mut error,mut samples)=(0.0,0.0);
@@ -357,8 +385,7 @@ fn mip_error(large:&[u8],small:&[u8],width:u32,height:u32,format:BlockFormat)->O
         samples+=1.0;
     }
     let variance=(0..4).map(|c|squares[c]-sums[c]*sums[c]/samples).sum::<f64>();
-    if variance<samples*4.0{return None;}
-    Some(error/variance)
+    Some((error/samples,variance/samples))
 }
 
 pub(super) struct ChannelStats{
@@ -423,7 +450,7 @@ pub(super) fn preview_candidate(data:&[u8],dimensions:&[(BlockFormat,u32,u32)])-
     let input=input_for(format)?;
     let sizes=mip_sizes(w,h,format)?;
     let mips=levels(input,&sizes,smallest_first)?;
-    let normal_like=format==BlockFormat::ReorderedDxt5&&mips[0].chunks_exact(16).all(|block|{
+    let normal_like=matches!(format,BlockFormat::Dxt5|BlockFormat::ReorderedDxt5)&&mips[0].chunks_exact(16).all(|block|{
         [8,10].into_iter().all(|i|u16::from_le_bytes([block[i],block[i+1]])&0xf81f==0xf81f)
     });
     let mut candidate=Candidate{format,width:w,height:h,smallest_first,normal_like,mip_error:score,
@@ -439,7 +466,7 @@ fn render(candidate:&mut Candidate,top:&[u8]){
         candidate.png=png(w,h,&normal_rgb(top,w,h,format),3);
         candidate.channels=None;
     }else{
-        let pixels=color_rgba(top,w,h,format);
+        let pixels=color_rgba_space(top,w,h,format,true);
         let stats=channel_stats(&pixels);
         if stats.transparent_pixels*100>=w as usize*h as usize*95{
             let rgb:Vec<u8>=pixels.chunks_exact(4).flat_map(|p|p[..3].iter().copied()).collect();
@@ -455,7 +482,15 @@ fn render(candidate:&mut Candidate,top:&[u8]){
 // linear alpha reference. For reordered blocks distinguish the alternate
 // interleaved layout when it would produce different pixels.
 fn statistics_match_space(pixels:&[u8],expected:&[[f64;4];4],linear_rgb:bool,compressed_single:bool)->bool{
-    if pixels.is_empty()||pixels.len()%4!=0{return false;}
+    let Some(actual)=pixel_statistics(pixels,linear_rgb)else{return false;};
+    actual.iter().flatten().zip(expected.iter().flatten()).enumerate().all(|(i,(a,b))|{
+        let tolerance=if compressed_single&&i>=8&&i%4!=3{0.07}else{0.015};
+        (a-b).abs()<=tolerance
+    })
+}
+
+fn pixel_statistics(pixels:&[u8],linear_rgb:bool)->Option<[[f64;4];4]>{
+    if pixels.is_empty()||pixels.len()%4!=0{return None;}
     let gamma:[f64;256]=std::array::from_fn(|i|(i as f64/255.0).powf(2.2));
     let(mut sums,mut squares,mut min,mut max)=([0.0;4],[0.0;4],[1.0f64;4],[0.0f64;4]);
     for p in pixels.chunks_exact(4){
@@ -470,10 +505,7 @@ fn statistics_match_space(pixels:&[u8],expected:&[[f64;4];4],linear_rgb:bool,com
     let count=(pixels.len()/4) as f64;
     let mean=sums.map(|v|v/count);
     let std=std::array::from_fn(|c|(squares[c]/count-mean[c]*mean[c]).max(0.0).sqrt());
-    [mean,std,min,max].iter().flatten().zip(expected.iter().flatten()).enumerate().all(|(i,(a,b))|{
-        let tolerance=if compressed_single&&i>=8&&i%4!=3{0.07}else{0.015};
-        (a-b).abs()<=tolerance
-    })
+    Some([mean,std,min,max])
 }
 
 pub(super) fn preview_single_level(data:&[u8],format:BlockFormat,w:u32,h:u32,stats:&[[f64;4];4])->Result<Option<Candidate>>{
@@ -536,6 +568,66 @@ pub(super) fn preview_metadata_statistics(data:&[u8],dimensions:&[(BlockFormat,u
     Ok(selected.map(|(candidate,_,ambiguous)|(candidate,ambiguous)))
 }
 
+// Tiny textures have too few texels for the general inference threshold.
+// Exact metadata, strong adjacent-mip agreement, and independent source
+// statistics together distinguish raw/reordered data and mip order.
+pub(super) fn preview_small_texture(data:&[u8],dimensions:&[(BlockFormat,u32,u32)],stats:&[[f64;4];4])->Result<Option<Candidate>>{
+    let mut selected:Option<(Candidate,Vec<u8>)>=None;
+    for &(format,w,h) in dimensions{
+        if w.min(h)<8||w.max(h)>32||!matches!(format,BlockFormat::Bc1|BlockFormat::ReorderedBc1|BlockFormat::Dxt5|BlockFormat::ReorderedDxt5){continue;}
+        let sizes=mip_sizes(w,h,format)?;
+        let mut input=data.to_vec();
+        if format.reordered(){reinterleave(&mut input,format)?;}
+        for smallest_first in [true,false]{
+            let mips=levels(&input,&sizes,smallest_first)?;
+            if mips.len()<2{continue;}
+            let Some((error,variance))=mip_measure(mips[0],mips[1],w,h,format,16)else{continue;};
+            if variance<4.0||error/variance>0.22{continue;}
+            let pixels=color_rgba(mips[0],w,h,format);
+            let Some(actual)=pixel_statistics(&pixels,false)else{continue;};
+            // Unlike exact flat-texture evidence, extrema can move with loss
+            // of a single texel. Require both the moments and the spatial test.
+            let limits=[0.02,0.055,0.10,0.10];
+            if !actual.iter().zip(stats).zip(limits).all(|((a,b),limit)|a.iter().zip(b).all(|(x,y)|(x-y).abs()<=limit)){continue;}
+            if let Some((existing,previous))=&selected{
+                if *previous!=pixels||existing.smallest_first!=smallest_first{return Ok(None);}
+            }else{
+                let mut candidate=Candidate{format,width:w,height:h,smallest_first,normal_like:false,mip_error:error/variance,
+                    mip_count:mips.len(),png:Vec::new(),channels:None,diagnostics:None};
+                render(&mut candidate,mips[0]);
+                selected=Some((candidate,pixels));
+            }
+        }
+    }
+    Ok(selected.map(|(candidate,_)|candidate))
+}
+
+// The encoded DXT5 channels are not RGBA. Validate the inverse in linear
+// RGB space and compare alternative block/mip layouts before rendering.
+pub(super) fn preview_ycocg(data:&[u8],w:u32,h:u32,count:usize,stats:&[[f64;4];4])->Result<Option<Candidate>>{
+    let format=BlockFormat::ReorderedYCoCg;
+    let sizes=mip_sizes(w,h,format)?;
+    if sizes.len()!=count||count<3||sizes.iter().sum::<usize>()!=data.len(){return Ok(None);}
+    let mut input=data.to_vec();
+    reinterleave(&mut input,format)?;
+    let mips=levels(&input,&sizes,true)?;
+    let score=|mips:&[&[u8]]|->Option<f64>{
+        let first=mip_error(mips[0],mips[1],w,h,format)?;
+        let second=mip_error(mips[1],mips[2],w/2,h/2,format)?;
+        Some(first.max(second))
+    };
+    let Some(error)=score(&mips)else{return Ok(None);};
+    if error>0.22||!statistics_match_space(&color_rgba(mips[0],w,h,format),stats,true,false){return Ok(None);}
+    for (alternative,order) in [(data,true),(data,false),(&input[..],false)]{
+        let levels=levels(alternative,&sizes,order)?;
+        if score(&levels).is_some_and(|s|s<=0.22)&&levels[0]!=mips[0]{return Ok(None);}
+    }
+    let mut candidate=Candidate{format,width:w,height:h,smallest_first:true,normal_like:false,mip_error:error,
+        mip_count:count,png:Vec::new(),channels:None,diagnostics:None};
+    render(&mut candidate,mips[0]);
+    Ok(Some(candidate))
+}
+
 // Create an atlas without assigning world axes to the stored face/slice
 // indices. Pixels remain in their original order within each image.
 fn atlas(images:&[Vec<u8>],w:u32,h:u32,columns:u32)->Result<Vec<u8>>{
@@ -564,12 +656,45 @@ fn atlas(images:&[Vec<u8>],w:u32,h:u32,columns:u32)->Result<Vec<u8>>{
 fn cube_score(large:&[u8],small:&[u8],w:u32,h:u32,format:BlockFormat)->Option<f64>{
     let(big,low)=(large.len()/6,small.len()/6);
     let mut score=0.0f64;
+    let mut informative=0;
     for face in 0..6{
-        let error=mip_error(&large[face*big..(face+1)*big],&small[face*low..(face+1)*low],w,h,format)?;
-        if error>0.22{return None;}
-        score=score.max(error);
+        let(error,variance)=mip_measure(&large[face*big..(face+1)*big],&small[face*low..(face+1)*low],w,h,format,64)?;
+        if variance<4.0{
+            // A near-flat face contributes no layout evidence. Check absolute
+            // error (one byte RMS per channel) and rely on the other faces.
+            if error>4.0{return None;}
+        }else{
+            let ratio=error/variance;
+            if ratio>0.22{return None;}
+            score=score.max(ratio);
+            informative+=1;
+        }
     }
-    Some(score)
+    (informative>0).then_some(score)
+}
+
+// A raw final partial chunk can be proven when five identical faces and
+// the sixth face's prefix agree byte-for-byte, and the raw tail completes
+// that exact sequence. Do not guess for distinct faces.
+fn cube_base(data:&[u8],face_size:usize,format:BlockFormat)->Result<(Vec<u8>,bool)>{
+    let mut input=data.to_vec();
+    if !format.reordered(){return Ok((input,false));}
+    reinterleave(&mut input,format)?;
+    let tail=data.len()%16_384;
+    if tail==0||tail>=face_size||input.len()<6*face_size{return Ok((input,false));}
+    let start=input.len()-6*face_size;
+    let first=&input[start..start+face_size];
+    let last=&input[input.len()-face_size..];
+    let prefix=face_size-tail;
+    let raw_tail=&data[data.len()-tail..];
+    let exact=first[..prefix]==last[..prefix]&&
+        &first[prefix..]==raw_tail&&(&last[prefix..]!=raw_tail)&&
+        input[start..start+5*face_size].chunks_exact(face_size).all(|face|face==first);
+    if exact{
+        let at=input.len()-tail;
+        input[at..].copy_from_slice(raw_tail);
+    }
+    Ok((input,exact))
 }
 
 fn cube_atlas(top:&[u8],w:u32,h:u32,format:BlockFormat)->Result<Vec<u8>>{
@@ -577,17 +702,16 @@ fn cube_atlas(top:&[u8],w:u32,h:u32,format:BlockFormat)->Result<Vec<u8>>{
     atlas(&images,w,h,3)
 }
 
-pub(super) fn preview_cube(data:&[u8],w:u32,h:u32,count:usize,format:BlockFormat)->Result<Option<(Vec<u8>,f64)>>{
+pub(super) fn preview_cube(data:&[u8],w:u32,h:u32,count:usize,format:BlockFormat)->Result<Option<(Vec<u8>,f64,bool)>>{
     if !matches!(format,BlockFormat::ReorderedBc1|BlockFormat::Bgra8){return Ok(None);}
     let sizes=mip_sizes(w,h,format)?;
     if w!=h||u64::from(w)*u64::from(h)*24>64*1024*1024||sizes.len()!=count||count<2||
         sizes.iter().sum::<usize>().checked_mul(6)!=Some(data.len()){return Ok(None);}
-    let mut input=data.to_vec();
-    if format.reordered(){reinterleave(&mut input,format)?;}
+    let(input,raw_tail)=cube_base(data,sizes[0],format)?;
     let top=input.len()-sizes[0]*6;
     let lower=top-sizes[1]*6;
     let Some(score)=cube_score(&input[top..],&input[lower..top],w,h,format)else{return Ok(None)};
-    Ok(Some((cube_atlas(&input[top..],w,h,format)?,score)))
+    Ok(Some((cube_atlas(&input[top..],w,h,format)?,score,raw_tail)))
 }
 
 pub(super) fn cube_additional_size(w:u32,h:u32,extra:usize,format:BlockFormat)->Option<(u32,u32,usize)>{
@@ -604,8 +728,7 @@ pub(super) fn extend_cube_mips(data:&[u8],higher:&mut [u8],w:u32,h:u32,extra:usi
     let Some((width,height,expected))=cube_additional_size(w,h,extra,format)else{return Ok(None)};
     let base_sizes=mip_sizes(w,h,format)?;
     if higher.len()!=expected||base_sizes.iter().sum::<usize>().checked_mul(6)!=Some(data.len()){return Ok(None);}
-    let mut base=data.to_vec();
-    reinterleave(&mut base,format)?;
+    let(base,_)=cube_base(data,base_sizes[0],format)?;
     let mut previous=&base[base.len()-base_sizes[0]*6..];
     let sizes=mip_sizes(width,height,format)?;
     let mut offset=0;
@@ -646,6 +769,10 @@ pub(super) fn additional_size(candidate:&Candidate,extra:usize)->Option<(u32,u32
 // Additional levels occupy a separate smallest-first payload. BGRA is raw;
 // BC1 can also be stored already interleaved. Check every adjacent level.
 pub(super) fn extend_mips(data:&[u8],higher:&mut [u8],candidate:&mut Candidate,extra:usize)->Result<Option<(f64,&'static str)>>{
+    extend_mips_with_statistics(data,higher,candidate,extra,None)
+}
+
+pub(super) fn extend_mips_with_statistics(data:&[u8],higher:&mut [u8],candidate:&mut Candidate,extra:usize,stats:Option<&[[f64;4];4]>)->Result<Option<(f64,&'static str)>>{
     let Some((w,h,size))=additional_size(candidate,extra) else{return Ok(None)};
     if higher.len()!=size{return Ok(None);}
     let format=candidate.format;
@@ -668,13 +795,14 @@ pub(super) fn extend_mips(data:&[u8],higher:&mut [u8],candidate:&mut Candidate,e
     };
     let top=size-high_sizes[0];
     let mut alternate=Vec::new();
-    let (score,pixels,layout)=if format==BlockFormat::Bc1{
+    let (score,pixels,layout)=if matches!(format,BlockFormat::Bc1|BlockFormat::Dxt5){
         alternate.extend_from_slice(higher);
-        reinterleave(&mut alternate,BlockFormat::ReorderedBc1)?;
+        let reordered=if format==BlockFormat::Bc1{BlockFormat::ReorderedBc1}else{BlockFormat::ReorderedDxt5};
+        reinterleave(&mut alternate,reordered)?;
         match (verify(higher),verify(&alternate)){
-            (Some(score),None)=>(score,&higher[top..],"interleaved BC1"),
-            (None,Some(score))=>(score,&alternate[top..],"reordered BC1"),
-            (Some(a),Some(b)) if higher[top..]==alternate[top..] =>(a.max(b),&higher[top..],"identical BC1 preview"),
+            (Some(score),None)=>(score,&higher[top..],if format==BlockFormat::Bc1{"interleaved BC1"}else{"interleaved DXT5"}),
+            (None,Some(score))=>(score,&alternate[top..],reordered.name()),
+            (Some(a),Some(b)) if higher[top..]==alternate[top..] =>(a.max(b),&higher[top..],"identical block preview"),
             _=>return Ok(None),
         }
     }else{
@@ -682,6 +810,7 @@ pub(super) fn extend_mips(data:&[u8],higher:&mut [u8],candidate:&mut Candidate,e
         let Some(score)=verify(higher)else{return Ok(None)};
         (score,&higher[top..],format.name())
     };
+    if format==BlockFormat::ReorderedYCoCg&&!stats.is_some_and(|s|statistics_match_space(&color_rgba(pixels,w,h,format),s,true,false)){return Ok(None);}
     candidate.width=w;
     candidate.height=h;
     candidate.mip_count+=extra;
@@ -732,7 +861,7 @@ mod tests{
         for lane in 0..2{
             for block in raw.chunks_exact(8){packed.extend(&block[lane*4..lane*4+4]);}
         }
-        let(image,score)=preview_cube(&packed,16,16,5,BlockFormat::ReorderedBc1).unwrap().unwrap();
+        let(image,score,_)=preview_cube(&packed,16,16,5,BlockFormat::ReorderedBc1).unwrap().unwrap();
         assert_eq!(score,0.0);
         assert_eq!(u32::from_be_bytes(image[16..20].try_into().unwrap()),48);
         assert_eq!(u32::from_be_bytes(image[20..24].try_into().unwrap()),32);
@@ -744,6 +873,74 @@ mod tests{
         assert_eq!(u32::from_be_bytes(image[16..20].try_into().unwrap()),4);
         reference[0]=21;
         assert!(preview_volume(&data,&reference,2,2,2).unwrap().is_none());
+    }
+
+    #[test]
+    fn ycocg_inverse_and_linear_statistics(){
+        assert_eq!(ycocg_pixel([128,128,255,64],false),[64,64,64,255]);
+        assert_eq!(ycocg_pixel([192,128,255,64],false),[80,64,48,255]);
+        assert_eq!(ycocg_pixel([192,128,0,64],false),[128,64,0,255]);
+        let displayed=ycocg_pixel([128,128,255,64],true);
+        assert!(displayed[0]>128&&displayed[0]==displayed[1]&&displayed[1]==displayed[2]);
+    }
+
+    #[test]
+    fn cube_raw_tail_requires_exact_repeated_faces(){
+        let format=BlockFormat::ReorderedBc1;
+        let size=2048usize;
+        let mut raw=vec![0;16464-size*6];
+        let face:Vec<_>=(0..size).map(|i|(i.wrapping_mul(13)^(i/8)) as u8).collect();
+        for _ in 0..6{raw.extend(&face);}
+        let mut packed=Vec::new();
+        for group in raw[..16384].chunks_exact(16384){
+            for lane in 0..2{
+                for block in group.chunks_exact(8){packed.extend(&block[lane*4..lane*4+4]);}
+            }
+        }
+        packed.extend(&raw[16384..]);
+        let(decoded,raw_tail)=cube_base(&packed,size,format).unwrap();
+        assert!(raw_tail);
+        assert_eq!(decoded,raw);
+        packed[16384]^=1;
+        assert!(!cube_base(&packed,size,format).unwrap().1);
+    }
+
+    #[test]
+    fn low_variance_cube_face_requires_absolute_agreement(){
+        let format=BlockFormat::Bgra8;
+        let level=|n:u32|{
+            let mut mip=Vec::new();
+            mip.extend([0,0,0,255].repeat((n*n) as usize));
+            for _face in 1..6{
+                for _y in 0..n{
+                    for x in 0..n{
+                        mip.extend(if x<n/2{[0,0,255,255]}else{[0,255,0,255]});
+                    }
+                }
+            }
+            mip
+        };
+        let large=level(32);
+        let small=level(16);
+        assert_eq!(cube_score(&large,&small,32,32,format),Some(0.0));
+        let mut invalid=large;
+        invalid[..32*32*4].fill(255);
+        assert!(cube_score(&invalid,&small,32,32,format).is_none());
+    }
+
+    #[test]
+    fn tiny_raw_dxt5_requires_adjacent_mip_and_statistics(){
+        let mut block=[0u8;16];block[0]=255;
+        block[8..10].copy_from_slice(&0xf800u16.to_le_bytes());
+        block[10..12].copy_from_slice(&0x07e0u16.to_le_bytes());
+        let(mut red,mut green,mut mixed)=(block,block,block);
+        red[12..].fill(0);green[12..].fill(0x55);mixed[12..].fill(0x50);
+        let data=[red,red,mixed,red,green,red,green].concat();
+        let stats=[[0.5,0.5,0.0,1.0],[0.5,0.5,0.0,0.0],[0.0,0.0,0.0,1.0],[1.0,1.0,0.0,1.0]];
+        let dims=[(BlockFormat::Dxt5,8,8)];
+        let candidate=preview_small_texture(&data,&dims,&stats).unwrap().unwrap();
+        assert!(candidate.smallest_first&&candidate.mip_error==0.0);
+        assert!(preview_small_texture(&data,&dims,&[[0.0;4];4]).unwrap().is_none());
     }
 
     #[test]
@@ -807,7 +1004,7 @@ mod tests{
             base.extend(level(n,0));
             for face in 0..6{cube.extend(level(n,face));}
         }
-        let(image,score)=preview_cube(&cube,16,16,5,format).unwrap().unwrap();
+        let(image,score,_)=preview_cube(&cube,16,16,5,format).unwrap().unwrap();
         assert_eq!(score,0.0);
         assert_eq!(u32::from_be_bytes(image[16..20].try_into().unwrap()),48);
         let mut candidate=preview_candidate(&base,&[(format,16,16)]).unwrap().unwrap();

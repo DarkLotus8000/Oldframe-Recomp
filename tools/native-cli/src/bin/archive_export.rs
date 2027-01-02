@@ -38,6 +38,16 @@ fn run()->Result<(),Box<dyn std::error::Error>>{
         }
         return Ok(());
     }
+    if first=="--texture-chunks"{
+        let source=PathBuf::from(args.next().ok_or("missing merged export directory")?);
+        let original=PathBuf::from(args.next().ok_or("missing original cache directory")?);
+        let output=PathBuf::from(args.next().ok_or("missing report path")?);
+        if args.next().is_some(){return Err("unexpected extra argument".into());}
+        let report=texture_batch::chunk_evidence(&source,&original)?;
+        write_report(&output,&report)?;
+        logging::pass(format!("{} original texture entries inspected; report: {}",report["entries"],logging::path_text(&output)));
+        return Ok(());
+    }
     if first=="--preview-audio"{
         let source=PathBuf::from(args.next().ok_or("missing merged export directory")?);
         let output=PathBuf::from(args.next().ok_or("missing new audio output directory")?);
