@@ -1,4 +1,4 @@
-//! Convert independently supplied, metadata-verified audio to standard PCM WAV.
+//! Convert independently supplied, metadata-verified audio to PCM WAV or XWMA.
 use super::asset_inventory;
 use serde_json::{json,Value};
 use std::{collections::{BTreeMap,BTreeSet},fs,io::Write,path::Path};
@@ -6,11 +6,11 @@ use std::{collections::{BTreeMap,BTreeSet},fs,io::Write,path::Path};
 type Result<T>=std::result::Result<T,Box<dyn std::error::Error>>;
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-enum Codec{Adpcm,Wma2}
+enum Codec{Adpcm,Pcm,Wma2}
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 struct Layout{
-    codec:Codec,rate:u32,channels:u16,frames:u32,prefix:usize,data:usize,block:usize,packets:usize,
+    codec:Codec,rate:u32,channels:u16,frames:u32,prefix:usize,data:usize,block:usize,packets:usize,average:u32,seek_group:usize,
 }
 
 fn word(bytes:&[u8],at:usize)->u32{u32::from_le_bytes(bytes[at..at+4].try_into().unwrap())}
@@ -37,45 +37,70 @@ fn source_name(metadata:&[u8],count:usize,logical:&str,suffix:&str)->Option<Stri
     original
 }
 
-// Observed version-5 codec 4 is MS ADPCM. Version 1 codec 16 carries
-// WMA2 packets with a cumulative decoded-byte table, suitable for XWMA.
+// The streamed payload has either one chunk in B and the rest in F,
+// or all sample/packet data in F. The prefix and seek table stay in B.
+fn payload_chunks(prefix:usize,data:usize,base:usize,extra:usize,unit:usize,chunk:usize,flag:u32)->Option<usize>{
+    if unit==0||data%unit!=0||prefix.checked_add(data)?!=base.checked_add(extra)?{return None;}
+    if extra==0{return Some(data/unit);}
+    if chunk==0||chunk%unit!=0||extra%unit!=0{return None;}
+    let base_data=match flag{1=>chunk,2=>0,_=>return None};
+    if prefix.checked_add(base_data)?!=base{return None;}
+    Some(chunk/unit)
+}
+
+// Observed version-5 codec 4 is MS ADPCM; version 0 codec 16 is raw
+// signed little-endian PCM. Version 1 codec 16 carries WMA2 packets.
 fn layout(metadata:&[u8],logical:&str,suffix:&str,base:usize,extra:usize)->Option<(Layout,String)>{
     let header=asset_inventory::common_header(metadata)?;
     if header["raw_type"]!=135{return None;}
     let count=header["source_paths"].as_u64()? as usize;
     let name=source_name(metadata,count,logical,suffix)?;
     let body=metadata.get(header["header_bytes"].as_u64()? as usize..)?;
-    if body.len()!=183||word(body,4)!=1{return None;}
+    if body.len()!=183{return None;}
+    let quality=word(body,4);
+    let flag=word(body,28);
+    let chunk=word(body,32) as usize;
     let rate=word(body,36);
     let channels=u16::from(body[41]);
     let frames=word(body,42);
     let prefix=word(body,8) as usize;
+    let average=word(body,46);
     let data=word(body,66) as usize;
     let block=short(body,50) as usize;
     let recorded_base=word(body,99) as usize;
-    if !(8000..=192000).contains(&rate)||frames==0||word(body,119) as usize!=data{return None;}
-    let (codec,packets)=match (word(body,0),body[40]){
+    if !(8000..=192000).contains(&rate)||frames==0||word(body,119) as usize!=data||
+        (count==1&&recorded_base!=base){return None;}
+    let (codec,packets,seek_group)=match (word(body,0),body[40]){
         (5,4)=>{
-            if !matches!(channels,1|2)||block!=70*channels as usize||short(body,52)!=128||
+            if !matches!(quality,1|2)||!matches!(channels,1|2)||block!=70*channels as usize||short(body,52)!=128||
                 frames%128!=0||u64::from(frames/128)*block as u64!=data as u64||
-                word(body,46)!=rate*block as u32/128||recorded_base!=base||
+                average!=rate*block as u32/128||
                 prefix>base||(base-prefix)%block!=0||extra%block!=0||
                 prefix.checked_add(data)?!=base.checked_add(extra)?||
-                (extra!=0&&!matches!(word(body,28),1|2)){return None;}
-            (Codec::Adpcm,data/block)
+                (extra!=0&&!matches!(flag,1|2)){return None;}
+            (Codec::Adpcm,data/block,0)
+        },
+        (0,16)=>{
+            if quality!=0||!matches!(channels,1|2)||average!=0||block!=0||short(body,52)!=0||
+                word(body,62)!=0||u64::from(frames)*u64::from(channels)*2!=data as u64||
+                recorded_base!=base{return None;}
+            payload_chunks(prefix,data,base,extra,channels as usize*2,chunk,flag)?;
+            (Codec::Pcm,0,0)
         },
         (1,16)=>{
-            // Only the observed mono 32 kbit/s WMA2 layout is admitted.
+            // Admit only the observed quality, rate, channel and packet profiles.
+            if !matches!((quality,channels,rate,average,block),
+                (1,1,44100,4000,1487)|(0,1,44100,6000,2230)|(2,1,32000,2500,1280)|
+                (1,2,44100,12000,4459)|(0,2,44100,24000,8917))||short(body,52)!=0{return None;}
             let packets=word(body,62) as usize;
-            if channels!=1||rate!=44100||word(body,46)!=4000||block!=1487||short(body,52)!=0||
-                extra!=0||packets==0||packets.checked_mul(block)?!=data||
-                prefix.checked_add(packets.checked_mul(4)?)?.checked_add(data)?!=base||
-                (count==1&&recorded_base!=base){return None;}
-            (Codec::Wma2,packets)
+            if packets==0||packets.checked_mul(block)?!=data{return None;}
+            let offset=prefix.checked_add(packets.checked_mul(4)?)?;
+            let seek_group=payload_chunks(offset,data,base,extra,block,chunk,flag)?;
+            (Codec::Wma2,packets,seek_group)
         },
         _=>return None,
     };
-    Some((Layout{codec,rate,channels,frames,prefix,data,block,packets},name))
+    Some((Layout{codec,rate,channels,frames,prefix,data,block,packets,average,seek_group},name))
 }
 
 const COEFFICIENTS:[(i64,i64);7]=[(256,0),(512,-256),(0,0),(192,64),(240,0),(460,-208),(392,-232)];
@@ -121,7 +146,7 @@ fn decode_block(block:&[u8],channels:usize,output:&mut Vec<u8>)->Result<()>{
 }
 
 fn pcm_wave(bytes:&[u8],layout:Layout)->Result<Vec<u8>>{
-    if layout.codec!=Codec::Adpcm||bytes.len()!=layout.prefix.checked_add(layout.data).ok_or("audio size overflow")?{
+    if !matches!(layout.codec,Codec::Adpcm|Codec::Pcm)||bytes.len()!=layout.prefix.checked_add(layout.data).ok_or("audio size overflow")?{
         return Err("audio payload size mismatch".into());
     }
     let align=layout.channels*2;
@@ -140,44 +165,62 @@ fn pcm_wave(bytes:&[u8],layout:Layout)->Result<Vec<u8>>{
     result.extend(16u16.to_le_bytes());
     result.extend(b"data");
     result.extend(size.to_le_bytes());
-    for block in bytes[layout.prefix..].chunks(layout.block){decode_block(block,layout.channels as usize,&mut result)?;}
+    if layout.codec==Codec::Pcm{
+        if layout.data!=size as usize{return Err("PCM payload frame count mismatch".into());}
+        result.extend(&bytes[layout.prefix..]);
+    }else{
+        for block in bytes[layout.prefix..].chunks(layout.block){decode_block(block,layout.channels as usize,&mut result)?;}
+    }
     if result.len()!=44+size as usize{return Err("decoded PCM frame count mismatch".into());}
     Ok(result)
 }
 
-// Wrap the original WMA2 packets and seek table without re-encoding them.
-// RIFF uses even-byte chunk alignment, including a final odd data chunk.
+// Wrap the original WMA2 packets without re-encoding them. Streamed
+// seek counts are local to fixed-size packet groups; accumulate their
+// decoded-byte offsets for XWMA. RIFF chunks require even-byte alignment.
 fn xwma(bytes:&[u8],layout:Layout)->Result<Vec<u8>>{
     let offset=layout.prefix.checked_add(layout.packets.checked_mul(4).ok_or("seek table overflow")?).ok_or("seek table overflow")?;
-    if layout.codec!=Codec::Wma2||offset.checked_add(layout.data)!=Some(bytes.len()){
+    if layout.codec!=Codec::Wma2||layout.seek_group==0||offset.checked_add(layout.data)!=Some(bytes.len()){
         return Err("XWMA payload size mismatch".into());
     }
     let table=&bytes[layout.prefix..offset];
-    let mut last=0;
-    // The final packet can contribute no additional decoded bytes.
-    // Preserve that terminal duplicate but reject interior duplicates.
-    for (i,value) in table.chunks_exact(4).enumerate(){
-        let size=word(value,0);
-        if size<last||size%2!=0||(size==last&&(last==0||i+1!=layout.packets)){
-            return Err("invalid XWMA seek table".into());
-        }
-        last=size;
-    }
-    if layout.frames.checked_mul(2)!=Some(last){return Err("XWMA seek table frame count mismatch".into());}
     let data=&bytes[offset..];
     if data.chunks_exact(layout.block).enumerate().any(|(i,packet)|usize::from(packet[0]>>4)!=i%16){
         return Err("invalid WMA2 packet sequence".into());
     }
-    let riff_size=38usize.checked_add(table.len()).and_then(|n|n.checked_add(8+data.len()+data.len()%2))
+    // The verified 32 kHz/20 kbit profile requires 0x17 WMA2 decoder
+    // flags; XWMA readers may otherwise assume the 0x1f configuration.
+    let extra=if layout.rate==32000{6usize}else{0};
+    let riff_size=(38+extra).checked_add(table.len()).and_then(|n|n.checked_add(8+data.len()+data.len()%2))
         .and_then(|n|u32::try_from(n).ok()).ok_or("XWMA exceeds RIFF size limit")?;
     let mut result=Vec::new();
     result.try_reserve_exact(riff_size as usize+8)?;
     result.extend(b"RIFF");result.extend(riff_size.to_le_bytes());result.extend(b"XWMAfmt ");
-    result.extend(18u32.to_le_bytes());result.extend(0x161u16.to_le_bytes());
+    result.extend((18+extra as u32).to_le_bytes());result.extend(0x161u16.to_le_bytes());
     result.extend(layout.channels.to_le_bytes());result.extend(layout.rate.to_le_bytes());
-    result.extend(4000u32.to_le_bytes());result.extend((layout.block as u16).to_le_bytes());
-    result.extend(16u16.to_le_bytes());result.extend(0u16.to_le_bytes());
-    result.extend(b"dpds");result.extend((table.len() as u32).to_le_bytes());result.extend(table);
+    result.extend(layout.average.to_le_bytes());result.extend((layout.block as u16).to_le_bytes());
+    result.extend(16u16.to_le_bytes());result.extend((extra as u16).to_le_bytes());
+    if extra!=0{
+        result.extend(0u32.to_le_bytes());
+        result.extend(0x17u16.to_le_bytes());
+    }
+    result.extend(b"dpds");result.extend((table.len() as u32).to_le_bytes());
+    let align=u32::from(layout.channels)*2;
+    let(mut group_offset,mut last)=(0u32,0u32);
+    for (i,value) in table.chunks_exact(4).enumerate(){
+        if i%layout.seek_group==0{
+            group_offset=group_offset.checked_add(last).ok_or("seek table overflow")?;
+            last=0;
+        }
+        let size=word(value,0);
+        let terminal=(i+1)%layout.seek_group==0||i+1==layout.packets;
+        if size<last||size%align!=0||(size==last&&(last==0||!terminal)){
+            return Err("invalid XWMA seek table".into());
+        }
+        last=size;
+        result.extend(group_offset.checked_add(size).ok_or("seek table overflow")?.to_le_bytes());
+    }
+    if layout.frames.checked_mul(align)!=group_offset.checked_add(last){return Err("XWMA seek table frame count mismatch".into());}
     result.extend(b"data");result.extend((data.len() as u32).to_le_bytes());result.extend(data);
     if data.len()%2!=0{result.push(0);}
     if result.len()!=riff_size as usize+8{return Err("XWMA RIFF size mismatch".into());}
@@ -292,7 +335,7 @@ pub fn preview(source:&Path,output:&Path)->Result<Value>{
             // key. Keep collision-safe physical names for output files.
             if source_name!=logical.trim_start_matches('/'){row["source_path"]=json!(source_name);}
             let (wave,extension,status)=match layout.codec{
-                Codec::Adpcm=>(pcm_wave(&bytes,layout)?,"wav","converted"),
+                Codec::Adpcm|Codec::Pcm=>(pcm_wave(&bytes,layout)?,"wav","converted"),
                 Codec::Wma2=>(xwma(&bytes,layout)?,"xwma","xwma"),
             };
             row["output"]=json!(write_audio(output,&physical,extension,&wave)?);
@@ -351,7 +394,7 @@ mod tests{
     fn mono_adpcm_requires_matching_header_and_payload(){
         let bytes=header("/Fixture/a.wav");
         let (layout,_)=layout(&bytes,"Fixture/a.wav","Misc.toc",72,0).unwrap();
-        assert_eq!(layout,Layout{codec:Codec::Adpcm,rate:44100,channels:1,frames:128,prefix:2,data:70,block:70,packets:1});
+        assert_eq!(layout,Layout{codec:Codec::Adpcm,rate:44100,channels:1,frames:128,prefix:2,data:70,block:70,packets:1,average:24117,seek_group:0});
         assert!(super::layout(&bytes,"Fixture/b.wav","Misc.toc",72,0).is_none());
         assert!(super::layout(&bytes,"Fixture/a.wav","Misc.toc",71,0).is_none());
         let mut payload=vec![0;72];
@@ -419,7 +462,7 @@ mod tests{
 
     #[test]
     fn wma_terminal_seek_duplicate_preserves_packet_and_table(){
-        let layout=Layout{codec:Codec::Wma2,rate:44100,channels:1,frames:2048,prefix:2,data:4461,block:1487,packets:3};
+        let layout=Layout{codec:Codec::Wma2,rate:44100,channels:1,frames:2048,prefix:2,data:4461,block:1487,packets:3,average:4000,seek_group:3};
         let offset=layout.prefix+layout.packets*4;
         let mut payload=vec![0;offset+layout.data];
         for i in 0..layout.packets{payload[offset+i*layout.block]=(i as u8)<<4;}
@@ -443,6 +486,95 @@ mod tests{
                 assert!(xwma(&payload,layout).is_err());
             }
         }
+    }
+
+    #[test]
+    fn low_quality_adpcm_and_shared_metadata_sizes(){
+        let logical="/Fixture/a.wav";
+        let mut bytes=header(logical);
+        let body=bytes.len()-183;
+        for (at,value) in [(4,2u32),(36,32000),(46,17500),(99,75)]{
+            bytes[body+at..body+at+4].copy_from_slice(&value.to_le_bytes());
+        }
+        assert!(layout(&bytes,"Fixture/a.wav","Misc.toc",72,0).is_none());
+        let other="/Fixture/b.wav";
+        let mut source=(other.len() as u32).to_le_bytes().to_vec();
+        source.extend(other.as_bytes());
+        drop(bytes.splice(24+logical.len()..24+logical.len(),source));
+        bytes[16..20].copy_from_slice(&2u32.to_le_bytes());
+        let (layout,_)=layout(&bytes,"Fixture/a.wav","Misc.toc",72,0).unwrap();
+        assert_eq!(layout.rate,32000);
+        let mut payload=vec![0;72];payload[3]=16;
+        assert!(standard_wave(&pcm_wave(&payload,layout).unwrap()));
+    }
+
+    #[test]
+    fn raw_pcm_split_preserves_samples(){
+        let mut bytes=header("/Fixture/pcm.wav");
+        let body=bytes.len()-183;
+        for (at,value) in [(0,0u32),(4,0),(28,1),(32,4),(36,48000),(42,2),(46,0),(66,8),(99,6),(119,8)]{
+            bytes[body+at..body+at+4].copy_from_slice(&value.to_le_bytes());
+        }
+        bytes[body+40]=16;bytes[body+41]=2;
+        bytes[body+50..body+54].fill(0);
+        let (layout,_)=layout(&bytes,"Fixture/pcm.wav","Misc.toc",6,4).unwrap();
+        assert_eq!(layout.codec,Codec::Pcm);
+        let payload=[0,0,1,0,255,255,2,0,254,255];
+        let wave=pcm_wave(&payload,layout).unwrap();
+        assert!(standard_wave(&wave));
+        assert_eq!(word(&wave,24),48000);
+        assert_eq!(&wave[44..],&payload[2..]);
+        assert!(super::layout(&bytes,"Fixture/pcm.wav","Misc.toc",6,3).is_none());
+        bytes[body+32..body+36].copy_from_slice(&8u32.to_le_bytes());
+        assert!(super::layout(&bytes,"Fixture/pcm.wav","Misc.toc",6,4).is_none());
+    }
+
+    #[test]
+    fn wma_streamed_seek_groups_are_accumulated(){
+        let mut bytes=header("/Fixture/stream.wav");
+        let body=bytes.len()-183;
+        for (at,value) in [(0,1u32),(28,1),(32,8918),(42,3072),(46,12000),(62,3),(66,13377),(99,8932),(119,13377)]{
+            bytes[body+at..body+at+4].copy_from_slice(&value.to_le_bytes());
+        }
+        bytes[body+40]=16;bytes[body+41]=2;
+        bytes[body+50..body+52].copy_from_slice(&4459u16.to_le_bytes());
+        bytes[body+52..body+54].fill(0);
+        let (layout,_)=layout(&bytes,"Fixture/stream.wav","Misc.toc",8932,4459).unwrap();
+        assert_eq!(layout.seek_group,2);
+        let mut payload=vec![0;14+layout.data];
+        for (i,value) in [4096u32,8192,4096].into_iter().enumerate(){
+            payload[2+i*4..6+i*4].copy_from_slice(&value.to_le_bytes());
+            payload[14+i*layout.block]=(i as u8)<<4;
+        }
+        let wrapped=xwma(&payload,layout).unwrap();
+        assert_eq!([word(&wrapped,46),word(&wrapped,50),word(&wrapped,54)],[4096,8192,12288]);
+        assert_eq!(&wrapped[66..66+layout.data],&payload[14..]);
+        payload[2..6].copy_from_slice(&4098u32.to_le_bytes());
+        assert!(xwma(&payload,layout).is_err());
+        assert!(super::layout(&bytes,"Fixture/stream.wav","Misc.toc",8931,4460).is_none());
+    }
+
+    #[test]
+    fn wma_low_rate_profile_has_explicit_decoder_flags(){
+        let mut bytes=header("/Fixture/low.wav");
+        let body=bytes.len()-183;
+        for (at,value) in [(0,1u32),(4,2),(36,32000),(42,2048),(46,2500),(62,1),(66,1280),(99,1286),(119,1280)]{
+            bytes[body+at..body+at+4].copy_from_slice(&value.to_le_bytes());
+        }
+        bytes[body+40]=16;
+        bytes[body+50..body+52].copy_from_slice(&1280u16.to_le_bytes());
+        bytes[body+52..body+54].fill(0);
+        let (layout,_)=layout(&bytes,"Fixture/low.wav","Misc.toc",1286,0).unwrap();
+        let mut payload=vec![0;1286];
+        payload[2..6].copy_from_slice(&4096u32.to_le_bytes());
+        let wrapped=xwma(&payload,layout).unwrap();
+        assert_eq!(word(&wrapped,16),24);
+        assert_eq!(word(&wrapped,28),2500);
+        assert_eq!(short(&wrapped,36),6);
+        assert_eq!(short(&wrapped,42),0x17);
+        assert_eq!(word(&wrapped,52),4096);
+        assert_eq!(&wrapped[64..],&payload[6..]);
+        assert_eq!(word(&wrapped,4) as usize+8,wrapped.len());
     }
 
     #[test]
