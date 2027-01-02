@@ -102,14 +102,34 @@ fn bmp_file(prefix:&[u8],size:u64)->bool{
 
 // Two supplied header samples have a 164-byte type-specific body. Report
 // only the observed layout fields, and require consistent mip dimensions.
-fn texture_layout(data:&[u8],signature:&Value)->Option<Value>{
-    let kind=signature["type"].as_u64()?;
-    if !matches!(kind,163|164|175|184){return None;}
+// Normal maps with a perturbation source embed the original source path
+// before the statistics. Validate it against the common header and keep
+// the mip-table and statistics shifts separate.
+fn texture_body_shifts(data:&[u8],signature:&Value)->Option<(usize,usize)>{
     let offset=usize::try_from(signature["header_bytes"].as_u64()?).ok()?;
     let body=data.get(offset..)?;
     let words=usize::try_from(u32::from_le_bytes(body.get(4..8)?.try_into().ok()?)).ok()?;
-    if body.len()!=164usize.checked_add(words.checked_mul(4)?)?{return None;}
-    let shift=words*4;
+    let shift=words.checked_mul(4)?;
+    let fixed=164usize.checked_add(shift)?;
+    if body.len()==fixed{return Some((shift,0));}
+    if signature["type"]!=184||signature["source_paths"]!=2{return None;}
+    let at=68usize.checked_add(shift)?;
+    let length=usize::try_from(u32::from_le_bytes(body.get(at..at.checked_add(4)?)?.try_into().ok()?)).ok()?;
+    if length==0||fixed.checked_add(length)?!=body.len(){return None;}
+    let common_length=usize::try_from(u32::from_le_bytes(data.get(20..24)?.try_into().ok()?)).ok()?;
+    let start=at.checked_add(4)?;
+    if common_length!=length||body.get(start..start.checked_add(length)?)?!=data.get(24..24usize.checked_add(length)?)?{
+        return None;
+    }
+    Some((shift,length))
+}
+
+fn texture_layout(data:&[u8],signature:&Value)->Option<Value>{
+    let kind=signature["type"].as_u64()?;
+    if !matches!(kind,163|164|171|175|184){return None;}
+    let offset=usize::try_from(signature["header_bytes"].as_u64()?).ok()?;
+    let body=data.get(offset..)?;
+    let (shift,_)=texture_body_shifts(data,signature)?;
     let word=|i:usize|u32::from(u16::from_le_bytes([body[i+shift],body[i+shift+1]]));
     let(source_w,source_h,base_w,base_h)=(word(17),word(19),word(21),word(23));
     if [source_w,source_h,base_w,base_h].into_iter().any(|v|v==0||v>8192){return None;}
@@ -136,8 +156,8 @@ fn volume_layout(data:&[u8],signature:&Value,size:u64)->Option<Value>{
     let offset=usize::try_from(signature["header_bytes"].as_u64()?).ok()?;
     let body=data.get(offset..)?;
     let word=|i:usize|body.get(i..i+2).map(|p|u32::from(u16::from_le_bytes([p[0],p[1]])));
-    if body.len()<165||body[..8]!=[1,0,1,10,0,0,0,0]||body[160]!=1||word(163)?!=0{return None;}
-    let(w,h,depth)=(word(21)?,word(23)?,word(161)?);
+    if body.len()<165||body[..8]!=[1,0,1,10,0,0,0,0]||body[160..162]!=[1,0]||body[164]!=0{return None;}
+    let(w,h,depth)=(word(21)?,word(23)?,word(162)?);
     if w==0||h==0||depth==0||depth>256||w>8192||h>8192||word(17)?!=w||word(19)?!=h{return None;}
     let bytes=u64::from(w).checked_mul(u64::from(h))?.checked_mul(u64::from(depth))?.checked_mul(4)?;
     if bytes>64*1024*1024||size!=offset as u64+169+bytes{return None;}
@@ -150,8 +170,8 @@ fn volume_layout(data:&[u8],signature:&Value,size:u64)->Option<Value>{
 fn texture_statistics(data:&[u8],signature:&Value)->Option<[[f64;4];4]>{
     let offset=usize::try_from(signature["header_bytes"].as_u64()?).ok()?;
     let body=data.get(offset..)?;
-    let words=usize::try_from(u32::from_le_bytes(body.get(4..8)?.try_into().ok()?)).ok()?;
-    let start=96usize.checked_add(words.checked_mul(4)?)?;
+    let (shift,perturb)=texture_body_shifts(data,signature)?;
+    let start=96usize.checked_add(shift)?.checked_add(perturb)?;
     let mut stats=[[0.0;4];4];
     for (i,value) in stats.iter_mut().flatten().enumerate(){
         let at=start+i*4;
@@ -366,6 +386,32 @@ mod tests{
         assert_eq!(signature(&header)["kind"],"unknown");
     }
     #[test]
+    fn perturbation_path_matches_common_header_and_shifts_statistics(){
+        let path=b"/Fixture/height.png";
+        let normal=b"/Fixture/normal.png";
+        let mut header=vec![0;16];
+        header.extend(2u32.to_le_bytes());
+        for name in [path.as_slice(),normal.as_slice()]{
+            header.extend((name.len() as u32).to_le_bytes());
+            header.extend(name);
+        }
+        header.extend(0u32.to_le_bytes());
+        header.extend(184u32.to_le_bytes());
+        let offset=header.len();
+        let mut body=[0;164];
+        body[0]=6;
+        for at in [17,19,21,23]{body[at..at+2].copy_from_slice(&32u16.to_le_bytes());}
+        body[68..72].copy_from_slice(&(path.len() as u32).to_le_bytes());
+        body[96..100].copy_from_slice(&0.5f32.to_le_bytes());
+        header.extend(&body[..72]);header.extend(path);header.extend(&body[72..]);
+        let sig=signature(&header);
+        assert_eq!(texture_layout(&header,&sig).unwrap()["base_width"],32);
+        assert_eq!(texture_statistics(&header,&sig).unwrap()[0][0],0.5);
+        header[offset+72]=b'X';
+        assert!(texture_layout(&header,&sig).is_none());
+    }
+
+    #[test]
     fn cube_and_volume_headers_require_matching_shape(){
         let mut cube=[0u8;164];
         cube[0]=6;
@@ -377,7 +423,7 @@ mod tests{
         let mut volume=[0u8;165];
         volume[..8].copy_from_slice(&[1,0,1,10,0,0,0,0]);
         for at in [17,19,21,23]{volume[at..at+2].copy_from_slice(&1u16.to_le_bytes());}
-        volume[160]=1;volume[161]=2;
+        volume[160]=1;volume[162]=2;
         let sig=json!({"raw_type":170,"source_paths":1,"header_bytes":0});
         assert_eq!(volume_layout(&volume,&sig,177).unwrap()["depth"],2);
         assert!(volume_layout(&volume,&sig,176).is_none());
