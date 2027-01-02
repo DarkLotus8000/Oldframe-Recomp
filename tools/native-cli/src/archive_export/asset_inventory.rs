@@ -14,7 +14,7 @@ pub(super) fn extension(path:&str)->String{
 
 // Recognize a bounded, plausible common header without assigning meaning to
 // its type code. The same prefix shape does not establish version compatibility.
-fn common_header(data:&[u8])->Option<Value>{
+pub(super) fn common_header(data:&[u8])->Option<Value>{
     let mut pos=16usize;
     fn word(data:&[u8],pos:&mut usize)->Option<u32>{
         let end=pos.checked_add(4)?;

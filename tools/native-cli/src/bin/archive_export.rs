@@ -1,5 +1,5 @@
 use oldframe_tools::{archive_export,logging,write_report};
-use oldframe_tools::archive_export::{asset_inventory,metadata_export,texture_batch,texture_blocks};
+use oldframe_tools::archive_export::{asset_inventory,audio_batch,metadata_export,texture_batch,texture_blocks};
 use std::{env,path::PathBuf};
 
 fn run()->Result<(),Box<dyn std::error::Error>>{
@@ -35,6 +35,16 @@ fn run()->Result<(),Box<dyn std::error::Error>>{
             logging::pass(format!("{} candidate previews; {} standard image copies; {} image entries inspected; report: {}",
                 report["previews"],report["standard_copies"],report["entries"],logging::path_text(&output.join("manifest.json"))));
         }
+        return Ok(());
+    }
+    if first=="--preview-audio"{
+        let source=PathBuf::from(args.next().ok_or("missing merged export directory")?);
+        let output=PathBuf::from(args.next().ok_or("missing new audio output directory")?);
+        if args.next().is_some(){return Err("unexpected extra argument".into());}
+        let report=audio_batch::preview(&source,&output)?;
+        if report["errors"]!=0{return Err(format!("{} audio preview errors; report: {}",report["errors"],logging::path_text(&output.join("manifest.json"))).into());}
+        logging::pass(format!("{} PCM WAV previews; {} standard audio copies; {} audio entries inspected; report: {}",
+            report["converted"],report["standard_copies"],report["entries"],logging::path_text(&output.join("manifest.json"))));
         return Ok(());
     }
     if first=="--inspect-file"{
