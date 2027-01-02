@@ -225,7 +225,7 @@ fn png(width:u32,height:u32,pixels:&[u8],channels:usize)->Vec<u8>{
     let mut header=Vec::with_capacity(13);
     header.extend(width.to_be_bytes());
     header.extend(height.to_be_bytes());
-    header.extend([8,if channels==4{6}else{2},0,0,0]);
+    header.extend([8,match channels{1=>0,3=>2,4=>6,_=>unreachable!()},0,0,0]);
     png_chunk(&mut output,b"IHDR",&header);
     png_chunk(&mut output,b"IDAT",&compressed);
     png_chunk(&mut output,b"IEND",&[]);
@@ -282,7 +282,7 @@ pub(super) fn candidate_dimensions(size:usize)->Vec<(BlockFormat,u32,u32)>{
     for x in 3..=13{
         for y in 3..=13{
             let(w,h)=(1u32<<x,1u32<<y);
-            for format in [BlockFormat::Bc1,BlockFormat::ReorderedDxt5]{
+            for format in [BlockFormat::Bc1,BlockFormat::ReorderedBc1,BlockFormat::ReorderedDxt5]{
                 if let Ok(sizes)=mip_sizes(w,h,format){
                     if sizes.iter().sum::<usize>()==size{dimensions.push((format,w,h));}
                 }
@@ -309,7 +309,11 @@ fn mip_error(large:&[u8],small:&[u8],width:u32,height:u32,format:BlockFormat)->O
     let(mut sums,mut squares)=([0.0;4],[0.0;4]);
     let(mut error,mut samples)=(0.0,0.0);
     for (j,start) in (0..count).step_by(stride).enumerate(){
-        let i=(start+(j.wrapping_mul(2_654_435_761)%stride)).min(count-1);
+        let mut hash=(j as u32).wrapping_add(1).wrapping_mul(0x9e3779b9);
+        hash^=hash>>16;
+        hash=hash.wrapping_mul(0x85ebca6b);
+        hash^=hash>>13;
+        let i=(start+(hash as usize%stride)).min(count-1);
         let(x,y)=(i as u32%w,i as u32/w);
         let a=sample(small,w,x,y,format);
         let p=[sample(large,width,x*2,y*2,format),sample(large,width,x*2+1,y*2,format),
@@ -348,18 +352,29 @@ fn channel_stats(pixels:&[u8])->ChannelStats{
 pub(super) struct Candidate{
     pub format:BlockFormat,pub width:u32,pub height:u32,pub smallest_first:bool,
     pub normal_like:bool,pub mip_error:f64,pub mip_count:usize,pub png:Vec<u8>,pub channels:Option<ChannelStats>,
+    pub diagnostics:Option<(Vec<u8>,Vec<u8>)>,
 }
 
 pub(super) fn preview_candidate(data:&[u8],dimensions:&[(BlockFormat,u32,u32)])->Result<Option<Candidate>>{
     if dimensions.is_empty(){return Ok(None);}
-    let reordered=if dimensions.iter().any(|(format,_,_)|format.reordered()){
-        let mut reordered=data.to_vec();
-        reinterleave(&mut reordered,BlockFormat::ReorderedDxt5)?;
-        Some(reordered)
-    }else{None};
+    let mut reordered=[None,None];
+    for (i,format) in [BlockFormat::ReorderedBc1,BlockFormat::ReorderedDxt5].into_iter().enumerate(){
+        if dimensions.iter().any(|(f,_,_)|*f==format){
+            let mut input=data.to_vec();
+            reinterleave(&mut input,format)?;
+            reordered[i]=Some(input);
+        }
+    }
+    let input_for=|format|->Result<&[u8]>{
+        match format{
+            BlockFormat::ReorderedBc1=>reordered[0].as_deref().ok_or_else(||"missing reordered BC1 input".into()),
+            BlockFormat::ReorderedDxt5=>reordered[1].as_deref().ok_or_else(||"missing reordered DXT5 input".into()),
+            _=>Ok(data),
+        }
+    };
     let mut evidence=Vec::new();
     for &(format,w,h) in dimensions{
-        let input=if format.reordered(){reordered.as_deref().ok_or("missing reordered input")?}else{data};
+        let input=input_for(format)?;
         let sizes=mip_sizes(w,h,format)?;
         for smallest_first in [true,false]{
             let mips=levels(input,&sizes,smallest_first)?;
@@ -372,42 +387,73 @@ pub(super) fn preview_candidate(data:&[u8],dimensions:&[(BlockFormat,u32,u32)])-
     evidence.sort_by(|a,b|a.0.total_cmp(&b.0));
     let Some(&(score,format,w,h,smallest_first))=evidence.first() else{return Ok(None)};
     // Reject both poor agreement and competing plausible dimensions/orders.
-    if score>0.22||evidence.get(1).is_some_and(|other|other.0-score<0.08){return Ok(None);}
-    let input=if format.reordered(){reordered.as_deref().ok_or("missing reordered input")?}else{data};
+    let separated_bc1=format==BlockFormat::ReorderedBc1&&score<=0.50&&
+        evidence.get(1).is_some_and(|other|other.0>=0.9&&other.0>=2.0*score&&other.0-score>=0.25);
+    if (score>0.22&&!separated_bc1)||evidence.get(1).is_some_and(|other|other.0-score<0.08){return Ok(None);}
+    let input=input_for(format)?;
     let sizes=mip_sizes(w,h,format)?;
     let mips=levels(input,&sizes,smallest_first)?;
     let normal_like=format==BlockFormat::ReorderedDxt5&&mips[0].chunks_exact(16).all(|block|{
         [8,10].into_iter().all(|i|u16::from_le_bytes([block[i],block[i+1]])&0xf81f==0xf81f)
     });
-    let(image,channels)=if normal_like{(png(w,h,&normal_rgb(mips[0],w,h,format),3),None)}
-        else{
-            let pixels=color_rgba(mips[0],w,h,format);
-            let stats=channel_stats(&pixels);
-            (png(w,h,&pixels,4),Some(stats))
-        };
-    Ok(Some(Candidate{format,width:w,height:h,smallest_first,normal_like,mip_error:score,mip_count:mips.len(),png:image,channels}))
+    let mut candidate=Candidate{format,width:w,height:h,smallest_first,normal_like,mip_error:score,
+        mip_count:mips.len(),png:Vec::new(),channels:None,diagnostics:None};
+    render(&mut candidate,mips[0]);
+    Ok(Some(candidate))
 }
 
-// The higher-resolution payload is independent of the base mip chain. For
-// the evidenced single additional BC1 level, check spatial consistency before
-// using it. Other layouts are not inferred.
-pub(super) fn extend_bc1(data:&[u8],higher:&mut [u8],candidate:&mut Candidate)->Result<Option<f64>>{
-    if candidate.format!=BlockFormat::Bc1{return Ok(None);}
-    let(w,h)=(candidate.width*2,candidate.height*2);
-    let Ok(high_sizes)=mip_sizes(w,h,BlockFormat::Bc1) else{return Ok(None)};
-    if higher.len()!=high_sizes[0]{return Ok(None);}
-    let sizes=mip_sizes(candidate.width,candidate.height,BlockFormat::Bc1)?;
-    let mips=levels(data,&sizes,candidate.smallest_first)?;
-    reinterleave(higher,BlockFormat::ReorderedBc1)?;
-    let Some(score)=mip_error(higher,mips[0],w,h,BlockFormat::Bc1) else{return Ok(None)};
-    if score>0.22{return Ok(None);}
-    let pixels=color_rgba(higher,w,h,BlockFormat::Bc1);
-    candidate.channels=Some(channel_stats(&pixels));
-    candidate.png=png(w,h,&pixels,4);
+fn render(candidate:&mut Candidate,top:&[u8]){
+    let(w,h,format)=(candidate.width,candidate.height,candidate.format);
+    candidate.diagnostics=None;
+    if candidate.normal_like{
+        candidate.png=png(w,h,&normal_rgb(top,w,h,format),3);
+        candidate.channels=None;
+    }else{
+        let pixels=color_rgba(top,w,h,format);
+        let stats=channel_stats(&pixels);
+        if stats.transparent_pixels*100>=w as usize*h as usize*95{
+            let rgb:Vec<u8>=pixels.chunks_exact(4).flat_map(|p|p[..3].iter().copied()).collect();
+            let alpha:Vec<u8>=pixels.chunks_exact(4).map(|p|p[3]).collect();
+            candidate.diagnostics=Some((png(w,h,&rgb,3),png(w,h,&alpha,1)));
+        }
+        candidate.png=png(w,h,&pixels,4);
+        candidate.channels=Some(stats);
+    }
+}
+
+pub(super) fn additional_size(candidate:&Candidate,extra:usize)->Option<(u32,u32,usize)>{
+    if extra==0||extra>13||!candidate.smallest_first{return None;}
+    let(w,h)=(candidate.width.checked_mul(1<<extra)?,candidate.height.checked_mul(1<<extra)?);
+    let sizes=mip_sizes(w,h,candidate.format).ok()?;
+    Some((w,h,sizes.get(..extra)?.iter().sum()))
+}
+
+// Additional levels occupy a separate reordered, smallest-first payload.
+// Check every adjacent level before replacing the base preview.
+pub(super) fn extend_mips(data:&[u8],higher:&mut [u8],candidate:&mut Candidate,extra:usize)->Result<Option<f64>>{
+    let Some((w,h,size))=additional_size(candidate,extra) else{return Ok(None)};
+    if higher.len()!=size{return Ok(None);}
+    let format=candidate.format;
+    let mut base=data.to_vec();
+    if format.reordered(){reinterleave(&mut base,format)?;}
+    let sizes=mip_sizes(candidate.width,candidate.height,format)?;
+    let mips=levels(&base,&sizes,candidate.smallest_first)?;
+    let high_sizes=mip_sizes(w,h,format)?;
+    reinterleave(higher,if format.block_bytes()==8{BlockFormat::ReorderedBc1}else{BlockFormat::ReorderedDxt5})?;
+    let(mut previous,mut offset,mut max_score)=(mips[0],0,0.0f64);
+    for i in (0..extra).rev(){
+        let level=&higher[offset..offset+high_sizes[i]];
+        let Some(score)=mip_error(level,previous,w>>i,h>>i,format) else{return Ok(None)};
+        if score>0.22{return Ok(None);}
+        max_score=max_score.max(score);
+        previous=level;
+        offset+=level.len();
+    }
     candidate.width=w;
     candidate.height=h;
-    candidate.mip_count+=1;
-    Ok(Some(score))
+    candidate.mip_count+=extra;
+    render(candidate,previous);
+    Ok(Some(max_score))
 }
 
 #[cfg(test)]
@@ -541,6 +587,60 @@ mod tests{
         let mut state=1u32;
         for byte in &mut random{state=state.wrapping_mul(1664525).wrapping_add(1013904223);*byte=(state>>24) as u8;}
         assert!(preview_candidate(&mut random,&dimensions).unwrap().is_none());
+    }
+
+    #[test]
+    fn reordered_bc1_and_multiple_additional_mips(){
+        let format=BlockFormat::ReorderedBc1;
+        let level=|w:u32|{
+            let mut mip=Vec::new();
+            for y in 0..w.div_ceil(4){
+                for x in 0..w.div_ceil(4){
+                    let r=(15.0+12.0*((x*4+2).min(w-1) as f64*6.0/w as f64).sin()).round() as u16;
+                    let g=(31.0+24.0*((y*4+2).min(w-1) as f64*6.0/w as f64).cos()).round() as u16;
+                    let color=(r<<11)|(g<<5)|12;
+                    mip.extend(color.to_le_bytes());
+                    mip.extend(color.saturating_sub(1).to_le_bytes());
+                    mip.extend([0;4]);
+                }
+            }
+            mip
+        };
+        let pack=|data:&[u8]|{
+            let mut packed=Vec::new();
+            for group in data.chunks(16_384){
+                for lane in 0..2{
+                    for block in group.chunks_exact(8){packed.extend_from_slice(&block[lane*4..lane*4+4]);}
+                }
+            }
+            packed
+        };
+        let raw:Vec<u8>=(0..=6).flat_map(|i|level(1<<i)).collect();
+        let base=pack(&raw);
+        let mut candidate=preview_candidate(&base,&candidate_dimensions(base.len())).unwrap().unwrap();
+        assert!(candidate.format==format&&candidate.smallest_first);
+        assert_eq!((candidate.width,candidate.height),(64,64));
+        let high=[level(128),level(256)].concat();
+        let mut packed=pack(&high);
+        let mut invalid=packed[..packed.len()-8].to_vec();
+        assert!(extend_mips(&base,&mut invalid,&mut candidate,2).unwrap().is_none());
+        assert_eq!(candidate.width,64);
+        assert!(extend_mips(&base,&mut packed,&mut candidate,2).unwrap().is_some());
+        assert_eq!((candidate.width,candidate.height,candidate.mip_count),(256,256,9));
+    }
+
+    #[test]
+    fn transparent_rgba_has_separate_diagnostic_channels(){
+        let mut block=[0u8;16];
+        block[8..10].copy_from_slice(&0xf800u16.to_le_bytes());
+        let mut candidate=Candidate{format:BlockFormat::ReorderedDxt5,width:4,height:4,smallest_first:true,
+            mip_count:1,mip_error:0.0,normal_like:false,png:Vec::new(),channels:None,diagnostics:None};
+        render(&mut candidate,&block);
+        assert_eq!(candidate.channels.as_ref().unwrap().transparent_pixels,16);
+        assert_eq!(candidate.png[25],6);
+        let(rgb,alpha)=candidate.diagnostics.unwrap();
+        assert_eq!(rgb[25],2);
+        assert_eq!(alpha[25],0);
     }
 
     #[test]

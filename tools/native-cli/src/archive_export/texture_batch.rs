@@ -47,6 +47,7 @@ pub fn preview(source:&Path,output:&Path)->Result<Value>{
         lookup.entry((archive,logical)).and_modify(|v|*v=None).or_insert_with(||Some(row.clone()));
     }
     let mut consumed=BTreeSet::new();
+    let mut diagnostic_previews=0usize;
     let total=entries.len();
     let mut stats=BTreeMap::<String,usize>::new();
     let mut checked=BTreeSet::new();
@@ -82,27 +83,34 @@ pub fn preview(source:&Path,output:&Path)->Result<Value>{
                         if data.len()!=size{return Err("exported size changed during preview".into());}
                         if let Some(mut candidate)=texture_blocks::preview_candidate(&data,dims)?{
                             let mut extra_evidence=None;
-                            if candidate.format==BlockFormat::Bc1&&candidate.smallest_first{
+                            if candidate.smallest_first{
                                 if let Some(suffix)=archive.strip_prefix("B."){
                                     if let (Some(_),Some(header),Some(extra))=(companion("B",suffix),companion("H",suffix),companion("F",suffix)){
                                         let header_file=header["file"].as_str().ok_or("missing metadata filename")?;
                                         let header=asset_inventory::probe_file(&super::legacy_file(source,header_file,&mut checked)?)?;
                                         let layout=&header["texture_layout_candidate"];
-                                        let expected=(u64::from(candidate.width)*2).div_ceil(4)*(u64::from(candidate.height)*2).div_ceil(4)*8;
-                                        if header["type"]==163&&layout["format_code"]==0&&layout["additional_mip_count"]==1&&
-                                            layout["base_mip_count"]==candidate.mip_count&&layout["base_width"]==candidate.width&&
-                                            layout["base_height"]==candidate.height&&layout["width"]==candidate.width*2&&
-                                            layout["height"]==candidate.height*2&&extra["size"]==expected{
-                                            let name=extra["file"].as_str().ok_or("missing additional mip filename")?;
-                                            let mut high=fs::read(super::legacy_file(source,name,&mut checked)?)?;
-                                            if let Some(score)=texture_blocks::extend_bc1(&data,&mut high,&mut candidate)?{
-                                                extra_evidence=Some((name.to_owned(),header_file.to_owned(),score));
+                                        let extra_count=layout["additional_mip_count"].as_u64().unwrap_or(0) as usize;
+                                        let codec_matches=match candidate.format{
+                                            BlockFormat::Bc1|BlockFormat::ReorderedBc1=>header["type"]==163&&layout["format_code"]==0,
+                                            BlockFormat::ReorderedDxt5=>matches!(header["type"].as_u64(),Some(163|184))&&layout["format_code"]==3,
+                                            _=>false,
+                                        };
+                                        if let Some((width,height,expected))=texture_blocks::additional_size(&candidate,extra_count){
+                                            if codec_matches&&layout["base_mip_count"]==candidate.mip_count&&
+                                                layout["base_width"]==candidate.width&&layout["base_height"]==candidate.height&&
+                                                layout["width"]==width&&layout["height"]==height&&extra["size"]==expected{
+                                                let name=extra["file"].as_str().ok_or("missing additional mip filename")?;
+                                                let mut high=fs::read(super::legacy_file(source,name,&mut checked)?)?;
+                                                if let Some(score)=texture_blocks::extend_mips(&data,&mut high,&mut candidate,extra_count)?{
+                                                    extra_evidence=Some((name.to_owned(),header_file.to_owned(),score,extra_count));
+                                                }
                                             }
                                         }
                                     }
                                 }
                             }
-                            if let Some((file,metadata,error))=extra_evidence{
+                            if let Some((file,metadata,error,count))=extra_evidence{
+                                row["additional_mip_count"]=json!(count);
                                 consumed.insert(file.clone());
                                 row["additional_mip_file"]=json!(file);
                                 row["metadata_file"]=json!(metadata);
@@ -114,6 +122,16 @@ pub fn preview(source:&Path,output:&Path)->Result<Value>{
                             let mut file=fs::OpenOptions::new().write(true).create_new(true).open(destination)?;
                             std::io::Write::write_all(&mut file,&candidate.png)?;
                             row["preview"]=json!(filename);
+                            row["block_layout"]=json!(candidate.format.name());
+                            if let Some((rgb,alpha))=candidate.diagnostics{
+                                for (kind,bytes) in [("rgb",rgb),("alpha",alpha)]{
+                                    let name=format!("{physical}.{kind}-preview.png");
+                                    let mut file=fs::OpenOptions::new().write(true).create_new(true).open(output.join(&name))?;
+                                    std::io::Write::write_all(&mut file,&bytes)?;
+                                    row[format!("{kind}_preview")]=json!(name);
+                                    diagnostic_previews+=1;
+                                }
+                            }
                             row["width"]=json!(candidate.width);
                             row["height"]=json!(candidate.height);
                             row["mip_count"]=json!(candidate.mip_count);
@@ -124,7 +142,7 @@ pub fn preview(source:&Path,output:&Path)->Result<Value>{
                                 row["rgba_channels"]=json!({"min":stats.min,"max":stats.max,
                                     "transparent_pixels":stats.transparent_pixels,"black_rgb_pixels":stats.black_rgb_pixels});
                             }
-                            if candidate.format==BlockFormat::Bc1{"bc1_candidate"}else{"reordered_dxt5_candidate"}
+                            if matches!(candidate.format,BlockFormat::Bc1|BlockFormat::ReorderedBc1){"bc1_candidate"}else{"reordered_dxt5_candidate"}
                         }else{"unresolved_layout"}
                     }
                 }
@@ -151,7 +169,7 @@ pub fn preview(source:&Path,output:&Path)->Result<Value>{
     }
     stats.retain(|_,count|*count!=0);
     let report=json!({"entries":total,"previews":stats.get("reordered_dxt5_candidate").copied().unwrap_or(0)+stats.get("bc1_candidate").copied().unwrap_or(0),
-        "errors":stats.get("error").copied().unwrap_or(0),"statuses":stats,"textures":entries});
+        "diagnostic_previews":diagnostic_previews,"errors":stats.get("error").copied().unwrap_or(0),"statuses":stats,"textures":entries});
     crate::write_report(&output.join("manifest.json"),&report)?;
     Ok(report)
 }

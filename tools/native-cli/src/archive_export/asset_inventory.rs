@@ -69,15 +69,21 @@ fn texture_layout(data:&[u8],signature:&Value)->Option<Value>{
     if !matches!(kind,163|184){return None;}
     let offset=usize::try_from(signature["header_bytes"].as_u64()?).ok()?;
     let body=data.get(offset..)?;
-    if body.len()!=164{return None;}
-    let word=|i:usize|u32::from(u16::from_le_bytes([body[i],body[i+1]]));
-    let(w,h,base_w,base_h)=(word(17),word(19),word(21),word(23));
-    if [w,h,base_w,base_h].into_iter().any(|v|v==0||v>8192){return None;}
+    let words=usize::try_from(u32::from_le_bytes(body.get(4..8)?.try_into().ok()?)).ok()?;
+    if body.len()!=164usize.checked_add(words.checked_mul(4)?)?{return None;}
+    let shift=words*4;
+    let word=|i:usize|u32::from(u16::from_le_bytes([body[i+shift],body[i+shift+1]]));
+    let(source_w,source_h,base_w,base_h)=(word(17),word(19),word(21),word(23));
+    if [source_w,source_h,base_w,base_h].into_iter().any(|v|v==0||v>8192){return None;}
     let extra=body[1];
-    if extra>13||(w>>extra).max(1)!=base_w||(h>>extra).max(1)!=base_h{return None;}
+    if extra>13{return None;}
+    let(w,h)=(base_w.checked_mul(1<<extra)?,base_h.checked_mul(1<<extra)?);
+    if w>source_w||h>source_h||source_w%w!=0||source_h%h!=0||
+        source_w/w!=source_h/h||!(source_w/w).is_power_of_two(){return None;}
     let count=32-base_w.max(base_h).leading_zeros();
     if u32::from(body[0])!=count{return None;}
-    Some(json!({"width":w,"height":h,"base_width":base_w,"base_height":base_h,
+    Some(json!({"width":w,"height":h,"source_width":source_w,"source_height":source_h,
+        "base_width":base_w,"base_height":base_h,
         "base_mip_count":body[0],"additional_mip_count":extra,"format_code":body[3]}))
 }
 
@@ -266,6 +272,22 @@ mod tests{
         assert_eq!(layout["base_width"],256);
         assert_eq!(layout["additional_mip_count"],1);
         header[offset+1]=2;
+        assert!(texture_layout(&header,&sig).is_none());
+        header.truncate(offset);
+        let mut body=[0;172];
+        body[0]=8;
+        body[1]=3;
+        body[3]=3;
+        body[4]=2;
+        for (i,v) in [(25,2048u16),(27,2048),(29,128),(31,128)]{
+            body[i..i+2].copy_from_slice(&v.to_le_bytes());
+        }
+        header.extend(body);
+        let layout=texture_layout(&header,&sig).unwrap();
+        assert_eq!(layout["width"],1024);
+        assert_eq!(layout["source_width"],2048);
+        assert_eq!(layout["additional_mip_count"],3);
+        header[offset+4]=3;
         assert!(texture_layout(&header,&sig).is_none());
     }
 
