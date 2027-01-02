@@ -162,10 +162,114 @@ pub fn languages(bytes:&[u8])->Result<Value>{
         "defaults":{"field":0,"flags":0},"groups":groups}))
 }
 
+/// Version 74 stores a packed reference table followed by directory groups.
+/// The low 14 bits select a directory, the next 15 select its entry, and
+/// the high three bits are preserved without assigning them a meaning.
+fn dependencies(bytes:&[u8])->Result<Value>{
+    let mut reader=Reader::new(bytes);
+    let header=header(&mut reader,74)?;
+    let count=reader.count(4)?;
+    let words=reader.take(count*4)?;
+    let group_count=reader.count(8)?;
+    if group_count>1<<14{return Err("too many dependency directories".into());}
+    let mut groups=Vec::with_capacity(group_count);
+    let mut paths=BTreeSet::new();
+    let mut next=0;
+    for _ in 0..group_count{
+        let directory=std::str::from_utf8(reader.blob()?)?;
+        if !directory.starts_with('/')||!directory.ends_with('/'){
+            return Err("invalid dependency directory".into());
+        }
+        let entry_count=reader.count(12)?;
+        if entry_count>1<<15{return Err("too many dependency directory entries".into());}
+        let mut entries=Vec::with_capacity(entry_count);
+        for _ in 0..entry_count{
+            let name=std::str::from_utf8(reader.blob()?)?;
+            let start=reader.u32()? as usize;
+            let length=reader.u32()? as usize;
+            if name.is_empty()||name.contains('/')||!paths.insert(format!("{directory}{name}")){
+                return Err("invalid or duplicate dependency path".into());
+            }
+            if start>count||length>count-start||(length!=0&&start!=next){
+                return Err("invalid dependency reference range".into());
+            }
+            if length!=0{next+=length;}
+            entries.push((name,start,length));
+        }
+        groups.push((directory,entries));
+    }
+    reader.finish()?;
+    if next!=count{return Err("unreferenced dependency table words".into());}
+    let mut rows=Vec::with_capacity(groups.len());
+    for (directory,entries) in &groups{
+        let mut records=Vec::with_capacity(entries.len());
+        for &(name,start,length) in entries{
+            let mut row=json!({"name":name});
+            if length!=0{
+                let mut references=Vec::with_capacity(length);
+                let mut flags=Vec::with_capacity(length);
+                for word in words[start*4..(start+length)*4].chunks_exact(4){
+                    let word=u32::from_le_bytes(word.try_into()?);
+                    let (directory,entries)=groups.get((word&0x3fff) as usize).ok_or("invalid dependency directory index")?;
+                    let (name,_,_)=entries.get(((word>>14)&0x7fff) as usize).ok_or("invalid dependency entry index")?;
+                    references.push(format!("{directory}{name}"));
+                    flags.push(word>>29);
+                }
+                row["references"]=json!(references);
+                if flags.iter().any(|&value|value!=0){row["flags"]=json!(flags);}
+            }else if start!=0{row["empty_offset"]=json!(start);}
+            records.push(row);
+        }
+        rows.push(json!({"directory":directory,"entries":records}));
+    }
+    Ok(json!({"header":header,"groups":rows,"path_count":paths.len(),"reference_count":count}))
+}
+
+fn dependency_view(mut report:Value)->Result<(Value,Value)>{
+    let mut references=serde_json::Map::new();
+    for group in report["groups"].as_array_mut().ok_or("missing dependency groups")?{
+        let directory=group["directory"].as_str().ok_or("missing dependency directory")?.to_owned();
+        for row in group["entries"].as_array_mut().ok_or("missing dependency entries")?{
+            let path=format!("{directory}{}",row["name"].as_str().ok_or("missing dependency name")?);
+            if let Some(value)=row.as_object_mut().ok_or("invalid dependency entry")?.remove("references"){
+                if references.insert(path,value).is_some(){return Err("duplicate dependency path".into());}
+            }
+        }
+    }
+    report["json_version"]=json!(1);
+    Ok((Value::Object(references),report))
+}
+
+fn dependency_variant(base:&Value,variant:&Value)->Value{
+    let mut result=json!({"groups":ordered_delta(base["groups"].as_array().unwrap(),
+        variant["groups"].as_array().unwrap(),&["directory"])});
+    if variant["header"]!=base["header"]{result["header"]=variant["header"].clone();}
+    result
+}
+
+/// Only the observed version-2 single-record prefix and its trailing
+/// length-prefixed strings are supported. The prefix semantics are unknown.
+fn preprocess(bytes:&[u8])->Result<Value>{
+    let mut reader=Reader::new(bytes);
+    if reader.u32()?!=2{return Err("unsupported preprocess version".into());}
+    reader.take(16)?;
+    if reader.u32()?!=1||reader.take(5)?!=[0,1,1,0,0]{
+        return Err("unsupported preprocess record layout".into());
+    }
+    let prefix=hex(&bytes[..reader.pos]);
+    let count=reader.count(4)?;
+    let mut strings=Vec::with_capacity(count);
+    for _ in 0..count{strings.push(std::str::from_utf8(reader.blob()?)?);}
+    reader.finish()?;
+    Ok(json!({"prefix_hex":prefix,"strings":strings}))
+}
+
 fn parse(name:&str,bytes:&[u8])->Result<Value>{
     match name{
         "Packages"=>packages(bytes),
         "Languages"=>languages(bytes),
+        "Dependencies"=>dependencies(bytes),
+        "Preprocess"=>preprocess(bytes),
         _=>Err("unsupported metadata kind".into()),
     }
 }
@@ -379,91 +483,129 @@ fn package_view(mut report:Value)->Result<(Value,Value)>{
     Ok((Value::Array(rows),report))
 }
 
+fn metadata_kind(path:&str)->Option<&'static str>{
+    match path.trim_start_matches('/').to_ascii_lowercase().as_str(){
+        "packages.bin"=>Some("Packages"),
+        "languages.bin"=>Some("Languages"),
+        "dependancies.bin"|"dependencies.bin"|"deps.bin"=>Some("Dependencies"),
+        "preprocess.bin"=>Some("Preprocess"),
+        _=>None,
+    }
+}
+
 /// Convert the readable primary views and preserve exact format metadata
-/// separately. The manifest maps every original file to its JSON document
-/// and, when applicable, a zero-based variant index.
+/// separately. Identical aliases share one output; variant records retain
+/// their original order and content in the sidecar.
 pub fn convert(source:&Path,output:&Path)->Result<Value>{
     crate::archive_export::check_source(source,true)?;
-    let mut checked=BTreeSet::new();
-    let mut documents=BTreeMap::new();
-    let mut seen=BTreeMap::<(String,String),(String,Option<usize>)>::new();
-    let mut rows=Vec::new();
-    for name in ["Packages","Languages"]{
-        let file=format!("{name}.bin");
-        let path=crate::archive_export::legacy_file(source,&file,&mut checked)?;
-        let bytes=fs::read(path)?;
-        let digest=format!("{:x}",Sha256::digest(&bytes));
-        let mut report=parse(name,&bytes)?;
-        report["variants"]=json!([]);
-        documents.insert(name,report);
-        let json_name=format!("{name}.json");
-        seen.insert((name.to_owned(),digest.clone()),(json_name.clone(),None));
-        rows.push(json!({"source":file,"sha256":digest,"output":json_name,"status":"converted"}));
-    }
-    let inspection=if source.join("manifest.json").is_file(){
-        Some(crate::archive_export::inspect(source)?)
-    }else{None};
-    fs::create_dir(output)?;
-    let mut failed=0usize;
-    if let Some(inspection)=inspection{
-        for row in inspection["metadata"].as_array().into_iter().flatten(){
-            let Some(logical)=row["path"].as_str()else{continue;};
-            let kind=match logical.trim_start_matches('/').to_ascii_lowercase().as_str(){
-                "packages.bin"=>"Packages","languages.bin"=>"Languages",_=>continue,
-            };
-            let relative=row["file"].as_str().ok_or("missing metadata source path")?;
-            if relative==format!("{kind}.bin"){continue;}
-            let mut result=json!({"source":relative,"archive":row["archive"]});
-            let conversion=(||->Result<()>{
-                let path=crate::archive_export::legacy_file(source,relative,&mut checked)?;
-                let bytes=fs::read(path)?;
-                let digest=format!("{:x}",Sha256::digest(&bytes));
-                result["sha256"]=json!(digest);
-                let key=(kind.to_owned(),digest.clone());
-                if let Some((existing,index))=seen.get(&key){
-                    result["output"]=json!(existing);
-                    if let Some(index)=index{result["variant_index"]=json!(index);}
-                    result["status"]=json!("identical");
-                }else{
-                    let report=parse(kind,&bytes)?;
-                    let document=documents.get_mut(kind).unwrap();
-                    let mut variant=if kind=="Packages"{package_variant(document,&report)}
-                        else{json!({"catalog":report})};
-                    variant["source"]=json!(relative);
-                    variant["archive"]=row["archive"].clone();
-                    variant["sha256"]=json!(digest);
-                    let variants=document["variants"].as_array_mut().unwrap();
-                    let index=variants.len();
-                    variants.push(variant);
-                    let name=if kind=="Languages"{"Languages.metadata.json".to_owned()}else{"Packages.metadata.json".to_owned()};
-                    seen.insert(key,(name.clone(),Some(index)));
-                    result["output"]=json!(name);
-                    result["variant_index"]=json!(index);
-                    result["status"]=json!("converted");
-                }
-                Ok(())
-            })();
-            if let Err(error)=conversion{
-                failed+=1;
-                crate::logging::warning(format!("{relative}: {error}"));
-                result["status"]=json!("failed");
-                result["error"]=json!(error.to_string());
-            }
-            rows.push(result);
+    let mut inputs=Vec::new();
+    let mut known=BTreeSet::new();
+    for file in ["Packages.bin","Languages.bin","Dependancies.bin","Dependencies.bin","Deps.bin","Preprocess.bin"]{
+        if source.join(file).exists(){
+            inputs.push((metadata_kind(file).unwrap(),file.to_owned(),None));
+            known.insert(file.to_owned());
         }
     }
-    let packages=documents.remove("Packages").ok_or("missing package document")?;
-    let (inventory,package_metadata)=package_view(packages)?;
-    let report=json!({"json_version":3,"package_records":package_metadata["record_count"],
-        "package_paths":package_metadata["view_count"],"package_metadata":"Packages.metadata.json",
-        "language_entries":documents["Languages"]["entry_count"],"language_metadata":"Languages.metadata.json",
-        "failed_variants":failed,"files":rows});
-    let languages=documents.remove("Languages").ok_or("missing language document")?;
-    let (strings,metadata)=language_view(languages)?;
-    crate::write_report(&output.join("Languages.json"),&strings)?;
-    crate::write_report(&output.join("Languages.metadata.json"),&metadata)?;
-    crate::write_report(&output.join("Packages.json"),&inventory)?;
-    crate::write_report(&output.join("Packages.metadata.json"),&package_metadata)?;
+    if source.join("manifest.json").is_file(){
+        let inspection=crate::archive_export::inspect(source)?;
+        for row in inspection["metadata"].as_array().into_iter().flatten(){
+            let Some(kind)=row["path"].as_str().and_then(metadata_kind)else{continue;};
+            let relative=row["file"].as_str().ok_or("missing metadata source path")?;
+            if known.insert(relative.to_owned()){
+                inputs.push((kind,relative.to_owned(),Some(row["archive"].clone())));
+            }
+        }
+    }
+    if inputs.is_empty(){return Err("no supported metadata files found".into());}
+    let mut checked=BTreeSet::new();
+    let mut documents=BTreeMap::<&str,Value>::new();
+    let mut seen=BTreeMap::<(&str,String),(String,Option<usize>)>::new();
+    let mut rows=Vec::new();
+    let mut failed=0usize;
+    for (kind,relative,archive) in inputs{
+        let mut result=json!({"source":relative});
+        if let Some(archive)=archive{result["archive"]=archive;}
+        let conversion=(||->Result<()>{
+            let path=crate::archive_export::legacy_file(source,&relative,&mut checked)?;
+            let bytes=fs::read(path)?;
+            let digest=format!("{:x}",Sha256::digest(&bytes));
+            result["sha256"]=json!(digest);
+            let key=(kind,digest.clone());
+            if let Some((existing,index))=seen.get(&key){
+                result["output"]=json!(existing);
+                if let Some(index)=index{result["variant_index"]=json!(index);}
+                result["status"]=json!("identical");
+                return Ok(());
+            }
+            let mut report=parse(kind,&bytes)?;
+            let (name,index)=if let Some(document)=documents.get_mut(kind){
+                let mut variant=match kind{
+                    "Packages"=>package_variant(document,&report),
+                    "Dependencies"=>dependency_variant(document,&report),
+                    _=>json!({"catalog":report}),
+                };
+                variant["source"]=json!(relative);
+                if let Some(archive)=result.get("archive"){variant["archive"]=archive.clone();}
+                variant["sha256"]=json!(digest);
+                let variants=document["variants"].as_array_mut().unwrap();
+                let index=variants.len();
+                variants.push(variant);
+                (format!("{kind}.metadata.json"),Some(index))
+            }else{
+                report["variants"]=json!([]);
+                documents.insert(kind,report);
+                (format!("{kind}.json"),None)
+            };
+            seen.insert(key,(name.clone(),index));
+            result["output"]=json!(name);
+            if let Some(index)=index{result["variant_index"]=json!(index);}
+            result["status"]=json!("converted");
+            Ok(())
+        })();
+        if let Err(error)=conversion{
+            if !documents.contains_key(kind){return Err(format!("{relative}: {error}").into());}
+            failed+=1;
+            crate::logging::warning(format!("{relative}: {error}"));
+            result["status"]=json!("failed");
+            result["error"]=json!(error.to_string());
+        }
+        rows.push(result);
+    }
+    fs::create_dir(output)?;
+    let mut report=json!({"json_version":3,"failed_variants":failed,"files":rows});
+    for (kind,document) in documents{
+        let (view,metadata)=match kind{
+            "Packages"=>package_view(document)?,
+            "Languages"=>language_view(document)?,
+            "Dependencies"=>dependency_view(document)?,
+            "Preprocess"=>{
+                let mut document=document;
+                let strings=document.as_object_mut().unwrap().remove("strings").ok_or("missing preprocess strings")?;
+                (strings,document)
+            }
+            _=>unreachable!(),
+        };
+        match kind{
+            "Packages"=>{
+                report["package_records"]=metadata["record_count"].clone();
+                report["package_paths"]=metadata["view_count"].clone();
+                report["package_metadata"]=json!("Packages.metadata.json");
+            }
+            "Languages"=>{
+                report["language_entries"]=metadata["entry_count"].clone();
+                report["language_metadata"]=json!("Languages.metadata.json");
+            }
+            "Dependencies"=>{
+                report["dependency_paths"]=metadata["path_count"].clone();
+                report["dependency_references"]=metadata["reference_count"].clone();
+                report["dependency_metadata"]=json!("Dependencies.metadata.json");
+            }
+            "Preprocess"=>{report["preprocess_metadata"]=json!("Preprocess.metadata.json");}
+            _=>unreachable!(),
+        }
+        crate::write_report(&output.join(format!("{kind}.json")),&view)?;
+        crate::write_report(&output.join(format!("{kind}.metadata.json")),&metadata)?;
+    }
     crate::write_report(&output.join("manifest.json"),&report)?;
     Ok(report)
 }
@@ -478,6 +620,75 @@ mod tests{
         u32(&mut bytes,20);u32(&mut bytes,version);u32(&mut bytes,1);
         bytes.push(0);
         bytes
+    }
+
+    fn dependency_fixture()->Vec<u8>{
+        let mut bytes=header(74);
+        u32(&mut bytes,3);
+        // Same target, different high bits; do not deduplicate references.
+        for value in [1,0xa0000001,0x40004000]{u32(&mut bytes,value);}
+        u32(&mut bytes,2);
+        blob(&mut bytes,b"/Fixture/");u32(&mut bytes,2);
+        blob(&mut bytes,b"A");u32(&mut bytes,0);u32(&mut bytes,3);
+        blob(&mut bytes,b"B");u32(&mut bytes,3);u32(&mut bytes,0);
+        blob(&mut bytes,b"/Other/");u32(&mut bytes,1);
+        blob(&mut bytes,b"Target");u32(&mut bytes,0);u32(&mut bytes,0);
+        bytes
+    }
+
+    #[test]
+    fn dependency_paths_resolve_and_metadata_preserves_packed_details(){
+        let bytes=dependency_fixture();
+        let parsed=dependencies(&bytes).unwrap();
+        let (view,metadata)=dependency_view(parsed.clone()).unwrap();
+        assert_eq!(view,json!({"/Fixture/A":["/Other/Target","/Other/Target","/Fixture/B"]}));
+        assert_eq!(metadata["groups"][0]["entries"][0]["flags"],json!([0,5,2]));
+        assert_eq!(metadata["groups"][0]["entries"][1]["empty_offset"],3);
+        assert!(metadata["groups"][0]["entries"][0].get("references").is_none());
+        assert_eq!(parsed["reference_count"],3);
+        assert_eq!(parsed["path_count"],3);
+        let mut invalid=bytes.clone();
+        invalid[33..37].copy_from_slice(&2u32.to_le_bytes());
+        assert!(dependencies(&invalid).unwrap_err().to_string().contains("directory index"));
+        invalid[33..37].copy_from_slice(&0x4001u32.to_le_bytes());
+        assert!(dependencies(&invalid).unwrap_err().to_string().contains("entry index"));
+        assert!(dependencies(&bytes[..bytes.len()-1]).is_err());
+        let mut variant=parsed.clone();
+        variant["groups"][1]["entries"][0]["empty_offset"]=json!(3);
+        let delta=dependency_variant(&parsed,&variant);
+        assert_eq!(delta["groups"]["changed"][0]["base_ordinal"],1);
+        assert_eq!(delta["groups"]["changed"][0]["record"],variant["groups"][1]);
+    }
+
+    #[test]
+    fn preprocess_keeps_opaque_prefix_and_rejects_unexplained_bytes(){
+        let mut bytes=Vec::new();
+        u32(&mut bytes,2);bytes.extend([0;16]);u32(&mut bytes,1);
+        bytes.extend([0,1,1,0,0]);u32(&mut bytes,1);blob(&mut bytes,b"_xx");
+        let parsed=preprocess(&bytes).unwrap();
+        assert_eq!(parsed["strings"],json!(["_xx"]));
+        assert_eq!(parsed["prefix_hex"],hex(&bytes[..29]));
+        assert!(preprocess(&bytes[..bytes.len()-1]).is_err());
+        bytes.push(0);
+        assert!(preprocess(&bytes).is_err());
+        bytes[24]=1;
+        assert!(preprocess(&bytes).is_err());
+    }
+
+    #[test]
+    fn metadata_aliases_share_an_output_without_an_archive_manifest(){
+        let source=crate::test_scratch("metadata-aliases");
+        let output=source.join("output");
+        let bytes=dependency_fixture();
+        fs::write(source.join("Dependancies.bin"),&bytes).unwrap();
+        fs::write(source.join("Deps.bin"),&bytes).unwrap();
+        let report=convert(&source,&output).unwrap();
+        assert_eq!(report["files"][0]["output"],"Dependencies.json");
+        assert_eq!(report["files"][1]["status"],"identical");
+        assert_eq!(report["files"][1]["output"],"Dependencies.json");
+        assert!(output.join("Dependencies.metadata.json").is_file());
+        assert!(!output.join("Deps.json").exists());
+        fs::remove_dir_all(source).unwrap();
     }
 
     #[test]

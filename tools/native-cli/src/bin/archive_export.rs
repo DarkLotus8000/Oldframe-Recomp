@@ -80,8 +80,13 @@ fn run()->Result<(),Box<dyn std::error::Error>>{
         if report["failed_variants"].as_u64().unwrap_or(0)!=0{
             return Err(format!("{} metadata variants failed; manifest: {}",report["failed_variants"],logging::path_text(&output.join("manifest.json"))).into());
         }
-        logging::pass(format!("Converted {} package paths; {} language entries; output: {}",
-            report["package_paths"],report["language_entries"],logging::path_text(&output)));
+        let counts=[("package_paths","package paths"),("language_entries","language entries"),
+            ("dependency_paths","dependency paths"),("dependency_references","dependency references")]
+            .into_iter().filter_map(|(key,label)|report[key].as_u64().map(|count|format!("{count} {label}")))
+            .collect::<Vec<_>>();
+        let mut summary=if counts.is_empty(){"Converted metadata".to_owned()}else{format!("Converted {}",counts.join("; "))};
+        if report.get("preprocess_metadata").is_some(){summary.push_str("; preprocess strings");}
+        logging::pass(format!("{summary}; output: {}",logging::path_text(&output)));
         return Ok(());
     }
     if first=="--inspect"{
