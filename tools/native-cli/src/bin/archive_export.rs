@@ -32,8 +32,8 @@ fn run()->Result<(),Box<dyn std::error::Error>>{
         }else{
             let report=texture_batch::preview(&source,&output)?;
             if report["errors"]!=0{return Err(format!("{} texture preview errors; report: {}",report["errors"],logging::path_text(&output.join("manifest.json"))).into());}
-            logging::pass(format!("{} candidate previews; {} image entries inspected; report: {}",
-                report["previews"],report["entries"],logging::path_text(&output.join("manifest.json"))));
+            logging::pass(format!("{} candidate previews; {} standard icon copies; {} image entries inspected; report: {}",
+                report["previews"],report["standard_copies"],report["entries"],logging::path_text(&output.join("manifest.json"))));
         }
         return Ok(());
     }
@@ -54,6 +54,8 @@ fn run()->Result<(),Box<dyn std::error::Error>>{
         Some("--reordered-bc1-dds")=>Some((BlockFormat::ReorderedBc1,OutputFormat::Dds)),
         Some("--bc5-normal-png")=>Some((BlockFormat::Bc5,OutputFormat::NormalPng)),
         Some("--bc5-dds")=>Some((BlockFormat::Bc5,OutputFormat::Dds)),
+        Some("--reordered-dxt3-png")=>Some((BlockFormat::ReorderedDxt3,OutputFormat::ColorPng)),
+        Some("--reordered-dxt3-dds")=>Some((BlockFormat::ReorderedDxt3,OutputFormat::Dds)),
         Some("--reordered-dxt5-normal-png")=>Some((BlockFormat::ReorderedDxt5,OutputFormat::NormalPng)),
         Some("--reordered-dxt5-png")=>Some((BlockFormat::ReorderedDxt5,OutputFormat::ColorPng)),
         Some("--reordered-dxt5-dds")=>Some((BlockFormat::ReorderedDxt5,OutputFormat::Dds)),

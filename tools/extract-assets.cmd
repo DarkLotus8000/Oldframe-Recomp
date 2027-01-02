@@ -14,6 +14,8 @@ if /i "%~1"=="--reordered-bc1-png" goto texture
 if /i "%~1"=="--reordered-bc1-dds" goto texture
 if /i "%~1"=="--bc5-normal-png" goto texture
 if /i "%~1"=="--bc5-dds" goto texture
+if /i "%~1"=="--reordered-dxt3-png" goto texture
+if /i "%~1"=="--reordered-dxt3-dds" goto texture
 if /i "%~1"=="--reordered-dxt5-normal-png" goto texture
 if /i "%~1"=="--reordered-dxt5-dds" goto texture
 if /i "%~1"=="--reordered-dxt5-png" goto texture
@@ -83,6 +85,8 @@ echo        tools\extract-assets.cmd --reordered-bc1-png INPUT OUTPUT WIDTH HEIG
 echo        tools\extract-assets.cmd --reordered-bc1-dds INPUT OUTPUT WIDTH HEIGHT SMALLEST_FIRST_OR_LARGEST_FIRST
 echo        tools\extract-assets.cmd --bc5-normal-png INPUT OUTPUT WIDTH HEIGHT SMALLEST_FIRST_OR_LARGEST_FIRST
 echo        tools\extract-assets.cmd --bc5-dds INPUT OUTPUT WIDTH HEIGHT SMALLEST_FIRST_OR_LARGEST_FIRST
+echo        tools\extract-assets.cmd --reordered-dxt3-png INPUT OUTPUT WIDTH HEIGHT MIP_ORDER
+echo        tools\extract-assets.cmd --reordered-dxt3-dds INPUT OUTPUT WIDTH HEIGHT MIP_ORDER
 echo        tools\extract-assets.cmd --reordered-dxt5-normal-png INPUT OUTPUT WIDTH HEIGHT SMALLEST_FIRST_OR_LARGEST_FIRST
 echo        tools\extract-assets.cmd --reordered-dxt5-dds INPUT OUTPUT WIDTH HEIGHT SMALLEST_FIRST_OR_LARGEST_FIRST
 echo        tools\extract-assets.cmd --reordered-dxt5-png INPUT OUTPUT WIDTH HEIGHT SMALLEST_FIRST_OR_LARGEST_FIRST

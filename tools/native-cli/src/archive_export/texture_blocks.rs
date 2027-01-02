@@ -1,4 +1,4 @@
-//! Explicit conversion of supplied BC1, BC5 and reordered DXT blocks.
+//! Explicit conversion of supplied BC formats and evidenced grayscale RGBA mip chains.
 //! Dimensions and mip order are inputs, not inferred from a filename.
 use std::{fs::{self,OpenOptions},io::Write,path::Path};
 
@@ -10,6 +10,8 @@ pub enum BlockFormat{
     ReorderedBc1,
     Bc5,
     ReorderedDxt5,
+    ReorderedDxt3,
+    GrayRgba,
 }
 
 #[derive(Clone,Copy,PartialEq,Eq)]
@@ -17,17 +19,17 @@ pub enum OutputFormat{NormalPng,ColorPng,Dds}
 
 impl BlockFormat{
     pub fn name(self)->&'static str{
-        match self{Self::Bc1=>"BC1",Self::ReorderedBc1=>"reordered BC1",Self::Bc5=>"BC5",Self::ReorderedDxt5=>"reordered DXT5"}
+        match self{Self::Bc1=>"BC1",Self::ReorderedBc1=>"reordered BC1",Self::Bc5=>"BC5",Self::ReorderedDxt5=>"reordered DXT5",Self::ReorderedDxt3=>"reordered DXT3",Self::GrayRgba=>"grayscale RGBA"}
     }
 
     fn block_bytes(self)->usize{
-        match self{Self::Bc1|Self::ReorderedBc1=>8,_=>16}
+        match self{Self::Bc1|Self::ReorderedBc1=>8,Self::GrayRgba=>4,_=>16}
     }
 
-    fn reordered(self)->bool{matches!(self,Self::ReorderedBc1|Self::ReorderedDxt5)}
+    fn reordered(self)->bool{matches!(self,Self::ReorderedBc1|Self::ReorderedDxt5|Self::ReorderedDxt3)}
 
     fn fourcc(self)->[u8;4]{
-        match self{Self::Bc1|Self::ReorderedBc1=>*b"DXT1",Self::Bc5=>*b"ATI2",Self::ReorderedDxt5=>*b"DXT5"}
+        match self{Self::Bc1|Self::ReorderedBc1=>*b"DXT1",Self::Bc5=>*b"ATI2",Self::ReorderedDxt5=>*b"DXT5",Self::ReorderedDxt3=>*b"DXT3",Self::GrayRgba=>unreachable!("not a block-compressed format")}
     }
 }
 
@@ -37,7 +39,7 @@ fn mip_sizes(width:u32,height:u32,format:BlockFormat)->Result<Vec<usize>>{
     let mut sizes=Vec::new();
     let(mut w,mut h)=(width,height);
     loop{
-        sizes.push(w.div_ceil(4) as usize*h.div_ceil(4) as usize*format.block_bytes());
+        sizes.push(if format==BlockFormat::GrayRgba{w as usize*h as usize*4}else{w.div_ceil(4) as usize*h.div_ceil(4) as usize*format.block_bytes()});
         if w==1&&h==1{break;}
         w=(w/2).max(1);
         h=(h/2).max(1);
@@ -137,7 +139,15 @@ fn bc1_block(block:&[u8])->[[u8;4];16]{
 }
 
 fn dxt5_block(block:&[u8])->[[u8;4];16]{
-    let alpha=channel(&block[..8]);
+    color_alpha_block(block,channel(&block[..8]))
+}
+
+fn dxt3_block(block:&[u8])->[[u8;4];16]{
+    let alpha=u64::from_le_bytes(block[..8].try_into().unwrap());
+    color_alpha_block(block,std::array::from_fn(|i|((alpha>>(i*4))&15) as u8*17))
+}
+
+fn color_alpha_block(block:&[u8],alpha:[u8;16])->[[u8;4];16]{
     let palette=block_colors(&block[8..],true);
     let codes=u32::from_le_bytes(block[12..16].try_into().unwrap());
     std::array::from_fn(|i|{
@@ -147,10 +157,12 @@ fn dxt5_block(block:&[u8])->[[u8;4];16]{
 }
 
 fn color_block(data:&[u8],format:BlockFormat)->[[u8;4];16]{
-    if format.block_bytes()==8{bc1_block(data)}else{dxt5_block(data)}
+    match format{BlockFormat::Bc1|BlockFormat::ReorderedBc1=>bc1_block(data),
+        BlockFormat::ReorderedDxt3=>dxt3_block(data),_=>dxt5_block(data)}
 }
 
 fn color_rgba(data:&[u8],width:u32,height:u32,format:BlockFormat)->Vec<u8>{
+    if format==BlockFormat::GrayRgba{return data.to_vec();}
     let mut pixels=vec![0;width as usize*height as usize*4];
     let row=width.div_ceil(4) as usize;
     for (i,block) in data.chunks_exact(format.block_bytes()).enumerate(){
@@ -256,6 +268,7 @@ pub fn convert(input:&Path,output:&Path,width:u32,height:u32,order:&str,format:B
     let smallest_first=match order{
         "smallest-first"=>true,"largest-first"=>false,_=>return Err("mip order must be smallest-first or largest-first".into()),
     };
+    if format==BlockFormat::GrayRgba{return Err("grayscale RGBA requires matching batch metadata".into());}
     let sizes=mip_sizes(width,height,format)?;
     let length=fs::metadata(input)?.len();
     if length!=sizes[0] as u64&&length!=sizes.iter().sum::<usize>() as u64{
@@ -265,11 +278,12 @@ pub fn convert(input:&Path,output:&Path,width:u32,height:u32,order:&str,format:B
     if format.reordered(){reinterleave(&mut data,format)?;}
     let levels=levels(&data,&sizes,smallest_first)?;
     let bytes=match output_format{
-        OutputFormat::NormalPng if format.block_bytes()==16=>png(width,height,&normal_rgb(levels[0],width,height,format),3),
+        OutputFormat::NormalPng if matches!(format,BlockFormat::Bc5|BlockFormat::ReorderedDxt5)=>png(width,height,&normal_rgb(levels[0],width,height,format),3),
         OutputFormat::NormalPng=>return Err("normal preview requires BC5 or DXT5".into()),
         OutputFormat::ColorPng if format!=BlockFormat::Bc5=>png(width,height,&color_rgba(levels[0],width,height,format),4),
         OutputFormat::ColorPng=>return Err("raw RGBA preview requires BC1 or DXT5".into()),
-        OutputFormat::Dds=>dds(width,height,&levels,format),
+        OutputFormat::Dds if format!=BlockFormat::GrayRgba=>dds(width,height,&levels,format),
+        OutputFormat::Dds=>return Err("DDS requires a block-compressed format".into()),
     };
     OpenOptions::new().write(true).create_new(true).open(output)?.write_all(&bytes)?;
     Ok(levels.len())
@@ -292,7 +306,20 @@ pub(super) fn candidate_dimensions(size:usize)->Vec<(BlockFormat,u32,u32)>{
     dimensions
 }
 
+// DXT3 and DXT5 share sizes and color blocks; require explicit metadata
+// before interpreting their different alpha encodings. For raw format 10,
+// grayscale is the only evidenced channel order (R and B are identical).
+pub(super) fn metadata_dimensions(format:BlockFormat,width:u32,height:u32,count:usize,size:usize)->Vec<(BlockFormat,u32,u32)>{
+    if mip_sizes(width,height,format).is_ok_and(|sizes|sizes.len()==count&&sizes.iter().sum::<usize>()==size){
+        vec![(format,width,height)]
+    }else{Vec::new()}
+}
+
 fn sample(data:&[u8],width:u32,x:u32,y:u32,format:BlockFormat)->[u8;4]{
+    if format==BlockFormat::GrayRgba{
+        let at=(y as usize*width as usize+x as usize)*4;
+        return data[at..at+4].try_into().unwrap();
+    }
     let row=width.div_ceil(4);
     let size=format.block_bytes();
     let offset=((y/4*row+x/4) as usize)*size;
@@ -359,7 +386,7 @@ pub(super) fn preview_candidate(data:&[u8],dimensions:&[(BlockFormat,u32,u32)])-
     if dimensions.is_empty(){return Ok(None);}
     let mut reordered=[None,None];
     for (i,format) in [BlockFormat::ReorderedBc1,BlockFormat::ReorderedDxt5].into_iter().enumerate(){
-        if dimensions.iter().any(|(f,_,_)|*f==format){
+        if dimensions.iter().any(|(f,_,_)|*f==format||format==BlockFormat::ReorderedDxt5&&*f==BlockFormat::ReorderedDxt3){
             let mut input=data.to_vec();
             reinterleave(&mut input,format)?;
             reordered[i]=Some(input);
@@ -368,16 +395,18 @@ pub(super) fn preview_candidate(data:&[u8],dimensions:&[(BlockFormat,u32,u32)])-
     let input_for=|format|->Result<&[u8]>{
         match format{
             BlockFormat::ReorderedBc1=>reordered[0].as_deref().ok_or_else(||"missing reordered BC1 input".into()),
-            BlockFormat::ReorderedDxt5=>reordered[1].as_deref().ok_or_else(||"missing reordered DXT5 input".into()),
+            BlockFormat::ReorderedDxt5|BlockFormat::ReorderedDxt3=>reordered[1].as_deref().ok_or_else(||"missing reordered DXT5 input".into()),
             _=>Ok(data),
         }
     };
     let mut evidence=Vec::new();
     for &(format,w,h) in dimensions{
+        if format==BlockFormat::GrayRgba&&!is_grayscale_rgba(data){continue;}
         let input=input_for(format)?;
         let sizes=mip_sizes(w,h,format)?;
         for smallest_first in [true,false]{
             let mips=levels(input,&sizes,smallest_first)?;
+            if mips.len()<2{continue;}
             let Some(first)=mip_error(mips[0],mips[1],w,h,format) else{continue};
             let second=if w.min(h)>=32{mip_error(mips[1],mips[2],w/2,h/2,format)}else{None};
             let score=second.map_or(first,|value|first.max(value));
@@ -421,8 +450,12 @@ fn render(candidate:&mut Candidate,top:&[u8]){
     }
 }
 
+fn is_grayscale_rgba(data:&[u8])->bool{
+    data.len()%4==0&&data.chunks_exact(4).all(|p|p[0]==p[1]&&p[1]==p[2])
+}
+
 pub(super) fn additional_size(candidate:&Candidate,extra:usize)->Option<(u32,u32,usize)>{
-    if extra==0||extra>13||!candidate.smallest_first{return None;}
+    if extra==0||extra>13||!candidate.smallest_first||candidate.format==BlockFormat::GrayRgba{return None;}
     let(w,h)=(candidate.width.checked_mul(1<<extra)?,candidate.height.checked_mul(1<<extra)?);
     let sizes=mip_sizes(w,h,candidate.format).ok()?;
     Some((w,h,sizes.get(..extra)?.iter().sum()))
@@ -459,6 +492,29 @@ pub(super) fn extend_mips(data:&[u8],higher:&mut [u8],candidate:&mut Candidate,e
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn dxt3_explicit_alpha_and_dds(){
+        let mut block=[0u8;16];
+        block[..8].copy_from_slice(&0xfedcba9876543210u64.to_le_bytes());
+        block[8..10].copy_from_slice(&0xf800u16.to_le_bytes());
+        block[10..12].copy_from_slice(&0xf800u16.to_le_bytes());
+        let decoded=dxt3_block(&block);
+        for (i,pixel) in decoded.iter().enumerate(){assert_eq!(*pixel,[255,0,0,(i*17) as u8]);}
+        assert_eq!(&dds(4,4,&[&block],BlockFormat::ReorderedDxt3)[84..88],b"DXT3");
+    }
+
+    #[test]
+    fn grayscale_raw_chain_requires_exact_metadata_and_channels(){
+        let format=BlockFormat::GrayRgba;
+        assert_eq!(mip_sizes(64,64,format).unwrap().iter().sum::<usize>(),21844);
+        assert!(metadata_dimensions(format,64,64,7,21843).is_empty());
+        assert!(metadata_dimensions(format,64,64,6,21844).is_empty());
+        assert_eq!(metadata_dimensions(format,64,64,7,21844).len(),1);
+        assert!(is_grayscale_rgba(&[80,80,80,10,5,5,5,255]));
+        assert!(!is_grayscale_rgba(&[80,80,81,10]));
+        assert!(!is_grayscale_rgba(&[80,80,80]));
+    }
+
     #[test]
     fn exact_mip_sizes_and_order(){
         let sizes=mip_sizes(512,512,BlockFormat::ReorderedDxt5).unwrap();

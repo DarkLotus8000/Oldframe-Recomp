@@ -15,8 +15,15 @@ fn metadata_codec_matches(format:BlockFormat,kind:Option<u64>,code:Option<u64>)-
     matches!(kind,Some(163|184))&&match format{
         BlockFormat::Bc1|BlockFormat::ReorderedBc1=>code==Some(0),
         BlockFormat::ReorderedDxt5=>code==Some(3),
+        BlockFormat::ReorderedDxt3=>code==Some(2),
+        BlockFormat::GrayRgba=>code==Some(10),
         _=>false,
     }
+}
+
+fn preview_count(stats:&BTreeMap<String,usize>)->usize{
+    ["bc1_candidate","reordered_dxt5_candidate","reordered_dxt3_candidate","grayscale_rgba_candidate"]
+        .into_iter().map(|name|stats.get(name).copied().unwrap_or(0)).sum()
 }
 
 pub fn preview(source:&Path,output:&Path)->Result<Value>{
@@ -57,6 +64,8 @@ pub fn preview(source:&Path,output:&Path)->Result<Value>{
     let mut consumed=BTreeSet::new();
     let mut additional_checks=BTreeMap::<String,&str>::new();
     let mut diagnostic_previews=0usize;
+    let mut standard_copies=0usize;
+    let mut header_cache=BTreeMap::<String,Value>::new();
     let total=entries.len();
     let mut stats=BTreeMap::<String,usize>::new();
     let mut checked=BTreeSet::new();
@@ -66,10 +75,26 @@ pub fn preview(source:&Path,output:&Path)->Result<Value>{
         let result=(||->Result<()>{
             let physical=row["file"].as_str().ok_or("missing exported filename")?.to_owned();
             let input=super::legacy_file(source,&physical,&mut checked)?;
-            let signature=asset_inventory::probe_file(&input)?;
+            let signature=if let Some(header)=header_cache.get(&physical){header.clone()}else{
+                let signature=asset_inventory::probe_file(&input)?;
+                if row["archive"].as_str().is_some_and(|archive|archive.starts_with("H.")){
+                    header_cache.insert(physical.clone(),signature.clone());
+                }
+                signature
+            };
             if signature["size"]!=row["size"]{return Err("exported size differs from manifest".into());}
             let status=match signature["kind"].as_str().unwrap_or("unknown"){
                 "png"|"dds"|"jpeg"|"gif"|"bmp"|"webp"=>"already_standard",
+                "ico"=>{
+                    let filename=format!("{physical}.preview.ico");
+                    let destination=output.join(&filename);
+                    fs::create_dir_all(destination.parent().ok_or("missing output parent")?)?;
+                    let mut file=fs::OpenOptions::new().write(true).create_new(true).open(destination)?;
+                    std::io::copy(&mut fs::File::open(&input)?,&mut file)?;
+                    row["preview"]=json!(filename);
+                    standard_copies+=1;
+                    "already_standard"
+                },
                 "common_header_candidate"=>{
                     if let Some(layout)=signature.get("texture_layout_candidate"){
                         row["texture_layout_candidate"]=layout.clone();
@@ -88,7 +113,36 @@ pub fn preview(source:&Path,output:&Path)->Result<Value>{
                         }
                     }
                     let size=usize::try_from(row["size"].as_u64().ok_or("missing asset size")?)?;
-                    let dims=layouts.entry(size).or_insert_with(||texture_blocks::candidate_dimensions(size));
+                    // Metadata distinguishes codecs with identical block sizes.
+                    // Cache H probes for their own manifest rows and F checks.
+                    let header=if let Some(suffix)=archive.strip_prefix("B."){
+                        if let (Some(_),Some(h))=(companion("B",suffix),companion("H",suffix)){
+                            let name=h["file"].as_str().ok_or("missing metadata filename")?.to_owned();
+                            if !header_cache.contains_key(&name){
+                                let signature=asset_inventory::probe_file(&super::legacy_file(source,&name,&mut checked)?)?;
+                                header_cache.insert(name.clone(),signature);
+                            }
+                            let signature=header_cache.get(&name).ok_or("missing metadata probe")?;
+                            if signature["size"]!=h["size"]{return Err("exported metadata size differs from manifest".into());}
+                            Some((name,signature))
+                        }else{None}
+                    }else{None};
+                    let special=header.as_ref().and_then(|(_,signature)|{
+                        let layout=&signature["texture_layout_candidate"];
+                        let format=match layout["format_code"].as_u64()?{
+                            2=>BlockFormat::ReorderedDxt3,
+                            10=>BlockFormat::GrayRgba,
+                            _=>return None,
+                        };
+                        if !metadata_codec_matches(format,signature["type"].as_u64(),layout["format_code"].as_u64()){return None;}
+                        Some(texture_blocks::metadata_dimensions(format,
+                            u32::try_from(layout["base_width"].as_u64()?).ok()?,
+                            u32::try_from(layout["base_height"].as_u64()?).ok()?,
+                            usize::try_from(layout["base_mip_count"].as_u64()?).ok()?,size))
+                    });
+                    let dims=if let Some(dimensions)=&special{dimensions}else{
+                        layouts.entry(size).or_insert_with(||texture_blocks::candidate_dimensions(size))
+                    };
                     if dims.is_empty(){"unsupported_size"}
                     else{
                         let data=fs::read(&input)?;
@@ -101,10 +155,7 @@ pub fn preview(source:&Path,output:&Path)->Result<Value>{
                                     let reason=additional_checks.entry(name.to_owned()).or_insert("base_order_unsupported");
                                     if candidate.smallest_first&&companion("B",suffix).is_some(){
                                         *reason="missing_or_ambiguous_metadata";
-                                        if let Some(header)=companion("H",suffix){
-                                            *reason="metadata_read_failed";
-                                            let header_file=header["file"].as_str().ok_or("missing metadata filename")?;
-                                            let header=asset_inventory::probe_file(&super::legacy_file(source,header_file,&mut checked)?)?;
+                                        if let Some((header_file,header))=&header{
                                             let layout=&header["texture_layout_candidate"];
                                             let extra_count=layout["additional_mip_count"].as_u64().unwrap_or(0) as usize;
                                             let codec_matches=metadata_codec_matches(candidate.format,header["type"].as_u64(),layout["format_code"].as_u64());
@@ -121,7 +172,7 @@ pub fn preview(source:&Path,output:&Path)->Result<Value>{
                                                             let mut high=fs::read(super::legacy_file(source,name,&mut checked)?)?;
                                                             *reason=if high.len()==expected{"mip_agreement_failed"}else{"payload_size_mismatch"};
                                                             if let Some(score)=texture_blocks::extend_mips(&data,&mut high,&mut candidate,extra_count)?{
-                                                                extra_evidence=Some((name.to_owned(),header_file.to_owned(),score,extra_count));
+                                                                extra_evidence=Some((name.to_owned(),header_file.clone(),score,extra_count));
                                                                 *reason="verified";
                                                             }
                                                         }
@@ -147,6 +198,9 @@ pub fn preview(source:&Path,output:&Path)->Result<Value>{
                             row["preview"]=json!(filename);
                             if let Some(file)=row["additional_mip_file"].as_str(){consumed.insert(file.to_owned());}
                             row["block_layout"]=json!(candidate.format.name());
+                            if special.is_some(){
+                                if let Some((header_file,_))=&header{row["metadata_file"]=json!(header_file);}
+                            }
                             if let Some((rgb,alpha))=candidate.diagnostics{
                                 for (kind,bytes) in [("rgb",rgb),("alpha",alpha)]{
                                     let name=format!("{physical}.{kind}-preview.png");
@@ -166,7 +220,12 @@ pub fn preview(source:&Path,output:&Path)->Result<Value>{
                                 row["rgba_channels"]=json!({"min":stats.min,"max":stats.max,
                                     "transparent_pixels":stats.transparent_pixels,"black_rgb_pixels":stats.black_rgb_pixels});
                             }
-                            if matches!(candidate.format,BlockFormat::Bc1|BlockFormat::ReorderedBc1){"bc1_candidate"}else{"reordered_dxt5_candidate"}
+                            match candidate.format{
+                                BlockFormat::Bc1|BlockFormat::ReorderedBc1=>"bc1_candidate",
+                                BlockFormat::ReorderedDxt3=>"reordered_dxt3_candidate",
+                                BlockFormat::GrayRgba=>"grayscale_rgba_candidate",
+                                _=>"reordered_dxt5_candidate",
+                            }
                         }else{"unresolved_layout"}
                     }
                 }
@@ -182,7 +241,7 @@ pub fn preview(source:&Path,output:&Path)->Result<Value>{
         let status=row["status"].as_str().unwrap_or("error");
         *stats.entry(status.to_owned()).or_default()+=1;
         if (i+1)%100==0||i+1==total{println!("Texture previews: {}/{total} entries inspected; {} previews",i+1,
-            stats.get("reordered_dxt5_candidate").copied().unwrap_or(0)+stats.get("bc1_candidate").copied().unwrap_or(0));}
+            preview_count(&stats));}
     }
     let mut unused_mips=BTreeMap::<String,usize>::new();
     for row in &mut entries{
@@ -200,8 +259,8 @@ pub fn preview(source:&Path,output:&Path)->Result<Value>{
         }
     }
     stats.retain(|_,count|*count!=0);
-    let report=json!({"entries":total,"previews":stats.get("reordered_dxt5_candidate").copied().unwrap_or(0)+stats.get("bc1_candidate").copied().unwrap_or(0),
-        "unused_additional_mips":unused_mips,"diagnostic_previews":diagnostic_previews,"errors":stats.get("error").copied().unwrap_or(0),"statuses":stats,"textures":entries});
+    let report=json!({"entries":total,"previews":preview_count(&stats),
+        "unused_additional_mips":unused_mips,"diagnostic_previews":diagnostic_previews,"standard_copies":standard_copies,"errors":stats.get("error").copied().unwrap_or(0),"statuses":stats,"textures":entries});
     crate::write_report(&output.join("manifest.json"),&report)?;
     Ok(report)
 }
@@ -215,6 +274,9 @@ mod tests{
             assert!(metadata_codec_matches(BlockFormat::Bc1,Some(kind),Some(0)));
             assert!(metadata_codec_matches(BlockFormat::ReorderedBc1,Some(kind),Some(0)));
             assert!(metadata_codec_matches(BlockFormat::ReorderedDxt5,Some(kind),Some(3)));
+            assert!(metadata_codec_matches(BlockFormat::ReorderedDxt3,Some(kind),Some(2)));
+            assert!(metadata_codec_matches(BlockFormat::GrayRgba,Some(kind),Some(10)));
+            assert!(!metadata_codec_matches(BlockFormat::ReorderedDxt3,Some(kind),Some(3)));
             assert!(!metadata_codec_matches(BlockFormat::ReorderedDxt5,Some(kind),Some(0)));
             assert!(!metadata_codec_matches(BlockFormat::Bc1,Some(kind),Some(3)));
             assert!(!metadata_codec_matches(BlockFormat::Bc1,Some(kind),Some(2)));

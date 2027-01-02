@@ -62,6 +62,20 @@ fn signature(data:&[u8])->Value{
     json!({"kind":kind})
 }
 
+// Validate the full ICO directory against the file length, not just its
+// short magic (which can also occur in compressed texture data).
+fn ico_directory(prefix:&[u8],size:u64)->bool{
+    if !prefix.starts_with(b"\0\0\x01\0"){return false;}
+    let Some(count)=prefix.get(4..6).map(|v|u16::from_le_bytes(v.try_into().unwrap()) as usize) else{return false};
+    let end=6+count*16;
+    if count==0||end>prefix.len(){return false;}
+    prefix[6..end].chunks_exact(16).all(|entry|{
+        let length=u64::from(u32::from_le_bytes(entry[8..12].try_into().unwrap()));
+        let offset=u64::from(u32::from_le_bytes(entry[12..16].try_into().unwrap()));
+        entry[3]==0&&length>0&&offset>=end as u64&&offset+length<=size
+    })
+}
+
 // Two supplied header samples have a 164-byte type-specific body. Report
 // only the observed layout fields, and require consistent mip dimensions.
 fn texture_layout(data:&[u8],signature:&Value)->Option<Value>{
@@ -92,7 +106,7 @@ pub fn probe_file(path:&Path)->Result<Value>{
     let size=file.metadata()?.len();
     let mut prefix=Vec::with_capacity(4096);
     (&mut file).take(4096).read_to_end(&mut prefix)?;
-    let mut report=signature(&prefix);
+    let mut report=if ico_directory(&prefix,size){json!({"kind":"ico"})}else{signature(&prefix)};
     if let Some(layout)=texture_layout(&prefix,&report){report["texture_layout_candidate"]=layout;}
     report["size"]=json!(size);
     report["prefix_bytes"]=json!(prefix.len());
@@ -197,6 +211,21 @@ pub fn extension_summary(source:&Path)->Result<Value>{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn ico_requires_valid_directory_and_image_extent(){
+        let mut bytes=vec![0u8;22];
+        bytes[..6].copy_from_slice(b"\0\0\x01\0\x01\0");
+        bytes[6]=32;
+        bytes[7]=32;
+        bytes[14..18].copy_from_slice(&40u32.to_le_bytes());
+        bytes[18..22].copy_from_slice(&22u32.to_le_bytes());
+        assert!(ico_directory(&bytes,62));
+        assert!(!ico_directory(&bytes,61));
+        assert!(!ico_directory(&bytes[..21],62));
+        bytes[18..22].copy_from_slice(&21u32.to_le_bytes());
+        assert!(!ico_directory(&bytes,62));
+    }
+
     #[test]
     fn logical_extension_ignores_dots_in_directories_and_case(){
         assert_eq!(extension("/Fixture.v2/Icon.PNG"),".png");
