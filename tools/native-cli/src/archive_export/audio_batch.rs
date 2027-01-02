@@ -286,10 +286,12 @@ pub fn preview(source:&Path,output:&Path)->Result<Value>{
     fs::create_dir(output)?;
     let inputs=rows.clone();
     let total=rows.len();
+    let assets=rows.iter().filter(|row|row["archive"].as_str().is_some_and(|name|!name.starts_with("H.")&&!name.starts_with("F."))).count();
+    let(mut inspected,mut exported)=(0usize,0usize);
     let mut counts=BTreeMap::<String,usize>::new();
     let mut checked=BTreeSet::new();
     let mut consumed=BTreeSet::new();
-    println!("Audio previews: 0/{total} entries inspected");
+    println!("Audio previews: 0/{assets} audio assets inspected");
     for (i,row) in rows.iter_mut().enumerate(){
         let result=(||->Result<&str>{
             let archive=row["archive"].as_str().ok_or("missing archive name")?.to_owned();
@@ -351,8 +353,12 @@ pub fn preview(source:&Path,output:&Path)->Result<Value>{
         };
         row["status"]=json!(status);
         *counts.entry(status.to_owned()).or_default()+=1;
-        if (i+1)%100==0||i+1==total{
-            println!("Audio previews: {}/{total} entries inspected; {} converted",i+1,counts.get("converted").copied().unwrap_or(0)+counts.get("xwma").copied().unwrap_or(0));
+        if !matches!(status,"metadata"|"additional_payload"){
+            inspected+=1;
+            exported+=usize::from(matches!(status,"converted"|"xwma"|"already_standard"));
+            if inspected%100==0||inspected==assets{
+                println!("Audio previews: {inspected}/{assets} audio assets inspected; {exported} exported");
+            }
         }
     }
     for index in consumed{
@@ -363,7 +369,7 @@ pub fn preview(source:&Path,output:&Path)->Result<Value>{
     counts.retain(|_,count|*count!=0);
     let pcm=counts.get("converted").copied().unwrap_or(0);
     let wma=counts.get("xwma").copied().unwrap_or(0);
-    let report=json!({"entries":total,"converted":pcm+wma,"pcm_wav":pcm,"xwma":wma,
+    let report=json!({"entries":total,"assets":assets,"exported":exported,"converted":pcm+wma,"pcm_wav":pcm,"xwma":wma,
         "standard_copies":counts.get("already_standard").copied().unwrap_or(0),
         "errors":counts.get("error").copied().unwrap_or(0),"statuses":counts,"audio":rows});
     crate::write_report(&output.join("manifest.json"),&report)?;
@@ -586,15 +592,21 @@ mod tests{
         let header=header("/a.wav");
         fs::write(source.join("a.wav"),&payload).unwrap();
         fs::write(source.join("a-header.bin"),&header).unwrap();
+        fs::write(source.join("unused.bin"),[0]).unwrap();
         let mut archives=Vec::new();
-        for (i,(toc,file,size)) in [("B.Misc.toc","a.wav",payload.len()),("H.Misc.toc","a-header.bin",header.len())].into_iter().enumerate(){
+        for (i,(toc,path,file,size)) in [("B.Misc.toc","/a.wav","a.wav",payload.len()),("H.Misc.toc","/a.wav","a-header.bin",header.len()),
+            ("F.Misc.toc","/unused.wav","unused.bin",1)].into_iter().enumerate(){
             let manifest=super::super::archive_manifest(i);
-            crate::write_report(&source.join(&manifest),&json!({"entries":[{"ordinal":0,"path":"/a.wav","file":file,"size":size}]})).unwrap();
+            crate::write_report(&source.join(&manifest),&json!({"entries":[{"ordinal":0,"path":path,"file":file,"size":size}]})).unwrap();
             archives.push(json!({"toc":toc,"manifest":manifest,"status":"exported","entry_count":1}));
         }
-        crate::write_report(&source.join("manifest.json"),&json!({"version":3,"complete":true,"entry_count":2,"archives":archives})).unwrap();
+        crate::write_report(&source.join("manifest.json"),&json!({"version":3,"complete":true,"entry_count":3,"archives":archives})).unwrap();
         let output=root.join("output");
         let report=preview(&source,&output).unwrap();
+        assert_eq!(report["entries"],3);
+        assert_eq!(report["statuses"]["additional_payload"],1);
+        assert_eq!(report["assets"],1);
+        assert_eq!(report["exported"],1);
         assert_eq!(report["converted"],1);
         assert!(standard_wave(&fs::read(output.join("a.wav")).unwrap()));
         assert_eq!(fs::read(source.join("a.wav")).unwrap(),payload);

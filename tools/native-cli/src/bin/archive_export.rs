@@ -43,8 +43,9 @@ fn run()->Result<(),Box<dyn std::error::Error>>{
         if args.next().is_some(){return Err("unexpected extra argument".into());}
         let report=audio_batch::preview(&source,&output)?;
         if report["errors"]!=0{return Err(format!("{} audio preview errors; report: {}",report["errors"],logging::path_text(&output.join("manifest.json"))).into());}
-        logging::pass(format!("{} PCM WAV previews; {} XWMA previews; {} standard audio copies; {} audio entries inspected; report: {}",
-            report["pcm_wav"],report["xwma"],report["standard_copies"],report["entries"],logging::path_text(&output.join("manifest.json"))));
+        let standard=if report["standard_copies"]==0{String::new()}else{format!("; {} standard audio copies",report["standard_copies"])};
+        logging::pass(format!("{}/{} audio assets exported; {} PCM WAV; {} XWMA{standard}; report: {}",
+            report["exported"],report["assets"],report["pcm_wav"],report["xwma"],logging::path_text(&output.join("manifest.json"))));
         return Ok(());
     }
     if first=="--inspect-file"{
