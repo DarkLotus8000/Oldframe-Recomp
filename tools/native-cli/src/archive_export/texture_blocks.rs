@@ -454,11 +454,7 @@ fn render(candidate:&mut Candidate,top:&[u8]){
 // Compare decoded pixel statistics against the stored linear-light RGB and
 // linear alpha reference. For reordered blocks distinguish the alternate
 // interleaved layout when it would produce different pixels.
-fn statistics_match(pixels:&[u8],expected:&[[f64;4];4])->bool{
-    statistics_match_space(pixels,expected,false)
-}
-
-fn statistics_match_space(pixels:&[u8],expected:&[[f64;4];4],linear_rgb:bool)->bool{
+fn statistics_match_space(pixels:&[u8],expected:&[[f64;4];4],linear_rgb:bool,compressed_single:bool)->bool{
     if pixels.is_empty()||pixels.len()%4!=0{return false;}
     let gamma:[f64;256]=std::array::from_fn(|i|(i as f64/255.0).powf(2.2));
     let(mut sums,mut squares,mut min,mut max)=([0.0;4],[0.0;4],[1.0f64;4],[0.0f64;4]);
@@ -474,7 +470,10 @@ fn statistics_match_space(pixels:&[u8],expected:&[[f64;4];4],linear_rgb:bool)->b
     let count=(pixels.len()/4) as f64;
     let mean=sums.map(|v|v/count);
     let std=std::array::from_fn(|c|(squares[c]/count-mean[c]*mean[c]).max(0.0).sqrt());
-    [mean,std,min,max].iter().flatten().zip(expected.iter().flatten()).all(|(a,b)|(a-b).abs()<=0.015)
+    [mean,std,min,max].iter().flatten().zip(expected.iter().flatten()).enumerate().all(|(i,(a,b))|{
+        let tolerance=if compressed_single&&i>=8&&i%4!=3{0.07}else{0.015};
+        (a-b).abs()<=tolerance
+    })
 }
 
 pub(super) fn preview_single_level(data:&[u8],format:BlockFormat,w:u32,h:u32,stats:&[[f64;4];4])->Result<Option<Candidate>>{
@@ -483,10 +482,12 @@ pub(super) fn preview_single_level(data:&[u8],format:BlockFormat,w:u32,h:u32,sta
     let mut decoded=data.to_vec();
     if format.reordered(){reinterleave(&mut decoded,format)?;}
     let pixels=color_rgba(&decoded,w,h,format);
-    if !statistics_match(&pixels,stats){return Ok(None);}
+    let matches=|pixels:&[u8]|statistics_match_space(pixels,stats,false,format!=BlockFormat::Bgra8)||
+        format==BlockFormat::Bgra8&&statistics_match_space(pixels,stats,true,false);
+    if !matches(&pixels){return Ok(None);}
     if format.reordered(){
         let alternate=color_rgba(data,w,h,format);
-        if alternate!=pixels&&statistics_match(&alternate,stats){return Ok(None);}
+        if alternate!=pixels&&matches(&alternate){return Ok(None);}
     }
     let mut candidate=Candidate{format,width:w,height:h,smallest_first:true,normal_like:false,mip_error:0.0,
         mip_count:1,png:Vec::new(),channels:None,diagnostics:None};
@@ -511,11 +512,15 @@ pub(super) fn preview_metadata_statistics(data:&[u8],dimensions:&[(BlockFormat,u
             let mips=levels(input,&sizes,smallest_first)?;
             if mips.len()==1&&!smallest_first{continue;}
             let pixels=color_rgba(mips[0],w,h,format);
-            if !statistics_match_space(&pixels,stats,linear_rgb){continue;}
+            // Lossy single-level compression can shift extrema by one RGB565
+            // quantization step, but mean, deviation and alpha remain strict.
+            let matches=|pixels:&[u8]|statistics_match_space(pixels,stats,linear_rgb,mips.len()==1&&format!=BlockFormat::Bgra8)||
+                format==BlockFormat::Bgra8&&statistics_match_space(pixels,stats,true,false);
+            if !matches(&pixels){continue;}
             if matches!(format,BlockFormat::ReorderedDxt3|BlockFormat::ReorderedDxt5){
                 let raw=levels(data,&sizes,smallest_first)?;
                 let alternate=color_rgba(raw[0],w,h,format);
-                if alternate!=pixels&&statistics_match_space(&alternate,stats,linear_rgb){return Ok(None);}
+                if alternate!=pixels&&matches(&alternate){return Ok(None);}
             }
             if let Some((candidate,previous,ambiguous))=&mut selected{
                 if *previous!=pixels{return Ok(None);}
@@ -554,28 +559,70 @@ fn atlas(images:&[Vec<u8>],w:u32,h:u32,columns:u32)->Result<Vec<u8>>{
     Ok(png(width,height,&pixels,4))
 }
 
-// Type 175 BC1 cube payloads store all six faces at each mip level,
-// smallest mip first, in the same reordered blocks as 2D textures.
-pub(super) fn preview_cube(data:&[u8],w:u32,h:u32,count:usize)->Result<Option<(Vec<u8>,f64)>>{
-    let format=BlockFormat::ReorderedBc1;
+// Type 175 cubes store six faces at each mip level, smallest first.
+// Base BC1 blocks are reordered across the whole payload; BGRA is raw.
+fn cube_score(large:&[u8],small:&[u8],w:u32,h:u32,format:BlockFormat)->Option<f64>{
+    let(big,low)=(large.len()/6,small.len()/6);
+    let mut score=0.0f64;
+    for face in 0..6{
+        let error=mip_error(&large[face*big..(face+1)*big],&small[face*low..(face+1)*low],w,h,format)?;
+        if error>0.22{return None;}
+        score=score.max(error);
+    }
+    Some(score)
+}
+
+fn cube_atlas(top:&[u8],w:u32,h:u32,format:BlockFormat)->Result<Vec<u8>>{
+    let images:Vec<_>=top.chunks_exact(top.len()/6).map(|p|color_rgba(p,w,h,format)).collect();
+    atlas(&images,w,h,3)
+}
+
+pub(super) fn preview_cube(data:&[u8],w:u32,h:u32,count:usize,format:BlockFormat)->Result<Option<(Vec<u8>,f64)>>{
+    if !matches!(format,BlockFormat::ReorderedBc1|BlockFormat::Bgra8){return Ok(None);}
     let sizes=mip_sizes(w,h,format)?;
     if w!=h||u64::from(w)*u64::from(h)*24>64*1024*1024||sizes.len()!=count||count<2||
         sizes.iter().sum::<usize>().checked_mul(6)!=Some(data.len()){return Ok(None);}
     let mut input=data.to_vec();
-    reinterleave(&mut input,format)?;
+    if format.reordered(){reinterleave(&mut input,format)?;}
     let top=input.len()-sizes[0]*6;
     let lower=top-sizes[1]*6;
-    let mut images=Vec::with_capacity(6);
-    let mut score=0.0f64;
-    for face in 0..6{
-        let big=&input[top+face*sizes[0]..top+(face+1)*sizes[0]];
-        let small=&input[lower+face*sizes[1]..lower+(face+1)*sizes[1]];
-        let Some(error)=mip_error(big,small,w,h,format)else{return Ok(None)};
-        if error>0.22{return Ok(None);}
-        score=score.max(error);
-        images.push(color_rgba(big,w,h,format));
+    let Some(score)=cube_score(&input[top..],&input[lower..top],w,h,format)else{return Ok(None)};
+    Ok(Some((cube_atlas(&input[top..],w,h,format)?,score)))
+}
+
+pub(super) fn cube_additional_size(w:u32,h:u32,extra:usize,format:BlockFormat)->Option<(u32,u32,usize)>{
+    if w!=h||extra==0||extra>13||format!=BlockFormat::ReorderedBc1{return None;}
+    let(w,h)=(w.checked_mul(1<<extra)?,h.checked_mul(1<<extra)?);
+    if u64::from(w)*u64::from(h)*24>64*1024*1024{return None;}
+    let sizes=mip_sizes(w,h,format).ok()?;
+    Some((w,h,sizes.get(..extra)?.iter().sum::<usize>().checked_mul(6)?))
+}
+
+// The streamed cube levels reset the 16 KiB block grouping at each
+// face boundary, unlike the base chain. Validate every face at every level.
+pub(super) fn extend_cube_mips(data:&[u8],higher:&mut [u8],w:u32,h:u32,extra:usize,format:BlockFormat)->Result<Option<(Vec<u8>,f64)>>{
+    let Some((width,height,expected))=cube_additional_size(w,h,extra,format)else{return Ok(None)};
+    let base_sizes=mip_sizes(w,h,format)?;
+    if higher.len()!=expected||base_sizes.iter().sum::<usize>().checked_mul(6)!=Some(data.len()){return Ok(None);}
+    let mut base=data.to_vec();
+    reinterleave(&mut base,format)?;
+    let mut previous=&base[base.len()-base_sizes[0]*6..];
+    let sizes=mip_sizes(width,height,format)?;
+    let mut offset=0;
+    for i in (0..extra).rev(){
+        let end=offset+sizes[i]*6;
+        for face in higher[offset..end].chunks_exact_mut(sizes[i]){reinterleave(face,format)?;}
+        offset=end;
     }
-    Ok(Some((atlas(&images,w,h,3)?,score)))
+    let(mut offset,mut max_score)=(0,0.0f64);
+    for i in (0..extra).rev(){
+        let level=&higher[offset..offset+sizes[i]*6];
+        let Some(score)=cube_score(level,previous,width>>i,height>>i,format)else{return Ok(None)};
+        max_score=max_score.max(score);
+        previous=level;
+        offset+=level.len();
+    }
+    Ok(Some((cube_atlas(previous,width,height,format)?,max_score)))
 }
 
 // Only opaque BGRA volume payloads whose RGB bytes exactly match the
@@ -590,15 +637,15 @@ pub(super) fn preview_volume(data:&[u8],reference:&[u8],w:u32,h:u32,depth:u32)->
 }
 
 pub(super) fn additional_size(candidate:&Candidate,extra:usize)->Option<(u32,u32,usize)>{
-    if extra==0||extra>13||!candidate.smallest_first||candidate.format==BlockFormat::Bgra8{return None;}
+    if extra==0||extra>13||!candidate.smallest_first{return None;}
     let(w,h)=(candidate.width.checked_mul(1<<extra)?,candidate.height.checked_mul(1<<extra)?);
     let sizes=mip_sizes(w,h,candidate.format).ok()?;
     Some((w,h,sizes.get(..extra)?.iter().sum()))
 }
 
-// Additional levels occupy a separate reordered, smallest-first payload.
-// Check every adjacent level before replacing the base preview.
-pub(super) fn extend_mips(data:&[u8],higher:&mut [u8],candidate:&mut Candidate,extra:usize)->Result<Option<f64>>{
+// Additional levels occupy a separate smallest-first payload. BGRA is raw;
+// BC1 can also be stored already interleaved. Check every adjacent level.
+pub(super) fn extend_mips(data:&[u8],higher:&mut [u8],candidate:&mut Candidate,extra:usize)->Result<Option<(f64,&'static str)>>{
     let Some((w,h,size))=additional_size(candidate,extra) else{return Ok(None)};
     if higher.len()!=size{return Ok(None);}
     let format=candidate.format;
@@ -607,21 +654,39 @@ pub(super) fn extend_mips(data:&[u8],higher:&mut [u8],candidate:&mut Candidate,e
     let sizes=mip_sizes(candidate.width,candidate.height,format)?;
     let mips=levels(&base,&sizes,candidate.smallest_first)?;
     let high_sizes=mip_sizes(w,h,format)?;
-    reinterleave(higher,if format.block_bytes()==8{BlockFormat::ReorderedBc1}else{BlockFormat::ReorderedDxt5})?;
-    let(mut previous,mut offset,mut max_score)=(mips[0],0,0.0f64);
-    for i in (0..extra).rev(){
-        let level=&higher[offset..offset+high_sizes[i]];
-        let Some(score)=mip_error(level,previous,w>>i,h>>i,format) else{return Ok(None)};
-        if score>0.22{return Ok(None);}
-        max_score=max_score.max(score);
-        previous=level;
-        offset+=level.len();
-    }
+    let verify=|input:&[u8]|->Option<f64>{
+        let(mut previous,mut offset,mut max_score)=(mips[0],0,0.0f64);
+        for i in (0..extra).rev(){
+            let level=&input[offset..offset+high_sizes[i]];
+            let score=mip_error(level,previous,w>>i,h>>i,format)?;
+            if score>0.22{return None;}
+            max_score=max_score.max(score);
+            previous=level;
+            offset+=level.len();
+        }
+        Some(max_score)
+    };
+    let top=size-high_sizes[0];
+    let mut alternate=Vec::new();
+    let (score,pixels,layout)=if format==BlockFormat::Bc1{
+        alternate.extend_from_slice(higher);
+        reinterleave(&mut alternate,BlockFormat::ReorderedBc1)?;
+        match (verify(higher),verify(&alternate)){
+            (Some(score),None)=>(score,&higher[top..],"interleaved BC1"),
+            (None,Some(score))=>(score,&alternate[top..],"reordered BC1"),
+            (Some(a),Some(b)) if higher[top..]==alternate[top..] =>(a.max(b),&higher[top..],"identical BC1 preview"),
+            _=>return Ok(None),
+        }
+    }else{
+        if format.reordered(){reinterleave(higher,format)?;}
+        let Some(score)=verify(higher)else{return Ok(None)};
+        (score,&higher[top..],format.name())
+    };
     candidate.width=w;
     candidate.height=h;
     candidate.mip_count+=extra;
-    render(candidate,previous);
-    Ok(Some(max_score))
+    render(candidate,pixels);
+    Ok(Some((score,layout)))
 }
 
 #[cfg(test)]
@@ -667,11 +732,11 @@ mod tests{
         for lane in 0..2{
             for block in raw.chunks_exact(8){packed.extend(&block[lane*4..lane*4+4]);}
         }
-        let(image,score)=preview_cube(&packed,16,16,5).unwrap().unwrap();
+        let(image,score)=preview_cube(&packed,16,16,5,BlockFormat::ReorderedBc1).unwrap().unwrap();
         assert_eq!(score,0.0);
         assert_eq!(u32::from_be_bytes(image[16..20].try_into().unwrap()),48);
         assert_eq!(u32::from_be_bytes(image[20..24].try_into().unwrap()),32);
-        assert!(preview_cube(&packed[..packed.len()-8],16,16,5).unwrap().is_none());
+        assert!(preview_cube(&packed[..packed.len()-8],16,16,5,BlockFormat::ReorderedBc1).unwrap().is_none());
         let data=[20,40,60,255].repeat(8);
         let mut reference=data.clone();reference[3]=0;
         let(image,columns)=preview_volume(&data,&reference,2,2,2).unwrap().unwrap();
@@ -679,6 +744,92 @@ mod tests{
         assert_eq!(u32::from_be_bytes(image[16..20].try_into().unwrap()),4);
         reference[0]=21;
         assert!(preview_volume(&data,&reference,2,2,2).unwrap().is_none());
+    }
+
+    #[test]
+    fn streamed_cube_resets_block_grouping_per_face(){
+        let format=BlockFormat::ReorderedBc1;
+        let level=|n:u32,face:u16|{
+            let blocks=n.div_ceil(4);
+            let mut mip=Vec::new();
+            for _y in 0..blocks{
+                for x in 0..blocks{
+                    let color=if x<blocks.div_ceil(2){0xf800|face}else{0x07e0|face};
+                    mip.extend(color.to_le_bytes());
+                    mip.extend(color.to_le_bytes());
+                    mip.extend([0;4]);
+                }
+            }
+            mip
+        };
+        let pack=|data:&[u8]|{
+            let mut packed=Vec::new();
+            for group in data.chunks(16_384){
+                for lane in 0..2{
+                    for block in group.chunks_exact(8){packed.extend(&block[lane*4..lane*4+4]);}
+                }
+            }
+            packed
+        };
+        let mut raw=Vec::new();
+        for n in [1,2,4,8,16,32,64]{
+            for face in 0..6{raw.extend(level(n,face));}
+        }
+        let base=pack(&raw);
+        assert!(preview_cube(&base,64,64,7,format).unwrap().is_some());
+        let mut high=Vec::new();
+        for n in [128,256]{
+            for face in 0..6{high.extend(pack(&level(n,face)));}
+        }
+        let mut invalid=high.clone();
+        invalid[..8192].fill(0);
+        assert!(extend_cube_mips(&base,&mut invalid,64,64,2,format).unwrap().is_none());
+        let(image,score)=extend_cube_mips(&base,&mut high,64,64,2,format).unwrap().unwrap();
+        assert_eq!(score,0.0);
+        assert_eq!(u32::from_be_bytes(image[16..20].try_into().unwrap()),768);
+        assert_eq!(u32::from_be_bytes(image[20..24].try_into().unwrap()),512);
+    }
+
+    #[test]
+    fn raw_bgra_cube_and_streamed_2d_levels(){
+        let format=BlockFormat::Bgra8;
+        let level=|n:u32,face:u8|{
+            let mut mip=Vec::new();
+            for _y in 0..n{
+                for x in 0..n{
+                    mip.extend(if x<n.div_ceil(2){[face,0,255,255]}else{[face,255,0,255]});
+                }
+            }
+            mip
+        };
+        let(mut cube,mut base)=(Vec::new(),Vec::new());
+        for n in [1,2,4,8,16]{
+            base.extend(level(n,0));
+            for face in 0..6{cube.extend(level(n,face));}
+        }
+        let(image,score)=preview_cube(&cube,16,16,5,format).unwrap().unwrap();
+        assert_eq!(score,0.0);
+        assert_eq!(u32::from_be_bytes(image[16..20].try_into().unwrap()),48);
+        let mut candidate=preview_candidate(&base,&[(format,16,16)]).unwrap().unwrap();
+        let mut high=[level(32,0),level(64,0)].concat();
+        assert_eq!(extend_mips(&base,&mut high,&mut candidate,2).unwrap(),Some((0.0,"BGRA8")));
+        assert_eq!((candidate.width,candidate.height,candidate.mip_count),(64,64,7));
+        let raw=[128,128,128,128].repeat(16);
+        let mean=[128.0/255.0;4];
+        let stats=[mean,[0.0;4],mean,mean];
+        assert!(preview_single_level(&raw,format,4,4,&stats).unwrap().is_some());
+    }
+
+    #[test]
+    fn compressed_single_level_allows_quantized_rgb_extrema_but_not_bad_moments(){
+        let mut block=[0u8;16];
+        block[..8].fill(255);
+        block[8..10].copy_from_slice(&0xf800u16.to_le_bytes());
+        block[10..12].copy_from_slice(&0xf800u16.to_le_bytes());
+        let mut stats=[[1.0,0.0,0.0,1.0],[0.0;4],[0.95,0.0,0.0,1.0],[1.0,0.0,0.0,1.0]];
+        assert!(preview_single_level(&block,BlockFormat::ReorderedDxt3,4,4,&stats).unwrap().is_some());
+        stats[0][0]=0.95;
+        assert!(preview_single_level(&block,BlockFormat::ReorderedDxt3,4,4,&stats).unwrap().is_none());
     }
 
     #[test]
@@ -874,6 +1025,10 @@ mod tests{
         assert!(extend_mips(&base,&mut invalid,&mut candidate,2).unwrap().is_none());
         assert_eq!(candidate.width,64);
         assert!(extend_mips(&base,&mut packed,&mut candidate,2).unwrap().is_some());
+        assert_eq!((candidate.width,candidate.height,candidate.mip_count),(256,256,9));
+        let mut candidate=preview_candidate(&raw,&[(BlockFormat::Bc1,64,64)]).unwrap().unwrap();
+        let mut high=high;
+        assert_eq!(extend_mips(&raw,&mut high,&mut candidate,2).unwrap().unwrap().1,"interleaved BC1");
         assert_eq!((candidate.width,candidate.height,candidate.mip_count),(256,256,9));
     }
 
