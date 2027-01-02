@@ -1,4 +1,4 @@
-//! PE32 import-slot discovery without loading the executable.
+//! PE32 import-slot discovery and native PE debug metadata without loading the executable.
 use serde_json::{json,Value};
 use std::collections::{BTreeMap,BTreeSet};
 
@@ -59,11 +59,16 @@ struct Pe<'a> {
     headers: usize,
     optional: usize,
     directories: usize,
+    directory_offset: usize,
     sections: Vec<(u64, u64, usize)>,
 }
 
 impl<'a> Pe<'a> {
     fn new(data: &'a [u8]) -> Result<Self> {
+        Self::parse(data,false)
+    }
+
+    fn parse(data:&'a [u8],allow_amd64:bool)->Result<Self>{
         if data.get(..2) != Some(b"MZ".as_slice()) {
             return Err("not a PE image".into());
         }
@@ -74,22 +79,27 @@ impl<'a> Pe<'a> {
         let section_count = usize::from(word(data, pe + 6)?);
         let optional_size = usize::from(word(data, pe + 20)?);
         let optional = pe + 24;
-        if optional_size < 96 || word(data, optional)? != 0x10b {
-            return Err("inventory requires PE32".into());
-        }
         bytes(data, optional, optional_size)?;
-        let base = u64::from(dword(data, optional + 28)?);
+        let magic=word(bytes(data,optional,optional_size)?,0)?;
+        let (directory_offset,base)=match magic{
+            0x10b if optional_size>=96=>(96,u64::from(dword(data,optional+28)?)),
+            0x20b if allow_amd64&&optional_size>=112&&word(data,pe+4)?==0x8664=>
+                (112,u64::from_le_bytes(bytes(data,optional+24,8)?.try_into().unwrap())),
+            _=>return Err(if allow_amd64{"expected PE32 or AMD64 PE32+"}else{"inventory requires PE32"}.into()),
+        };
         let headers = dword(data, optional + 60)? as usize;
-        let directories = (dword(data, optional + 92)? as usize).min((optional_size - 96) / 8);
+        let directories = (dword(data, optional + directory_offset-4)? as usize).min((optional_size-directory_offset)/8);
         let mut sections = Vec::with_capacity(section_count);
         for i in 0..section_count {
             let at = optional + optional_size + i * 40;
             bytes(data, at, 40)?;
-            sections.push((u64::from(dword(data, at + 12)?),
-                           u64::from(dword(data, at + 16)?),
+            let rva=u64::from(dword(data,at+12)?);
+            let size=u64::from(dword(data,at+16)?);
+            base.checked_add(rva).and_then(|start|start.checked_add(size)).ok_or("PE section address overflow")?;
+            sections.push((rva,size,
                            dword(data, at + 20)? as usize));
         }
-        Ok(Self { data, base, headers, optional, directories, sections })
+        Ok(Self { data, base, headers, optional, directories, directory_offset, sections })
     }
 
     fn region(&self, rva: u64) -> Result<&'a [u8]> {
@@ -116,14 +126,31 @@ impl<'a> Pe<'a> {
         if index >= self.directories {
             return Ok((0, 0));
         }
-        let offset = self.optional + 96 + index * 8;
+        let offset = self.optional + self.directory_offset + index * 8;
         Ok((u64::from(dword(self.data, offset)?), dword(self.data, offset + 4)? as usize))
+    }
+
+    fn file_sections(&self) -> Result<Vec<FileSection<'a>>> {
+        let header = self.optional - 24;
+        let table = self.optional + usize::from(word(self.data,header + 20)?);
+        self.sections.iter().enumerate().map(|(i,&(rva,size,raw))| {
+            let end = raw.checked_add(size as usize).ok_or("section size overflow")?.min(self.data.len());
+            Ok(FileSection {
+                start: self.base + rva, raw, size: size as usize,
+                body: self.data.get(raw..end).unwrap_or(&[]),
+                executable: dword(self.data,table + i*40 + 36)? & 0x20000000 != 0,
+            })
+        }).collect()
     }
 }
 
 /// Read the RSDS identifier from a PE32 CodeView debug directory.
 pub(crate) fn codeview_identity(image:&[u8])->Result<([u8;16],u32)>{
-    let pe=Pe::new(image)?;
+    read_codeview(&Pe::new(image)?)
+}
+
+fn read_codeview(pe:&Pe<'_>)->Result<([u8;16],u32)>{
+    let image=pe.data;
     let (rva,size)=pe.directory(6)?;
     if rva==0||size==0||size%28!=0{return Err("missing or malformed PE debug directory".into());}
     let records=pe.region(rva)?.get(..size).ok_or("truncated PE debug directory")?;
@@ -140,7 +167,17 @@ pub(crate) fn codeview_identity(image:&[u8])->Result<([u8;16],u32)>{
         if result.is_some_and(|previous|previous!=identity){return Err("ambiguous RSDS debug identity".into());}
         result=Some(identity);
     }
-    result.ok_or_else(||"no RSDS debug identity in PE32 donor".into())
+    result.ok_or_else(||"no RSDS debug identity in PE image".into())
+}
+
+/// Read-only native debug inventory; guest mappings remain PE32-only.
+pub(crate) fn native_debug_sections(image:&[u8])->Result<(u16,([u8;16],u32),Vec<FileSection<'_>>)>{
+    let pe=Pe::parse(image,true)?;
+    let machine=word(image,pe.optional-20)?;
+    if !matches!((machine,pe.directory_offset),(0x14c,96)|(0x8664,112)){
+        return Err("unsupported or inconsistent native PE architecture".into());
+    }
+    Ok((machine,read_codeview(&pe)?,pe.file_sections()?))
 }
 
 pub(crate) struct FileSection<'a> {
@@ -241,16 +278,7 @@ impl<'a> FileMappings<'a> {
     }
 
     pub(crate) fn sections(&self) -> Result<Vec<FileSection<'a>>> {
-        let header = self.pe.optional - 24;
-        let table = self.pe.optional + usize::from(word(self.pe.data,header + 20)?);
-        self.pe.sections.iter().enumerate().map(|(i,&(rva,size,raw))| {
-            let end = raw.checked_add(size as usize).ok_or("section size overflow")?.min(self.pe.data.len());
-            Ok(FileSection {
-                start: self.pe.base + rva, raw, size: size as usize,
-                body: self.pe.data.get(raw..end).unwrap_or(&[]),
-                executable: dword(self.pe.data,table + i*40 + 36)? & 0x20000000 != 0,
-            })
-        }).collect()
+        self.pe.file_sections()
     }
 
     pub(crate) fn region(&self, address: u64) -> Option<&'a [u8]> {

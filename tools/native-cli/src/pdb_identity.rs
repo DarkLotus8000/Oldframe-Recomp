@@ -124,12 +124,12 @@ fn word(bytes:&[u8],offset:usize)->Result<u16>{
         .ok_or("truncated PDB word")?.try_into()?))
 }
 
-fn symbol_stream(dbi:&[u8],age:u32)->Result<usize>{
-    // DBI v7 header, original PE32 section offsets only; OMAP requires
+fn symbol_stream(dbi:&[u8],age:u32,machine:u16)->Result<usize>{
+    // DBI v7 header, original PE section offsets only; OMAP requires
     // an explicit address translation rather than a guessed public symbol VA.
     if dbi.len()<64||dword(dbi,0)?!=u32::MAX||dword(dbi,4)?!=19990903||
-        dword(dbi,8)?!=age||word(dbi,58)?!=0x14c{
-        return Err("unsupported or mismatched PE32 PDB DBI header".into());
+        dword(dbi,8)?!=age||word(dbi,58)?!=machine{
+        return Err("unsupported or mismatched native PDB DBI header".into());
     }
     let mut debug_start=64usize;
     for offset in [24,28,32,36,40,52]{
@@ -186,11 +186,25 @@ pub fn public_functions(executable:&[u8],reader:&mut (impl Read+Seek))->Result<P
         return Err("PDB GUID or age does not match the donor executable".into());
     }
     let dbi=msf.read(reader,3,None)?;
-    let records=msf.read(reader,symbol_stream(&dbi,age)?,None)?;
+    let records=msf.read(reader,symbol_stream(&dbi,age,0x14c)?,None)?;
     let sections=crate::pe::FileMappings::new(executable)?.sections()?;
     let symbols=public_records(&records,&sections)?;
     let guid_bytes=guid.iter().map(|byte|format!("{byte:02x}")).collect::<Vec<_>>().join("");
     Ok(PublicFunctions{guid_bytes,age,symbols})
+}
+
+/// Inspect public native function names without executing or translating code.
+/// AMD64 preferred addresses are preserved as u64; no x86 guest mapping.
+pub fn inspect_native_functions(executable:&[u8],reader:&mut (impl Read+Seek))->Result<(u16,PublicFunctions)>{
+    let(machine,expected,sections)=crate::pe::native_debug_sections(executable)?;
+    let msf=directory(reader)?;
+    let(guid,age)=msf.identity(reader)?;
+    if (guid,age)!=expected{return Err("PDB GUID or age does not match the executable".into());}
+    let dbi=msf.read(reader,3,None)?;
+    let records=msf.read(reader,symbol_stream(&dbi,age,machine)?,None)?;
+    let symbols=public_records(&records,&sections)?;
+    let guid_bytes=guid.iter().map(|byte|format!("{byte:02x}")).collect::<Vec<_>>().join("");
+    Ok((machine,PublicFunctions{guid_bytes,age,symbols}))
 }
 
 #[cfg(test)]
@@ -238,6 +252,36 @@ mod tests{
         image[0x244..0x254].copy_from_slice(&guid);
         let symbols=public_functions(&image,&mut Cursor::new(&pdb)).unwrap().symbols;
         assert_eq!(symbols,BTreeMap::from([(0x401020,BTreeSet::from(["?Read@Example@@".to_owned()]))]));
+        let(machine,native)=inspect_native_functions(&image,&mut Cursor::new(&pdb)).unwrap();
+        assert_eq!(machine,0x14c);
+        assert_eq!(native.symbols,symbols);
+
+        // A PE32+ optional header is 16 bytes longer; its image base has
+        // significant high bits. Section RVAs and CodeView offsets stay u32.
+        let mut amd64=image.clone();
+        amd64[0x178..0x1b8].fill(0);
+        amd64[0x84..0x86].copy_from_slice(&0x8664u16.to_le_bytes());
+        amd64[0x94..0x96].copy_from_slice(&0xf0u16.to_le_bytes());
+        amd64[0x98..0x9a].copy_from_slice(&0x20bu16.to_le_bytes());
+        let base=0x1_4000_0000u64;
+        amd64[0xb0..0xb8].copy_from_slice(&base.to_le_bytes());
+        put(&mut amd64,0x104,16);
+        put(&mut amd64,0x138,0x1000);
+        put(&mut amd64,0x13c,28);
+        for (at,value) in [(0x194,0x1000),(0x198,0x200),(0x19c,0x200),(0x1ac,0x20000000)]{
+            put(&mut amd64,at,value);
+        }
+        assert!(inspect_native_functions(&amd64,&mut Cursor::new(&pdb)).is_err());
+        pdb[6*512+58..6*512+60].copy_from_slice(&0x8664u16.to_le_bytes());
+        let(machine,native)=inspect_native_functions(&amd64,&mut Cursor::new(&pdb)).unwrap();
+        assert_eq!(machine,0x8664);
+        assert_eq!(native.symbols,BTreeMap::from([(base+0x1020,BTreeSet::from(["?Read@Example@@".to_owned()]))]));
+        assert!(public_functions(&amd64,&mut Cursor::new(&pdb)).is_err());
+        assert!(crate::pe::FileMappings::new(&amd64).is_err());
+        assert!(crate::pe::imports(&amd64).is_err());
+        amd64[0xb0..0xb8].copy_from_slice(&u64::MAX.to_le_bytes());
+        assert!(inspect_native_functions(&amd64,&mut Cursor::new(&pdb)).is_err());
+        pdb[6*512+58..6*512+60].copy_from_slice(&0x14cu16.to_le_bytes());
         put(&mut pdb,5*512+8,8);
         assert!(public_functions(&image,&mut Cursor::new(&pdb)).is_err());
     }
@@ -251,9 +295,9 @@ mod tests{
         put(&mut dbi,48,10);
         dbi[58..60].copy_from_slice(&0x14cu16.to_le_bytes());
         dbi[64..].fill(0xff);
-        assert_eq!(symbol_stream(&dbi,7).unwrap(),0);
+        assert_eq!(symbol_stream(&dbi,7,0x14c).unwrap(),0);
         dbi[70..72].copy_from_slice(&2u16.to_le_bytes());
-        assert!(symbol_stream(&dbi,7).is_err());
+        assert!(symbol_stream(&dbi,7,0x14c).is_err());
     }
 
     #[test]

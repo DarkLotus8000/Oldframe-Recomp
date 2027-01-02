@@ -20,6 +20,10 @@ name = "oldframe-archive-export"
 path = "src/bin/archive_export.rs"
 
 [[bin]]
+name = "oldframe-pdb-inspect"
+path = "src/bin/pdb_inspect.rs"
+
+[[bin]]
 name = "oldframe-index-coverage"
 path = "src/main.rs"
 
