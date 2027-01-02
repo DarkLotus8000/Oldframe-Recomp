@@ -32,7 +32,7 @@ fn run()->Result<(),Box<dyn std::error::Error>>{
         }else{
             let report=texture_batch::preview(&source,&output)?;
             if report["errors"]!=0{return Err(format!("{} texture preview errors; report: {}",report["errors"],logging::path_text(&output.join("manifest.json"))).into());}
-            logging::pass(format!("{} candidate previews; {} standard icon copies; {} image entries inspected; report: {}",
+            logging::pass(format!("{} candidate previews; {} standard image copies; {} image entries inspected; report: {}",
                 report["previews"],report["standard_copies"],report["entries"],logging::path_text(&output.join("manifest.json"))));
         }
         return Ok(());

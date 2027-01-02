@@ -21,6 +21,29 @@ fn metadata_codec_matches(format:BlockFormat,kind:Option<u64>,code:Option<u64>)-
     }
 }
 
+// Use exact metadata to disambiguate equal-size rectangular mip chains
+// before evaluating their spatial agreement. BC1 still tests both layouts.
+fn metadata_candidates(signature:&Value,size:usize)->Option<Vec<(BlockFormat,u32,u32)>>{
+    let layout=&signature["texture_layout_candidate"];
+    let code=layout["format_code"].as_u64()?;
+    let count=usize::try_from(layout["base_mip_count"].as_u64()?).ok()?;
+    let formats:&[BlockFormat]=match code{
+        0|1 if count>1=>&[BlockFormat::Bc1,BlockFormat::ReorderedBc1],
+        2=>&[BlockFormat::ReorderedDxt3],
+        3 if count>1=>&[BlockFormat::ReorderedDxt5],
+        10=>&[BlockFormat::Bgra8],
+        _=>return None,
+    };
+    let w=u32::try_from(layout["base_width"].as_u64()?).ok()?;
+    let h=u32::try_from(layout["base_height"].as_u64()?).ok()?;
+    let dims:Vec<_>=formats.iter().copied().filter(|&format|
+        metadata_codec_matches(format,signature["type"].as_u64(),Some(code)))
+        .flat_map(|format|texture_blocks::metadata_dimensions(format,w,h,count,size)).collect();
+    // Preserve the established inference path for BC1/DXT5
+    // when the metadata cannot describe the complete payload.
+    if dims.is_empty()&&matches!(code,0|1|3){None}else{Some(dims)}
+}
+
 fn preview_count(stats:&BTreeMap<String,usize>)->usize{
     ["bc1_candidate","reordered_dxt5_candidate","reordered_dxt3_candidate","bgra_candidate"]
         .into_iter().map(|name|stats.get(name).copied().unwrap_or(0)).sum()
@@ -84,9 +107,9 @@ pub fn preview(source:&Path,output:&Path)->Result<Value>{
             };
             if signature["size"]!=row["size"]{return Err("exported size differs from manifest".into());}
             let status=match signature["kind"].as_str().unwrap_or("unknown"){
-                "png"|"dds"|"jpeg"|"gif"|"bmp"|"webp"=>"already_standard",
-                "ico"=>{
-                    let filename=format!("{physical}.preview.ico");
+                "png"|"dds"|"jpeg"|"gif"|"webp"=>"already_standard",
+                kind@("ico"|"bmp")=>{
+                    let filename=format!("{physical}.preview.{kind}");
                     let destination=output.join(&filename);
                     fs::create_dir_all(destination.parent().ok_or("missing output parent")?)?;
                     let mut file=fs::OpenOptions::new().write(true).create_new(true).open(destination)?;
@@ -127,19 +150,7 @@ pub fn preview(source:&Path,output:&Path)->Result<Value>{
                             Some((name,signature))
                         }else{None}
                     }else{None};
-                    let special=header.as_ref().and_then(|(_,signature)|{
-                        let layout=&signature["texture_layout_candidate"];
-                        let format=match layout["format_code"].as_u64()?{
-                            2=>BlockFormat::ReorderedDxt3,
-                            10=>BlockFormat::Bgra8,
-                            _=>return None,
-                        };
-                        if !metadata_codec_matches(format,signature["type"].as_u64(),layout["format_code"].as_u64()){return None;}
-                        Some(texture_blocks::metadata_dimensions(format,
-                            u32::try_from(layout["base_width"].as_u64()?).ok()?,
-                            u32::try_from(layout["base_height"].as_u64()?).ok()?,
-                            usize::try_from(layout["base_mip_count"].as_u64()?).ok()?,size))
-                    });
+                    let special=header.as_ref().and_then(|(_,signature)|metadata_candidates(signature,size));
                     let dims=if let Some(dimensions)=&special{dimensions}else{
                         layouts.entry(size).or_insert_with(||texture_blocks::candidate_dimensions(size))
                     };
@@ -298,6 +309,21 @@ mod tests{
         assert!(!metadata_codec_matches(BlockFormat::Bc1,Some(185),Some(0)));
         assert!(!metadata_codec_matches(BlockFormat::Bc1,None,Some(0)));
         assert!(!metadata_codec_matches(BlockFormat::Bc1,Some(184),None));
+    }
+
+    #[test]
+    fn exact_metadata_limits_rectangular_chain_candidates(){
+        let mut header=json!({"type":163,"texture_layout_candidate":{
+            "format_code":3,"base_width":128,"base_height":256,"base_mip_count":9}});
+        let candidates=metadata_candidates(&header,43728).unwrap();
+        assert_eq!(candidates.len(),1);
+        assert!(candidates[0].0==BlockFormat::ReorderedDxt5);
+        assert_eq!((candidates[0].1,candidates[0].2),(128,256));
+        assert!(metadata_candidates(&header,43729).is_none());
+        header["texture_layout_candidate"]["format_code"]=json!(0);
+        let candidates=metadata_candidates(&header,21864).unwrap();
+        assert_eq!(candidates.len(),2);
+        assert!(candidates.iter().all(|&(f,w,h)|matches!(f,BlockFormat::Bc1|BlockFormat::ReorderedBc1)&&w==128&&h==256));
     }
 
     #[test]

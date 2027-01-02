@@ -76,6 +76,30 @@ fn ico_directory(prefix:&[u8],size:u64)->bool{
     })
 }
 
+// Recognize uncompressed Windows BMPs by their declared dimensions,
+// palette and bounded pixel payload; a two-byte magic alone is ambiguous.
+fn bmp_file(prefix:&[u8],size:u64)->bool{
+    if !prefix.starts_with(b"BM")||prefix.len()<54{return false;}
+    let word=|i:usize|u32::from_le_bytes(prefix[i..i+4].try_into().unwrap());
+    let short=|i:usize|u16::from_le_bytes(prefix[i..i+2].try_into().unwrap());
+    let (dib,offset)=(u64::from(word(14)),u64::from(word(10)));
+    let (width,height)=(word(18) as i32,word(22) as i32);
+    let bpp=short(28);
+    if u64::from(word(2))!=size||word(6)!=0||dib<40||14+dib>offset||
+        width<=0||height==0||short(26)!=1||!matches!(bpp,1|4|8|16|24|32)||word(30)!=0{return false;}
+    let colors=u64::from(word(46));
+    let palette=if bpp<=8{
+        let limit=1u64<<bpp;
+        if colors>limit{return false;}
+        if colors==0{limit}else{colors}
+    }else{colors};
+    if offset<14+dib+palette*4||offset>size{return false;}
+    let stride=(u64::from(width as u32)*u64::from(bpp)).div_ceil(32)*4;
+    let Some(pixels)=stride.checked_mul(u64::from(height.unsigned_abs()))else{return false;};
+    let declared=u64::from(word(34));
+    pixels<=size-offset&&(declared==0||declared>=pixels&&declared<=size-offset)
+}
+
 // Two supplied header samples have a 164-byte type-specific body. Report
 // only the observed layout fields, and require consistent mip dimensions.
 fn texture_layout(data:&[u8],signature:&Value)->Option<Value>{
@@ -123,7 +147,8 @@ pub fn probe_file(path:&Path)->Result<Value>{
     let size=file.metadata()?.len();
     let mut prefix=Vec::with_capacity(4096);
     (&mut file).take(4096).read_to_end(&mut prefix)?;
-    let mut report=if ico_directory(&prefix,size){json!({"kind":"ico"})}else{signature(&prefix)};
+    let mut report=if ico_directory(&prefix,size){json!({"kind":"ico"})}
+        else if bmp_file(&prefix,size){json!({"kind":"bmp"})}else{signature(&prefix)};
     if let Some(layout)=texture_layout(&prefix,&report){
         if let Some(stats)=texture_statistics(&prefix,&report){report["texture_statistics"]=json!(stats);}
         report["texture_layout_candidate"]=layout;
@@ -244,6 +269,28 @@ mod tests{
         assert!(!ico_directory(&bytes[..21],62));
         bytes[18..22].copy_from_slice(&21u32.to_le_bytes());
         assert!(!ico_directory(&bytes,62));
+    }
+
+    #[test]
+    fn bitmap_requires_bounded_dimensions_palette_and_pixels(){
+        // 9x9 RGB24, 28-byte rows and two trailing bytes.
+        let mut bytes=vec![0u8;308];
+        bytes[..2].copy_from_slice(b"BM");
+        for (i,v) in [(2,308u32),(10,54),(14,40),(18,9),(22,9),(34,254)]{
+            bytes[i..i+4].copy_from_slice(&v.to_le_bytes());
+        }
+        bytes[26..28].copy_from_slice(&1u16.to_le_bytes());
+        bytes[28..30].copy_from_slice(&24u16.to_le_bytes());
+        assert!(bmp_file(&bytes,308));
+        assert!(!bmp_file(&bytes,307));
+        bytes[18..22].copy_from_slice(&10u32.to_le_bytes());
+        assert!(!bmp_file(&bytes,308));
+        bytes[18..22].copy_from_slice(&9u32.to_le_bytes());
+        bytes[28..30].copy_from_slice(&8u16.to_le_bytes());
+        assert!(!bmp_file(&bytes,308));
+        bytes[28..30].copy_from_slice(&24u16.to_le_bytes());
+        bytes[30..34].copy_from_slice(&1u32.to_le_bytes());
+        assert!(!bmp_file(&bytes,308));
     }
 
     #[test]
