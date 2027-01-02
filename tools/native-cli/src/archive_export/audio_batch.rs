@@ -154,9 +154,13 @@ fn xwma(bytes:&[u8],layout:Layout)->Result<Vec<u8>>{
     }
     let table=&bytes[layout.prefix..offset];
     let mut last=0;
-    for value in table.chunks_exact(4){
+    // The final packet can contribute no additional decoded bytes.
+    // Preserve that terminal duplicate but reject interior duplicates.
+    for (i,value) in table.chunks_exact(4).enumerate(){
         let size=word(value,0);
-        if size<=last||size%2!=0{return Err("invalid XWMA seek table".into());}
+        if size<last||size%2!=0||(size==last&&(last==0||i+1!=layout.packets)){
+            return Err("invalid XWMA seek table".into());
+        }
         last=size;
     }
     if layout.frames.checked_mul(2)!=Some(last){return Err("XWMA seek table frame count mismatch".into());}
@@ -411,6 +415,34 @@ mod tests{
         assert_eq!(&wrapped[58..58+1487],&payload[6..]);
         payload[2]=1;
         assert!(xwma(&payload,layout).is_err());
+    }
+
+    #[test]
+    fn wma_terminal_seek_duplicate_preserves_packet_and_table(){
+        let layout=Layout{codec:Codec::Wma2,rate:44100,channels:1,frames:2048,prefix:2,data:4461,block:1487,packets:3};
+        let offset=layout.prefix+layout.packets*4;
+        let mut payload=vec![0;offset+layout.data];
+        for i in 0..layout.packets{payload[offset+i*layout.block]=(i as u8)<<4;}
+        for (values,valid) in [
+            ([2048u32,4096,4096],true),
+            ([1024,2048,4096],true),
+            ([2048,2048,4096],false),
+            ([4096,2048,4096],false),
+            ([0,2048,4096],false),
+            ([2049,4096,4096],false),
+            ([1024,2048,2048],false),
+        ]{
+            for (slot,value) in payload[layout.prefix..offset].chunks_exact_mut(4).zip(values){
+                slot.copy_from_slice(&value.to_le_bytes());
+            }
+            if valid{
+                let wrapped=xwma(&payload,layout).unwrap();
+                assert_eq!(&wrapped[46..46+layout.packets*4],&payload[layout.prefix..offset]);
+                assert_eq!(&wrapped[66..66+layout.data],&payload[offset..]);
+            }else{
+                assert!(xwma(&payload,layout).is_err());
+            }
+        }
     }
 
     #[test]
