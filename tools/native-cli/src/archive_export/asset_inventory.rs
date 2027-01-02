@@ -4,7 +4,7 @@ use std::{collections::{BTreeMap,BTreeSet},fs::File,io::Read,path::Path};
 
 type Result<T>=std::result::Result<T,Box<dyn std::error::Error>>;
 
-fn extension(path:&str)->String{
+pub(super) fn extension(path:&str)->String{
     let name=path.rsplit(['/','\\']).next().unwrap_or("");
     match name.rsplit_once('.'){
         Some((stem,ext)) if !stem.is_empty()&&!ext.is_empty()=>format!(".{}",ext.to_ascii_lowercase()),
@@ -157,6 +157,17 @@ pub fn inventory(source:&Path,probe:bool)->Result<Value>{
         "probed":probe,"probe_errors":failed,"sample_errors":errors}))
 }
 
+pub fn extension_summary(source:&Path)->Result<Value>{
+    let report=inventory(source,false)?;
+    let mut extensions=BTreeMap::new();
+    for row in report["extensions"].as_array().ok_or("missing extension inventory")?{
+        let ext=row["extension"].as_str().ok_or("missing extension")?;
+        if ext!="(none)"{extensions.insert(ext,row["entries"].as_u64().ok_or("missing extension count")?);}
+    }
+    Ok(json!({"extension_count":report["extension_count"],"extensionless_entries":report["extensionless_count"],
+        "total_entries":report["entries"],"extensions":extensions}))
+}
+
 #[cfg(test)]
 mod tests{
     use super::*;
@@ -191,6 +202,10 @@ mod tests{
         assert_eq!(png["signatures"]["png"],1);
         assert_eq!(png["signatures"]["unknown"],1);
         assert_eq!(report["probe_errors"],0);
+        let summary=extension_summary(&root).unwrap();
+        assert_eq!(summary["extension_count"],1);
+        assert_eq!(summary["extensionless_entries"],1);
+        assert_eq!(summary["extensions"],json!({".png":2}));
         std::fs::remove_dir_all(root).unwrap();
     }
 

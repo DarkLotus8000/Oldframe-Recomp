@@ -6,10 +6,13 @@ if /i "%~1"=="--inspect" goto special
 if /i "%~1"=="--convert-metadata" goto special
 if /i "%~1"=="--inspect-file" goto special
 if /i "%~1"=="--inventory" goto inventory
+if /i "%~1"=="--extension-summary" goto special
+if /i "%~1"=="--preview-textures" goto special
 if /i "%~1"=="--bc5-normal-png" goto texture
 if /i "%~1"=="--bc5-dds" goto texture
 if /i "%~1"=="--reordered-dxt5-normal-png" goto texture
 if /i "%~1"=="--reordered-dxt5-dds" goto texture
+if /i "%~1"=="--reordered-dxt5-png" goto texture
 if "%~1"=="" goto usage
 if "%~2"=="" goto usage
 if not "%~5"=="" goto usage
@@ -68,8 +71,11 @@ echo        tools\extract-assets.cmd --inspect MERGED_OUTPUT_DIRECTORY REPORT_JS
 echo        tools\extract-assets.cmd --convert-metadata MERGED_OUTPUT_DIRECTORY NEW_METADATA_DIRECTORY
 echo        tools\extract-assets.cmd --inventory MERGED_OUTPUT_DIRECTORY REPORT_JSON [--probe]
 echo        tools\extract-assets.cmd --inspect-file INPUT_FILE REPORT_JSON
+echo        tools\extract-assets.cmd --extension-summary MERGED_OUTPUT_DIRECTORY REPORT_JSON
+echo        tools\extract-assets.cmd --preview-textures MERGED_OUTPUT_DIRECTORY NEW_PREVIEW_DIRECTORY
 echo        tools\extract-assets.cmd --bc5-normal-png INPUT OUTPUT WIDTH HEIGHT SMALLEST_FIRST_OR_LARGEST_FIRST
 echo        tools\extract-assets.cmd --bc5-dds INPUT OUTPUT WIDTH HEIGHT SMALLEST_FIRST_OR_LARGEST_FIRST
 echo        tools\extract-assets.cmd --reordered-dxt5-normal-png INPUT OUTPUT WIDTH HEIGHT SMALLEST_FIRST_OR_LARGEST_FIRST
 echo        tools\extract-assets.cmd --reordered-dxt5-dds INPUT OUTPUT WIDTH HEIGHT SMALLEST_FIRST_OR_LARGEST_FIRST
+echo        tools\extract-assets.cmd --reordered-dxt5-png INPUT OUTPUT WIDTH HEIGHT SMALLEST_FIRST_OR_LARGEST_FIRST
 exit /b 2

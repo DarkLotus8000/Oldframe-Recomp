@@ -1,5 +1,5 @@
 use oldframe_tools::{archive_export,logging,write_report};
-use oldframe_tools::archive_export::{asset_inventory,metadata_export,texture_blocks};
+use oldframe_tools::archive_export::{asset_inventory,metadata_export,texture_batch,texture_blocks};
 use std::{env,path::PathBuf};
 
 fn run()->Result<(),Box<dyn std::error::Error>>{
@@ -20,6 +20,23 @@ fn run()->Result<(),Box<dyn std::error::Error>>{
             report["extension_count"],report["extensionless_count"],report["entries"],logging::path_text(&output)));
         return Ok(());
     }
+    if first=="--extension-summary"||first=="--preview-textures"{
+        let source=PathBuf::from(args.next().ok_or("missing merged export directory")?);
+        let output=PathBuf::from(args.next().ok_or("missing output path")?);
+        if args.next().is_some(){return Err("unexpected extra argument".into());}
+        if first=="--extension-summary"{
+            let report=asset_inventory::extension_summary(&source)?;
+            write_report(&output,&report)?;
+            logging::pass(format!("{} extensions; {} extensionless entries; {} total entries; report: {}",
+                report["extension_count"],report["extensionless_entries"],report["total_entries"],logging::path_text(&output)));
+        }else{
+            let report=texture_batch::preview(&source,&output)?;
+            if report["errors"]!=0{return Err(format!("{} texture preview errors; report: {}",report["errors"],logging::path_text(&output.join("manifest.json"))).into());}
+            logging::pass(format!("{} candidate previews; {} image entries inspected; report: {}",
+                report["previews"],report["entries"],logging::path_text(&output.join("manifest.json"))));
+        }
+        return Ok(());
+    }
     if first=="--inspect-file"{
         let input=PathBuf::from(args.next().ok_or("missing input file")?);
         let output=PathBuf::from(args.next().ok_or("missing report path")?);
@@ -29,21 +46,23 @@ fn run()->Result<(),Box<dyn std::error::Error>>{
         logging::pass(format!("File signature: {}; report: {}",report["kind"],logging::path_text(&output)));
         return Ok(());
     }
+    use texture_blocks::{BlockFormat,OutputFormat};
     let texture=match first.to_str(){
-        Some("--bc5-normal-png")=>Some((texture_blocks::BlockFormat::Bc5,true)),
-        Some("--bc5-dds")=>Some((texture_blocks::BlockFormat::Bc5,false)),
-        Some("--reordered-dxt5-normal-png")=>Some((texture_blocks::BlockFormat::ReorderedDxt5,true)),
-        Some("--reordered-dxt5-dds")=>Some((texture_blocks::BlockFormat::ReorderedDxt5,false)),
+        Some("--bc5-normal-png")=>Some((BlockFormat::Bc5,OutputFormat::NormalPng)),
+        Some("--bc5-dds")=>Some((BlockFormat::Bc5,OutputFormat::Dds)),
+        Some("--reordered-dxt5-normal-png")=>Some((BlockFormat::ReorderedDxt5,OutputFormat::NormalPng)),
+        Some("--reordered-dxt5-png")=>Some((BlockFormat::ReorderedDxt5,OutputFormat::ColorPng)),
+        Some("--reordered-dxt5-dds")=>Some((BlockFormat::ReorderedDxt5,OutputFormat::Dds)),
         _=>None,
     };
-    if let Some((format,normal_preview))=texture{
+    if let Some((format,output_format))=texture{
         let input=PathBuf::from(args.next().ok_or("missing texture input")?);
         let output=PathBuf::from(args.next().ok_or("missing output file")?);
         let width=args.next().ok_or("missing width")?.to_str().ok_or("invalid width")?.parse::<u32>()?;
         let height=args.next().ok_or("missing height")?.to_str().ok_or("invalid height")?.parse::<u32>()?;
         let order=args.next().ok_or("missing mip order")?;
         if args.next().is_some(){return Err("unexpected extra argument".into());}
-        let count=texture_blocks::convert(&input,&output,width,height,order.to_str().ok_or("invalid mip order")?,format,normal_preview)?;
+        let count=texture_blocks::convert(&input,&output,width,height,order.to_str().ok_or("invalid mip order")?,format,output_format)?;
         logging::pass(format!("Converted {width}x{height} {}; {count} input mip level(s); output: {}",format.name(),logging::path_text(&output)));
         return Ok(());
     }
