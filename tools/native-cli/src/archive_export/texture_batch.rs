@@ -11,6 +11,14 @@ fn image_extension(path:&str)->bool{
         ".png"|".bmp"|".tga"|".dds"|".jpg"|".jpeg"|".tif"|".tiff"|".gif"|".webp"|".ico")
 }
 
+fn metadata_codec_matches(format:BlockFormat,kind:Option<u64>,code:Option<u64>)->bool{
+    matches!(kind,Some(163|184))&&match format{
+        BlockFormat::Bc1|BlockFormat::ReorderedBc1=>code==Some(0),
+        BlockFormat::ReorderedDxt5=>code==Some(3),
+        _=>false,
+    }
+}
+
 pub fn preview(source:&Path,output:&Path)->Result<Value>{
     super::check_source(source,true)?;
     let root=super::read_manifest(&source.join("manifest.json"))?;
@@ -63,7 +71,10 @@ pub fn preview(source:&Path,output:&Path)->Result<Value>{
             let status=match signature["kind"].as_str().unwrap_or("unknown"){
                 "png"|"dds"|"jpeg"|"gif"|"bmp"|"webp"=>"already_standard",
                 "common_header_candidate"=>{
-                    if let Some(layout)=signature.get("texture_layout_candidate"){row["texture_layout_candidate"]=layout.clone();}
+                    if let Some(layout)=signature.get("texture_layout_candidate"){
+                        row["texture_layout_candidate"]=layout.clone();
+                        row["metadata_type"]=signature["type"].clone();
+                    }
                     "metadata_candidate"
                 },
                 "unknown"=>{
@@ -96,11 +107,7 @@ pub fn preview(source:&Path,output:&Path)->Result<Value>{
                                             let header=asset_inventory::probe_file(&super::legacy_file(source,header_file,&mut checked)?)?;
                                             let layout=&header["texture_layout_candidate"];
                                             let extra_count=layout["additional_mip_count"].as_u64().unwrap_or(0) as usize;
-                                            let codec_matches=match candidate.format{
-                                                BlockFormat::Bc1|BlockFormat::ReorderedBc1=>header["type"]==163&&layout["format_code"]==0,
-                                                BlockFormat::ReorderedDxt5=>matches!(header["type"].as_u64(),Some(163|184))&&layout["format_code"]==3,
-                                                _=>false,
-                                            };
+                                            let codec_matches=metadata_codec_matches(candidate.format,header["type"].as_u64(),layout["format_code"].as_u64());
                                             *reason=if layout.is_null(){"unsupported_metadata_layout"}else{"metadata_codec_mismatch"};
                                             if codec_matches{
                                                 *reason="metadata_dimensions_mismatch";
@@ -202,6 +209,22 @@ pub fn preview(source:&Path,output:&Path)->Result<Value>{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn texture_metadata_types_accept_only_matching_block_codecs(){
+        for kind in [163,184]{
+            assert!(metadata_codec_matches(BlockFormat::Bc1,Some(kind),Some(0)));
+            assert!(metadata_codec_matches(BlockFormat::ReorderedBc1,Some(kind),Some(0)));
+            assert!(metadata_codec_matches(BlockFormat::ReorderedDxt5,Some(kind),Some(3)));
+            assert!(!metadata_codec_matches(BlockFormat::ReorderedDxt5,Some(kind),Some(0)));
+            assert!(!metadata_codec_matches(BlockFormat::Bc1,Some(kind),Some(3)));
+            assert!(!metadata_codec_matches(BlockFormat::Bc1,Some(kind),Some(2)));
+            assert!(!metadata_codec_matches(BlockFormat::Bc5,Some(kind),Some(0)));
+        }
+        assert!(!metadata_codec_matches(BlockFormat::Bc1,Some(185),Some(0)));
+        assert!(!metadata_codec_matches(BlockFormat::Bc1,None,Some(0)));
+        assert!(!metadata_codec_matches(BlockFormat::Bc1,Some(184),None));
+    }
+
     #[test]
     fn reports_standard_and_unresolved_inputs_without_overwriting(){
         let root=crate::test_scratch("texture-batch");
