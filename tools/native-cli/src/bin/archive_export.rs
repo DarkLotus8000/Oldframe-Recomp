@@ -41,9 +41,9 @@ fn run()->Result<(),Box<dyn std::error::Error>>{
             if report["errors"]!=0{return Err(format!("{} texture preview errors; report: {}",report["errors"],logging::path_text(&output.join("manifest.json"))).into());}
             let evidence=if chunks.is_some(){format!("; {} chunk-evidence previews; {} with mip-filter differences (diagnostic only)",
                 report["chunk_evidence_previews"],report["chunk_previews_with_spatial_differences"])}else{String::new()};
-            logging::pass(format!("{}/{} texture assets usable; {} generated previews; {} already standard; {} additional mip payloads unverified{evidence}; report: {}",
+            logging::pass(format!("{}/{} texture assets usable; {} generated previews; {} already standard; {} additional mip payloads unverified{evidence}; {} organized variant previews; {} unmapped previews; report: {}",
                 report["usable"],report["assets"],report["previews"],report["standard_assets"],report["unverified_additional_mips"],
-                logging::path_text(&output.join("manifest.json"))));
+                report["organized_fallback_previews"],report["unmapped_previews"],logging::path_text(&output.join("manifest.json"))));
         }
         return Ok(());
     }

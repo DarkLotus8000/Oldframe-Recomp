@@ -53,8 +53,62 @@ fn preview_count(stats:&BTreeMap<String,usize>)->usize{
         .into_iter().map(|name|stats.get(name).copied().unwrap_or(0)).sum()
 }
 
-fn write_preview(output:&Path,physical:&str,bytes:&[u8])->Result<String>{
-    let filename=format!("{physical}.preview.png");
+// The merged export must retain duplicate payloads under unique source names.
+// Preview files can instead use their original logical directory and a variant
+// suffix. Reserve actual output names in a case-insensitive namespace; never
+// rename the source, discard a variant, or overwrite an existing preview.
+#[derive(Default)]
+struct PreviewNames{
+    planner:super::PathPlanner,
+    stems:BTreeMap<(u64,u64),String>,
+}
+
+impl PreviewNames{
+    fn reserve(&mut self,stem:&str)->Option<String>{
+        let stem=stem.strip_prefix('/').unwrap_or(stem);
+        let parts:Vec<_>=stem.split(['/','\\']).collect();
+        if !parts.iter().all(|part|super::safe_component(part)){return None;}
+        let key=parts.iter().map(|part|part.to_uppercase()).collect::<Vec<_>>().join("/");
+        let suffixes=[".preview.png",".preview.bmp",".preview.ico",".rgb-preview.png",".alpha-preview.png"];
+        // Preflight every sibling before reserving any, so diagnostic images
+        // always keep the same variant name as their main preview.
+        for suffix in suffixes{
+            let name=format!("{}{suffix}",parts.last()?);
+            let key=format!("{key}{}",suffix.to_uppercase());
+            if !super::safe_component(&name)||self.planner.files.contains(&key)||self.planner.directories.contains_key(&key){return None;}
+        }
+        let mut canonical=None;
+        for suffix in suffixes{
+            let path=format!("{stem}{suffix}");
+            let parts:Vec<_>=path.split(['/','\\']).collect();
+            let path=self.planner.logical(&parts).ok()?;
+            canonical=Some(path.strip_suffix(suffix)?.to_owned());
+        }
+        canonical
+    }
+
+    fn filename(&mut self,row:&Value,suffix:&str)->Result<String>{
+        let physical=row["file"].as_str().ok_or("missing exported filename")?;
+        let archive=row["archive"].as_str().ok_or("missing archive name")?;
+        let logical=row["path"].as_str().ok_or("missing logical path")?;
+        let index=row["archive_index"].as_u64().ok_or("missing archive index")?;
+        let ordinal=row["ordinal"].as_u64().ok_or("missing entry ordinal")?;
+        if let Some(stem)=self.stems.get(&(index,ordinal)){return Ok(format!("{stem}{suffix}"));}
+        let primary=if physical.starts_with("_oldframe/"){None}else{self.reserve(physical)};
+        let stem=primary.or_else(||{
+            let locale=archive.strip_suffix(".toc")?.rsplit_once('_')?.1;
+            if locale.is_empty()||!locale.bytes().all(|byte|byte.is_ascii_lowercase()){return None;}
+            self.reserve(&format!("{logical}.{locale}"))
+        }).or_else(||self.reserve(&format!("{logical}.variant-{index:04}-{ordinal:08}")))
+            .unwrap_or_else(||format!("_oldframe/previews/{index:04}/{ordinal:08}"));
+        let name=format!("{stem}{suffix}");
+        self.stems.insert((index,ordinal),stem);
+        Ok(name)
+    }
+}
+
+fn write_preview(output:&Path,names:&mut PreviewNames,row:&Value,bytes:&[u8])->Result<String>{
+    let filename=names.filename(row,".preview.png")?;
     let destination=output.join(&filename);
     fs::create_dir_all(destination.parent().ok_or("missing output parent")?)?;
     let mut file=fs::OpenOptions::new().write(true).create_new(true).open(destination)?;
@@ -186,10 +240,10 @@ fn spatial_report(evidence:&texture_blocks::SpatialEvidence)->Value{
         "max_error_ratio":evidence.max_error_ratio})
 }
 
-fn write_diagnostics(output:&Path,physical:&str,row:&mut Value,diagnostics:Option<(Vec<u8>,Vec<u8>)>)->Result<usize>{
+fn write_diagnostics(output:&Path,names:&mut PreviewNames,row:&mut Value,diagnostics:Option<(Vec<u8>,Vec<u8>)>)->Result<usize>{
     let Some((rgb,alpha))=diagnostics else{return Ok(0);};
     for (kind,bytes) in [("rgb",rgb),("alpha",alpha)]{
-        let name=format!("{physical}.{kind}-preview.png");
+        let name=names.filename(row,&format!(".{kind}-preview.png"))?;
         let mut file=fs::OpenOptions::new().write(true).create_new(true).open(output.join(&name))?;
         std::io::Write::write_all(&mut file,&bytes)?;
         row[format!("{kind}_preview")]=json!(name);
@@ -240,7 +294,7 @@ pub fn preview_with_chunks(source:&Path,output:&Path,evidence:Option<&Path>)->Re
                 let blocks=verified_chunk_layout(&record,row,archive_name)?;
                 if chunk_maps.insert(file.to_owned(),blocks).is_some(){return Err("duplicate exported texture filename".into());}
             }
-            entries.push(json!({"path":logical,"file":row["file"],"archive":archive["toc"],"size":row["size"]}));
+            entries.push(json!({"path":logical,"file":row["file"],"archive":archive["toc"],"archive_index":i,"ordinal":ordinal,"size":row["size"]}));
         }
         if evidence_count.is_some_and(|expected|expected!=(chunk_maps.len()-before) as u64){
             return Err(format!("chunk evidence count differs from merged export: {archive_name}").into());
@@ -281,6 +335,7 @@ pub fn preview_with_chunks(source:&Path,output:&Path,evidence:Option<&Path>)->Re
     let mut stats=BTreeMap::<String,usize>::new();
     let mut checked=BTreeSet::new();
     let mut layouts=BTreeMap::new();
+    let mut preview_names=PreviewNames::default();
     println!("Texture previews: 0/{assets} texture assets inspected");
     for row in &mut entries{
         let asset=is_asset(row);
@@ -298,7 +353,7 @@ pub fn preview_with_chunks(source:&Path,output:&Path,evidence:Option<&Path>)->Re
             let status=match signature["kind"].as_str().unwrap_or("unknown"){
                 "png"|"dds"|"jpeg"|"gif"|"webp"=>"already_standard",
                 kind@("ico"|"bmp")=>{
-                    let filename=format!("{physical}.preview.{kind}");
+                    let filename=preview_names.filename(row,&format!(".preview.{kind}"))?;
                     let destination=output.join(&filename);
                     fs::create_dir_all(destination.parent().ok_or("missing output parent")?)?;
                     let mut file=fs::OpenOptions::new().write(true).create_new(true).open(destination)?;
@@ -403,8 +458,8 @@ pub fn preview_with_chunks(source:&Path,output:&Path,evidence:Option<&Path>)->Re
                                 return Ok(());
                             };
                             let candidate=preview.candidate;
-                            row["preview"]=json!(write_preview(output,&physical,&candidate.png)?);
-                            diagnostic_previews+=write_diagnostics(output,&physical,row,candidate.diagnostics)?;
+                            row["preview"]=json!(write_preview(output,&mut preview_names,row,&candidate.png)?);
+                            diagnostic_previews+=write_diagnostics(output,&mut preview_names,row,candidate.diagnostics)?;
                             row["block_layout"]=json!(chunk_layout_name(exact.format,blocks,exact.faces));
                             row["layout_evidence"]=json!("original cache chunk headers and exact texture metadata");
                             row["base_mip_spatial_evidence"]=spatial_report(&preview.base_evidence);
@@ -476,7 +531,7 @@ pub fn preview_with_chunks(source:&Path,output:&Path,evidence:Option<&Path>)->Re
                                         }
                                         row["additional_mip_status"]=json!(*reason);
                                     }
-                                    row["preview"]=json!(write_preview(output,&physical,&png)?);
+                                    row["preview"]=json!(write_preview(output,&mut preview_names,row,&png)?);
                                     if let Some(file)=used{consumed.insert(file);}
                                     row["status"]=json!("cube_candidate");
                                     row["block_layout"]=json!(format!("{} cubemap",format.name()));
@@ -496,7 +551,7 @@ pub fn preview_with_chunks(source:&Path,output:&Path,evidence:Option<&Path>)->Re
                                 let end=start.checked_add(data.len()).ok_or("volume size overflow")?;
                                 if let Some(reference)=metadata.get(start..end){
                                     if let Some((png,columns))=texture_blocks::preview_volume(&data,reference,w,h,depth)?{
-                                        row["preview"]=json!(write_preview(output,&physical,&png)?);
+                                        row["preview"]=json!(write_preview(output,&mut preview_names,row,&png)?);
                                         row["status"]=json!("volume_candidate");
                                         row["block_layout"]=json!("BGRA8 volume");
                                         row["slice_width"]=json!(w);row["slice_height"]=json!(h);
@@ -613,10 +668,10 @@ pub fn preview_with_chunks(source:&Path,output:&Path,evidence:Option<&Path>)->Re
                                 row["additional_mip_error_ratio"]=json!(error);
                                 row["additional_mip_layout"]=json!(encoding);
                             }
-                            row["preview"]=json!(write_preview(output,&physical,&candidate.png)?);
+                            row["preview"]=json!(write_preview(output,&mut preview_names,row,&candidate.png)?);
                             if let Some(file)=row["additional_mip_file"].as_str(){consumed.insert(file.to_owned());}
                             row["block_layout"]=json!(candidate.format.name());
-                            diagnostic_previews+=write_diagnostics(output,&physical,row,candidate.diagnostics)?;
+                            diagnostic_previews+=write_diagnostics(output,&mut preview_names,row,candidate.diagnostics)?;
                             row["width"]=json!(candidate.width);
                             row["height"]=json!(candidate.height);
                             row["mip_count"]=json!(candidate.mip_count);
@@ -676,7 +731,15 @@ pub fn preview_with_chunks(source:&Path,output:&Path,evidence:Option<&Path>)->Re
         }
     }
     stats.retain(|_,count|*count!=0);
+    let(mut organized,mut unmapped)=(0usize,0usize);
+    for row in &entries{
+        if let Some(preview)=row["preview"].as_str(){
+            if preview.starts_with("_oldframe/"){unmapped+=1;}
+            else if row["file"].as_str().is_some_and(|file|file.starts_with("_oldframe/")){organized+=1;}
+        }
+    }
     let report=json!({"entries":total,"assets":assets,"usable":usable,"previews":preview_count(&stats),
+        "organized_fallback_previews":organized,"unmapped_previews":unmapped,
         "standard_assets":stats.get("already_standard").copied().unwrap_or(0),"unverified_additional_mips":stats.get("additional_payload").copied().unwrap_or(0),
         "unused_additional_mips":unused_mips,"chunk_evidence_entries":chunk_maps.len(),"chunk_evidence_previews":chunk_previews,
         "chunk_evidence_additional_mips":chunk_additional,"chunk_previews_with_spatial_differences":spatial_differences,"diagnostic_previews":diagnostic_previews,"standard_copies":standard_copies,"errors":stats.get("error").copied().unwrap_or(0),"statuses":stats,"textures":entries});
@@ -761,6 +824,28 @@ pub fn chunk_evidence(source:&Path,original:&Path)->Result<Value>{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn preview_names_keep_colliding_sources_in_logical_directories(){
+        let mut names=PreviewNames::default();
+        let primary=json!({"path":"Fonts/Menu/F_en_f.bmp","file":"Fonts/Menu/F_en_f.bmp",
+            "archive":"B.TextureDx9_en.toc","archive_index":10,"ordinal":2});
+        let alternate=json!({"path":"fonts/menu/F_en_f.bmp","file":"_oldframe/unmapped/0011/00000002.bin",
+            "archive":"B.TextureDx9_ru.toc","archive_index":11,"ordinal":2});
+        assert_eq!(names.filename(&primary,".preview.png").unwrap(),"Fonts/Menu/F_en_f.bmp.preview.png");
+        assert_eq!(names.filename(&alternate,".preview.png").unwrap(),"Fonts/Menu/F_en_f.bmp.ru.preview.png");
+        assert_eq!(names.filename(&alternate,".rgb-preview.png").unwrap(),"Fonts/Menu/F_en_f.bmp.ru.rgb-preview.png");
+        let mut duplicate=alternate.clone();
+        duplicate["ordinal"]=json!(3);
+        assert_eq!(names.filename(&duplicate,".preview.png").unwrap(),"Fonts/Menu/F_en_f.bmp.variant-0011-00000003.preview.png");
+        assert_eq!(names.filename(&duplicate,".alpha-preview.png").unwrap(),"Fonts/Menu/F_en_f.bmp.variant-0011-00000003.alpha-preview.png");
+        duplicate["path"]=json!("../invalid.png");
+        duplicate["ordinal"]=json!(4);
+        assert_eq!(names.filename(&duplicate,".preview.png").unwrap(),"_oldframe/previews/0011/00000004.preview.png");
+        duplicate["path"]=json!("_oldframe/reserved.png");
+        duplicate["ordinal"]=json!(5);
+        assert_eq!(names.filename(&duplicate,".preview.png").unwrap(),"_oldframe/previews/0011/00000005.preview.png");
+    }
+
     #[test]
     fn chunk_layout_must_match_export_identity_and_totals(){
         let row=json!({"ordinal":1,"path":"/fixture.png","file":"fixture.bin","size":48,
