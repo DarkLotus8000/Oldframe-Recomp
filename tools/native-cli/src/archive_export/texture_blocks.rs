@@ -455,12 +455,16 @@ fn render(candidate:&mut Candidate,top:&[u8]){
 // linear alpha reference. For reordered blocks distinguish the alternate
 // interleaved layout when it would produce different pixels.
 fn statistics_match(pixels:&[u8],expected:&[[f64;4];4])->bool{
+    statistics_match_space(pixels,expected,false)
+}
+
+fn statistics_match_space(pixels:&[u8],expected:&[[f64;4];4],linear_rgb:bool)->bool{
     if pixels.is_empty()||pixels.len()%4!=0{return false;}
     let gamma:[f64;256]=std::array::from_fn(|i|(i as f64/255.0).powf(2.2));
     let(mut sums,mut squares,mut min,mut max)=([0.0;4],[0.0;4],[1.0f64;4],[0.0f64;4]);
     for p in pixels.chunks_exact(4){
         for c in 0..4{
-            let v=if c==3{f64::from(p[c])/255.0}else{gamma[p[c] as usize]};
+            let v=if c==3||linear_rgb{f64::from(p[c])/255.0}else{gamma[p[c] as usize]};
             sums[c]+=v;
             squares[c]+=v*v;
             min[c]=min[c].min(v);
@@ -488,6 +492,101 @@ pub(super) fn preview_single_level(data:&[u8],format:BlockFormat,w:u32,h:u32,sta
         mip_count:1,png:Vec::new(),channels:None,diagnostics:None};
     render(&mut candidate,&decoded);
     Ok(Some(candidate))
+}
+
+// Exact metadata can resolve flat or tiny textures for which spatial
+// mip comparisons have too little variance. Do not select different
+// plausible top-level pixels or invent a mip order when both agree.
+pub(super) fn preview_metadata_statistics(data:&[u8],dimensions:&[(BlockFormat,u32,u32)],stats:&[[f64;4];4],linear_rgb:bool)->Result<Option<(Candidate,bool)>>{
+    let mut selected:Option<(Candidate,Vec<u8>,bool)>=None;
+    for &(format,w,h) in dimensions{
+        let sizes=mip_sizes(w,h,format)?;
+        let mut reordered=Vec::new();
+        let input=if format.reordered(){
+            reordered.extend_from_slice(data);
+            reinterleave(&mut reordered,format)?;
+            &reordered[..]
+        }else{data};
+        for smallest_first in [true,false]{
+            let mips=levels(input,&sizes,smallest_first)?;
+            if mips.len()==1&&!smallest_first{continue;}
+            let pixels=color_rgba(mips[0],w,h,format);
+            if !statistics_match_space(&pixels,stats,linear_rgb){continue;}
+            if matches!(format,BlockFormat::ReorderedDxt3|BlockFormat::ReorderedDxt5){
+                let raw=levels(data,&sizes,smallest_first)?;
+                let alternate=color_rgba(raw[0],w,h,format);
+                if alternate!=pixels&&statistics_match_space(&alternate,stats,linear_rgb){return Ok(None);}
+            }
+            if let Some((candidate,previous,ambiguous))=&mut selected{
+                if *previous!=pixels{return Ok(None);}
+                *ambiguous|=candidate.smallest_first!=smallest_first;
+            }else{
+                let mut candidate=Candidate{format,width:w,height:h,smallest_first,normal_like:false,mip_error:0.0,
+                    mip_count:mips.len(),png:Vec::new(),channels:None,diagnostics:None};
+                render(&mut candidate,mips[0]);
+                selected=Some((candidate,pixels,false));
+            }
+        }
+    }
+    Ok(selected.map(|(candidate,_,ambiguous)|(candidate,ambiguous)))
+}
+
+// Create an atlas without assigning world axes to the stored face/slice
+// indices. Pixels remain in their original order within each image.
+fn atlas(images:&[Vec<u8>],w:u32,h:u32,columns:u32)->Result<Vec<u8>>{
+    if images.is_empty()||columns==0{return Err("empty texture atlas".into());}
+    let rows=(images.len() as u32).div_ceil(columns);
+    let width=w.checked_mul(columns).ok_or("atlas width overflow")?;
+    let height=h.checked_mul(rows).ok_or("atlas height overflow")?;
+    let size=u64::from(width)*u64::from(height)*4;
+    if size>64*1024*1024{return Err("unsupported atlas dimensions".into());}
+    let mut pixels=vec![0;size as usize];
+    let stride=w as usize*4;
+    for (i,image) in images.iter().enumerate(){
+        if image.len()!=stride*h as usize{return Err("invalid atlas image size".into());}
+        let x=i%columns as usize*w as usize;
+        let y=i/columns as usize*h as usize;
+        for (row,line) in image.chunks_exact(stride).enumerate(){
+            let at=((y+row)*width as usize+x)*4;
+            pixels[at..at+stride].copy_from_slice(line);
+        }
+    }
+    Ok(png(width,height,&pixels,4))
+}
+
+// Type 175 BC1 cube payloads store all six faces at each mip level,
+// smallest mip first, in the same reordered blocks as 2D textures.
+pub(super) fn preview_cube(data:&[u8],w:u32,h:u32,count:usize)->Result<Option<(Vec<u8>,f64)>>{
+    let format=BlockFormat::ReorderedBc1;
+    let sizes=mip_sizes(w,h,format)?;
+    if w!=h||u64::from(w)*u64::from(h)*24>64*1024*1024||sizes.len()!=count||count<2||
+        sizes.iter().sum::<usize>().checked_mul(6)!=Some(data.len()){return Ok(None);}
+    let mut input=data.to_vec();
+    reinterleave(&mut input,format)?;
+    let top=input.len()-sizes[0]*6;
+    let lower=top-sizes[1]*6;
+    let mut images=Vec::with_capacity(6);
+    let mut score=0.0f64;
+    for face in 0..6{
+        let big=&input[top+face*sizes[0]..top+(face+1)*sizes[0]];
+        let small=&input[lower+face*sizes[1]..lower+(face+1)*sizes[1]];
+        let Some(error)=mip_error(big,small,w,h,format)else{return Ok(None)};
+        if error>0.22{return Ok(None);}
+        score=score.max(error);
+        images.push(color_rgba(big,w,h,format));
+    }
+    Ok(Some((atlas(&images,w,h,3)?,score)))
+}
+
+// Only opaque BGRA volume payloads whose RGB bytes exactly match the
+// embedded metadata reference are admitted. Each tile is one Z slice.
+pub(super) fn preview_volume(data:&[u8],reference:&[u8],w:u32,h:u32,depth:u32)->Result<Option<(Vec<u8>,u32)>>{
+    let slice=u64::from(w)*u64::from(h)*4;
+    if slice==0||slice.checked_mul(u64::from(depth))!=Some(data.len() as u64)||reference.len()!=data.len()||
+        !data.chunks_exact(4).zip(reference.chunks_exact(4)).all(|(p,r)|p[..3]==r[..3]&&p[3]==255){return Ok(None);}
+    let images:Vec<_>=data.chunks_exact(slice as usize).map(|p|color_rgba(p,w,h,BlockFormat::Bgra8)).collect();
+    let columns=(1..=depth).find(|&n|n.saturating_mul(n)>=depth).ok_or("invalid volume depth")?;
+    Ok(Some((atlas(&images,w,h,columns)?,columns)))
 }
 
 pub(super) fn additional_size(candidate:&Candidate,extra:usize)->Option<(u32,u32,usize)>{
@@ -528,6 +627,60 @@ pub(super) fn extend_mips(data:&[u8],higher:&mut [u8],candidate:&mut Candidate,e
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn exact_statistics_resolve_flat_bc1_and_linear_normals(){
+        let block=[0u8;8];
+        let black=[[0.0,0.0,0.0,1.0],[0.0;4],[0.0,0.0,0.0,1.0],[0.0,0.0,0.0,1.0]];
+        let dims=[(BlockFormat::Bc1,4,4),(BlockFormat::ReorderedBc1,4,4)];
+        let (candidate,ambiguous)=preview_metadata_statistics(&block,&dims,&black,false).unwrap().unwrap();
+        assert_eq!(candidate.mip_count,1);
+        assert!(!ambiguous);
+        assert!(preview_metadata_statistics(&block,&dims,&[[0.0;4];4],false).unwrap().is_none());
+        let mut block=[0u8;8];
+        block[..2].copy_from_slice(&0x8410u16.to_le_bytes());
+        let color=[132.0/255.0,130.0/255.0,132.0/255.0,1.0];
+        let expected=[color,[0.0;4],color,color];
+        let data=block.repeat(7);
+        let dims=[(BlockFormat::Bc1,8,8)];
+        let (_,ambiguous)=preview_metadata_statistics(&data,&dims,&expected,true).unwrap().unwrap();
+        assert!(ambiguous);
+        assert!(preview_metadata_statistics(&data,&dims,&expected,false).unwrap().is_none());
+    }
+
+    #[test]
+    fn cubemap_mip_major_faces_and_volume_slices(){
+        let mut raw=Vec::new();
+        for n in [1u32,2,4,8,16]{
+            let blocks=n.div_ceil(4);
+            for _face in 0..6{
+                for _y in 0..blocks{
+                    for x in 0..blocks{
+                        let color=if x<blocks.div_ceil(2){0xf800u16}else{0x07e0u16};
+                        let mut block=[0u8;8];
+                        block[..2].copy_from_slice(&color.to_le_bytes());
+                        raw.extend(block);
+                    }
+                }
+            }
+        }
+        let mut packed=Vec::new();
+        for lane in 0..2{
+            for block in raw.chunks_exact(8){packed.extend(&block[lane*4..lane*4+4]);}
+        }
+        let(image,score)=preview_cube(&packed,16,16,5).unwrap().unwrap();
+        assert_eq!(score,0.0);
+        assert_eq!(u32::from_be_bytes(image[16..20].try_into().unwrap()),48);
+        assert_eq!(u32::from_be_bytes(image[20..24].try_into().unwrap()),32);
+        assert!(preview_cube(&packed[..packed.len()-8],16,16,5).unwrap().is_none());
+        let data=[20,40,60,255].repeat(8);
+        let mut reference=data.clone();reference[3]=0;
+        let(image,columns)=preview_volume(&data,&reference,2,2,2).unwrap().unwrap();
+        assert_eq!(columns,2);
+        assert_eq!(u32::from_be_bytes(image[16..20].try_into().unwrap()),4);
+        reference[0]=21;
+        assert!(preview_volume(&data,&reference,2,2,2).unwrap().is_none());
+    }
+
     #[test]
     fn dxt3_explicit_alpha_and_dds(){
         let mut block=[0u8;16];

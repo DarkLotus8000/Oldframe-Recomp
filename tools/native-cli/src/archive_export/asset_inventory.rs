@@ -104,7 +104,7 @@ fn bmp_file(prefix:&[u8],size:u64)->bool{
 // only the observed layout fields, and require consistent mip dimensions.
 fn texture_layout(data:&[u8],signature:&Value)->Option<Value>{
     let kind=signature["type"].as_u64()?;
-    if !matches!(kind,163|164|184){return None;}
+    if !matches!(kind,163|164|175|184){return None;}
     let offset=usize::try_from(signature["header_bytes"].as_u64()?).ok()?;
     let body=data.get(offset..)?;
     let words=usize::try_from(u32::from_le_bytes(body.get(4..8)?.try_into().ok()?)).ok()?;
@@ -121,9 +121,28 @@ fn texture_layout(data:&[u8],signature:&Value)->Option<Value>{
     let count=32-base_w.max(base_h).leading_zeros();
     if u32::from(body[0])!=count&&!(body[0]==1&&extra==0){return None;}
     if kind==164&&(body[0]!=1||extra!=0||body[3]!=2){return None;}
-    Some(json!({"width":w,"height":h,"source_width":source_w,"source_height":source_h,
+    if kind==175&&(signature["source_paths"]!=6||w!=h||source_w!=source_h){return None;}
+    let mut layout=json!({"width":w,"height":h,"source_width":source_w,"source_height":source_h,
         "base_width":base_w,"base_height":base_h,
-        "base_mip_count":body[0],"additional_mip_count":extra,"format_code":body[3]}))
+        "base_mip_count":body[0],"additional_mip_count":extra,"format_code":body[3]});
+    if kind==175{layout["faces"]=json!(6);}
+    Some(layout)
+}
+
+// Type 170 stores a single BGRA volume with an embedded RGB reference.
+// Check the total file size even when only the bounded prefix was probed.
+fn volume_layout(data:&[u8],signature:&Value,size:u64)->Option<Value>{
+    if signature["raw_type"]!=170||signature["source_paths"]!=1{return None;}
+    let offset=usize::try_from(signature["header_bytes"].as_u64()?).ok()?;
+    let body=data.get(offset..)?;
+    let word=|i:usize|body.get(i..i+2).map(|p|u32::from(u16::from_le_bytes([p[0],p[1]])));
+    if body.len()<165||body[..8]!=[1,0,1,10,0,0,0,0]||body[160]!=1||word(163)?!=0{return None;}
+    let(w,h,depth)=(word(21)?,word(23)?,word(161)?);
+    if w==0||h==0||depth==0||depth>256||w>8192||h>8192||word(17)?!=w||word(19)?!=h{return None;}
+    let bytes=u64::from(w).checked_mul(u64::from(h))?.checked_mul(u64::from(depth))?.checked_mul(4)?;
+    if bytes>64*1024*1024||size!=offset as u64+169+bytes{return None;}
+    Some(json!({"width":w,"height":h,"base_width":w,"base_height":h,"depth":depth,
+        "base_mip_count":1,"additional_mip_count":0,"format_code":10}))
 }
 
 // Four arrays of channel statistics: mean, standard deviation, min and max.
@@ -149,7 +168,7 @@ pub fn probe_file(path:&Path)->Result<Value>{
     (&mut file).take(4096).read_to_end(&mut prefix)?;
     let mut report=if ico_directory(&prefix,size){json!({"kind":"ico"})}
         else if bmp_file(&prefix,size){json!({"kind":"bmp"})}else{signature(&prefix)};
-    if let Some(layout)=texture_layout(&prefix,&report){
+    if let Some(layout)=texture_layout(&prefix,&report).or_else(||volume_layout(&prefix,&report,size)){
         if let Some(stats)=texture_statistics(&prefix,&report){report["texture_statistics"]=json!(stats);}
         report["texture_layout_candidate"]=layout;
     }
@@ -346,6 +365,24 @@ mod tests{
         header.pop();
         assert_eq!(signature(&header)["kind"],"unknown");
     }
+    #[test]
+    fn cube_and_volume_headers_require_matching_shape(){
+        let mut cube=[0u8;164];
+        cube[0]=6;
+        for at in [17,19,21,23]{cube[at..at+2].copy_from_slice(&32u16.to_le_bytes());}
+        let mut sig=json!({"type":175,"header_bytes":0,"source_paths":6});
+        assert_eq!(texture_layout(&cube,&sig).unwrap()["faces"],6);
+        sig["source_paths"]=json!(5);
+        assert!(texture_layout(&cube,&sig).is_none());
+        let mut volume=[0u8;165];
+        volume[..8].copy_from_slice(&[1,0,1,10,0,0,0,0]);
+        for at in [17,19,21,23]{volume[at..at+2].copy_from_slice(&1u16.to_le_bytes());}
+        volume[160]=1;volume[161]=2;
+        let sig=json!({"raw_type":170,"source_paths":1,"header_bytes":0});
+        assert_eq!(volume_layout(&volume,&sig,177).unwrap()["depth"],2);
+        assert!(volume_layout(&volume,&sig,176).is_none());
+    }
+
     #[test]
     fn texture_header_candidate_requires_consistent_mip_dimensions(){
         let mut header=vec![0;16];

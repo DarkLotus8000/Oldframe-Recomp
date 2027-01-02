@@ -25,12 +25,13 @@ fn metadata_codec_matches(format:BlockFormat,kind:Option<u64>,code:Option<u64>)-
 // before evaluating their spatial agreement. BC1 still tests both layouts.
 fn metadata_candidates(signature:&Value,size:usize)->Option<Vec<(BlockFormat,u32,u32)>>{
     let layout=&signature["texture_layout_candidate"];
+    if layout.get("faces").is_some()||layout.get("depth").is_some(){return None;}
     let code=layout["format_code"].as_u64()?;
     let count=usize::try_from(layout["base_mip_count"].as_u64()?).ok()?;
     let formats:&[BlockFormat]=match code{
-        0|1 if count>1=>&[BlockFormat::Bc1,BlockFormat::ReorderedBc1],
+        0|1=>&[BlockFormat::Bc1,BlockFormat::ReorderedBc1],
         2=>&[BlockFormat::ReorderedDxt3],
-        3 if count>1=>&[BlockFormat::ReorderedDxt5],
+        3=>&[BlockFormat::ReorderedDxt5],
         10=>&[BlockFormat::Bgra8],
         _=>return None,
     };
@@ -45,8 +46,17 @@ fn metadata_candidates(signature:&Value,size:usize)->Option<Vec<(BlockFormat,u32
 }
 
 fn preview_count(stats:&BTreeMap<String,usize>)->usize{
-    ["bc1_candidate","reordered_dxt5_candidate","reordered_dxt3_candidate","bgra_candidate"]
+    ["bc1_candidate","reordered_dxt5_candidate","reordered_dxt3_candidate","bgra_candidate","cube_candidate","volume_candidate"]
         .into_iter().map(|name|stats.get(name).copied().unwrap_or(0)).sum()
+}
+
+fn write_preview(output:&Path,physical:&str,bytes:&[u8])->Result<String>{
+    let filename=format!("{physical}.preview.png");
+    let destination=output.join(&filename);
+    fs::create_dir_all(destination.parent().ok_or("missing output parent")?)?;
+    let mut file=fs::OpenOptions::new().write(true).create_new(true).open(destination)?;
+    std::io::Write::write_all(&mut file,bytes)?;
+    Ok(filename)
 }
 
 pub fn preview(source:&Path,output:&Path)->Result<Value>{
@@ -90,11 +100,20 @@ pub fn preview(source:&Path,output:&Path)->Result<Value>{
     let mut standard_copies=0usize;
     let mut header_cache=BTreeMap::<String,Value>::new();
     let total=entries.len();
+    let is_asset=|row:&Value|{
+        let name=row["archive"].as_str().unwrap_or("");
+        if name.starts_with("H."){return false;}
+        !name.strip_prefix("F.").is_some_and(|suffix|
+            lookup.get(&(format!("B.{suffix}"),row["path"].as_str().unwrap_or("").to_owned())).is_some_and(Option::is_some))
+    };
+    let assets=entries.iter().filter(|row|is_asset(row)).count();
+    let(mut inspected,mut usable)=(0usize,0usize);
     let mut stats=BTreeMap::<String,usize>::new();
     let mut checked=BTreeSet::new();
     let mut layouts=BTreeMap::new();
-    println!("Texture previews: 0/{total} entries inspected");
-    for (i,row) in entries.iter_mut().enumerate(){
+    println!("Texture previews: 0/{assets} texture assets inspected");
+    for row in &mut entries{
+        let asset=is_asset(row);
         let result=(||->Result<()>{
             let physical=row["file"].as_str().ok_or("missing exported filename")?.to_owned();
             let input=super::legacy_file(source,&physical,&mut checked)?;
@@ -126,8 +145,8 @@ pub fn preview(source:&Path,output:&Path)->Result<Value>{
                     "metadata_candidate"
                 },
                 "unknown"=>{
-                    let archive=row["archive"].as_str().ok_or("missing archive name")?;
-                    let logical=row["path"].as_str().ok_or("missing logical path")?;
+                    let archive=row["archive"].as_str().ok_or("missing archive name")?.to_owned();
+                    let logical=row["path"].as_str().ok_or("missing logical path")?.to_owned();
                     let companion=|prefix:&str,suffix:&str|lookup.get(&(format!("{prefix}.{suffix}"),logical.to_owned())).and_then(Option::as_ref);
                     if let Some(suffix)=archive.strip_prefix("F."){
                         if companion("B",suffix).is_some(){
@@ -150,6 +169,56 @@ pub fn preview(source:&Path,output:&Path)->Result<Value>{
                             Some((name,signature))
                         }else{None}
                     }else{None};
+                    if let Some((header_file,signature))=&header{
+                        let layout=&signature["texture_layout_candidate"];
+                        if layout.get("faces").is_some()||layout.get("depth").is_some(){
+                            row["metadata_file"]=json!(header_file);
+                            row["status"]=json!("unresolved_layout");
+                            let data=fs::read(&input)?;
+                            if data.len()!=size{return Err("exported size changed during preview".into());}
+                            let w=u32::try_from(layout["base_width"].as_u64().ok_or("missing texture width")?)?;
+                            let h=u32::try_from(layout["base_height"].as_u64().ok_or("missing texture height")?)?;
+                            if layout["faces"]==6&&layout["format_code"]==0{
+                                let count=usize::try_from(layout["base_mip_count"].as_u64().ok_or("missing cube mip count")?)?;
+                                if let Some((png,score))=texture_blocks::preview_cube(&data,w,h,count)?{
+                                    row["preview"]=json!(write_preview(output,&physical,&png)?);
+                                    row["status"]=json!("cube_candidate");
+                                    row["block_layout"]=json!("reordered BC1 cubemap");
+                                    row["faces"]=json!(6);
+                                    row["face_width"]=json!(w);row["face_height"]=json!(h);
+                                    row["width"]=json!(w*3);row["height"]=json!(h*2);
+                                    row["mip_count"]=json!(count);
+                                    row["mip_order"]=json!("smallest-first; mip-major");
+                                    row["mip_error_ratio"]=json!(score);
+                                    if let Some(extra)=archive.strip_prefix("B.").and_then(|suffix|companion("F",suffix)){
+                                        if let Some(name)=extra["file"].as_str(){
+                                            additional_checks.insert(name.to_owned(),"cube_additional_mips_unverified");
+                                            row["additional_mip_status"]=json!("cube_additional_mips_unverified");
+                                        }
+                                    }
+                                }
+                            }else if let Some(depth)=layout["depth"].as_u64(){
+                                let depth=u32::try_from(depth)?;
+                                let metadata=fs::read(super::legacy_file(source,header_file,&mut checked)?)?;
+                                let start=usize::try_from(signature["header_bytes"].as_u64().ok_or("missing volume header size")?)?
+                                    .checked_add(165).ok_or("volume header overflow")?;
+                                let end=start.checked_add(data.len()).ok_or("volume size overflow")?;
+                                if let Some(reference)=metadata.get(start..end){
+                                    if let Some((png,columns))=texture_blocks::preview_volume(&data,reference,w,h,depth)?{
+                                        row["preview"]=json!(write_preview(output,&physical,&png)?);
+                                        row["status"]=json!("volume_candidate");
+                                        row["block_layout"]=json!("BGRA8 volume");
+                                        row["slice_width"]=json!(w);row["slice_height"]=json!(h);
+                                        row["depth"]=json!(depth);
+                                        row["width"]=json!(w*columns);row["height"]=json!(h*depth.div_ceil(columns));
+                                        row["mip_count"]=json!(1);
+                                        row["layout_evidence"]=json!("exact embedded RGB reference");
+                                    }
+                                }
+                            }
+                            return Ok(());
+                        }
+                    }
                     let special=header.as_ref().and_then(|(_,signature)|metadata_candidates(signature,size));
                     let dims=if let Some(dimensions)=&special{dimensions}else{
                         layouts.entry(size).or_insert_with(||texture_blocks::candidate_dimensions(size))
@@ -159,7 +228,7 @@ pub fn preview(source:&Path,output:&Path)->Result<Value>{
                         let data=fs::read(&input)?;
                         if data.len()!=size{return Err("exported size changed during preview".into());}
                         let single=header.as_ref().is_some_and(|(_,h)|special.is_some()&&h["texture_layout_candidate"]["base_mip_count"]==1);
-                        let preview=if single{
+                        let mut preview=if single{
                             let (_,h)=header.as_ref().ok_or("missing metadata")?;
                             let(format,w,hgt)=dims[0];
                             match serde_json::from_value::<[[f64;4];4]>(h["texture_statistics"].clone()){
@@ -167,13 +236,26 @@ pub fn preview(source:&Path,output:&Path)->Result<Value>{
                                 Err(_)=>None,
                             }
                         }else{texture_blocks::preview_candidate(&data,dims)?};
+                        let mut statistics_verified=single&&preview.is_some();
+                        let mut ambiguous_order=false;
+                        if preview.is_none()&&special.is_some(){
+                            if let Some((_,h))=&header{
+                                if let Ok(stats)=serde_json::from_value::<[[f64;4];4]>(h["texture_statistics"].clone()){
+                                    if let Some((candidate,ambiguous))=texture_blocks::preview_metadata_statistics(&data,dims,&stats,h["type"]==184)?{
+                                        preview=Some(candidate);
+                                        statistics_verified=true;
+                                        ambiguous_order=ambiguous;
+                                    }
+                                }
+                            }
+                        }
                         if let Some(mut candidate)=preview{
                             let mut extra_evidence=None;
                             if let Some(suffix)=archive.strip_prefix("B."){
                                 if let Some(extra)=companion("F",suffix){
                                     let name=extra["file"].as_str().ok_or("missing additional mip filename")?;
                                     let reason=additional_checks.entry(name.to_owned()).or_insert("base_order_unsupported");
-                                    if candidate.smallest_first&&companion("B",suffix).is_some(){
+                                    if candidate.smallest_first&&!ambiguous_order&&companion("B",suffix).is_some(){
                                         *reason="missing_or_ambiguous_metadata";
                                         if let Some((header_file,header))=&header{
                                             let layout=&header["texture_layout_candidate"];
@@ -210,12 +292,7 @@ pub fn preview(source:&Path,output:&Path)->Result<Value>{
                                 row["metadata_file"]=json!(metadata);
                                 row["additional_mip_error_ratio"]=json!(error);
                             }
-                            let filename=format!("{physical}.preview.png");
-                            let destination=output.join(&filename);
-                            fs::create_dir_all(destination.parent().ok_or("missing output parent")?)?;
-                            let mut file=fs::OpenOptions::new().write(true).create_new(true).open(destination)?;
-                            std::io::Write::write_all(&mut file,&candidate.png)?;
-                            row["preview"]=json!(filename);
+                            row["preview"]=json!(write_preview(output,&physical,&candidate.png)?);
                             if let Some(file)=row["additional_mip_file"].as_str(){consumed.insert(file.to_owned());}
                             row["block_layout"]=json!(candidate.format.name());
                             if special.is_some(){
@@ -233,8 +310,8 @@ pub fn preview(source:&Path,output:&Path)->Result<Value>{
                             row["width"]=json!(candidate.width);
                             row["height"]=json!(candidate.height);
                             row["mip_count"]=json!(candidate.mip_count);
-                            row["mip_order"]=json!(if candidate.smallest_first{"smallest-first"}else{"largest-first"});
-                            if single{row["layout_evidence"]=json!("matching channel statistics");}
+                            row["mip_order"]=json!(if ambiguous_order{"undetermined; identical preview"}else if candidate.smallest_first{"smallest-first"}else{"largest-first"});
+                            if statistics_verified{row["layout_evidence"]=json!("matching channel statistics");}
                             else{row["mip_error_ratio"]=json!(candidate.mip_error);}
                             row["interpretation"]=json!(if candidate.normal_like{"normal-like alpha/green"}else{"raw RGBA"});
                             if let Some(stats)=candidate.channels{
@@ -261,8 +338,14 @@ pub fn preview(source:&Path,output:&Path)->Result<Value>{
         }
         let status=row["status"].as_str().unwrap_or("error");
         *stats.entry(status.to_owned()).or_default()+=1;
-        if (i+1)%100==0||i+1==total{println!("Texture previews: {}/{total} entries inspected; {} previews",i+1,
-            preview_count(&stats));}
+        if asset{
+            inspected+=1;
+            usable+=usize::from(matches!(status,"already_standard"|"bc1_candidate"|"reordered_dxt5_candidate"|
+                "reordered_dxt3_candidate"|"bgra_candidate"|"cube_candidate"|"volume_candidate"));
+            if inspected%100==0||inspected==assets{
+                println!("Texture previews: {inspected}/{assets} texture assets inspected; {usable} usable");
+            }
+        }
     }
     let mut unused_mips=BTreeMap::<String,usize>::new();
     for row in &mut entries{
@@ -280,7 +363,8 @@ pub fn preview(source:&Path,output:&Path)->Result<Value>{
         }
     }
     stats.retain(|_,count|*count!=0);
-    let report=json!({"entries":total,"previews":preview_count(&stats),
+    let report=json!({"entries":total,"assets":assets,"usable":usable,"previews":preview_count(&stats),
+        "standard_assets":stats.get("already_standard").copied().unwrap_or(0),"unverified_additional_mips":stats.get("additional_payload").copied().unwrap_or(0),
         "unused_additional_mips":unused_mips,"diagnostic_previews":diagnostic_previews,"standard_copies":standard_copies,"errors":stats.get("error").copied().unwrap_or(0),"statuses":stats,"textures":entries});
     crate::write_report(&output.join("manifest.json"),&report)?;
     Ok(report)
@@ -345,6 +429,8 @@ mod tests{
         let output=root.join("previews");
         let report=preview(&source,&output).unwrap();
         assert_eq!(report["entries"],2);
+        assert_eq!(report["assets"],2);
+        assert_eq!(report["usable"],1);
         assert_eq!(report["statuses"]["already_standard"],1);
         assert_eq!(report["statuses"]["unsupported_size"],1);
         assert_eq!(report["previews"],0);
