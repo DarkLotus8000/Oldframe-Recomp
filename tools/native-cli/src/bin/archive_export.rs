@@ -1,5 +1,5 @@
 use oldframe_tools::{archive_export,logging,write_report};
-use oldframe_tools::archive_export::{asset_inventory,audio_batch,metadata_export,texture_batch,texture_blocks};
+use oldframe_tools::archive_export::{asset_inventory,audio_batch,metadata_export,model_inventory,texture_batch,texture_blocks};
 use std::{env,path::PathBuf};
 
 fn run()->Result<(),Box<dyn std::error::Error>>{
@@ -45,6 +45,17 @@ fn run()->Result<(),Box<dyn std::error::Error>>{
                 report["usable"],report["assets"],report["previews"],report["standard_assets"],report["unverified_additional_mips"],
                 report["organized_fallback_previews"],report["unmapped_previews"],logging::path_text(&output.join("manifest.json"))));
         }
+        return Ok(());
+    }
+    if first=="--inspect-models"{
+        let source=PathBuf::from(args.next().ok_or("missing merged export directory")?);
+        let output=PathBuf::from(args.next().ok_or("missing model report path")?);
+        if args.next().is_some(){return Err("unexpected extra argument".into());}
+        let report=model_inventory::inspect(&source)?;
+        write_report(&output,&report)?;
+        if report["probe_errors"]!=0{return Err(format!("{} model probes failed; report: {}",report["probe_errors"],logging::path_text(&output)).into());}
+        logging::pass(format!("{} model candidate entries inspected; {} unique logical paths; {} standard format signatures; {} header/base families; report: {}",
+            report["candidate_entries"],report["logical_paths"],report["standard_signatures"],report["header_base_families"],logging::path_text(&output)));
         return Ok(());
     }
     if first=="--texture-chunks"{

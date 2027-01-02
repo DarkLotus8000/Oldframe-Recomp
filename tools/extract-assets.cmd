@@ -5,6 +5,7 @@ if /i "%~1"=="--reorganize" goto special
 if /i "%~1"=="--inspect" goto special
 if /i "%~1"=="--convert-metadata" goto special
 if /i "%~1"=="--inspect-file" goto special
+if /i "%~1"=="--inspect-models" goto special
 if /i "%~1"=="--inventory" goto inventory
 if /i "%~1"=="--extension-summary" goto special
 if /i "%~1"=="--preview-textures" goto preview_textures
@@ -99,6 +100,7 @@ echo        tools\extract-assets.cmd --inspect MERGED_OUTPUT_DIRECTORY REPORT_JS
 echo        tools\extract-assets.cmd --convert-metadata MERGED_OUTPUT_DIRECTORY NEW_METADATA_DIRECTORY
 echo        tools\extract-assets.cmd --inventory MERGED_OUTPUT_DIRECTORY REPORT_JSON [--probe]
 echo        tools\extract-assets.cmd --inspect-file INPUT_FILE REPORT_JSON
+echo        tools\extract-assets.cmd --inspect-models MERGED_OUTPUT_DIRECTORY REPORT_JSON
 echo        tools\extract-assets.cmd --extension-summary MERGED_OUTPUT_DIRECTORY REPORT_JSON
 echo        tools\extract-assets.cmd --preview-textures MERGED_OUTPUT_DIRECTORY NEW_PREVIEW_DIRECTORY [--chunk-evidence REPORT_JSON]
 echo        tools\extract-assets.cmd --preview-audio MERGED_OUTPUT_DIRECTORY NEW_PREVIEW_DIRECTORY
