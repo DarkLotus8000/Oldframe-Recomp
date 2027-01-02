@@ -62,12 +62,32 @@ fn signature(data:&[u8])->Value{
     json!({"kind":kind})
 }
 
+// Two supplied header samples have a 164-byte type-specific body. Report
+// only the observed layout fields, and require consistent mip dimensions.
+fn texture_layout(data:&[u8],signature:&Value)->Option<Value>{
+    let kind=signature["type"].as_u64()?;
+    if !matches!(kind,163|184){return None;}
+    let offset=usize::try_from(signature["header_bytes"].as_u64()?).ok()?;
+    let body=data.get(offset..)?;
+    if body.len()!=164{return None;}
+    let word=|i:usize|u32::from(u16::from_le_bytes([body[i],body[i+1]]));
+    let(w,h,base_w,base_h)=(word(17),word(19),word(21),word(23));
+    if [w,h,base_w,base_h].into_iter().any(|v|v==0||v>8192){return None;}
+    let extra=body[1];
+    if extra>13||(w>>extra).max(1)!=base_w||(h>>extra).max(1)!=base_h{return None;}
+    let count=32-base_w.max(base_h).leading_zeros();
+    if u32::from(body[0])!=count{return None;}
+    Some(json!({"width":w,"height":h,"base_width":base_w,"base_height":base_h,
+        "base_mip_count":body[0],"additional_mip_count":extra,"format_code":body[3]}))
+}
+
 pub fn probe_file(path:&Path)->Result<Value>{
     let mut file=File::open(path)?;
     let size=file.metadata()?.len();
     let mut prefix=Vec::with_capacity(4096);
     (&mut file).take(4096).read_to_end(&mut prefix)?;
     let mut report=signature(&prefix);
+    if let Some(layout)=texture_layout(&prefix,&report){report["texture_layout_candidate"]=layout;}
     report["size"]=json!(size);
     report["prefix_bytes"]=json!(prefix.len());
     Ok(report)
@@ -224,4 +244,29 @@ mod tests{
         header.pop();
         assert_eq!(signature(&header)["kind"],"unknown");
     }
+    #[test]
+    fn texture_header_candidate_requires_consistent_mip_dimensions(){
+        let mut header=vec![0;16];
+        header.extend(1u32.to_le_bytes());
+        header.extend(8u32.to_le_bytes());
+        header.extend(b"/Fixture");
+        header.extend(0u32.to_le_bytes());
+        header.extend(163u32.to_le_bytes());
+        let offset=header.len();
+        let mut body=[0;164];
+        body[0]=9;
+        body[1]=1;
+        for (i,v) in [(17,512u16),(19,512),(21,256),(23,256)]{
+            body[i..i+2].copy_from_slice(&v.to_le_bytes());
+        }
+        header.extend(body);
+        let sig=signature(&header);
+        let layout=texture_layout(&header,&sig).unwrap();
+        assert_eq!(layout["width"],512);
+        assert_eq!(layout["base_width"],256);
+        assert_eq!(layout["additional_mip_count"],1);
+        header[offset+1]=2;
+        assert!(texture_layout(&header,&sig).is_none());
+    }
+
 }

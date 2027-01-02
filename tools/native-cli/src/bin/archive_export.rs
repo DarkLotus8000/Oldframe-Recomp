@@ -48,6 +48,10 @@ fn run()->Result<(),Box<dyn std::error::Error>>{
     }
     use texture_blocks::{BlockFormat,OutputFormat};
     let texture=match first.to_str(){
+        Some("--bc1-png")=>Some((BlockFormat::Bc1,OutputFormat::ColorPng)),
+        Some("--bc1-dds")=>Some((BlockFormat::Bc1,OutputFormat::Dds)),
+        Some("--reordered-bc1-png")=>Some((BlockFormat::ReorderedBc1,OutputFormat::ColorPng)),
+        Some("--reordered-bc1-dds")=>Some((BlockFormat::ReorderedBc1,OutputFormat::Dds)),
         Some("--bc5-normal-png")=>Some((BlockFormat::Bc5,OutputFormat::NormalPng)),
         Some("--bc5-dds")=>Some((BlockFormat::Bc5,OutputFormat::Dds)),
         Some("--reordered-dxt5-normal-png")=>Some((BlockFormat::ReorderedDxt5,OutputFormat::NormalPng)),

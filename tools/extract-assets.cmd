@@ -8,6 +8,10 @@ if /i "%~1"=="--inspect-file" goto special
 if /i "%~1"=="--inventory" goto inventory
 if /i "%~1"=="--extension-summary" goto special
 if /i "%~1"=="--preview-textures" goto special
+if /i "%~1"=="--bc1-png" goto texture
+if /i "%~1"=="--bc1-dds" goto texture
+if /i "%~1"=="--reordered-bc1-png" goto texture
+if /i "%~1"=="--reordered-bc1-dds" goto texture
 if /i "%~1"=="--bc5-normal-png" goto texture
 if /i "%~1"=="--bc5-dds" goto texture
 if /i "%~1"=="--reordered-dxt5-normal-png" goto texture
@@ -73,6 +77,10 @@ echo        tools\extract-assets.cmd --inventory MERGED_OUTPUT_DIRECTORY REPORT_
 echo        tools\extract-assets.cmd --inspect-file INPUT_FILE REPORT_JSON
 echo        tools\extract-assets.cmd --extension-summary MERGED_OUTPUT_DIRECTORY REPORT_JSON
 echo        tools\extract-assets.cmd --preview-textures MERGED_OUTPUT_DIRECTORY NEW_PREVIEW_DIRECTORY
+echo        tools\extract-assets.cmd --bc1-png INPUT OUTPUT WIDTH HEIGHT SMALLEST_FIRST_OR_LARGEST_FIRST
+echo        tools\extract-assets.cmd --bc1-dds INPUT OUTPUT WIDTH HEIGHT SMALLEST_FIRST_OR_LARGEST_FIRST
+echo        tools\extract-assets.cmd --reordered-bc1-png INPUT OUTPUT WIDTH HEIGHT SMALLEST_FIRST_OR_LARGEST_FIRST
+echo        tools\extract-assets.cmd --reordered-bc1-dds INPUT OUTPUT WIDTH HEIGHT SMALLEST_FIRST_OR_LARGEST_FIRST
 echo        tools\extract-assets.cmd --bc5-normal-png INPUT OUTPUT WIDTH HEIGHT SMALLEST_FIRST_OR_LARGEST_FIRST
 echo        tools\extract-assets.cmd --bc5-dds INPUT OUTPUT WIDTH HEIGHT SMALLEST_FIRST_OR_LARGEST_FIRST
 echo        tools\extract-assets.cmd --reordered-dxt5-normal-png INPUT OUTPUT WIDTH HEIGHT SMALLEST_FIRST_OR_LARGEST_FIRST

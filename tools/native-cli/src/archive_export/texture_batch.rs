@@ -1,5 +1,6 @@
 //! Conservative batch previews of locally supplied block-compressed files.
 use super::{asset_inventory,texture_blocks};
+use super::texture_blocks::BlockFormat;
 use serde_json::{json,Value};
 use std::{collections::{BTreeMap,BTreeSet},fs,path::Path};
 
@@ -37,6 +38,15 @@ pub fn preview(source:&Path,output:&Path)->Result<Value>{
         return Err("preview output must be outside the source directory".into());
     }
     fs::create_dir(output)?;
+    // Match variants using the archive category as well as the logical path.
+    // Repeated entries in a single archive are ambiguous and cannot be paired.
+    let mut lookup=BTreeMap::<(String,String),Option<Value>>::new();
+    for row in &entries{
+        let archive=row["archive"].as_str().ok_or("missing archive name")?.to_owned();
+        let logical=row["path"].as_str().ok_or("missing logical path")?.to_owned();
+        lookup.entry((archive,logical)).and_modify(|v|*v=None).or_insert_with(||Some(row.clone()));
+    }
+    let mut consumed=BTreeSet::new();
     let total=entries.len();
     let mut stats=BTreeMap::<String,usize>::new();
     let mut checked=BTreeSet::new();
@@ -50,15 +60,54 @@ pub fn preview(source:&Path,output:&Path)->Result<Value>{
             if signature["size"]!=row["size"]{return Err("exported size differs from manifest".into());}
             let status=match signature["kind"].as_str().unwrap_or("unknown"){
                 "png"|"dds"|"jpeg"|"gif"|"bmp"|"webp"=>"already_standard",
-                "common_header_candidate"=>"metadata_candidate",
+                "common_header_candidate"=>{
+                    if let Some(layout)=signature.get("texture_layout_candidate"){row["texture_layout_candidate"]=layout.clone();}
+                    "metadata_candidate"
+                },
                 "unknown"=>{
+                    let archive=row["archive"].as_str().ok_or("missing archive name")?;
+                    let logical=row["path"].as_str().ok_or("missing logical path")?;
+                    let companion=|prefix:&str,suffix:&str|lookup.get(&(format!("{prefix}.{suffix}"),logical.to_owned())).and_then(Option::as_ref);
+                    if let Some(suffix)=archive.strip_prefix("F."){
+                        if companion("B",suffix).is_some(){
+                            row["status"]=json!("additional_payload");
+                            return Ok(());
+                        }
+                    }
                     let size=usize::try_from(row["size"].as_u64().ok_or("missing asset size")?)?;
                     let dims=layouts.entry(size).or_insert_with(||texture_blocks::candidate_dimensions(size));
                     if dims.is_empty(){"unsupported_size"}
                     else{
-                        let mut data=fs::read(&input)?;
+                        let data=fs::read(&input)?;
                         if data.len()!=size{return Err("exported size changed during preview".into());}
-                        if let Some(candidate)=texture_blocks::preview_candidate(&mut data,dims)?{
+                        if let Some(mut candidate)=texture_blocks::preview_candidate(&data,dims)?{
+                            let mut extra_evidence=None;
+                            if candidate.format==BlockFormat::Bc1&&candidate.smallest_first{
+                                if let Some(suffix)=archive.strip_prefix("B."){
+                                    if let (Some(_),Some(header),Some(extra))=(companion("B",suffix),companion("H",suffix),companion("F",suffix)){
+                                        let header_file=header["file"].as_str().ok_or("missing metadata filename")?;
+                                        let header=asset_inventory::probe_file(&super::legacy_file(source,header_file,&mut checked)?)?;
+                                        let layout=&header["texture_layout_candidate"];
+                                        let expected=(u64::from(candidate.width)*2).div_ceil(4)*(u64::from(candidate.height)*2).div_ceil(4)*8;
+                                        if header["type"]==163&&layout["format_code"]==0&&layout["additional_mip_count"]==1&&
+                                            layout["base_mip_count"]==candidate.mip_count&&layout["base_width"]==candidate.width&&
+                                            layout["base_height"]==candidate.height&&layout["width"]==candidate.width*2&&
+                                            layout["height"]==candidate.height*2&&extra["size"]==expected{
+                                            let name=extra["file"].as_str().ok_or("missing additional mip filename")?;
+                                            let mut high=fs::read(super::legacy_file(source,name,&mut checked)?)?;
+                                            if let Some(score)=texture_blocks::extend_bc1(&data,&mut high,&mut candidate)?{
+                                                extra_evidence=Some((name.to_owned(),header_file.to_owned(),score));
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if let Some((file,metadata,error))=extra_evidence{
+                                consumed.insert(file.clone());
+                                row["additional_mip_file"]=json!(file);
+                                row["metadata_file"]=json!(metadata);
+                                row["additional_mip_error_ratio"]=json!(error);
+                            }
                             let filename=format!("{physical}.preview.png");
                             let destination=output.join(&filename);
                             fs::create_dir_all(destination.parent().ok_or("missing output parent")?)?;
@@ -71,7 +120,11 @@ pub fn preview(source:&Path,output:&Path)->Result<Value>{
                             row["mip_order"]=json!(if candidate.smallest_first{"smallest-first"}else{"largest-first"});
                             row["mip_error_ratio"]=json!(candidate.mip_error);
                             row["interpretation"]=json!(if candidate.normal_like{"normal-like alpha/green"}else{"raw RGBA"});
-                            "reordered_dxt5_candidate"
+                            if let Some(stats)=candidate.channels{
+                                row["rgba_channels"]=json!({"min":stats.min,"max":stats.max,
+                                    "transparent_pixels":stats.transparent_pixels,"black_rgb_pixels":stats.black_rgb_pixels});
+                            }
+                            if candidate.format==BlockFormat::Bc1{"bc1_candidate"}else{"reordered_dxt5_candidate"}
                         }else{"unresolved_layout"}
                     }
                 }
@@ -87,9 +140,17 @@ pub fn preview(source:&Path,output:&Path)->Result<Value>{
         let status=row["status"].as_str().unwrap_or("error");
         *stats.entry(status.to_owned()).or_default()+=1;
         if (i+1)%100==0||i+1==total{println!("Texture previews: {}/{total} entries inspected; {} previews",i+1,
-            stats.get("reordered_dxt5_candidate").copied().unwrap_or(0));}
+            stats.get("reordered_dxt5_candidate").copied().unwrap_or(0)+stats.get("bc1_candidate").copied().unwrap_or(0));}
     }
-    let report=json!({"entries":total,"previews":stats.get("reordered_dxt5_candidate").copied().unwrap_or(0),
+    for row in &mut entries{
+        if row["file"].as_str().is_some_and(|file|consumed.contains(file))&&row["status"]=="additional_payload"{
+            if let Some(count)=stats.get_mut("additional_payload"){*count-=1;}
+            row["status"]=json!("used_additional_mip");
+            *stats.entry("used_additional_mip".to_owned()).or_default()+=1;
+        }
+    }
+    stats.retain(|_,count|*count!=0);
+    let report=json!({"entries":total,"previews":stats.get("reordered_dxt5_candidate").copied().unwrap_or(0)+stats.get("bc1_candidate").copied().unwrap_or(0),
         "errors":stats.get("error").copied().unwrap_or(0),"statuses":stats,"textures":entries});
     crate::write_report(&output.join("manifest.json"),&report)?;
     Ok(report)
