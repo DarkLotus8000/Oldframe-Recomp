@@ -2,6 +2,7 @@
 use super::{asset_inventory,texture_blocks};
 use super::texture_blocks::BlockFormat;
 use serde_json::{json,Value};
+use sha2::{Digest,Sha256};
 use std::{collections::{BTreeMap,BTreeSet},fs,io::{Read,Seek,SeekFrom},path::Path};
 
 type Result<T>=std::result::Result<T,Box<dyn std::error::Error>>;
@@ -48,7 +49,7 @@ fn metadata_candidates(signature:&Value,size:usize)->Option<Vec<(BlockFormat,u32
 }
 
 fn preview_count(stats:&BTreeMap<String,usize>)->usize{
-    ["bc1_candidate","dxt5_candidate","reordered_dxt5_candidate","reordered_dxt3_candidate","bgra_candidate","cube_candidate","volume_candidate","ycocg_candidate"]
+    ["bc1_candidate","dxt5_candidate","reordered_dxt5_candidate","dxt3_candidate","reordered_dxt3_candidate","bgra_candidate","cube_candidate","volume_candidate","ycocg_candidate"]
         .into_iter().map(|name|stats.get(name).copied().unwrap_or(0)).sum()
 }
 
@@ -61,26 +62,192 @@ fn write_preview(output:&Path,physical:&str,bytes:&[u8])->Result<String>{
     Ok(filename)
 }
 
+fn texture_data_archive(name:&str)->bool{
+    name.starts_with("B.TextureDx9")||name.starts_with("F.TextureDx9")
+}
+
+struct ChunkReport{
+    archives:BTreeMap<String,Value>,textures:BTreeMap<String,Value>,
+}
+
+fn read_chunk_report(path:&Path)->Result<ChunkReport>{
+    super::check_source(path,false)?;
+    let report=super::read_manifest(path)?;
+    if report["version"]!=1||report["block_fields"]!=json!(["packed_size","decoded_size"]){
+        return Err("unsupported texture chunk evidence report".into());
+    }
+    let mut archives=BTreeMap::new();
+    for row in report["archives"].as_array().ok_or("missing chunk evidence archives")?{
+        let name=row["toc"].as_str().ok_or("missing chunk evidence archive name")?;
+        if !texture_data_archive(name)||archives.insert(name.to_owned(),row.clone()).is_some(){
+            return Err("duplicate or unexpected chunk evidence archive".into());
+        }
+    }
+    let mut textures=BTreeMap::new();
+    for row in report["textures"].as_array().ok_or("missing chunk evidence textures")?{
+        let file=row["file"].as_str().ok_or("missing chunk evidence filename")?;
+        if textures.insert(file.to_owned(),row.clone()).is_some(){return Err("duplicate chunk evidence filename".into());}
+    }
+    if report["entries"]!=textures.len()||archives.is_empty(){return Err("inconsistent texture chunk evidence totals".into());}
+    Ok(ChunkReport{archives,textures})
+}
+
+struct VerifiedChunks{
+    blocks:Vec<[u16;2]>,digest:String,
+}
+
+fn verified_chunk_layout(record:&Value,row:&Value,archive:&str)->Result<VerifiedChunks>{
+    if record["archive"]!=archive||record["ordinal"]!=row["ordinal"]||record["path"]!=row["path"]||
+        record["file"]!=row["file"]||record["size"]!=row["size"]||record["packed_size"]!=row["source_packed_size"]{
+        return Err(format!("chunk evidence differs from merged entry: {}",row["file"]).into());
+    }
+    let size=row["size"].as_u64().ok_or("missing decoded entry size")?;
+    let packed=row["source_packed_size"].as_u64().ok_or("missing packed entry size")?;
+    let blocks=serde_json::from_value::<Vec<[u16;2]>>(record["blocks"].clone())?;
+    if packed==size{
+        if !blocks.is_empty(){return Err("direct texture entry contains chunk headers".into());}
+    }else{
+        let(mut stored,mut decoded)=(0u64,0u64);
+        for &[p,d] in &blocks{
+            if p==0||d==0||d>16_384{return Err("invalid texture chunk evidence lengths".into());}
+            stored=stored.checked_add(4+u64::from(p)).ok_or("packed chunk size overflow")?;
+            decoded=decoded.checked_add(u64::from(d)).ok_or("decoded chunk size overflow")?;
+        }
+        if blocks.is_empty()||stored!=packed||decoded!=size{return Err("texture chunk evidence does not cover the entry".into());}
+    }
+    let digest=row["sha256"].as_str().ok_or("missing exported texture digest")?;
+    if digest.len()!=64||!digest.bytes().all(|byte|byte.is_ascii_hexdigit()){return Err("invalid exported texture digest".into());}
+    Ok(VerifiedChunks{blocks,digest:digest.to_owned()})
+}
+
+fn read_verified_texture(input:&Path,size:usize,chunks:&VerifiedChunks)->Result<Vec<u8>>{
+    let data=fs::read(input)?;
+    if data.len()!=size||!format!("{:x}",Sha256::digest(&data)).eq_ignore_ascii_case(&chunks.digest){
+        return Err(format!("exported texture differs from its manifest: {}",input.display()).into());
+    }
+    Ok(data)
+}
+
+fn exact_metadata_layout(signature:&Value)->Option<texture_blocks::ExactLayout>{
+    let layout=&signature["texture_layout_candidate"];
+    if layout.get("depth").is_some(){return None;}
+    let kind=signature["type"].as_u64()?;
+    let code=layout["format_code"].as_u64()?;
+    let faces=match layout.get("faces"){Some(value)=>usize::try_from(value.as_u64()?).ok()?,None=>1};
+    let format=match code{
+        0|1=>BlockFormat::ReorderedBc1,
+        2=>BlockFormat::ReorderedDxt3,
+        3 if kind==171=>BlockFormat::ReorderedYCoCg,
+        3=>BlockFormat::ReorderedDxt5,
+        10=>BlockFormat::Bgra8,
+        _=>return None,
+    };
+    if faces==6{
+        if kind!=175||!matches!(code,0|10){return None;}
+    }else if faces!=1||!metadata_codec_matches(format,Some(kind),Some(code)){return None;}
+    let exact=texture_blocks::exact_layout(format,
+        u32::try_from(layout["base_width"].as_u64()?).ok()?,u32::try_from(layout["base_height"].as_u64()?).ok()?,
+        usize::try_from(layout["base_mip_count"].as_u64()?).ok()?,usize::try_from(layout["additional_mip_count"].as_u64()?).ok()?,faces)?;
+    if layout["width"]!=exact.width||layout["height"]!=exact.height{return None;}
+    Some(exact)
+}
+
+fn chunk_layout_name(format:BlockFormat,blocks:&[[u16;2]],faces:usize)->String{
+    let codec=match format{
+        BlockFormat::Bc1|BlockFormat::ReorderedBc1=>"BC1",
+        BlockFormat::Dxt5|BlockFormat::ReorderedDxt5=>"DXT5",
+        BlockFormat::ReorderedDxt3=>"DXT3",
+        BlockFormat::ReorderedYCoCg=>"YCoCg DXT5",
+        BlockFormat::Bgra8=>"BGRA8",
+        _=>format.name(),
+    };
+    let prefix=if format==BlockFormat::Bgra8||blocks.iter().all(|b|b[0]==b[1]){""}
+        else if blocks.iter().any(|b|b[0]==b[1]){"mixed raw/reordered "}else{"reordered "};
+    format!("{prefix}{codec}{}",if faces==6{" cubemap"}else{""})
+}
+
+fn exact_status(format:BlockFormat,blocks:&[[u16;2]],faces:usize)->&'static str{
+    if faces==6{return "cube_candidate";}
+    let raw=blocks.iter().all(|block|block[0]==block[1]);
+    match format{
+        BlockFormat::Bc1|BlockFormat::ReorderedBc1=>"bc1_candidate",
+        BlockFormat::ReorderedDxt3 if raw=>"dxt3_candidate",
+        BlockFormat::ReorderedDxt3=>"reordered_dxt3_candidate",
+        BlockFormat::Dxt5|BlockFormat::ReorderedDxt5 if raw=>"dxt5_candidate",
+        BlockFormat::ReorderedYCoCg=>"ycocg_candidate",
+        BlockFormat::Bgra8=>"bgra_candidate",
+        _=>"reordered_dxt5_candidate",
+    }
+}
+
+fn spatial_report(evidence:&texture_blocks::SpatialEvidence)->Value{
+    json!({"comparisons":evidence.compared,"above_box_filter_threshold":evidence.above_threshold,
+        "low_variance":evidence.low_variance,"insufficient_samples":evidence.insufficient_samples,
+        "max_error_ratio":evidence.max_error_ratio})
+}
+
+fn write_diagnostics(output:&Path,physical:&str,row:&mut Value,diagnostics:Option<(Vec<u8>,Vec<u8>)>)->Result<usize>{
+    let Some((rgb,alpha))=diagnostics else{return Ok(0);};
+    for (kind,bytes) in [("rgb",rgb),("alpha",alpha)]{
+        let name=format!("{physical}.{kind}-preview.png");
+        let mut file=fs::OpenOptions::new().write(true).create_new(true).open(output.join(&name))?;
+        std::io::Write::write_all(&mut file,&bytes)?;
+        row[format!("{kind}_preview")]=json!(name);
+    }
+    Ok(2)
+}
+
 pub fn preview(source:&Path,output:&Path)->Result<Value>{
+    preview_with_chunks(source,output,None)
+}
+
+pub fn preview_with_chunks(source:&Path,output:&Path,evidence:Option<&Path>)->Result<Value>{
     super::check_source(source,true)?;
     let root=super::read_manifest(&source.join("manifest.json"))?;
     if root["version"]!=3||root["complete"]!=true{return Err("expected a complete merged version 3 export".into());}
     super::check_source(&source.join("_oldframe"),true)?;
     let mut entries=Vec::new();
     let mut count=0usize;
+    let mut chunk_report=evidence.map(read_chunk_report).transpose()?;
+    let mut chunk_maps=BTreeMap::<String,VerifiedChunks>::new();
     for (i,archive) in root["archives"].as_array().ok_or("missing archive inventory")?.iter().enumerate(){
         let manifest=super::archive_manifest(i);
         if archive["manifest"]!=manifest||archive["status"]!="exported"{return Err("invalid merged archive manifest".into());}
         let table=super::read_manifest(&source.join(manifest))?;
         let rows=table["entries"].as_array().ok_or("missing archived entries")?;
         if archive["entry_count"]!=rows.len(){return Err("inconsistent merged entry count".into());}
+        let archive_name=archive["toc"].as_str().ok_or("missing archive name")?;
+        let evidence_count=if let Some(report)=&mut chunk_report{
+            if texture_data_archive(archive_name){
+                let item=report.archives.remove(archive_name).ok_or("missing original chunk evidence archive")?;
+                if item["toc_sha256"]!=table["toc_sha256"]||item["archive_length"]!=table["archive_length"]||
+                    item["toc_sha256"].as_str().is_none()||item["archive_length"].as_u64().is_none(){
+                    return Err(format!("chunk evidence archive differs from merged export: {archive_name}").into());
+                }
+                Some(item["entries"].as_u64().ok_or("missing chunk evidence archive count")?)
+            }else{None}
+        }else{None};
+        let before=chunk_maps.len();
         for (ordinal,row) in rows.iter().enumerate(){
             let logical=row["path"].as_str().ok_or("missing logical path")?;
             if row["ordinal"]!=ordinal{return Err("invalid entry ordinal".into());}
             count+=1;
             if !image_extension(logical){continue;}
+            if evidence_count.is_some(){
+                let file=row["file"].as_str().ok_or("missing exported filename")?;
+                let record=chunk_report.as_mut().ok_or("missing chunk report")?.textures.remove(file)
+                    .ok_or_else(||format!("missing original chunk evidence: {file}"))?;
+                let blocks=verified_chunk_layout(&record,row,archive_name)?;
+                if chunk_maps.insert(file.to_owned(),blocks).is_some(){return Err("duplicate exported texture filename".into());}
+            }
             entries.push(json!({"path":logical,"file":row["file"],"archive":archive["toc"],"size":row["size"]}));
         }
+        if evidence_count.is_some_and(|expected|expected!=(chunk_maps.len()-before) as u64){
+            return Err(format!("chunk evidence count differs from merged export: {archive_name}").into());
+        }
+    }
+    if chunk_report.as_ref().is_some_and(|report|!report.archives.is_empty()||!report.textures.is_empty()){
+        return Err("chunk evidence contains entries outside the merged export".into());
     }
     if root["entry_count"]!=count{return Err("inconsistent merged export entry count".into());}
     let parent=output.parent().filter(|p|!p.as_os_str().is_empty()).unwrap_or(Path::new("."));
@@ -100,6 +267,7 @@ pub fn preview(source:&Path,output:&Path)->Result<Value>{
     let mut additional_checks=BTreeMap::<String,&str>::new();
     let mut diagnostic_previews=0usize;
     let mut standard_copies=0usize;
+    let(mut chunk_previews,mut chunk_additional,mut spatial_differences)=(0usize,0usize,0usize);
     let mut header_cache=BTreeMap::<String,Value>::new();
     let total=entries.len();
     let is_asset=|row:&Value|{
@@ -189,6 +357,87 @@ pub fn preview(source:&Path,output:&Path)->Result<Value>{
                     if let Some((header_file,signature))=&header{
                         row["metadata_file"]=json!(header_file);
                         let layout=&signature["texture_layout_candidate"];
+                        if let (Some(chunks),Some(exact))=(chunk_maps.get(&physical),exact_metadata_layout(signature)){
+                            let blocks=&chunks.blocks;
+                            // The original chunk records and exact metadata independently
+                            // establish the codec and memory layout. Keep spatial
+                            // differences in the manifest rather than guessing another order.
+                            if exact.base_sizes.iter().sum::<usize>()!=size{
+                                row["status"]=json!("unresolved_layout");
+                                row["reason"]=json!("metadata_payload_size_mismatch");
+                                return Ok(());
+                            }
+                            let mut data=read_verified_texture(&input,size,chunks)?;
+                            texture_blocks::apply_chunk_layout(&mut data,exact.format,blocks)?;
+                            let mut high=None;
+                            let mut extra_file=None;
+                            let mut extra_layout=None;
+                            if let Some(suffix)=archive.strip_prefix("B."){
+                                if let Some(extra)=companion("F",suffix){
+                                    let name=extra["file"].as_str().ok_or("missing additional mip filename")?;
+                                    let reason=additional_checks.entry(name.to_owned()).or_insert("metadata_dimensions_mismatch");
+                                    let expected=exact.high_sizes.iter().sum::<usize>();
+                                    if expected!=0&&companion("B",suffix).is_some(){
+                                        *reason="payload_size_mismatch";
+                                        if extra["size"]==expected{
+                                            *reason="missing_original_chunk_evidence";
+                                            if let Some(high_chunks)=chunk_maps.get(name){
+                                                *reason="payload_read_failed";
+                                                let mut bytes=read_verified_texture(&super::legacy_file(source,name,&mut checked)?,expected,high_chunks)?;
+                                                texture_blocks::apply_chunk_layout(&mut bytes,exact.format,&high_chunks.blocks)?;
+                                                high=Some(bytes);
+                                                extra_file=Some(name.to_owned());
+                                                extra_layout=Some(chunk_layout_name(exact.format,&high_chunks.blocks,exact.faces));
+                                                *reason="verified";
+                                            }
+                                        }
+                                    }
+                                    row["additional_mip_status"]=json!(*reason);
+                                }else if !exact.high_sizes.is_empty(){
+                                    row["additional_mip_status"]=json!("missing_or_ambiguous_additional_payload");
+                                }
+                            }
+                            let Some(preview)=texture_blocks::preview_exact(&data,high.as_deref(),&exact)?else{
+                                row["status"]=json!("unresolved_layout");
+                                row["reason"]=json!("exact_mip_layout_mismatch");
+                                return Ok(());
+                            };
+                            let candidate=preview.candidate;
+                            row["preview"]=json!(write_preview(output,&physical,&candidate.png)?);
+                            diagnostic_previews+=write_diagnostics(output,&physical,row,candidate.diagnostics)?;
+                            row["block_layout"]=json!(chunk_layout_name(exact.format,blocks,exact.faces));
+                            row["layout_evidence"]=json!("original cache chunk headers and exact texture metadata");
+                            row["base_mip_spatial_evidence"]=spatial_report(&preview.base_evidence);
+                            if let Some(ratio)=preview.base_evidence.max_error_ratio{row["mip_error_ratio"]=json!(ratio);}
+                            row["mip_order"]=json!(if exact.faces==6{"smallest-first; mip-major"}else{"smallest-first"});
+                            row["mip_count"]=json!(candidate.mip_count);
+                            if let Some(file)=extra_file{
+                                consumed.insert(file.clone());
+                                row["additional_mip_count"]=json!(exact.high_sizes.len());
+                                row["additional_mip_file"]=json!(file);
+                                row["additional_mip_layout"]=json!(extra_layout);
+                                row["additional_mip_evidence"]=json!("original cache chunk headers and exact texture metadata");
+                                row["additional_mip_spatial_evidence"]=spatial_report(&preview.high_evidence);
+                                if let Some(ratio)=preview.high_evidence.max_error_ratio{row["additional_mip_error_ratio"]=json!(ratio);}
+                                chunk_additional+=1;
+                            }
+                            if exact.faces==6{
+                                row["faces"]=json!(6);
+                                row["face_width"]=json!(candidate.width);row["face_height"]=json!(candidate.height);
+                                row["width"]=json!(candidate.width*3);row["height"]=json!(candidate.height*2);
+                            }else{
+                                row["width"]=json!(candidate.width);row["height"]=json!(candidate.height);
+                                row["interpretation"]=json!(if candidate.format==BlockFormat::ReorderedYCoCg{"YCoCg; gamma-encoded RGB"}else if candidate.normal_like{"normal-like alpha/green"}else{"raw RGBA"});
+                            }
+                            if let Some(stats)=candidate.channels{
+                                row["rgba_channels"]=json!({"min":stats.min,"max":stats.max,
+                                    "transparent_pixels":stats.transparent_pixels,"black_rgb_pixels":stats.black_rgb_pixels});
+                            }
+                            row["status"]=json!(exact_status(exact.format,blocks,exact.faces));
+                            chunk_previews+=1;
+                            spatial_differences+=usize::from(preview.base_evidence.above_threshold!=0||preview.high_evidence.above_threshold!=0);
+                            return Ok(());
+                        }
                         if layout.get("faces").is_some()||layout.get("depth").is_some(){
                             row["status"]=json!("unresolved_layout");
                             let data=fs::read(&input)?;
@@ -367,15 +616,7 @@ pub fn preview(source:&Path,output:&Path)->Result<Value>{
                             row["preview"]=json!(write_preview(output,&physical,&candidate.png)?);
                             if let Some(file)=row["additional_mip_file"].as_str(){consumed.insert(file.to_owned());}
                             row["block_layout"]=json!(candidate.format.name());
-                            if let Some((rgb,alpha))=candidate.diagnostics{
-                                for (kind,bytes) in [("rgb",rgb),("alpha",alpha)]{
-                                    let name=format!("{physical}.{kind}-preview.png");
-                                    let mut file=fs::OpenOptions::new().write(true).create_new(true).open(output.join(&name))?;
-                                    std::io::Write::write_all(&mut file,&bytes)?;
-                                    row[format!("{kind}_preview")]=json!(name);
-                                    diagnostic_previews+=1;
-                                }
-                            }
+                            diagnostic_previews+=write_diagnostics(output,&physical,row,candidate.diagnostics)?;
                             row["width"]=json!(candidate.width);
                             row["height"]=json!(candidate.height);
                             row["mip_count"]=json!(candidate.mip_count);
@@ -413,7 +654,7 @@ pub fn preview(source:&Path,output:&Path)->Result<Value>{
         if asset{
             inspected+=1;
             usable+=usize::from(matches!(status,"already_standard"|"bc1_candidate"|"dxt5_candidate"|"reordered_dxt5_candidate"|
-                "reordered_dxt3_candidate"|"bgra_candidate"|"cube_candidate"|"volume_candidate"|"ycocg_candidate"));
+                "dxt3_candidate"|"reordered_dxt3_candidate"|"bgra_candidate"|"cube_candidate"|"volume_candidate"|"ycocg_candidate"));
             if inspected%100==0||inspected==assets{
                 println!("Texture previews: {inspected}/{assets} texture assets inspected; {usable} usable");
             }
@@ -437,7 +678,8 @@ pub fn preview(source:&Path,output:&Path)->Result<Value>{
     stats.retain(|_,count|*count!=0);
     let report=json!({"entries":total,"assets":assets,"usable":usable,"previews":preview_count(&stats),
         "standard_assets":stats.get("already_standard").copied().unwrap_or(0),"unverified_additional_mips":stats.get("additional_payload").copied().unwrap_or(0),
-        "unused_additional_mips":unused_mips,"diagnostic_previews":diagnostic_previews,"standard_copies":standard_copies,"errors":stats.get("error").copied().unwrap_or(0),"statuses":stats,"textures":entries});
+        "unused_additional_mips":unused_mips,"chunk_evidence_entries":chunk_maps.len(),"chunk_evidence_previews":chunk_previews,
+        "chunk_evidence_additional_mips":chunk_additional,"chunk_previews_with_spatial_differences":spatial_differences,"diagnostic_previews":diagnostic_previews,"standard_copies":standard_copies,"errors":stats.get("error").copied().unwrap_or(0),"statuses":stats,"textures":entries});
     crate::write_report(&output.join("manifest.json"),&report)?;
     Ok(report)
 }
@@ -476,7 +718,7 @@ pub fn chunk_evidence(source:&Path,original:&Path)->Result<Value>{
     let mut archives=Vec::new();
     for (i,archive) in root["archives"].as_array().ok_or("missing archive inventory")?.iter().enumerate(){
         let name=archive["toc"].as_str().ok_or("missing archive name")?;
-        if !name.starts_with("B.TextureDx9")&&!name.starts_with("F.TextureDx9"){continue;}
+        if !texture_data_archive(name){continue;}
         if !super::safe_component(name)||archive["manifest"]!=super::archive_manifest(i)||archive["status"]!="exported"{
             return Err("invalid texture archive manifest".into());
         }
@@ -519,6 +761,80 @@ pub fn chunk_evidence(source:&Path,original:&Path)->Result<Value>{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn chunk_layout_must_match_export_identity_and_totals(){
+        let row=json!({"ordinal":1,"path":"/fixture.png","file":"fixture.bin","size":48,
+            "source_packed_size":44,"sha256":"a".repeat(64)});
+        let mut record=json!({"archive":"B.TextureDx9.toc","ordinal":1,"path":"/fixture.png","file":"fixture.bin",
+            "size":48,"packed_size":44,"blocks":[[20,32],[16,16]]});
+        assert_eq!(verified_chunk_layout(&record,&row,"B.TextureDx9.toc").unwrap().blocks,[[20,32],[16,16]]);
+        record["blocks"][0][1]=json!(31);
+        assert!(verified_chunk_layout(&record,&row,"B.TextureDx9.toc").is_err());
+        record["blocks"][0][1]=json!(32);
+        record["ordinal"]=json!(2);
+        assert!(verified_chunk_layout(&record,&row,"B.TextureDx9.toc").is_err());
+    }
+
+    #[test]
+    fn chunk_evidence_preview_checks_identity_and_uses_exact_additional_mips(){
+        let root=crate::test_scratch("texture-chunk-evidence");
+        let source=root.join("source");
+        fs::create_dir_all(source.join("_oldframe")).unwrap();
+        let path="/fixture.png";
+        let base:Vec<u8>=[1usize,2,4,8].into_iter().flat_map(|n|[0,0,255,255].repeat(n*n)).collect();
+        let high=[255,0,0,255].repeat(16*16);
+        let mut header=vec![0;16];
+        header.extend(1u32.to_le_bytes());
+        header.extend((path.len() as u32).to_le_bytes());
+        header.extend(path.as_bytes());
+        header.extend(0u32.to_le_bytes());
+        header.extend(163u32.to_le_bytes());
+        let mut body=[0;164];
+        body[0]=4;body[1]=1;body[2]=1;body[3]=10;
+        for at in [17,19]{body[at..at+2].copy_from_slice(&16u16.to_le_bytes());}
+        for at in [21,23]{body[at..at+2].copy_from_slice(&8u16.to_le_bytes());}
+        header.extend(body);
+        let mut archives=Vec::new();
+        let mut evidence_archives=Vec::new();
+        let mut evidence_rows=Vec::new();
+        for (i,(toc,file,data)) in [("B.TextureDx9.toc","base.bin",base),("F.TextureDx9.toc","high.bin",high),
+            ("H.TextureDx9.toc","header.bin",header)].into_iter().enumerate(){
+            fs::write(source.join(file),&data).unwrap();
+            let manifest=super::super::archive_manifest(i);
+            let digest=format!("{:x}",Sha256::digest(&data));
+            let row=json!({"ordinal":0,"path":path,"file":file,"size":data.len(),"source_packed_size":data.len(),
+                "sha256":digest});
+            crate::write_report(&source.join(&manifest),&json!({"entries":[row],"toc_sha256":"fixture","archive_length":data.len()})).unwrap();
+            archives.push(json!({"toc":toc,"manifest":manifest,"status":"exported","entry_count":1}));
+            if i<2{
+                evidence_archives.push(json!({"toc":toc,"toc_sha256":"fixture","archive_length":data.len(),"entries":1}));
+                evidence_rows.push(json!({"archive":toc,"ordinal":0,"path":path,"file":file,"size":data.len(),
+                    "packed_size":data.len(),"blocks":[]}));
+            }
+        }
+        crate::write_report(&source.join("manifest.json"),&json!({"version":3,"complete":true,"entry_count":3,"archives":archives})).unwrap();
+        let evidence_path=root.join("chunks.json");
+        let mut evidence=json!({"version":1,"entries":2,"block_fields":["packed_size","decoded_size"],
+            "archives":evidence_archives,"textures":evidence_rows});
+        crate::write_report(&evidence_path,&evidence).unwrap();
+        let output=root.join("previews");
+        let report=preview_with_chunks(&source,&output,Some(&evidence_path)).unwrap();
+        assert_eq!(report["assets"],1);
+        assert_eq!(report["usable"],1);
+        assert_eq!(report["chunk_evidence_previews"],1);
+        assert_eq!(report["chunk_evidence_additional_mips"],1);
+        assert_eq!(report["chunk_previews_with_spatial_differences"],1);
+        assert_eq!(report["textures"][0]["width"],16);
+        assert_eq!(report["textures"][1]["status"],"used_additional_mip");
+        assert!(output.join("base.bin.preview.png").is_file());
+        evidence["archives"][0]["archive_length"]=json!(1);
+        crate::write_report(&evidence_path,&evidence).unwrap();
+        let invalid=root.join("invalid");
+        assert!(preview_with_chunks(&source,&invalid,Some(&evidence_path)).is_err());
+        assert!(!invalid.exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn original_chunk_headers_distinguish_direct_and_mixed_storage(){
         let mut input=std::io::Cursor::new([0u8,2,0,2,1,2,0,2,0,4,3,4]);

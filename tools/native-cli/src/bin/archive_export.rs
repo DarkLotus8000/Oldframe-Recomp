@@ -23,6 +23,12 @@ fn run()->Result<(),Box<dyn std::error::Error>>{
     if first=="--extension-summary"||first=="--preview-textures"{
         let source=PathBuf::from(args.next().ok_or("missing merged export directory")?);
         let output=PathBuf::from(args.next().ok_or("missing output path")?);
+        let chunks=match args.next(){
+            None=>None,
+            Some(flag) if first=="--preview-textures"&&flag=="--chunk-evidence"=>
+                Some(PathBuf::from(args.next().ok_or("missing chunk evidence report")?)),
+            _=>return Err("unexpected extra argument".into()),
+        };
         if args.next().is_some(){return Err("unexpected extra argument".into());}
         if first=="--extension-summary"{
             let report=asset_inventory::extension_summary(&source)?;
@@ -30,9 +36,12 @@ fn run()->Result<(),Box<dyn std::error::Error>>{
             logging::pass(format!("{} extensions; {} extensionless entries; {} total entries; report: {}",
                 report["extension_count"],report["extensionless_entries"],report["total_entries"],logging::path_text(&output)));
         }else{
-            let report=texture_batch::preview(&source,&output)?;
+            let report=if let Some(chunks)=chunks.as_deref(){texture_batch::preview_with_chunks(&source,&output,Some(chunks))?}
+                else{texture_batch::preview(&source,&output)?};
             if report["errors"]!=0{return Err(format!("{} texture preview errors; report: {}",report["errors"],logging::path_text(&output.join("manifest.json"))).into());}
-            logging::pass(format!("{}/{} texture assets usable; {} generated previews; {} already standard; {} additional mip payloads unverified; report: {}",
+            let evidence=if chunks.is_some(){format!("; {} chunk-evidence previews; {} with mip-filter differences (diagnostic only)",
+                report["chunk_evidence_previews"],report["chunk_previews_with_spatial_differences"])}else{String::new()};
+            logging::pass(format!("{}/{} texture assets usable; {} generated previews; {} already standard; {} additional mip payloads unverified{evidence}; report: {}",
                 report["usable"],report["assets"],report["previews"],report["standard_assets"],report["unverified_additional_mips"],
                 logging::path_text(&output.join("manifest.json"))));
         }

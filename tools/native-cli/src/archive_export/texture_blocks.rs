@@ -450,13 +450,17 @@ pub(super) fn preview_candidate(data:&[u8],dimensions:&[(BlockFormat,u32,u32)])-
     let input=input_for(format)?;
     let sizes=mip_sizes(w,h,format)?;
     let mips=levels(input,&sizes,smallest_first)?;
-    let normal_like=matches!(format,BlockFormat::Dxt5|BlockFormat::ReorderedDxt5)&&mips[0].chunks_exact(16).all(|block|{
-        [8,10].into_iter().all(|i|u16::from_le_bytes([block[i],block[i+1]])&0xf81f==0xf81f)
-    });
+    let normal_like=normal_like_blocks(mips[0],format);
     let mut candidate=Candidate{format,width:w,height:h,smallest_first,normal_like,mip_error:score,
         mip_count:mips.len(),png:Vec::new(),channels:None,diagnostics:None};
     render(&mut candidate,mips[0]);
     Ok(Some(candidate))
+}
+
+fn normal_like_blocks(data:&[u8],format:BlockFormat)->bool{
+    matches!(format,BlockFormat::Dxt5|BlockFormat::ReorderedDxt5)&&data.chunks_exact(16).all(|block|{
+        [8,10].into_iter().all(|i|u16::from_le_bytes([block[i],block[i+1]])&0xf81f==0xf81f)
+    })
 }
 
 fn render(candidate:&mut Candidate,top:&[u8]){
@@ -818,6 +822,113 @@ pub(super) fn extend_mips_with_statistics(data:&[u8],higher:&mut [u8],candidate:
     Ok(Some((score,layout)))
 }
 
+// Cache data is already LZ-decoded by the export. For block-compressed
+// textures, only chunks originally compressed in the cache need their
+// four-byte lanes reinterleaved. Direct entries and stored chunks are raw.
+// BGRA8 has no lane transform, even when the cache compressed the bytes.
+pub(super) fn apply_chunk_layout(data:&mut [u8],format:BlockFormat,blocks:&[[u16;2]])->Result<()>{
+    let block_bytes=format.block_bytes();
+    if data.is_empty()||data.len()%block_bytes!=0{return Err("invalid texture payload alignment".into());}
+    if blocks.is_empty(){return Ok(());}
+    let mut offset=0usize;
+    for &[packed,decoded] in blocks{
+        let length=usize::from(decoded);
+        if packed==0||length==0||length>16_384||length%block_bytes!=0{return Err("invalid cache texture block length".into());}
+        let end=offset.checked_add(length).ok_or("texture block offset overflow")?;
+        let chunk=data.get_mut(offset..end).ok_or("texture block extends outside payload")?;
+        if packed!=decoded&&format!=BlockFormat::Bgra8{reinterleave(chunk,format)?;}
+        offset=end;
+    }
+    if offset!=data.len(){return Err("cache blocks do not describe the complete texture payload".into());}
+    Ok(())
+}
+
+pub(super) struct ExactLayout{
+    pub format:BlockFormat,pub base_width:u32,pub base_height:u32,pub width:u32,pub height:u32,pub faces:usize,
+    pub base_sizes:Vec<usize>,pub high_sizes:Vec<usize>,
+}
+
+// The source headers describe the codec, face count and exact dimensions.
+// In the original cache, both complete and streamed mip chains are
+// smallest-first; cube levels contain all six faces in stored order.
+pub(super) fn exact_layout(format:BlockFormat,w:u32,h:u32,base_count:usize,extra:usize,faces:usize)->Option<ExactLayout>{
+    if !matches!(faces,1|6)||faces==6&&w!=h||extra>13||base_count==0{return None;}
+    if !matches!(format,BlockFormat::Bc1|BlockFormat::ReorderedBc1|BlockFormat::Dxt5|BlockFormat::ReorderedDxt5|
+        BlockFormat::ReorderedDxt3|BlockFormat::ReorderedYCoCg|BlockFormat::Bgra8){return None;}
+    let base=mip_sizes(w,h,format).ok()?;
+    if base_count!=base.len()&&!(base_count==1&&extra==0){return None;}
+    let(width,height)=(w.checked_mul(1<<extra)?,h.checked_mul(1<<extra)?);
+    let full=mip_sizes(width,height,format).ok()?;
+    if u64::from(width)*u64::from(height)*faces as u64*4>64*1024*1024{return None;}
+    let high_sizes=full.get(..extra)?.iter().map(|size|size*faces).collect();
+    let base_sizes=base[..base_count].iter().map(|size|size*faces).collect();
+    Some(ExactLayout{format,base_width:w,base_height:h,width,height,faces,base_sizes,high_sizes})
+}
+
+#[derive(Default)]
+pub(super) struct SpatialEvidence{
+    pub compared:usize,pub above_threshold:usize,pub low_variance:usize,pub insufficient_samples:usize,
+    pub max_error_ratio:Option<f64>,
+}
+
+// Artist-authored mipmaps, loss of chroma precision and low-variance levels
+// can disagree with a simple box filter. Keep those observations visible;
+// they are no longer the sole evidence of a layout when the cache and exact
+// metadata independently specify it.
+fn observe_pair(evidence:&mut SpatialEvidence,large:&[u8],small:&[u8],w:u32,h:u32,format:BlockFormat,faces:usize){
+    let(big,low)=(large.len()/faces,small.len()/faces);
+    for face in 0..faces{
+        let Some((error,variance))=mip_measure(&large[face*big..(face+1)*big],&small[face*low..(face+1)*low],w,h,format,64)else{
+            evidence.insufficient_samples+=1;continue;
+        };
+        evidence.compared+=1;
+        if variance<4.0{
+            evidence.low_variance+=1;
+            evidence.above_threshold+=usize::from(error>4.0);
+        }else{
+            let ratio=error/variance;
+            evidence.max_error_ratio=Some(evidence.max_error_ratio.map_or(ratio,|other|other.max(ratio)));
+            evidence.above_threshold+=usize::from(ratio>0.22);
+        }
+    }
+}
+
+pub(super) struct ExactPreview{
+    pub candidate:Candidate,pub base_evidence:SpatialEvidence,pub high_evidence:SpatialEvidence,
+}
+
+// Inputs are already normalized using the original block headers. Exact
+// sizes are checked again before selecting the top level and rendering it.
+pub(super) fn preview_exact(data:&[u8],higher:Option<&[u8]>,layout:&ExactLayout)->Result<Option<ExactPreview>>{
+    if layout.base_sizes.iter().sum::<usize>()!=data.len(){return Ok(None);}
+    let base=levels(data,&layout.base_sizes,true)?;
+    let mut base_evidence=SpatialEvidence::default();
+    let(mut w,mut h)=(layout.base_width,layout.base_height);
+    for pair in base.windows(2){
+        observe_pair(&mut base_evidence,pair[0],pair[1],w,h,layout.format,layout.faces);
+        w=(w/2).max(1);h=(h/2).max(1);
+    }
+    let(mut width,mut height,mut mip_count,mut top)=(layout.base_width,layout.base_height,base.len(),base[0]);
+    let mut high_evidence=SpatialEvidence::default();
+    if let Some(higher)=higher{
+        if layout.high_sizes.is_empty()||layout.high_sizes.iter().sum::<usize>()!=higher.len(){return Ok(None);}
+        let high=levels(higher,&layout.high_sizes,true)?;
+        let(mut w,mut h)=(layout.width,layout.height);
+        for pair in high.windows(2){
+            observe_pair(&mut high_evidence,pair[0],pair[1],w,h,layout.format,layout.faces);
+            w=(w/2).max(1);h=(h/2).max(1);
+        }
+        observe_pair(&mut high_evidence,high[high.len()-1],base[0],w,h,layout.format,layout.faces);
+        (width,height,mip_count,top)=(layout.width,layout.height,base.len()+high.len(),high[0]);
+    }
+    let mut candidate=Candidate{format:layout.format,width,height,smallest_first:true,mip_count,
+        normal_like:layout.faces==1&&normal_like_blocks(top,layout.format),
+        mip_error:base_evidence.max_error_ratio.unwrap_or(0.0),png:Vec::new(),channels:None,diagnostics:None};
+    if layout.faces==6{candidate.png=cube_atlas(top,width,height,layout.format)?;}
+    else{render(&mut candidate,top);}
+    Ok(Some(ExactPreview{candidate,base_evidence,high_evidence}))
+}
+
 #[cfg(test)]
 mod tests{
     use super::*;
@@ -873,6 +984,69 @@ mod tests{
         assert_eq!(u32::from_be_bytes(image[16..20].try_into().unwrap()),4);
         reference[0]=21;
         assert!(preview_volume(&data,&reference,2,2,2).unwrap().is_none());
+    }
+
+    #[test]
+    fn original_chunk_layout_preserves_stored_blocks_and_resets_compressed_lanes(){
+        let format=BlockFormat::ReorderedBc1;
+        let raw:Vec<u8>=(0..64).map(|i|(i*7) as u8).collect();
+        let pack=|data:&[u8]|{
+            let mut out=Vec::new();
+            for lane in 0..2{
+                for block in data.chunks_exact(8){out.extend(&block[lane*4..lane*4+4]);}
+            }
+            out
+        };
+        let mut data=[pack(&raw[..32]),raw[32..48].to_vec(),pack(&raw[48..])].concat();
+        apply_chunk_layout(&mut data,format,&[[20,32],[16,16],[9,16]]).unwrap();
+        assert_eq!(data,raw);
+        let mut direct=raw.clone();
+        apply_chunk_layout(&mut direct,format,&[]).unwrap();
+        assert_eq!(direct,raw);
+        let mut bgra=raw.clone();
+        apply_chunk_layout(&mut bgra,BlockFormat::Bgra8,&[[20,32],[16,16],[9,16]]).unwrap();
+        assert_eq!(bgra,raw);
+        assert!(apply_chunk_layout(&mut direct,format,&[[20,32],[16,16]]).is_err());
+    }
+
+    #[test]
+    fn exact_layout_keeps_streamed_mips_even_when_box_filter_differs(){
+        let format=BlockFormat::Bgra8;
+        let layout=exact_layout(format,8,8,4,2,1).unwrap();
+        let base:Vec<u8>=[1usize,2,4,8].into_iter().flat_map(|n|[0,0,255,255].repeat(n*n)).collect();
+        let high:Vec<u8>=[16usize,32].into_iter().flat_map(|n|[255,0,0,255].repeat(n*n)).collect();
+        assert_eq!(layout.base_sizes.iter().sum::<usize>(),base.len());
+        assert_eq!(layout.high_sizes.iter().sum::<usize>(),high.len());
+        let preview=preview_exact(&base,Some(&high),&layout).unwrap().unwrap();
+        assert_eq!((preview.candidate.width,preview.candidate.height,preview.candidate.mip_count),(32,32,6));
+        assert_eq!(preview.high_evidence.above_threshold,1);
+        assert_eq!(preview.candidate.channels.unwrap().min,[0,0,255,255]);
+        let base_only=preview_exact(&base,None,&layout).unwrap().unwrap();
+        assert_eq!((base_only.candidate.width,base_only.candidate.height,base_only.candidate.mip_count),(8,8,4));
+        assert!(preview_exact(&base,Some(&high[..high.len()-4]),&layout).unwrap().is_none());
+        assert!(exact_layout(format,8,8,3,2,1).is_none());
+        assert!(exact_layout(format,8,16,5,0,6).is_none());
+    }
+
+    #[test]
+    fn exact_cube_uses_all_faces_at_each_streamed_mip(){
+        let format=BlockFormat::ReorderedBc1;
+        let layout=exact_layout(format,16,16,5,1,6).unwrap();
+        let level=|n:u32|{
+            let mut data=Vec::new();
+            for face in 0..6u16{
+                let color=0xf800|face;
+                let mut block=[0;8];block[..2].copy_from_slice(&color.to_le_bytes());
+                data.extend(block.repeat((n.div_ceil(4)*n.div_ceil(4)) as usize));
+            }
+            data
+        };
+        let base:Vec<u8>=[1,2,4,8,16].into_iter().flat_map(level).collect();
+        let high=level(32);
+        let preview=preview_exact(&base,Some(&high),&layout).unwrap().unwrap();
+        assert_eq!(preview.candidate.mip_count,6);
+        assert_eq!(u32::from_be_bytes(preview.candidate.png[16..20].try_into().unwrap()),96);
+        assert_eq!(u32::from_be_bytes(preview.candidate.png[20..24].try_into().unwrap()),64);
     }
 
     #[test]
