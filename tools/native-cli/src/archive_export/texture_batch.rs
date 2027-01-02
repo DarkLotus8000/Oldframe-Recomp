@@ -12,17 +12,17 @@ fn image_extension(path:&str)->bool{
 }
 
 fn metadata_codec_matches(format:BlockFormat,kind:Option<u64>,code:Option<u64>)->bool{
-    matches!(kind,Some(163|184))&&match format{
-        BlockFormat::Bc1|BlockFormat::ReorderedBc1=>code==Some(0),
+    (matches!(kind,Some(163|184))||kind==Some(164)&&format==BlockFormat::ReorderedDxt3)&&match format{
+        BlockFormat::Bc1|BlockFormat::ReorderedBc1=>matches!(code,Some(0|1)),
         BlockFormat::ReorderedDxt5=>code==Some(3),
         BlockFormat::ReorderedDxt3=>code==Some(2),
-        BlockFormat::GrayRgba=>code==Some(10),
+        BlockFormat::Bgra8=>code==Some(10),
         _=>false,
     }
 }
 
 fn preview_count(stats:&BTreeMap<String,usize>)->usize{
-    ["bc1_candidate","reordered_dxt5_candidate","reordered_dxt3_candidate","grayscale_rgba_candidate"]
+    ["bc1_candidate","reordered_dxt5_candidate","reordered_dxt3_candidate","bgra_candidate"]
         .into_iter().map(|name|stats.get(name).copied().unwrap_or(0)).sum()
 }
 
@@ -131,7 +131,7 @@ pub fn preview(source:&Path,output:&Path)->Result<Value>{
                         let layout=&signature["texture_layout_candidate"];
                         let format=match layout["format_code"].as_u64()?{
                             2=>BlockFormat::ReorderedDxt3,
-                            10=>BlockFormat::GrayRgba,
+                            10=>BlockFormat::Bgra8,
                             _=>return None,
                         };
                         if !metadata_codec_matches(format,signature["type"].as_u64(),layout["format_code"].as_u64()){return None;}
@@ -147,7 +147,16 @@ pub fn preview(source:&Path,output:&Path)->Result<Value>{
                     else{
                         let data=fs::read(&input)?;
                         if data.len()!=size{return Err("exported size changed during preview".into());}
-                        if let Some(mut candidate)=texture_blocks::preview_candidate(&data,dims)?{
+                        let single=header.as_ref().is_some_and(|(_,h)|special.is_some()&&h["texture_layout_candidate"]["base_mip_count"]==1);
+                        let preview=if single{
+                            let (_,h)=header.as_ref().ok_or("missing metadata")?;
+                            let(format,w,hgt)=dims[0];
+                            match serde_json::from_value::<[[f64;4];4]>(h["texture_statistics"].clone()){
+                                Ok(stats)=>texture_blocks::preview_single_level(&data,format,w,hgt,&stats)?,
+                                Err(_)=>None,
+                            }
+                        }else{texture_blocks::preview_candidate(&data,dims)?};
+                        if let Some(mut candidate)=preview{
                             let mut extra_evidence=None;
                             if let Some(suffix)=archive.strip_prefix("B."){
                                 if let Some(extra)=companion("F",suffix){
@@ -214,7 +223,8 @@ pub fn preview(source:&Path,output:&Path)->Result<Value>{
                             row["height"]=json!(candidate.height);
                             row["mip_count"]=json!(candidate.mip_count);
                             row["mip_order"]=json!(if candidate.smallest_first{"smallest-first"}else{"largest-first"});
-                            row["mip_error_ratio"]=json!(candidate.mip_error);
+                            if single{row["layout_evidence"]=json!("matching channel statistics");}
+                            else{row["mip_error_ratio"]=json!(candidate.mip_error);}
                             row["interpretation"]=json!(if candidate.normal_like{"normal-like alpha/green"}else{"raw RGBA"});
                             if let Some(stats)=candidate.channels{
                                 row["rgba_channels"]=json!({"min":stats.min,"max":stats.max,
@@ -223,7 +233,7 @@ pub fn preview(source:&Path,output:&Path)->Result<Value>{
                             match candidate.format{
                                 BlockFormat::Bc1|BlockFormat::ReorderedBc1=>"bc1_candidate",
                                 BlockFormat::ReorderedDxt3=>"reordered_dxt3_candidate",
-                                BlockFormat::GrayRgba=>"grayscale_rgba_candidate",
+                                BlockFormat::Bgra8=>"bgra_candidate",
                                 _=>"reordered_dxt5_candidate",
                             }
                         }else{"unresolved_layout"}
@@ -272,16 +282,19 @@ mod tests{
     fn texture_metadata_types_accept_only_matching_block_codecs(){
         for kind in [163,184]{
             assert!(metadata_codec_matches(BlockFormat::Bc1,Some(kind),Some(0)));
+            assert!(metadata_codec_matches(BlockFormat::Bc1,Some(kind),Some(1)));
             assert!(metadata_codec_matches(BlockFormat::ReorderedBc1,Some(kind),Some(0)));
             assert!(metadata_codec_matches(BlockFormat::ReorderedDxt5,Some(kind),Some(3)));
             assert!(metadata_codec_matches(BlockFormat::ReorderedDxt3,Some(kind),Some(2)));
-            assert!(metadata_codec_matches(BlockFormat::GrayRgba,Some(kind),Some(10)));
+            assert!(metadata_codec_matches(BlockFormat::Bgra8,Some(kind),Some(10)));
             assert!(!metadata_codec_matches(BlockFormat::ReorderedDxt3,Some(kind),Some(3)));
             assert!(!metadata_codec_matches(BlockFormat::ReorderedDxt5,Some(kind),Some(0)));
             assert!(!metadata_codec_matches(BlockFormat::Bc1,Some(kind),Some(3)));
             assert!(!metadata_codec_matches(BlockFormat::Bc1,Some(kind),Some(2)));
             assert!(!metadata_codec_matches(BlockFormat::Bc5,Some(kind),Some(0)));
         }
+        assert!(metadata_codec_matches(BlockFormat::ReorderedDxt3,Some(164),Some(2)));
+        assert!(!metadata_codec_matches(BlockFormat::Bgra8,Some(164),Some(10)));
         assert!(!metadata_codec_matches(BlockFormat::Bc1,Some(185),Some(0)));
         assert!(!metadata_codec_matches(BlockFormat::Bc1,None,Some(0)));
         assert!(!metadata_codec_matches(BlockFormat::Bc1,Some(184),None));

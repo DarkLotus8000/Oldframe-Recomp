@@ -80,7 +80,7 @@ fn ico_directory(prefix:&[u8],size:u64)->bool{
 // only the observed layout fields, and require consistent mip dimensions.
 fn texture_layout(data:&[u8],signature:&Value)->Option<Value>{
     let kind=signature["type"].as_u64()?;
-    if !matches!(kind,163|184){return None;}
+    if !matches!(kind,163|164|184){return None;}
     let offset=usize::try_from(signature["header_bytes"].as_u64()?).ok()?;
     let body=data.get(offset..)?;
     let words=usize::try_from(u32::from_le_bytes(body.get(4..8)?.try_into().ok()?)).ok()?;
@@ -95,10 +95,27 @@ fn texture_layout(data:&[u8],signature:&Value)->Option<Value>{
     if w>source_w||h>source_h||source_w%w!=0||source_h%h!=0||
         source_w/w!=source_h/h||!(source_w/w).is_power_of_two(){return None;}
     let count=32-base_w.max(base_h).leading_zeros();
-    if u32::from(body[0])!=count{return None;}
+    if u32::from(body[0])!=count&&!(body[0]==1&&extra==0){return None;}
+    if kind==164&&(body[0]!=1||extra!=0||body[3]!=2){return None;}
     Some(json!({"width":w,"height":h,"source_width":source_w,"source_height":source_h,
         "base_width":base_w,"base_height":base_h,
         "base_mip_count":body[0],"additional_mip_count":extra,"format_code":body[3]}))
+}
+
+// Four arrays of channel statistics: mean, standard deviation, min and max.
+// These provide independent evidence for single-level payloads.
+fn texture_statistics(data:&[u8],signature:&Value)->Option<[[f64;4];4]>{
+    let offset=usize::try_from(signature["header_bytes"].as_u64()?).ok()?;
+    let body=data.get(offset..)?;
+    let words=usize::try_from(u32::from_le_bytes(body.get(4..8)?.try_into().ok()?)).ok()?;
+    let start=96usize.checked_add(words.checked_mul(4)?)?;
+    let mut stats=[[0.0;4];4];
+    for (i,value) in stats.iter_mut().flatten().enumerate(){
+        let at=start+i*4;
+        *value=f64::from(f32::from_le_bytes(body.get(at..at+4)?.try_into().ok()?));
+        if !value.is_finite()||*value<0.0||*value>1.001{return None;}
+    }
+    Some(stats)
 }
 
 pub fn probe_file(path:&Path)->Result<Value>{
@@ -107,7 +124,10 @@ pub fn probe_file(path:&Path)->Result<Value>{
     let mut prefix=Vec::with_capacity(4096);
     (&mut file).take(4096).read_to_end(&mut prefix)?;
     let mut report=if ico_directory(&prefix,size){json!({"kind":"ico"})}else{signature(&prefix)};
-    if let Some(layout)=texture_layout(&prefix,&report){report["texture_layout_candidate"]=layout;}
+    if let Some(layout)=texture_layout(&prefix,&report){
+        if let Some(stats)=texture_statistics(&prefix,&report){report["texture_statistics"]=json!(stats);}
+        report["texture_layout_candidate"]=layout;
+    }
     report["size"]=json!(size);
     report["prefix_bytes"]=json!(prefix.len());
     Ok(report)
